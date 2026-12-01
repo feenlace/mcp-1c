@@ -212,6 +212,46 @@ func TestComputeContaining_FullNameCaseInsensitive(t *testing.T) {
 	mustNotContain(t, out, "не найден")
 }
 
+// TestComputeContaining_EnglishKindPrefix proves a full name written with an
+// English kind prefix, singular or plural and in any case, resolves the same
+// member as its Russian spelling.
+func TestComputeContaining_EnglishKindPrefix(t *testing.T) {
+	for _, object := range []string{"Catalog.Контрагенты", "catalogs.контрагенты", "Document.РеализацияТоваровУслуг"} {
+		out := computeContaining(sampleForest(), object, "")
+		mustNotContain(t, out, "не найден")
+	}
+	out := computeContaining(sampleForest(), "Catalog.Контрагенты", "")
+	mustContain(t, out, "(2)", "## Справочник.Контрагенты", "Продажи", "Розница")
+
+	// A configuration with ScriptVariant = English: the live membership is keyed by
+	// English full names, and the name as given must still match them.
+	english := onec.SubsystemForest{
+		Subsystems: []onec.SubsystemNode{
+			{Name: "Sales", FullName: "Subsystem.Sales", Content: []string{"Catalog.Partners", "CommonModule.Sales"}},
+		},
+	}
+	for _, object := range []string{"Catalog.Partners", "catalog.partners", "CommonModule.Sales"} {
+		out := computeContaining(english, object, "")
+		mustContain(t, out, "(1)", "- Sales (корень: Sales)")
+	}
+}
+
+// TestComputeContaining_ObjectTypeAnyKind proves object_type understands every
+// kind the object prefix does, not only the applied ones: "CommonModule"
+// separates a common module from a catalog of the same name.
+func TestComputeContaining_ObjectTypeAnyKind(t *testing.T) {
+	forest := onec.SubsystemForest{
+		Subsystems: []onec.SubsystemNode{
+			{Name: "Продажи", FullName: "Подсистема.Продажи", Content: []string{"Справочник.Продажи", "ОбщийМодуль.Продажи"}},
+		},
+	}
+	for _, objectType := range []string{"CommonModule", "commonmodules", "ОбщийМодуль"} {
+		out := computeContaining(forest, "Продажи", objectType)
+		mustContain(t, out, "## ОбщийМодуль.Продажи")
+		mustNotContain(t, out, "## Справочник.Продажи")
+	}
+}
+
 // TestComputeContaining_ObjectTypeCaseFold (bug #5) proves the English kind hint
 // resolves regardless of case: "catalog" must narrow exactly like "Catalog".
 func TestComputeContaining_ObjectTypeCaseFold(t *testing.T) {

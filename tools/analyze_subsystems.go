@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -36,7 +37,7 @@ func AnalyzeSubsystemsTool() *mcp.Tool {
 				},
 				"object": {
 					"type": "string",
-					"description": "Для action=containing: имя объекта. Полное (Документ.РеализацияТоваровУслуг) или короткое (РеализацияТоваровУслуг). При коротком неоднозначном имени возвращаются все совпадения."
+					"description": "Для action=containing: имя объекта. Полное (Документ.РеализацияТоваровУслуг, вид можно указать и по-английски: Document.РеализацияТоваровУслуг) или короткое (РеализацияТоваровУслуг). При коротком неоднозначном имени возвращаются все совпадения."
 				},
 				"object_type": {
 					"type": "string",
@@ -189,43 +190,37 @@ func kindPrefix(full string) string {
 	return ""
 }
 
-// enToRuKind maps English metadata-kind names to the Russian singular prefix
-// that 1C's ПолноеИмя() emits. Best-effort convenience for object_type: it only
-// ever NARROWS an already-matched candidate set, and computeContaining ignores
-// the filter when it excludes everything, so an imperfect entry degrades to
-// "no disambiguation" rather than a wrong answer. Keys are lowercase so the
-// lookup is case-insensitive (catalog / Catalog / CATALOG all resolve).
-var enToRuKind = map[string]string{
-	"catalog":                    "Справочник",
-	"document":                   "Документ",
-	"enum":                       "Перечисление",
-	"report":                     "Отчет",
-	"dataprocessor":              "Обработка",
-	"informationregister":        "РегистрСведений",
-	"accumulationregister":       "РегистрНакопления",
-	"accountingregister":         "РегистрБухгалтерии",
-	"calculationregister":        "РегистрРасчета",
-	"chartofaccounts":            "ПланСчетов",
-	"chartofcharacteristictypes": "ПланВидовХарактеристик",
-	"chartofcalculationtypes":    "ПланВидовРасчета",
-	"exchangeplan":               "ПланОбмена",
-	"businessprocess":            "БизнесПроцесс",
-	"task":                       "Задача",
+// ruKindPrefix rewrites an English kind prefix of a full metadata name to the
+// Russian prefix membership is keyed by: "Catalog.Partners" and
+// "Catalogs.Partners" become "Справочник.Partners", "CommonModule.X" becomes
+// "ОбщийМодуль.X". A name without a dot or with an unknown prefix is returned
+// unchanged. dump.canonicalizeContentPath is not reused: it reads the prefix
+// case-sensitively, knows no plural spelling and drops a name without a dot.
+func ruKindPrefix(full string) string {
+	kind, rest, ok := strings.Cut(full, ".")
+	if !ok {
+		return full
+	}
+	return dump.CategoryNameRu(kind) + "." + rest
 }
 
-// filterByType keeps only full names whose kind prefix matches objectType,
-// accepting either the raw Russian prefix or a known English equivalent. The
-// match is case-insensitive on both sides.
+// filterByType keeps only full names whose kind prefix matches objectType as
+// given or as dump.CategoryNameRu translates it, so both a Russian prefix and an
+// English kind name select, against a Russian or an English (ScriptVariant =
+// English) full name alike. The match is case-insensitive on both sides.
+// Best-effort convenience: it only ever NARROWS an already-matched candidate
+// set, and computeContaining ignores the filter when it excludes everything.
 func filterByType(candidates []string, objectType string) []string {
-	want := strings.ToLower(strings.TrimSpace(objectType))
+	raw := strings.TrimSpace(objectType)
+	want := strings.ToLower(raw)
 	if want == "" {
 		return candidates
 	}
-	mapped := strings.ToLower(enToRuKind[want])
+	mapped := strings.ToLower(dump.CategoryNameRu(raw))
 	var out []string
 	for _, full := range candidates {
 		p := strings.ToLower(kindPrefix(full))
-		if p == want || (mapped != "" && p == mapped) {
+		if p == want || p == mapped {
 			out = append(out, full)
 		}
 	}
@@ -347,12 +342,21 @@ func computeContaining(forest onec.SubsystemForest, object, objectType string) s
 	// Case-insensitive matching (bug #4): fold case on both the query and the
 	// stored names, but keep the original-case full names in the output. The same
 	// strings.ToLower normalization filterByType uses is applied here.
+	// The full name is tried as given first: on a configuration with
+	// ScriptVariant = English the live membership is keyed by English full names
+	// ("Catalog.Partners"). Only on a miss is an English kind prefix translated to
+	// the Russian one the dump and a Russian configuration key by.
 	q := strings.ToLower(strings.TrimSpace(object))
 
 	var matched []string
-	for full := range membership {
-		if strings.ToLower(full) == q {
-			matched = append(matched, full) // exact full-name hit (case-folded)
+	for _, cand := range []string{q, strings.ToLower(ruKindPrefix(strings.TrimSpace(object)))} {
+		for full := range membership {
+			if strings.ToLower(full) == cand {
+				matched = append(matched, full) // exact full-name hit (case-folded)
+			}
+		}
+		if len(matched) > 0 {
+			break
 		}
 	}
 	if len(matched) == 0 {
