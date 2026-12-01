@@ -1080,7 +1080,7 @@ func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList) st
 
 	fmt.Fprintf(&b, "# Форма: %s\n", f.Name)
 	if f.Title != "" {
-		fmt.Fprintf(&b, "**Заголовок:** %s\n", f.Title)
+		fmt.Fprintf(&b, "**Заголовок:** %s\n", titleOnOneLine(f.Title))
 	}
 	b.WriteByte('\n')
 	if len(f.Warnings) > 0 {
@@ -1093,7 +1093,7 @@ func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList) st
 		b.WriteString("|-----|-----|-----------|---------------|\n")
 		for _, e := range f.Elements {
 			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n",
-				escapePipe(e.Name), escapePipe(e.Type), escapePipe(e.Title), escapePipe(e.DataPath))
+				escapePipe(e.Name), escapePipe(e.Type), cell(e.Title), escapePipe(e.DataPath))
 		}
 		b.WriteByte('\n')
 
@@ -1195,6 +1195,19 @@ func manualQueryLabel(manual bool) string {
 		return "да"
 	}
 	return "нет"
+}
+
+// titleOnOneLine turns every line break headingBreakReplacer knows into a
+// space: a 1C title may carry one (a multi-line label), and printed as is it
+// ends the «**Заголовок:**» line. The set is headingBreakReplacer's rather than
+// a copy of it: its U+FFFD marker becomes a space, and a U+FFFD already in the
+// title is kept by splitting on it first.
+func titleOnOneLine(s string) string {
+	parts := strings.Split(s, "�")
+	for i, p := range parts {
+		parts[i] = strings.ReplaceAll(headingBreakReplacer.Replace(p), "�", " ")
+	}
+	return strings.Join(parts, "�")
 }
 
 // escapePipe escapes pipe characters so they do not break markdown tables.

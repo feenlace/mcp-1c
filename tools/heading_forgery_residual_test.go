@@ -242,14 +242,16 @@ func residualSinks() []residualSite {
 		},
 		{
 			// THE DYNAMIC LIST SECTION ADDS NOTHING TO THIS NUMBER, and the
-			// payload below is planted in all three of its fields to show it. The
-			// count was 13 before that section existed and is 13 with it, because
-			// its cells go through inlineCode: the break the payload needs to
-			// reach column zero is neutralised, so the forged heading never
-			// starts a line. The whole-file residual is 64 on either side.
+			// payload below is planted in all three of its fields to show it:
+			// its cells go through inlineCode, so the break the payload needs to
+			// reach column zero is neutralised and the forged heading never
+			// starts a line. The form title (titleOnOneLine) and the element
+			// title cells (cell) turn their line breaks into spaces the same
+			// way, so neither forges either. The count of 11, and the
+			// whole-file residual of 62, come from the other fields.
 			name:        "form structure: name, element table, element events, commands, handlers, dynamic lists",
 			mustContain: "## Элементы формы",
-			forged:      13,
+			forged:      11,
 			render: func() string {
 				return formatFormStructure(&onec.FormStructure{
 					Name:  forgeryPayload,
