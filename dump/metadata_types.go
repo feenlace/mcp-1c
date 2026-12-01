@@ -241,8 +241,9 @@ var categoryEnToRu map[string]string
 
 // CategoryNameRu resolves a metadata kind name to the Russian singular the
 // index stores as a module category and the platform full name (ПолноеИмя())
-// starts with. search_code uses it for the category filter, analyze_subsystems
-// for the kind prefix of a full object name and for object_type.
+// starts with. The search index uses it for a category filter it does not store
+// as given (resolveCategory), analyze_subsystems for the kind prefix of a full
+// object name and for object_type.
 //
 // A Russian kind name is returned unchanged, and only an exact spelling is
 // recognised as one. An English kind name, singular ("Document", "CommonModule")

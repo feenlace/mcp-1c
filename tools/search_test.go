@@ -393,6 +393,53 @@ func TestNewSearchCodeHandler_EnglishModule(t *testing.T) {
 	}
 }
 
+// TestNewSearchCodeHandler_OldLayoutCategory pins a dump of the older layout,
+// Document/<Имя>/Ext/ObjectModule.bsl: its modules are keyed by the directory name
+// as is, so category "Document" must keep selecting them rather than being
+// turned into "Документ", and that from an index reopened from its cache too.
+// A configuration module is selected by category Конфигурация, as the module
+// filter's description tells.
+func TestNewSearchCodeHandler_OldLayoutCategory(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := t.TempDir()
+	mkBSL(t, dir, "Document/Тест/Ext/ObjectModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+	mkBSL(t, dir, "Ext/SessionModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+
+	search := func(index *dump.Index, args map[string]any) string {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		result, err := NewSearchCodeHandler(index)(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: raw},
+		})
+		if err != nil {
+			t.Fatalf("%v: unexpected error: %v", args, err)
+		}
+		return result.Content[0].(*mcp.TextContent).Text
+	}
+
+	for _, pass := range []string{"fresh", "from cache"} {
+		index, err := dump.NewIndex(dir, cacheDir, false)
+		if err != nil {
+			t.Fatalf("%s: NewIndex: %v", pass, err)
+		}
+		waitReady(t, index, 30*time.Second)
+
+		for _, mode := range []string{"smart", "exact", "regex"} {
+			text := search(index, map[string]any{"query": "ОбщаяЛогика", "category": "Document", "mode": mode})
+			if !strings.Contains(text, "Document.Тест.МодульОбъекта") {
+				t.Errorf("%s, %s: category Document lost the old-layout module:\n%s", pass, mode, text)
+			}
+		}
+		text := search(index, map[string]any{"query": "ОбщаяЛогика", "category": "Конфигурация", "mode": "exact"})
+		if !strings.Contains(text, "Конфигурация.МодульСеанса.Модуль") || strings.Contains(text, "Document.Тест") {
+			t.Errorf("%s: category Конфигурация must select the session module only:\n%s", pass, text)
+		}
+		index.Close()
+	}
+}
+
 func mkBSL(t *testing.T, base, relPath, content string) {
 	t.Helper()
 	full := filepath.Join(base, filepath.FromSlash(relPath))

@@ -2799,6 +2799,7 @@ func (idx *Index) SearchWithStats(params SearchParams) ([]Match, SearchStats, er
 		return nil, SearchStats{}, fmt.Errorf("search index is building, please retry")
 	}
 
+	params.Category = idx.resolveCategory(params.Category)
 	if params.Mode == "" {
 		params.Mode = SearchModeSmart
 	}
@@ -2828,6 +2829,24 @@ func (idx *Index) SearchWithStats(params SearchParams) ([]Match, SearchStats, er
 	default:
 		return nil, SearchStats{}, fmt.Errorf("unknown search mode: %q", params.Mode)
 	}
+}
+
+// resolveCategory returns the category a search filter is matched with. A value
+// the index stores as given is kept as is: a dump of the older layout
+// (Document/<Имя>/Ext/ObjectModule.bsl) keys its modules by that directory name,
+// and an index already built from it holds "Document", not "Документ". Any
+// other value goes through CategoryNameRu.
+func (idx *Index) resolveCategory(category string) string {
+	if category == "" {
+		return ""
+	}
+	idx.mu.RLock()
+	stored := idx.pathIndex.HasCategory(category)
+	idx.mu.RUnlock()
+	if stored {
+		return category
+	}
+	return CategoryNameRu(category)
 }
 
 // searchSmart performs full-text BM25 search via Bleve.

@@ -214,6 +214,14 @@ func (pi *PathIndex) Categories() []string {
 	return cats
 }
 
+// HasCategory reports whether at least one entry is stored under category.
+func (pi *PathIndex) HasCategory(category string) bool {
+	if pi == nil {
+		return false
+	}
+	return len(pi.byCategory[category]) > 0
+}
+
 // Objects returns all unique object names within a category, sorted alphabetically.
 // If category is empty, returns all object names across all categories.
 func (pi *PathIndex) Objects(category string) []string {
