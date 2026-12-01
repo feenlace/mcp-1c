@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"slices"
 	"sort"
 )
 
@@ -225,11 +226,18 @@ func sameCategory(stored, filter string) bool {
 	return CategoryNameRu(stored) == CategoryNameRu(NFC(filter))
 }
 
-// sameModuleType is sameCategory for the module type slot, over ModuleNameRu: a
-// module whose file is not spelled the platform's way (objectmodule.bsl) is
-// stored under that file name, and names the same type as "МодульОбъекта".
+// sameModuleType is sameCategory for the module type slot: a module whose file
+// is not spelled the platform's way (objectmodule.bsl) is stored under that file
+// name, and names the same type as "МодульОбъекта". A name can stand for two
+// types (moduleTypesOf), so the two sides are the same when they share one.
 func sameModuleType(stored, filter string) bool {
-	return ModuleNameRu(stored) == ModuleNameRu(NFC(filter))
+	filterTypes := moduleTypesOf(NFC(filter))
+	for _, storedType := range moduleTypesOf(stored) {
+		if slices.Contains(filterTypes, storedType) {
+			return true
+		}
+	}
+	return false
 }
 
 // variantsOf returns the keys of byKey that same equates with filter, sorted.

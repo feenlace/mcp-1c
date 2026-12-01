@@ -518,7 +518,7 @@ var configModuleNames = map[string]string{
 // ".bsl" ("objectmodule", "managermodule"), to the Russian module type the index
 // stores. Derived from moduleNameSuffixes. "Module" is left out: Module.bsl is a
 // form module or an object's own module depending on its directory, so the file
-// name alone does not say which. configModuleNames is left out too: a
+// name stands for both (moduleTypesOf). configModuleNames is left out too: a
 // configuration module is keyed Конфигурация.МодульСеанса.Модуль, its name
 // stands in the object slot and its module type is configModuleSuffix, so no
 // module type selects it.
@@ -537,14 +537,35 @@ var moduleEnToRu = func() map[string]string {
 // stores. It is the one translation of a module type: the index compares a
 // module filter with each stored module type through it (sameModuleType). An
 // English module name ("ObjectModule", "ManagerModule") is mapped
-// case-insensitively; anything else, including a Russian name, the English
-// "Module" and "FormModule" and the configuration modules ("SessionModule"), is
-// returned unchanged.
+// case-insensitively; anything else, including a Russian name, "FormModule" and
+// the configuration modules ("SessionModule"), is returned unchanged. So is
+// "Module", which names a file and not one type: see moduleTypesOf.
 func ModuleNameRu(module string) string {
 	if ru, ok := moduleEnToRu[strings.ToLower(module)]; ok {
 		return ru
 	}
 	return module
+}
+
+// moduleFileName is the English name ModuleNameRu leaves alone, lowercase: the
+// name of the file Module.bsl.
+const moduleFileName = "module"
+
+// moduleFileTypes are the two module types a file named Module.bsl is stored
+// under: a form module, and for the kinds in plainModuleDirs the object's own
+// module.
+var moduleFileTypes = []string{moduleNameSuffixes["Module.bsl"], configModuleSuffix}
+
+// moduleTypesOf returns the module types a name stands for. Every name stands
+// for the one type ModuleNameRu resolves it to, except "Module" in any case,
+// which is a file name and stands for both types that file holds. A filter
+// spelled so selects both, and a file spelled module.bsl, stored under that
+// name as given, is selected with either.
+func moduleTypesOf(name string) []string {
+	if strings.ToLower(name) == moduleFileName {
+		return moduleFileTypes
+	}
+	return []string{ModuleNameRu(name)}
 }
 
 // extensionDirName is the top-level dump directory that holds configuration
@@ -2857,7 +2878,7 @@ func (idx *Index) storedFilterValues(category, moduleType string) (categories, m
 // names. stored are the spellings the path index holds (storedFilterValues), so
 // the full-text path selects the modules the path index selects for regex and
 // exact, from an index built before the filter learned those spellings too.
-// When the path index holds none, the name the filter resolves to stands in.
+// When the path index holds none, the filter as given is the one term.
 //
 // The terms depend on the kind and never on how the caller spelled it, so every
 // spelling builds one query and gets one answer, ranking included. With one
@@ -2868,9 +2889,9 @@ func (idx *Index) storedFilterValues(category, moduleType string) (categories, m
 // rarity, so a module stored under the rare spelling (the older layout's
 // "Document" beside "Документ") would outrank a better content match and take
 // its place under the limit. A filter selects; the ranking stays the content's.
-func keywordFilter(field, resolved string, stored []string) query.Query {
+func keywordFilter(field, filter string, stored []string) query.Query {
 	if len(stored) == 0 {
-		stored = []string{resolved}
+		stored = []string{filter}
 	}
 	if len(stored) == 1 {
 		tq := bleve.NewTermQuery(stored[0])
@@ -2913,10 +2934,10 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 		}
 		categories, moduleTypes := idx.storedFilterValues(params.Category, params.Module)
 		if params.Category != "" {
-			queries = append(queries, keywordFilter("category", CategoryNameRu(NFC(params.Category)), categories))
+			queries = append(queries, keywordFilter("category", params.Category, categories))
 		}
 		if params.Module != "" {
-			queries = append(queries, keywordFilter("module", ModuleNameRu(NFC(params.Module)), moduleTypes))
+			queries = append(queries, keywordFilter("module", params.Module, moduleTypes))
 		}
 		q = bleve.NewConjunctionQuery(queries...)
 	}

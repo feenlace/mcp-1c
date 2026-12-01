@@ -308,7 +308,9 @@ func TestPathIndexFiltersMatchEverySpellingOfAKind(t *testing.T) {
 
 // TestSameCategoryAndModuleType pins the comparison every filter goes through:
 // two spellings of one kind or one module type are the same, whichever side
-// holds which, and an unknown value equals only itself.
+// holds which, an unknown value equals only itself, and a filter that arrives
+// decomposed is composed first. "Module" names the file Module.bsl and so both
+// module types that file holds.
 func TestSameCategoryAndModuleType(t *testing.T) {
 	for _, tt := range []struct {
 		stored, filter string
@@ -323,6 +325,7 @@ func TestSameCategoryAndModuleType(t *testing.T) {
 		{"Документ", "Catalog", false},
 		{"Свой", "Свой", true},
 		{"Свой", "свой", false},
+		{"Общи\u0439Модуль", "Общи\u0438\u0306Модуль", true},
 	} {
 		if got := sameCategory(tt.stored, tt.filter); got != tt.want {
 			t.Errorf("sameCategory(%q, %q) = %v, want %v", tt.stored, tt.filter, got, tt.want)
@@ -335,8 +338,13 @@ func TestSameCategoryAndModuleType(t *testing.T) {
 		{"МодульОбъекта", "ObjectModule", true},
 		{"objectmodule", "МодульОбъекта", true},
 		{"objectmodule", "OBJECTMODULE", true},
-		{"МодульФормы", "Module", false},
-		{"Модуль", "Module", false},
+		{"МодульФормы", "Module", true},
+		{"Модуль", "MODULE", true},
+		{"module", "Модуль", true},
+		{"module", "МодульФормы", true},
+		{"МодульФормы", "Модуль", false},
+		{"МодульОбъекта", "Module", false},
+		{"МодульФормы", "FormModule", false},
 		{"МодульОбъекта", "ManagerModule", false},
 	} {
 		if got := sameModuleType(tt.stored, tt.filter); got != tt.want {
