@@ -75,7 +75,7 @@ func writeDumpLanguage(t *testing.T, dumpDir, name, code string) {
 
 // TestFormFromDump_TitlesFollowTheConfigurationLanguage pins the language a
 // localized title is shown in: the dump's default language, else Russian, else
-// the first item. It used to be the first item whatever its language, which on
+// the first item; with no language read from the dump, the first item as before. It used to be the first item whatever its language, which on
 // a multilingual extension printed Vietnamese titles in an English
 // configuration.
 func TestFormFromDump_TitlesFollowTheConfigurationLanguage(t *testing.T) {
@@ -86,7 +86,7 @@ func TestFormFromDump_TitlesFollowTheConfigurationLanguage(t *testing.T) {
 	}{
 		{"english configuration", "English", "en", "Node message numeration", "Message numeration", ""},
 		{"russian configuration", "Русский", "ru", "Номера сообщений узла", "Номера сообщений", ""},
-		{"no declared language", "", "", "Номера сообщений узла", "Номера сообщений", ""},
+		{"no declared language", "", "", "Số thông báo của nút", "Số thông điệp", ""},
 		{"language absent from the title", "Deutsch", "de", "Номера сообщений узла", "Номера сообщений", ""},
 		{"vietnamese configuration, item after ru", "Vietnamese", "vi", "Số thông báo của nút", "Số thông điệp", vietnameseLastFormXML},
 	}

@@ -14,8 +14,8 @@ import (
 // <owner>/Configuration.xml (DefaultLanguage = Language.<Name>) and
 // <owner>/Languages/<Name>.xml (LanguageCode).
 //
-// Every failure returns "", which makes ParseFormXMLLang fall back to the
-// Russian item and then to the first one. Both files are read with
+// Every failure returns "", which makes ParseFormXMLLang keep the first
+// non-empty item, the order it used before the language was read. Both files are read with
 // readManifestInRoot, through an os.Root on dumpDir and within the same
 // maxManifestHeadBytes window as the extension manifest: DefaultLanguage sits
 // in <Properties> (byte 11 485 of the Russian ERP manifest), and a language

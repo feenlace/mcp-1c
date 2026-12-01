@@ -546,8 +546,9 @@ func ParseFormXML(path string) (*FormInfo, error) {
 
 // ParseFormXMLLang is ParseFormXML with a preferred language for localized
 // titles: the item in lang, else the Russian item, else the first non-empty
-// one. An empty lang leaves only the last two steps. FormLanguage supplies the
-// language of the configuration that owns a dumped form.
+// one. An empty lang keeps ParseFormXML's order, the first non-empty item.
+// FormLanguage supplies the language of the configuration that owns a dumped
+// form.
 func ParseFormXMLLang(path, lang string) (*FormInfo, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
@@ -1248,10 +1249,12 @@ func readCharData(decoder *xml.Decoder, depth *int) string {
 }
 
 // readLocalizedString reads a 1C localized string (v8:LocalStringType).
-// It returns the <v8:item><v8:content> value in lang, else the Russian one,
-// else the first non-empty one - the order subsystem_reader.go pick() uses,
-// with the configuration's own language put in front. Go's xml.Decoder
-// resolves prefixed names so we only inspect the Local part.
+// With lang known it returns the <v8:item><v8:content> value in lang, else the
+// Russian one, else the first non-empty one - the order subsystem_reader.go
+// pick() uses, with the configuration's own language put in front. With lang
+// empty (the language could not be read) it returns the first non-empty value,
+// as it did before languages were read at all. Go's xml.Decoder resolves
+// prefixed names so we only inspect the Local part.
 func readLocalizedString(decoder *xml.Decoder, depth *int, lang string) string {
 	var first, ru, preferred string
 	titleDepth := *depth
@@ -1260,7 +1263,7 @@ func readLocalizedString(decoder *xml.Decoder, depth *int, lang string) string {
 		switch {
 		case preferred != "":
 			return preferred
-		case ru != "":
+		case lang != "" && ru != "":
 			return ru
 		}
 		return first
