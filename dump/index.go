@@ -358,6 +358,18 @@ type Match struct {
 	LinesMatched int
 }
 
+// splitLines splits module text into lines without their terminators. Designer's
+// DumpConfigToFiles writes modules with CRLF, so splitting on "\n" alone leaves a
+// trailing "\r" on every line: a regex anchored with `$` then matches nothing and
+// the carriage return leaks into the context shown to the client.
+func splitLines(content string) []string {
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimSuffix(line, "\r")
+	}
+	return lines
+}
+
 // extractContext returns lines around the given index with a context window.
 func extractContext(lines []string, idx, window int) string {
 	start := max(idx-window, 0)
@@ -2914,7 +2926,7 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 			unreadable++
 			continue
 		}
-		lines := strings.Split(content, "\n")
+		lines := splitLines(content)
 
 		// Score each line by counting how many distinct query tokens it contains.
 		// Pick the line with the highest score; on ties, prefer the first occurrence.
@@ -3077,7 +3089,7 @@ func (idx *Index) searchLineByLine(params SearchParams, match func(line, q strin
 					results[i] = candResult{unscanned: 1}
 					return
 				}
-				lines := strings.Split(content, "\n")
+				lines := splitLines(content)
 				var ms []Match
 				cnt := 0
 				for li, line := range lines {
