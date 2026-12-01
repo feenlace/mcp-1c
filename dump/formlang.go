@@ -12,7 +12,8 @@ import (
 // directory that holds the form's kind directory: dumpDir itself, or the
 // extension directory inside it. The code is read from
 // <owner>/Configuration.xml (DefaultLanguage = Language.<Name>) and
-// <owner>/Languages/<Name>.xml (LanguageCode).
+// <owner>/Languages/<Name>.xml (LanguageCode); the language file is found by
+// its name in either Unicode normal form (entryNamedNFC).
 //
 // Every failure returns "", which makes ParseFormXMLLang keep the first
 // non-empty item, the order it used before the language was read. Both files are read with
@@ -64,8 +65,50 @@ func FormLanguage(dumpDir, formPath string) string {
 	if !ok || name == "" || strings.ContainsAny(name, `/\`+"\x00") || strings.Contains(name, "..") {
 		return ""
 	}
-	code, _ := manifestElementText(root, filepath.Join(prefix, "Languages"), name+".xml", "LanguageCode", &cost)
+	langDir := filepath.Join(prefix, "Languages")
+	file, ok := entryNamedNFC(root, langDir, name+".xml", &cost)
+	if !ok {
+		return ""
+	}
+	code, _ := manifestElementText(root, langDir, file, "LanguageCode", &cost)
 	return code
+}
+
+// entryNamedNFC returns the name, spelled as the directory lists it, of the
+// entry of dir under root that is named name up to the normal form NFC
+// recomposes (nfc.go).
+//
+// The name of a language file comes from XML content, DefaultLanguage, and
+// elementText hands it over composed. The directory entry it refers to need not
+// be: a dump unpacked on macOS lists Languages/Русский.xml decomposed. Asked for
+// by the composed name, that file is not found on a filesystem that tells the
+// two forms apart, and on one that does not it is found and then refused by
+// readManifestInRoot, which confirms the name byte for byte against the listing.
+// So the listing is searched first and the name it holds is the one opened: the
+// read that follows runs every one of its checks on a name that exists as
+// spelled.
+//
+// An entry spelled exactly as name wins. Failing that, the entry must be the
+// only one equal to it after NFC: two decomposed spellings of one name are two
+// files this code has no ground to choose between.
+func entryNamedNFC(root *os.Root, dir, name string, cost *extensionScanCost) (string, bool) {
+	cost.ReadDirs++
+	entries, err := readDirInRoot(root, dir)
+	if err != nil {
+		return "", false
+	}
+	want := NFC(name)
+	found, matches := "", 0
+	for _, entry := range entries {
+		switch listed := entry.Name(); {
+		case listed == name:
+			return listed, true
+		case NFC(listed) == want:
+			found = listed
+			matches++
+		}
+	}
+	return found, matches == 1
 }
 
 // manifestElementText returns the text of the first <tag> in the head of the

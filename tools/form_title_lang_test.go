@@ -115,3 +115,30 @@ func TestFormFromDump_TitlesFollowTheConfigurationLanguage(t *testing.T) {
 		})
 	}
 }
+
+// TestFormFromDump_LanguageFileNameDecomposed pins the dump unpacked on macOS:
+// Configuration.xml refers to Language.Русский with the name composed, and the
+// file Languages/Русский.xml carries it decomposed. The language is ru all the
+// same, so the Russian title is shown and not the English one that stands first.
+// The names are spelled by code point, as dump/nfc.go spells them.
+func TestFormFromDump_LanguageFileNameDecomposed(t *testing.T) {
+	const composed, decomposed = "Русский", "Русский"
+	dumpDir := t.TempDir()
+	writeDumpLanguage(t, dumpDir, composed, "ru")
+	languages := filepath.Join(dumpDir, "Languages")
+	if err := os.Rename(filepath.Join(languages, composed+".xml"), filepath.Join(languages, decomposed+".xml")); err != nil {
+		t.Fatal(err)
+	}
+	writeDumpForm(t, dumpDir, "DataProcessors", "RegisterChanges", "NodeMessageNumbers", vietnameseLastFormXML)
+
+	form, _, _, err := formFromDump(dumpDir, "DataProcessor", "RegisterChanges", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if form.Title != "Номера сообщений узла" {
+		t.Errorf("form title = %q, want the Russian one", form.Title)
+	}
+	if len(form.Elements) != 1 || form.Elements[0].Title != "Номера сообщений" {
+		t.Errorf("element titles = %+v, want the Russian one", form.Elements)
+	}
+}
