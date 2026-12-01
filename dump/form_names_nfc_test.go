@@ -21,7 +21,7 @@ func TestFindFormFiles_FormNamesAreComposed(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, composed, decomposed string }{
 		{"short I", "Форма" + langNameNFC, "Форма" + langNameNFD},
-		{"capital IO", "Ёлка", "Ёлка"},
+		{"capital IO", "\u0401лка", "\u0415\u0308лка"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dumpDir := t.TempDir()

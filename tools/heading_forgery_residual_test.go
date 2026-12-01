@@ -245,9 +245,9 @@ func residualSinks() []residualSite {
 			// payload below is planted in all three of its fields to show it:
 			// its cells go through inlineCode, so the break the payload needs to
 			// reach column zero is neutralised and the forged heading never
-			// starts a line. The form title (titleOnOneLine) and the element
-			// title cells (cell) turn their line breaks into spaces the same
-			// way, so neither forges either. The count of 11, and the
+			// starts a line. The form title and the element title cells both
+			// go through titleOnOneLine, which turns their line breaks into
+			// spaces, so neither forges either. The count of 11, and the
 			// whole-file residual of 62, come from the other fields.
 			name:        "form structure: name, element table, element events, commands, handlers, dynamic lists",
 			mustContain: "## Элементы формы",

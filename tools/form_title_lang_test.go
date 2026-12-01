@@ -122,7 +122,7 @@ func TestFormFromDump_TitlesFollowTheConfigurationLanguage(t *testing.T) {
 // same, so the Russian title is shown and not the English one that stands first.
 // The names are spelled by code point, as dump/nfc.go spells them.
 func TestFormFromDump_LanguageFileNameDecomposed(t *testing.T) {
-	const composed, decomposed = "Русский", "Русский"
+	const composed, decomposed = "Русски\u0439", "Русски\u0438\u0306"
 	dumpDir := t.TempDir()
 	writeDumpLanguage(t, dumpDir, composed, "ru")
 	languages := filepath.Join(dumpDir, "Languages")

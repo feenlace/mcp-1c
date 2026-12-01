@@ -33,7 +33,7 @@ func FormStructureTool() *mcp.Tool {
 			"properties": {
 				"object_type": {
 					"type": "string",
-					"description": "Тип объекта: Document, Catalog, DataProcessor, Report и т.д. Соответствие категориям из get_metadata_tree (мн. число рус. -> ед. число англ.): Справочники->Catalog, Документы->Document, Перечисления->Enum, Обработки->DataProcessor, Отчеты->Report, РегистрыСведений->InformationRegister, РегистрыНакопления->AccumulationRegister, РегистрыБухгалтерии->AccountingRegister, РегистрыРасчета->CalculationRegister, ПланыСчетов->ChartOfAccounts, ПланыВидовХарактеристик->ChartOfCharacteristicTypes, ПланыВидовРасчета->ChartOfCalculationTypes, ПланыОбмена->ExchangePlan, БизнесПроцессы->BusinessProcess, Задачи->Task. Журнал документов, хранилище настроек и критерий отбора: DocumentJournal, SettingsStorage, FilterCriterion, читаются только из выгрузки. Общая форма: ОбщаяФорма или CommonForm, читается только из выгрузки, имя формы совпадает с именем объекта."
+					"description": "Тип объекта: Document, Catalog, DataProcessor, Report и т.д. Соответствие категориям из get_metadata_tree (мн. число рус. -> ед. число англ.): Справочники->Catalog, Документы->Document, Перечисления->Enum, Обработки->DataProcessor, Отчеты->Report, РегистрыСведений->InformationRegister, РегистрыНакопления->AccumulationRegister, РегистрыБухгалтерии->AccountingRegister, РегистрыРасчета->CalculationRegister, ПланыСчетов->ChartOfAccounts, ПланыВидовХарактеристик->ChartOfCharacteristicTypes, ПланыВидовРасчета->ChartOfCalculationTypes, ПланыОбмена->ExchangePlan, БизнесПроцессы->BusinessProcess, Задачи->Task. Журнал документов, хранилище настроек и критерий отбора: DocumentJournal, SettingsStorage, FilterCriterion (или ЖурналДокументов, ХранилищеНастроек, КритерийОтбора), читаются только из выгрузки. Общая форма: ОбщаяФорма или CommonForm, читается только из выгрузки, имя формы совпадает с именем объекта."
 				},
 				"object_name": {
 					"type": "string",
@@ -772,8 +772,9 @@ var dumpLegReasonText = map[dumpLegReason]string{
 		"Состав формы не выбран. Укажите отдельную выгрузку нужного расширения в `--dump` " +
 		"или проверьте полноту и доступность файлов описания расширений.",
 	dumpReasonUnknownType: "вид объекта из выгрузки не читается. Проверьте значение object_type: " +
-		"формы читаются для прикладных видов, для журнала документов, хранилища настроек, " +
-		"критерия отбора и для общей формы.",
+		"формы читаются для прикладных видов (Document, Catalog и другие), для журнала документов " +
+		"(DocumentJournal), хранилища настроек (SettingsStorage), критерия отбора (FilterCriterion) " +
+		"и для общей формы (CommonForm). Имя вида пишется точно так, в единственном числе.",
 	dumpReasonNotFound: "формы этого объекта в выгрузке нет. Проверьте имя объекта и полноту " +
 		"выгрузки конфигурации, указанной в `--dump`.",
 	dumpReasonNotRegular: "файл формы в выгрузке не является обычным файлом и прочитан не был. " +
@@ -965,6 +966,10 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 	var autoChosen string
 	var otherForms []string
 	if formName != "" {
+		// FindFormFiles reports form names composed, so the requested name is
+		// composed before it is looked up: copied from a listing of a dump
+		// unpacked on macOS it arrives decomposed.
+		formName = dump.NFC(formName)
 		path, ok := formFiles[formName]
 		if !ok {
 			return nil, dumpFormRead{}, nil, &formNotInDumpError{requested: formName, available: joinMapKeys(formFiles)}
@@ -1178,7 +1183,7 @@ func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList) st
 		b.WriteString("|-----|-----|-----------|---------------|\n")
 		for _, e := range f.Elements {
 			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n",
-				escapePipe(e.Name), escapePipe(e.Type), cell(e.Title), escapePipe(e.DataPath))
+				escapePipe(e.Name), escapePipe(e.Type), escapePipe(titleOnOneLine(e.Title)), escapePipe(e.DataPath))
 		}
 		b.WriteByte('\n')
 
@@ -1284,15 +1289,17 @@ func manualQueryLabel(manual bool) string {
 
 // titleOnOneLine turns every line break headingBreakReplacer knows into a
 // space: a 1C title may carry one (a multi-line label), and printed as is it
-// ends the «**Заголовок:**» line. The set is headingBreakReplacer's rather than
+// ends the «**Заголовок:**» line or the table row of its element. Both go
+// through here, so one title reads the same in both places. The set is
+// headingBreakReplacer's rather than
 // a copy of it: its U+FFFD marker becomes a space, and a U+FFFD already in the
 // title is kept by splitting on it first.
 func titleOnOneLine(s string) string {
-	parts := strings.Split(s, "�")
+	parts := strings.Split(s, "\uFFFD")
 	for i, p := range parts {
-		parts[i] = strings.ReplaceAll(headingBreakReplacer.Replace(p), "�", " ")
+		parts[i] = strings.ReplaceAll(headingBreakReplacer.Replace(p), "\uFFFD", " ")
 	}
-	return strings.Join(parts, "�")
+	return strings.Join(parts, "\uFFFD")
 }
 
 // escapePipe escapes pipe characters so they do not break markdown tables.

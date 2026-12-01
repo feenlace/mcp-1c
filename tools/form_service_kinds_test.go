@@ -240,3 +240,41 @@ func TestNewFormStructureHandler_ServiceKindNotesDoNotCreditTheService(t *testin
 		})
 	}
 }
+
+// TestNewFormStructureHandler_ServiceKindsUnderTheirRussianNames pins the
+// Russian names of the three kinds, the names the dump keys their modules by:
+// they are the same kinds, as ОбщаяФорма is CommonForm, so the form is read from
+// the dump and a missing one is refused locally, without a request.
+func TestNewFormStructureHandler_ServiceKindsUnderTheirRussianNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the 1C service was asked: %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct{ kind, dir string }{
+		{"ЖурналДокументов", "DocumentJournals"},
+		{"ХранилищеНастроек", "SettingsStorages"},
+		{"КритерийОтбора", "FilterCriteria"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			dumpDir := t.TempDir()
+			writeDumpForm(t, dumpDir, tc.dir, "Interactions", "ListForm",
+				`<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"><ChildItems><Table name="List" id="1"/></ChildItems></Form>`)
+			result, err := callFormHandler(t, srv.URL, dumpDir, tc.kind, "Interactions", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text := resultText(t, result); result.IsError || !strings.Contains(text, "# Форма: ListForm") {
+				t.Errorf("the form was not read from the dump:\n%s", text)
+			}
+			result, err = callFormHandler(t, srv.URL, "", tc.kind, "Interactions", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text := resultText(t, result); !result.IsError || !strings.Contains(text, "без флага `--dump`") {
+				t.Errorf("without --dump the call was not refused locally:\n%s", text)
+			}
+		})
+	}
+}

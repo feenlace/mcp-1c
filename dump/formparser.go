@@ -203,10 +203,26 @@ var serviceFormDumpDirs = map[string]string{
 	"FilterCriterion": "FilterCriteria",
 }
 
+// serviceFormDumpDir returns the dump directory of a kind serviceFormDumpDirs
+// names. Both spellings of the kind are accepted, as isCommonFormType accepts
+// both of the common form: the English singular the schema advertises, and the
+// Russian name dumpDirNames gives that directory.
+func serviceFormDumpDir(objectType string) (string, bool) {
+	if dir, ok := serviceFormDumpDirs[objectType]; ok {
+		return dir, true
+	}
+	for _, dir := range serviceFormDumpDirs {
+		if objectType == dumpDirNames[dir] {
+			return dir, true
+		}
+	}
+	return "", false
+}
+
 // IsServiceFormKind reports whether objectType is one of the kinds
-// serviceFormDumpDirs adds to FindFormFiles.
+// serviceFormDumpDirs adds to FindFormFiles, under either of its names.
 func IsServiceFormKind(objectType string) bool {
-	_, ok := serviceFormDumpDirs[objectType]
+	_, ok := serviceFormDumpDir(objectType)
 	return ok
 }
 
@@ -318,7 +334,7 @@ var maxFormFileBytes int64 = 16 << 20
 func FindFormFiles(dumpDir, objectType, objectName string) (map[string]string, error) {
 	dirName, known := objectTypeToDumpDir[objectType]
 	if !known {
-		dirName, known = serviceFormDumpDirs[objectType]
+		dirName, known = serviceFormDumpDir(objectType)
 	}
 	commonForm := isCommonFormType(objectType)
 	if !known && !commonForm {
@@ -551,8 +567,8 @@ func findCommonFormFileAt(root *os.Root, dumpDir, prefix, objectName string) (ma
 // them can escape the dump. ParseFormXML performs no containment of its own: given
 // a path to a regular file anywhere it will read that file. Any caller that lets a
 // user influence the path must obtain it from FindFormFiles rather than building it
-// - the get_form_structure handler, the only caller in this module, does exactly
-// that.
+// - the get_form_structure handler, which reads through ParseFormXMLLang, does
+// exactly that.
 //
 // The final component must be a plain regular file. That refuses a form file
 // swapped for a symlink in the window between FindFormFiles vetting it and this
