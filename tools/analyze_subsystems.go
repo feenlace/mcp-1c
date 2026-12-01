@@ -37,11 +37,11 @@ func AnalyzeSubsystemsTool() *mcp.Tool {
 				},
 				"object": {
 					"type": "string",
-					"description": "Для action=containing: имя объекта. Полное (Документ.РеализацияТоваровУслуг, вид можно указать и по-английски: Document.РеализацияТоваровУслуг) или короткое (РеализацияТоваровУслуг). При коротком неоднозначном имени возвращаются все совпадения."
+					"description": "Для action=containing: имя объекта. Полное (Документ.РеализацияТоваровУслуг; вид можно указать и по-английски, в единственном или множественном числе: Document.РеализацияТоваровУслуг, Documents.РеализацияТоваровУслуг) или короткое (РеализацияТоваровУслуг). Регистр не важен. При коротком неоднозначном имени возвращаются все совпадения."
 				},
 				"object_type": {
 					"type": "string",
-					"description": "Необязательное уточнение для action=containing при неоднозначном коротком имени: префикс вида метаданных полного имени (Справочник, Документ, РегистрСведений и т.п.) или его английский эквивалент (Catalog, Document, InformationRegister)."
+					"description": "Необязательное уточнение для action=containing при неоднозначном коротком имени: вид метаданных по-русски (Справочник, Документ, РегистрСведений и т.п.) или по-английски, в единственном или множественном числе (Catalog, Catalogs, Document, InformationRegister). Регистр не важен."
 				},
 				"cross_branch_only": {
 					"type": "boolean",
@@ -190,37 +190,43 @@ func kindPrefix(full string) string {
 	return ""
 }
 
-// ruKindPrefix rewrites an English kind prefix of a full metadata name to the
-// Russian prefix membership is keyed by: "Catalog.Partners" and
-// "Catalogs.Partners" become "Справочник.Partners", "CommonModule.X" becomes
-// "ОбщийМодуль.X". A name without a dot or with an unknown prefix is returned
-// unchanged. dump.canonicalizeContentPath is not reused: it reads the prefix
-// case-sensitively, knows no plural spelling and drops a name without a dot.
-func ruKindPrefix(full string) string {
-	kind, rest, ok := strings.Cut(full, ".")
-	if !ok {
-		return full
-	}
-	return dump.CategoryNameRu(kind) + "." + rest
+// kindKey is the form two kind names are compared in: the Russian singular
+// dump.CategoryNameRu resolves a kind to, case-folded. "Catalog", "catalogs" and
+// "Справочник" share one key, so a kind matches whichever language and number
+// the caller wrote it in and whichever the membership is keyed by. An unknown
+// kind keeps its own case-folded spelling.
+func kindKey(kind string) string {
+	return strings.ToLower(dump.CategoryNameRu(kind))
 }
 
-// filterByType keeps only full names whose kind prefix matches objectType as
-// given or as dump.CategoryNameRu translates it, so both a Russian prefix and an
-// English kind name select, against a Russian or an English (ScriptVariant =
-// English) full name alike. The match is case-insensitive on both sides.
-// Best-effort convenience: it only ever NARROWS an already-matched candidate
-// set, and computeContaining ignores the filter when it excludes everything.
+// fullNameKey is kindKey for a full metadata name: the kind prefix goes through
+// kindKey and the rest is case-folded, so "Catalogs.Partners", "Catalog.Partners"
+// and "Справочник.Partners" compare equal. A name without a dot is only
+// case-folded. dump.canonicalizeContentPath is not reused: it reads the prefix
+// case-sensitively, knows no plural spelling and drops a name without a dot.
+func fullNameKey(full string) string {
+	kind, rest, ok := strings.Cut(full, ".")
+	if !ok {
+		return strings.ToLower(full)
+	}
+	return kindKey(kind) + "." + strings.ToLower(rest)
+}
+
+// filterByType keeps only full names whose kind prefix names the same kind as
+// objectType (kindKey), so a Russian prefix and an English kind name, singular
+// or plural, select against a Russian or an English (ScriptVariant = English)
+// full name alike. Best-effort convenience: it only ever NARROWS an
+// already-matched candidate set, and computeContaining ignores the filter when
+// it excludes everything.
 func filterByType(candidates []string, objectType string) []string {
 	raw := strings.TrimSpace(objectType)
-	want := strings.ToLower(raw)
-	if want == "" {
+	if raw == "" {
 		return candidates
 	}
-	mapped := strings.ToLower(dump.CategoryNameRu(raw))
+	want := kindKey(raw)
 	var out []string
 	for _, full := range candidates {
-		p := strings.ToLower(kindPrefix(full))
-		if p == want || p == mapped {
+		if kindKey(kindPrefix(full)) == want {
 			out = append(out, full)
 		}
 	}
@@ -340,23 +346,19 @@ func computeContaining(forest onec.SubsystemForest, object, objectType string) s
 	membership := flattenForest(forest)
 
 	// Case-insensitive matching (bug #4): fold case on both the query and the
-	// stored names, but keep the original-case full names in the output. The same
-	// strings.ToLower normalization filterByType uses is applied here.
-	// The full name is tried as given first: on a configuration with
-	// ScriptVariant = English the live membership is keyed by English full names
-	// ("Catalog.Partners"). Only on a miss is an English kind prefix translated to
-	// the Russian one the dump and a Russian configuration key by.
+	// stored names, but keep the original-case full names in the output. The
+	// kind prefix is compared as a KIND on both sides (fullNameKey), the way
+	// filterByType compares it: the dump and a Russian configuration key
+	// membership by Russian full names, a configuration with ScriptVariant =
+	// English by English ones ("Catalog.Partners"), and the caller may write the
+	// kind in either language and either number.
 	q := strings.ToLower(strings.TrimSpace(object))
+	want := fullNameKey(strings.TrimSpace(object))
 
 	var matched []string
-	for _, cand := range []string{q, strings.ToLower(ruKindPrefix(strings.TrimSpace(object)))} {
-		for full := range membership {
-			if strings.ToLower(full) == cand {
-				matched = append(matched, full) // exact full-name hit (case-folded)
-			}
-		}
-		if len(matched) > 0 {
-			break
+	for full := range membership {
+		if fullNameKey(full) == want {
+			matched = append(matched, full) // full-name hit, kind and case folded
 		}
 	}
 	if len(matched) == 0 {

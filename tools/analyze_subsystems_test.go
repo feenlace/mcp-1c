@@ -532,3 +532,51 @@ func TestAnalyzeSubsystemsHandler_ContainingRequiresObject(t *testing.T) {
 		t.Errorf("expected the object-required sentence in the failure, got:\n%s", text)
 	}
 }
+
+// TestAnalyzeSubsystemsHandler_KindSpellingsOnAnEnglishBase drives the live path
+// with the answer of a base whose ScriptVariant is English: membership is keyed
+// by English full names, and a catalog shares its name with a common module.
+// Every spelling of the kind, in the object's prefix or in object_type, singular
+// or plural, English or Russian, must select the catalog and only it.
+func TestAnalyzeSubsystemsHandler_KindSpellingsOnAnEnglishBase(t *testing.T) {
+	forest := onec.SubsystemForest{
+		Subsystems: []onec.SubsystemNode{
+			{Name: "Sales", Content: []string{"Catalog.Partners", "CommonModule.Partners"}},
+		},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(forest)
+	}))
+	defer srv.Close()
+	client := onec.NewClient(srv.URL, "", "")
+
+	containing := func(object, objectType string) string {
+		t.Helper()
+		result, err := callAnalyze(t, client, map[string]any{
+			"action": "containing", "object": object, "object_type": objectType,
+		})
+		if err != nil {
+			t.Fatalf("object %q, object_type %q: unexpected error: %v", object, objectType, err)
+		}
+		return result.Content[0].(*mcp.TextContent).Text
+	}
+
+	for _, object := range []string{
+		"Catalog.Partners", "Catalogs.Partners", "catalogs.partners", "CATALOG.PARTNERS", "Справочник.Partners",
+	} {
+		out := containing(object, "")
+		mustContain(t, out, "(1)", "## Catalog.Partners", "- Sales (корень: Sales)")
+		mustNotContain(t, out, "CommonModule.Partners")
+	}
+	for _, objectType := range []string{"Catalog", "Catalogs", "catalogs", "Справочник"} {
+		out := containing("Partners", objectType)
+		mustContain(t, out, "(1)", "## Catalog.Partners")
+		mustNotContain(t, out, "CommonModule.Partners")
+	}
+	for _, objectType := range []string{"CommonModule", "CommonModules", "ОбщийМодуль"} {
+		out := containing("Partners", objectType)
+		mustContain(t, out, "(1)", "## CommonModule.Partners")
+		mustNotContain(t, out, "Catalog.Partners")
+	}
+}
