@@ -43,8 +43,8 @@ func TestFormLanguage_ReadsTheOwningConfiguration(t *testing.T) {
 // Spelled by code point, as nfc.go spells them: the two render alike, and a glyph
 // typed here could be stored in either form.
 const (
-	langNameNFC = "Русский"
-	langNameNFD = "Русский"
+	langNameNFC = "Русски\u0439"
+	langNameNFD = "Русски\u0438\u0306"
 )
 
 // TestFormLanguage_LanguageFileNameInEitherNormalForm pins the lookup of
@@ -127,4 +127,88 @@ func TestFormLanguage_LanguageFileChecksSurviveTheNameLookup(t *testing.T) {
 			t.Errorf("FormLanguage = %q, want the file spelled as the reference (ru)", got)
 		}
 	})
+}
+
+// TestFormLanguage_ReadsOnlyARealPropertiesElement pins WHERE the two elements
+// are read from: the <Properties> of the document, with comments and CDATA
+// sections taken out first, as the extension manifest is read. A reference
+// that is commented out, quoted in a CDATA section or sits outside
+// <Properties> names no language, and the real one after it does.
+func TestFormLanguage_ReadsOnlyARealPropertiesElement(t *testing.T) {
+	const real = `<Properties><DefaultLanguage>Language.Russian</DefaultLanguage></Properties>`
+	language := func(code string) string {
+		return `<MetaDataObject><Language><Properties><LanguageCode>` + code +
+			`</LanguageCode></Properties></Language></MetaDataObject>`
+	}
+	for _, tc := range []struct{ name, conf, russian string }{
+		{"no noise", `<MetaDataObject><Configuration>` + real + `</Configuration></MetaDataObject>`, language("ru")},
+		{"commented out before the real one",
+			`<MetaDataObject><Configuration><!-- <Properties><DefaultLanguage>Language.English</DefaultLanguage></Properties> -->` +
+				real + `</Configuration></MetaDataObject>`, language("ru")},
+		{"commented out inside Properties",
+			`<MetaDataObject><Configuration><Properties><!-- <DefaultLanguage>Language.English</DefaultLanguage> -->` +
+				`<DefaultLanguage>Language.Russian</DefaultLanguage></Properties></Configuration></MetaDataObject>`, language("ru")},
+		{"quoted in a CDATA section",
+			`<MetaDataObject><Configuration><Properties><Comment><![CDATA[<DefaultLanguage>Language.English</DefaultLanguage>]]></Comment>` +
+				`<DefaultLanguage>Language.Russian</DefaultLanguage></Properties></Configuration></MetaDataObject>`, language("ru")},
+		{"outside Properties",
+			`<MetaDataObject><Configuration><DefaultLanguage>Language.English</DefaultLanguage>` +
+				real + `</Configuration></MetaDataObject>`, language("ru")},
+		{"language code commented out", `<MetaDataObject><Configuration>` + real + `</Configuration></MetaDataObject>`,
+			`<MetaDataObject><Language><Properties><!-- <LanguageCode>en</LanguageCode> --><LanguageCode>ru</LanguageCode></Properties></Language></MetaDataObject>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dumpDir := t.TempDir()
+			writeFile(t, filepath.Join(dumpDir, "Configuration.xml"), tc.conf)
+			writeFile(t, filepath.Join(dumpDir, "Languages", "Russian.xml"), tc.russian)
+			writeFile(t, filepath.Join(dumpDir, "Languages", "English.xml"), language("en"))
+			form := filepath.Join(dumpDir, "Catalogs", "X", "Forms", "F", "Ext", "Form.xml")
+			if got := FormLanguage(dumpDir, form); got != "ru" {
+				t.Errorf("FormLanguage = %q, want ru", got)
+			}
+		})
+	}
+}
+
+// TestDecomposedSpellingsOfOneNameAreChosenAlike pins the one rule the language
+// file and the form directories share for a name the listing holds in several
+// decomposed spellings and never composed: the first in listing order is the
+// one read, for both. A filesystem that keeps one entry for all spellings of a
+// name cannot hold the fixture, and the test skips there.
+func TestDecomposedSpellingsOfOneNameAreChosenAlike(t *testing.T) {
+	// Two decomposable letters, each spelling decomposing a different one.
+	const first, second = "A\u0418\u0306\u0439", "A\u0419\u0438\u0306"
+	const composed = "A\u0419\u0439"
+	dumpDir := t.TempDir()
+	writeFile(t, filepath.Join(dumpDir, "Configuration.xml"),
+		`<MetaDataObject><Configuration><Properties><DefaultLanguage>Language.`+composed+
+			`</DefaultLanguage></Properties></Configuration></MetaDataObject>`)
+	for name, code := range map[string]string{first: "ru", second: "en"} {
+		writeFile(t, filepath.Join(dumpDir, "Languages", name+".xml"),
+			`<MetaDataObject><Language><Properties><LanguageCode>`+code+`</LanguageCode></Properties></Language></MetaDataObject>`)
+		writeFile(t, filepath.Join(dumpDir, "Catalogs", "X", "Forms", name, "Ext", "Form.xml"),
+			`<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"/>`)
+	}
+	entries, err := os.ReadDir(filepath.Join(dumpDir, "Languages"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Skip("this filesystem keeps one entry for every spelling of a name")
+	}
+	if first > second {
+		t.Fatal("control failed: the fixture expects the first spelling to sort first")
+	}
+
+	forms, err := FindFormFiles(dumpDir, "Catalog", "X")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dumpDir, "Catalogs", "X", "Forms", first, "Ext", "Form.xml")
+	if len(forms) != 1 || forms[composed] != want {
+		t.Errorf("forms = %v, want the composed name alone, read from the first spelling", forms)
+	}
+	if got := FormLanguage(dumpDir, want); got != "ru" {
+		t.Errorf("FormLanguage = %q, want the language of the first spelling (ru)", got)
+	}
 }

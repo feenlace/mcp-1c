@@ -88,9 +88,10 @@ func FormLanguage(dumpDir, formPath string) string {
 // read that follows runs every one of its checks on a name that exists as
 // spelled.
 //
-// An entry spelled exactly as name wins. Failing that, the entry must be the
-// only one equal to it after NFC: two decomposed spellings of one name are two
-// files this code has no ground to choose between.
+// An entry spelled exactly as name wins. Failing that, it is the first entry in
+// listing order that equals it after NFC, the rule findFormsAtRoot applies to
+// form directories: the composed spelling is the name, and among decomposed
+// spellings of it the listing order decides, the same way on every run.
 func entryNamedNFC(root *os.Root, dir, name string, cost *extensionScanCost) (string, bool) {
 	cost.ReadDirs++
 	entries, err := readDirInRoot(root, dir)
@@ -98,25 +99,31 @@ func entryNamedNFC(root *os.Root, dir, name string, cost *extensionScanCost) (st
 		return "", false
 	}
 	want := NFC(name)
-	found, matches := "", 0
+	found := ""
 	for _, entry := range entries {
 		switch listed := entry.Name(); {
 		case listed == name:
 			return listed, true
-		case NFC(listed) == want:
+		case found == "" && NFC(listed) == want:
 			found = listed
-			matches++
 		}
 	}
-	return found, matches == 1
+	return found, found != ""
 }
 
-// manifestElementText returns the text of the first <tag> in the head of the
-// file name in dir under root, read by readManifestInRoot.
+// manifestElementText returns the text of the first <tag> in the <Properties>
+// of the file name in dir under root: the file is read by readManifestInRoot
+// and the element is looked for where manifestProperties bounds it, so a tag
+// that is commented out, quoted in a CDATA section or sits outside <Properties>
+// is not read.
 func manifestElementText(root *os.Root, dir, name, tag string, cost *extensionScanCost) (string, bool) {
 	head, _, present, reason := readManifestInRoot(root, dir, name, cost)
 	if !present || reason != 0 {
 		return "", false
 	}
-	return elementText(head, tag)
+	props, scan := manifestProperties(head)
+	if scan != propertiesFound {
+		return "", false
+	}
+	return elementText(props, tag)
 }
