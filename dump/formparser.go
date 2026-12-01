@@ -525,6 +525,14 @@ func findCommonFormFileAt(root *os.Root, dumpDir, prefix, objectName string) (ma
 // swapped for a symlink in the window between FindFormFiles vetting it and this
 // read, and it refuses a writer-less FIFO whose read would otherwise block forever.
 func ParseFormXML(path string) (*FormInfo, error) {
+	return ParseFormXMLLang(path, "")
+}
+
+// ParseFormXMLLang is ParseFormXML with a preferred language for localized
+// titles: the item in lang, else the Russian item, else the first non-empty
+// one. An empty lang leaves only the last two steps. FormLanguage supplies the
+// language of the configuration that owns a dumped form.
+func ParseFormXMLLang(path, lang string) (*FormInfo, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
 		return nil, ErrFormXMLUnreadable
@@ -551,7 +559,7 @@ func ParseFormXML(path string) (*FormInfo, error) {
 		return nil, ErrFormXMLTooLarge
 	}
 
-	return parseFormXMLData(data)
+	return parseFormXMLDataLang(data, lang)
 }
 
 // parseFormXMLData parses XML data from a 1C form dump file.
@@ -585,6 +593,12 @@ func ParseFormXML(path string) (*FormInfo, error) {
 //   - <ChildItems> are recursive - elements at any depth are flattened.
 //   - The Go xml.Decoder resolves prefixed names so we match on Local only.
 func parseFormXMLData(data []byte) (*FormInfo, error) {
+	return parseFormXMLDataLang(data, "")
+}
+
+// parseFormXMLDataLang is parseFormXMLData with the preferred title language
+// described at ParseFormXMLLang.
+func parseFormXMLDataLang(data []byte, lang string) (*FormInfo, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	form := &FormInfo{}
 
@@ -657,11 +671,11 @@ func parseFormXMLData(data []byte) (*FormInfo, error) {
 			if depth == formDepth+1 {
 				switch local {
 				case "Title":
-					form.Title = readLocalizedString(decoder, &depth)
+					form.Title = readLocalizedString(decoder, &depth, lang)
 				case "Events":
 					form.Handlers = parseEventsSection(decoder, &depth)
 				case "ChildItems":
-					form.Elements = append(form.Elements, parseChildItemsRecursive(decoder, &depth)...)
+					form.Elements = append(form.Elements, parseChildItemsRecursive(decoder, &depth, lang)...)
 				case "Commands":
 					form.Commands = parseCommandsSection(decoder, &depth)
 				case "Attributes":
@@ -671,11 +685,11 @@ func parseFormXMLData(data []byte) (*FormInfo, error) {
 						// The form's own AutoCommandBar: the bar itself is not
 						// recorded, but its buttons are, the same as for a
 						// table's command bar in parseFormElement.
-						form.Elements = append(form.Elements, descendIntoChildItems(decoder, &depth)...)
+						form.Elements = append(form.Elements, descendIntoChildItems(decoder, &depth, lang)...)
 					} else if isFormElementTag(local) {
 						// Form has a direct UI child without a <ChildItems>
 						// wrapper (rare but possible).
-						appendElement(&form.Elements, t, decoder, &depth)
+						appendElement(&form.Elements, t, decoder, &depth, lang)
 					} else {
 						skipElement(decoder, &depth)
 					}
@@ -718,7 +732,7 @@ func unknownElements(elements []FormElementInfo) []FormUnknownElement {
 // Transparent containers (e.g. AutoCommandBar) are not recorded themselves
 // but their nested ChildItems are descended into so buttons inside command
 // bars surface in the flat list.
-func parseChildItemsRecursive(decoder *xml.Decoder, depth *int) []FormElementInfo {
+func parseChildItemsRecursive(decoder *xml.Decoder, depth *int, lang string) []FormElementInfo {
 	var elements []FormElementInfo
 	sectionDepth := *depth
 
@@ -737,14 +751,14 @@ func parseChildItemsRecursive(decoder *xml.Decoder, depth *int) []FormElementInf
 			case isServiceElementTag(local):
 				skipElement(decoder, depth)
 			case isTransparentContainerTag(local):
-				elements = append(elements, descendIntoChildItems(decoder, depth)...)
+				elements = append(elements, descendIntoChildItems(decoder, depth, lang)...)
 			case isFormElementTag(local):
-				appendElement(&elements, t, decoder, depth)
+				appendElement(&elements, t, decoder, depth, lang)
 			default:
 				// Unknown tag inside ChildItems: record it under its raw tag
 				// rather than drop it, so the form is not shown smaller than it
 				// is. FormInfo.UnknownElements reports it separately.
-				appendElement(&elements, t, decoder, depth)
+				appendElement(&elements, t, decoder, depth, lang)
 			}
 
 		case xml.EndElement:
@@ -761,7 +775,7 @@ func parseChildItemsRecursive(decoder *xml.Decoder, depth *int) []FormElementInf
 // surrounding element itself is not recorded. Used for transparent
 // containers such as AutoCommandBar where the wrapper is noise but its
 // inner buttons are meaningful.
-func descendIntoChildItems(decoder *xml.Decoder, depth *int) []FormElementInfo {
+func descendIntoChildItems(decoder *xml.Decoder, depth *int, lang string) []FormElementInfo {
 	var elements []FormElementInfo
 	containerDepth := *depth
 
@@ -775,7 +789,7 @@ func descendIntoChildItems(decoder *xml.Decoder, depth *int) []FormElementInfo {
 		case xml.StartElement:
 			*depth++
 			if *depth == containerDepth+1 && t.Name.Local == "ChildItems" {
-				elements = append(elements, parseChildItemsRecursive(decoder, depth)...)
+				elements = append(elements, parseChildItemsRecursive(decoder, depth, lang)...)
 			} else {
 				skipElement(decoder, depth)
 			}
@@ -791,15 +805,15 @@ func descendIntoChildItems(decoder *xml.Decoder, depth *int) []FormElementInfo {
 
 // appendElement parses one form element starting at its xml.StartElement and
 // appends it (plus any nested ChildItems descendants) into elements.
-func appendElement(elements *[]FormElementInfo, start xml.StartElement, decoder *xml.Decoder, depth *int) {
-	elem, nested := parseFormElement(decoder, start, depth)
+func appendElement(elements *[]FormElementInfo, start xml.StartElement, decoder *xml.Decoder, depth *int, lang string) {
+	elem, nested := parseFormElement(decoder, start, depth, lang)
 	*elements = append(*elements, elem)
 	*elements = append(*elements, nested...)
 }
 
 // parseFormElement reads a single form element. It returns the element itself
 // plus any descendants found inside nested <ChildItems> blocks.
-func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int) (FormElementInfo, []FormElementInfo) {
+func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int, lang string) (FormElementInfo, []FormElementInfo) {
 	elem := FormElementInfo{
 		Type: start.Name.Local,
 		Name: attr(start, "name"),
@@ -822,7 +836,7 @@ func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int) 
 			if *depth == elemDepth+1 {
 				switch {
 				case local == "Title":
-					elem.Title = readLocalizedString(decoder, depth)
+					elem.Title = readLocalizedString(decoder, depth, lang)
 				case local == "DataPath":
 					elem.DataPath = readCharData(decoder, depth)
 				case local == "Events":
@@ -831,11 +845,11 @@ func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int) 
 					// to their own elements via the same code path.
 					elem.Events = parseEventsSection(decoder, depth)
 				case local == "ChildItems":
-					nested = append(nested, parseChildItemsRecursive(decoder, depth)...)
+					nested = append(nested, parseChildItemsRecursive(decoder, depth, lang)...)
 				case isTransparentContainerTag(local):
 					// e.g. a Table containing <AutoCommandBar><ChildItems>...</ChildItems></AutoCommandBar>
 					// - surface its buttons in the flat list.
-					nested = append(nested, descendIntoChildItems(decoder, depth)...)
+					nested = append(nested, descendIntoChildItems(decoder, depth, lang)...)
 				default:
 					skipElement(decoder, depth)
 				}
@@ -1218,31 +1232,51 @@ func readCharData(decoder *xml.Decoder, depth *int) string {
 }
 
 // readLocalizedString reads a 1C localized string (v8:LocalStringType).
-// It returns the first available <v8:item><v8:content> value - typically
-// the Russian text. Go's xml.Decoder resolves prefixed names so we only
-// inspect the Local part.
-func readLocalizedString(decoder *xml.Decoder, depth *int) string {
-	var result string
+// It returns the <v8:item><v8:content> value in lang, else the Russian one,
+// else the first non-empty one - the order subsystem_reader.go pick() uses,
+// with the configuration's own language put in front. Go's xml.Decoder
+// resolves prefixed names so we only inspect the Local part.
+func readLocalizedString(decoder *xml.Decoder, depth *int, lang string) string {
+	var first, ru, preferred string
 	titleDepth := *depth
+
+	result := func() string {
+		switch {
+		case preferred != "":
+			return preferred
+		case ru != "":
+			return ru
+		}
+		return first
+	}
 
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
-			return result
+			return result()
 		}
 
 		switch t := tok.(type) {
 		case xml.CharData:
 			text := strings.TrimSpace(string(t))
-			if text != "" && result == "" {
-				result = text
+			if text != "" && first == "" {
+				first = text
 			}
 		case xml.StartElement:
 			*depth++
 			if t.Name.Local == "item" {
-				val := readLocalizedItem(decoder, depth)
-				if val != "" && result == "" {
-					result = val
+				itemLang, val := readLocalizedItem(decoder, depth)
+				if val == "" {
+					break
+				}
+				if first == "" {
+					first = val
+				}
+				if itemLang == "ru" && ru == "" {
+					ru = val
+				}
+				if lang != "" && itemLang == lang && preferred == "" {
+					preferred = val
 				}
 			} else {
 				skipElement(decoder, depth)
@@ -1251,37 +1285,39 @@ func readLocalizedString(decoder *xml.Decoder, depth *int) string {
 		case xml.EndElement:
 			*depth--
 			if *depth < titleDepth {
-				return result
+				return result()
 			}
 		}
 	}
 }
 
-// readLocalizedItem reads a single <v8:item> entry and returns the
-// <v8:content> child text.
-func readLocalizedItem(decoder *xml.Decoder, depth *int) string {
-	var content string
+// readLocalizedItem reads a single <v8:item> entry and returns its
+// <v8:lang> and <v8:content> child texts.
+func readLocalizedItem(decoder *xml.Decoder, depth *int) (lang, content string) {
 	itemDepth := *depth
 
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
-			return content
+			return lang, content
 		}
 
 		switch t := tok.(type) {
 		case xml.StartElement:
 			*depth++
-			if t.Name.Local == "content" {
+			switch t.Name.Local {
+			case "content":
 				content = readCharData(decoder, depth)
-			} else {
+			case "lang":
+				lang = readCharData(decoder, depth)
+			default:
 				skipElement(decoder, depth)
 			}
 
 		case xml.EndElement:
 			*depth--
 			if *depth < itemDepth {
-				return content
+				return lang, content
 			}
 		}
 	}

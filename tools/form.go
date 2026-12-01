@@ -905,7 +905,7 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 		}
 	}
 
-	parsed, err := dump.ParseFormXML(selectedPath)
+	parsed, err := dump.ParseFormXMLLang(selectedPath, dump.FormLanguage(dumpDir, selectedPath))
 	if err != nil {
 		// THE PATH IS NOT IN THE MESSAGE, and its removal is the point of this
 		// line rather than tidying. selectedPath is an absolute path into the
