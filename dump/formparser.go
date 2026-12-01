@@ -299,7 +299,8 @@ var ErrFormXMLTooLarge = errors.New("файл формы слишком вели
 var maxFormFileBytes int64 = 16 << 20
 
 // FindFormFiles locates all Form.xml files for the given object in the dump directory.
-// It returns a map of form name to absolute file path.
+// It returns a map of form name to absolute file path. A form name is NFC-composed
+// whatever normal form its directory is listed in; the path keeps the spelling on disk.
 //
 // objectName reaches this function from the get_form_structure tool input, so the
 // lookup is confined twice over. The lexical guard below keeps objectName a single
@@ -467,7 +468,16 @@ func findFormsAtRoot(root *os.Root, dumpDir, prefix, dirName, objectName string,
 			continue
 		}
 		if st.Mode().IsRegular() {
-			result[entry.Name()] = filepath.Join(dumpDir, relXML)
+			// The form is REPORTED under its composed name, the form the caller's
+			// form_name arrives in, and READ from the path as the directory lists
+			// it: a dump unpacked on macOS lists a name with a short I or an IO
+			// decomposed. Of two spellings of one name the composed one is the
+			// form; a decomposed spelling never replaces it.
+			name := NFC(entry.Name())
+			if _, taken := result[name]; taken && entry.Name() != name {
+				continue
+			}
+			result[name] = filepath.Join(dumpDir, relXML)
 		}
 	}
 
