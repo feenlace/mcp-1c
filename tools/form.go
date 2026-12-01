@@ -32,7 +32,7 @@ func FormStructureTool() *mcp.Tool {
 			"properties": {
 				"object_type": {
 					"type": "string",
-					"description": "Тип объекта: Document, Catalog, DataProcessor, Report и т.д. Соответствие категориям из get_metadata_tree (мн. число рус. -> ед. число англ.): Справочники->Catalog, Документы->Document, Перечисления->Enum, Обработки->DataProcessor, Отчеты->Report, РегистрыСведений->InformationRegister, РегистрыНакопления->AccumulationRegister, РегистрыБухгалтерии->AccountingRegister, РегистрыРасчета->CalculationRegister, ПланыСчетов->ChartOfAccounts, ПланыВидовХарактеристик->ChartOfCharacteristicTypes, ПланыВидовРасчета->ChartOfCalculationTypes, ПланыОбмена->ExchangePlan, БизнесПроцессы->BusinessProcess, Задачи->Task. Общая форма: ОбщаяФорма или CommonForm, читается только из выгрузки, имя формы совпадает с именем объекта."
+					"description": "Тип объекта: Document, Catalog, DataProcessor, Report и т.д. Соответствие категориям из get_metadata_tree (мн. число рус. -> ед. число англ.): Справочники->Catalog, Документы->Document, Перечисления->Enum, Обработки->DataProcessor, Отчеты->Report, РегистрыСведений->InformationRegister, РегистрыНакопления->AccumulationRegister, РегистрыБухгалтерии->AccountingRegister, РегистрыРасчета->CalculationRegister, ПланыСчетов->ChartOfAccounts, ПланыВидовХарактеристик->ChartOfCharacteristicTypes, ПланыВидовРасчета->ChartOfCalculationTypes, ПланыОбмена->ExchangePlan, БизнесПроцессы->BusinessProcess, Задачи->Task. Журнал документов, хранилище настроек и критерий отбора: DocumentJournal, SettingsStorage, FilterCriterion, читаются только из выгрузки. Общая форма: ОбщаяФорма или CommonForm, читается только из выгрузки, имя формы совпадает с именем объекта."
 				},
 				"object_name": {
 					"type": "string",
@@ -709,7 +709,8 @@ var dumpLegReasonText = map[dumpLegReason]string{
 		"Состав формы не выбран. Укажите отдельную выгрузку нужного расширения в `--dump` " +
 		"или проверьте полноту и доступность файлов описания расширений.",
 	dumpReasonUnknownType: "вид объекта из выгрузки не читается. Проверьте значение object_type: " +
-		"формы читаются для прикладных видов и для общей формы.",
+		"формы читаются для прикладных видов, для журнала документов, хранилища настроек, " +
+		"критерия отбора и для общей формы.",
 	dumpReasonNotFound: "формы этого объекта в выгрузке нет. Проверьте имя объекта и полноту " +
 		"выгрузки конфигурации, указанной в `--dump`.",
 	dumpReasonNotRegular: "файл формы в выгрузке не является обычным файлом и прочитан не был. " +

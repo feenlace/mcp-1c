@@ -106,8 +106,10 @@ func init() {
 	// subsystem_kinds.go, keyed by the English SINGULAR (the dump directory is
 	// plural). They are added here rather than to metadataTypes because that
 	// slice also feeds objectTypeToDumpDir, the tool-input type -> form-directory
-	// map used by formparser; these kinds are not form-bearing tool inputs and
-	// must not silently appear there.
+	// map used by formparser and by the metadata summary, and none of them is
+	// added there. Two of them, SettingsStorages and FilterCriteria, do carry
+	// object forms, as DocumentJournals above does: FindFormFiles reaches those
+	// three through serviceFormDumpDirs in formparser.go, not through this table.
 	//
 	// One line each, so any single kind can be dropped if a future dump shape
 	// ever contradicts it.

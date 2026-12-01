@@ -190,6 +190,19 @@ type FormHandlerInfo struct {
 // objectTypeToDumpDir is defined in metadata_types.go and maps 1C object type
 // names (as used in the tool input) to dump directory names.
 
+// serviceFormDumpDirs extends objectTypeToDumpDir, for FindFormFiles only, with
+// the kinds that carry object forms but are not in metadataTypes (see
+// metadata_types.go). Their forms have the object-form path shape,
+// <Kind>/<Object>/Forms/<Form>/Ext/Form.xml: 11 DocumentJournals, 13
+// SettingsStorages and 1 FilterCriteria form in an English ERP dump, 64, 20
+// and 3 in a Russian one. The singulars are the keys of serviceKindEnToRu
+// (subsystem_kinds.go).
+var serviceFormDumpDirs = map[string]string{
+	"DocumentJournal": "DocumentJournals",
+	"SettingsStorage": "SettingsStorages",
+	"FilterCriterion": "FilterCriteria",
+}
+
 // commonFormsDumpDir is the dump directory holding common forms.
 //
 // It is a separate constant and NOT an entry in metadataTypes, because a common
@@ -296,6 +309,9 @@ var maxFormFileBytes int64 = 16 << 20
 // as an existence oracle for paths outside the dump.
 func FindFormFiles(dumpDir, objectType, objectName string) (map[string]string, error) {
 	dirName, known := objectTypeToDumpDir[objectType]
+	if !known {
+		dirName, known = serviceFormDumpDirs[objectType]
+	}
 	commonForm := isCommonFormType(objectType)
 	if !known && !commonForm {
 		return nil, fmt.Errorf("%w: unknown object type %q for dump lookup",
