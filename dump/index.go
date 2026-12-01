@@ -533,8 +533,10 @@ var moduleEnToRu = func() map[string]string {
 	return m
 }()
 
-// ModuleNameRu resolves a module type filter to the Russian module type the index
-// stores. An English module name ("ObjectModule", "ManagerModule") is mapped
+// ModuleNameRu resolves a module type name to the Russian module type the index
+// stores. It is the one translation of a module type: the index compares a
+// module filter with each stored module type through it (sameModuleType). An
+// English module name ("ObjectModule", "ManagerModule") is mapped
 // case-insensitively; anything else, including a Russian name, the English
 // "Module" and "FormModule" and the configuration modules ("SessionModule"), is
 // returned unchanged.
@@ -1068,10 +1070,14 @@ type SearchParams struct {
 	// that belong to a configuration extension. Empty = both namespaces. It does
 	// NOT name one particular extension; the value is the namespace token.
 	Namespace string
-	Category  string     // filter by metadata type, empty = all
-	Module    string     // filter by module type, empty = all
-	Mode      SearchMode // default: SearchModeSmart
-	Limit     int        // default: 50, max: 500
+	// Category filters by metadata kind and Module by module type; empty = all.
+	// Either is given as the caller typed it: a module is selected when its
+	// stored category names the same kind (sameCategory) and its stored module
+	// type the same type (sameModuleType), in every search mode.
+	Category string
+	Module   string
+	Mode     SearchMode // default: SearchModeSmart
+	Limit    int        // default: 50, max: 500
 }
 
 // bslDocument is the struct indexed by Bleve. Field names must match mapping keys.
@@ -2799,7 +2805,6 @@ func (idx *Index) SearchWithStats(params SearchParams) ([]Match, SearchStats, er
 		return nil, SearchStats{}, fmt.Errorf("search index is building, please retry")
 	}
 
-	params.Category = idx.resolveCategory(params.Category)
 	if params.Mode == "" {
 		params.Mode = SearchModeSmart
 	}
@@ -2831,22 +2836,55 @@ func (idx *Index) SearchWithStats(params SearchParams) ([]Match, SearchStats, er
 	}
 }
 
-// resolveCategory returns the category a search filter is matched with. A value
-// the index stores as given is kept as is: a dump of the older layout
-// (Document/<Имя>/Ext/ObjectModule.bsl) keys its modules by that directory name,
-// and an index already built from it holds "Document", not "Документ". Any
-// other value goes through CategoryNameRu.
-func (idx *Index) resolveCategory(category string) string {
-	if category == "" {
-		return ""
-	}
+// storedFilterValues returns the categories and module types the path index
+// stores for the kind and the module type the two filters name (sameCategory,
+// sameModuleType). An empty filter yields nil. Both are read under one lock, so
+// they describe one path index even while a reload swaps it.
+func (idx *Index) storedFilterValues(category, moduleType string) (categories, moduleTypes []string) {
 	idx.mu.RLock()
-	stored := idx.pathIndex.HasCategory(category)
-	idx.mu.RUnlock()
-	if stored {
-		return category
+	defer idx.mu.RUnlock()
+	if category != "" {
+		categories = idx.pathIndex.CategoryVariants(category)
 	}
-	return CategoryNameRu(category)
+	if moduleType != "" {
+		moduleTypes = idx.pathIndex.ModuleTypeVariants(moduleType)
+	}
+	return categories, moduleTypes
+}
+
+// keywordFilter builds the full-text half of a category or module type filter:
+// a document passes when its keyword field holds any spelling of what the filter
+// names. stored are the spellings the path index holds (storedFilterValues), so
+// the full-text path selects the modules the path index selects for regex and
+// exact, from an index built before the filter learned those spellings too.
+// When the path index holds none, the name the filter resolves to stands in.
+//
+// The terms depend on the kind and never on how the caller spelled it, so every
+// spelling builds one query and gets one answer, ranking included. With one
+// stored spelling, which is every dump of a single layout, that query is the
+// plain term query this filter has always been.
+//
+// With several, the terms carry no weight. A term's score grows with its
+// rarity, so a module stored under the rare spelling (the older layout's
+// "Document" beside "Документ") would outrank a better content match and take
+// its place under the limit. A filter selects; the ranking stays the content's.
+func keywordFilter(field, resolved string, stored []string) query.Query {
+	if len(stored) == 0 {
+		stored = []string{resolved}
+	}
+	if len(stored) == 1 {
+		tq := bleve.NewTermQuery(stored[0])
+		tq.SetField(field)
+		return tq
+	}
+	disjuncts := make([]query.Query, len(stored))
+	for i, term := range stored {
+		tq := bleve.NewTermQuery(term)
+		tq.SetField(field)
+		tq.SetBoost(0)
+		disjuncts[i] = tq
+	}
+	return bleve.NewDisjunctionQuery(disjuncts...)
 }
 
 // searchSmart performs full-text BM25 search via Bleve.
@@ -2873,15 +2911,12 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 			tq.SetField("namespace")
 			queries = append(queries, tq)
 		}
+		categories, moduleTypes := idx.storedFilterValues(params.Category, params.Module)
 		if params.Category != "" {
-			tq := bleve.NewTermQuery(params.Category)
-			tq.SetField("category")
-			queries = append(queries, tq)
+			queries = append(queries, keywordFilter("category", CategoryNameRu(NFC(params.Category)), categories))
 		}
 		if params.Module != "" {
-			tq := bleve.NewTermQuery(params.Module)
-			tq.SetField("module")
-			queries = append(queries, tq)
+			queries = append(queries, keywordFilter("module", ModuleNameRu(NFC(params.Module)), moduleTypes))
 		}
 		q = bleve.NewConjunctionQuery(queries...)
 	}
@@ -3241,10 +3276,10 @@ func (idx *Index) filterModules(namespace, category, moduleType string) ([]strin
 		if namespace != "" && parts.namespace != namespace {
 			continue
 		}
-		if category != "" && parts.category != category {
+		if category != "" && !sameCategory(parts.category, category) {
 			continue
 		}
-		if moduleType != "" && parts.module != moduleType {
+		if moduleType != "" && !sameModuleType(parts.module, moduleType) {
 			continue
 		}
 		names = append(names, name)

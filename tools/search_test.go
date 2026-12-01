@@ -450,3 +450,150 @@ func mkBSL(t *testing.T, base, relPath, content string) {
 		t.Fatal(err)
 	}
 }
+
+// searchCodeText runs search_code over index and returns the rendered answer.
+func searchCodeText(t *testing.T, index *dump.Index, args map[string]any) string {
+	t.Helper()
+	raw, _ := json.Marshal(args)
+	result, err := NewSearchCodeHandler(index)(context.Background(), &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: raw},
+	})
+	if err != nil {
+		t.Fatalf("%v: unexpected error: %v", args, err)
+	}
+	return result.Content[0].(*mcp.TextContent).Text
+}
+
+// eachIndexAndMode runs check over a freshly built index and over the same index
+// reopened from its cache, in all three search modes: a filter must select the
+// same modules whichever path answers.
+func eachIndexAndMode(t *testing.T, dir string, check func(t *testing.T, index *dump.Index, mode string)) {
+	t.Helper()
+	cacheDir := t.TempDir()
+	for _, pass := range []string{"fresh", "from cache"} {
+		index, err := dump.NewIndex(dir, cacheDir, false)
+		if err != nil {
+			t.Fatalf("%s: NewIndex: %v", pass, err)
+		}
+		waitReady(t, index, 30*time.Second)
+		for _, mode := range []string{"smart", "exact", "regex"} {
+			t.Run(pass+"/"+mode, func(t *testing.T) { check(t, index, mode) })
+		}
+		index.Close()
+	}
+}
+
+// filterTestBody is the module text the filter tests search for.
+const filterTestBody = "Процедура ОбщаяЛогика()\nКонецПроцедуры\n"
+
+// TestNewSearchCodeHandler_LiteralModuleName pins a module whose file name is not
+// the platform's spelling: Documents/Literal/Ext/objectmodule.bsl is keyed
+// Документ.Literal.objectmodule, with the file name as its module type. The
+// filter must select it together with the modules stored under the recognised
+// type, whichever spelling of that type the caller used.
+func TestNewSearchCodeHandler_LiteralModuleName(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Documents/Literal/Ext/objectmodule.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Standard/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Standard/Ext/ManagerModule.bsl", filterTestBody)
+
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		var first string
+		for _, module := range []string{"objectmodule", "ObjectModule", "OBJECTMODULE", "МодульОбъекта"} {
+			text := searchCodeText(t, index, map[string]any{"query": "ОбщаяЛогика", "module": module, "mode": mode})
+			if first == "" {
+				first = text
+			}
+			if text != first {
+				t.Errorf("module %q is answered differently from another spelling of it:\n%s\n--- the other:\n%s", module, text, first)
+			}
+			for _, want := range []string{"Документ.Literal.objectmodule", "Документ.Standard.МодульОбъекта"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("module %q lost %s:\n%s", module, want, text)
+				}
+			}
+			if strings.Contains(text, "МодульМенеджера") {
+				t.Errorf("module %q selected a manager module:\n%s", module, text)
+			}
+		}
+	})
+}
+
+// TestNewSearchCodeHandler_MixedLayoutCategory pins a dump that holds one kind
+// under three spellings of its category: the current layout (Documents, stored
+// as Документ), the older one (Document, stored as given) and an extension.
+// Every spelling of the kind must select all three documents, the namespace
+// filter must narrow that set rather than empty it, and the filter must apply
+// before the limit does.
+func TestNewSearchCodeHandler_MixedLayoutCategory(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Documents/Новый/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Document/Старый/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Расширения/Расш/Documents/Свой/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Catalogs/Прочее/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Расширения/Расш/Catalogs/Прочее/Ext/ObjectModule.bsl", filterTestBody)
+
+	all := []string{
+		"Документ.Новый.МодульОбъекта",
+		"Document.Старый.МодульОбъекта",
+		"ext.Расш.Документ.Свой.МодульОбъекта",
+	}
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		var first string
+		for _, category := range []string{"Document", "document", "Documents", "DOCUMENT", "Документ"} {
+			text := searchCodeText(t, index, map[string]any{"query": "ОбщаяЛогика", "category": category, "mode": mode})
+			if first == "" {
+				first = text
+			}
+			if text != first {
+				t.Errorf("category %q is answered differently from another spelling of it:\n%s\n--- the other:\n%s", category, text, first)
+			}
+			for _, want := range all {
+				if !strings.Contains(text, want) {
+					t.Errorf("category %q lost %s:\n%s", category, want, text)
+				}
+			}
+			if strings.Contains(text, "Прочее") {
+				t.Errorf("category %q selected a catalog:\n%s", category, text)
+			}
+
+			text = searchCodeText(t, index, map[string]any{
+				"query": "ОбщаяЛогика", "category": category, "namespace": "ext", "mode": mode, "limit": 1,
+			})
+			if !strings.Contains(text, all[2]) {
+				t.Errorf("category %q with namespace ext lost the extension module:\n%s", category, text)
+			}
+			if strings.Contains(text, all[0]) || strings.Contains(text, all[1]) || strings.Contains(text, "Прочее") {
+				t.Errorf("category %q with namespace ext selected a module outside it:\n%s", category, text)
+			}
+		}
+	})
+}
+
+// TestNewSearchCodeHandler_CategoryFilterKeepsContentRanking pins that a
+// category filter only selects. With two stored spellings of one kind in play
+// the rarer one must not lift its module above a better content match, or the
+// limit would cut the better match off.
+func TestNewSearchCodeHandler_CategoryFilterKeepsContentRanking(t *testing.T) {
+	dir := t.TempDir()
+	strong := strings.Repeat("ОбщаяЛогика();\n", 20)
+	weak := "ОбщаяЛогика();\n" + strings.Repeat("Прочее = Прочее + 1;\n", 200)
+	for _, name := range []string{"Сильный1", "Сильный2", "Сильный3", "Сильный4"} {
+		mkBSL(t, dir, "Documents/"+name+"/Ext/ObjectModule.bsl", strong)
+	}
+	mkBSL(t, dir, "Document/Слабый/Ext/ObjectModule.bsl", weak)
+
+	index, err := dump.NewIndex(dir, "", false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	defer index.Close()
+	waitReady(t, index, 30*time.Second)
+
+	for _, category := range []string{"", "Document", "Документ"} {
+		text := searchCodeText(t, index, map[string]any{"query": "ОбщаяЛогика", "category": category, "limit": 4})
+		if strings.Contains(text, "Слабый") || !strings.Contains(text, "Сильный4") {
+			t.Errorf("category %q: the weakest match took a place among the first four:\n%s", category, text)
+		}
+	}
+}

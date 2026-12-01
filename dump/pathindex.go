@@ -79,8 +79,8 @@ func (pi *PathIndex) Filter(category, objectName, moduleType string) []PathEntry
 	initialized := false
 
 	if category != "" {
-		idxs, ok := pi.byCategory[category]
-		if !ok {
+		idxs := pi.categoryIdxs(category)
+		if len(idxs) == 0 {
 			return nil
 		}
 		candidates = idxs
@@ -104,8 +104,8 @@ func (pi *PathIndex) Filter(category, objectName, moduleType string) []PathEntry
 	}
 
 	if moduleType != "" {
-		idxs, ok := pi.byModule[moduleType]
-		if !ok {
+		idxs := pi.moduleIdxs(moduleType)
+		if len(idxs) == 0 {
 			return nil
 		}
 		if !initialized {
@@ -167,8 +167,8 @@ func (pi *PathIndex) FilterDocIDsIn(namespace, category, moduleType string) []st
 	}
 
 	if category != "" {
-		idxs, ok := pi.byCategory[category]
-		if !ok {
+		idxs := pi.categoryIdxs(category)
+		if len(idxs) == 0 {
 			return nil
 		}
 		if !initialized {
@@ -183,8 +183,8 @@ func (pi *PathIndex) FilterDocIDsIn(namespace, category, moduleType string) []st
 	}
 
 	if moduleType != "" {
-		idxs, ok := pi.byModule[moduleType]
-		if !ok {
+		idxs := pi.moduleIdxs(moduleType)
+		if len(idxs) == 0 {
 			return nil
 		}
 		if !initialized {
@@ -214,12 +214,77 @@ func (pi *PathIndex) Categories() []string {
 	return cats
 }
 
-// HasCategory reports whether at least one entry is stored under category.
-func (pi *PathIndex) HasCategory(category string) bool {
-	if pi == nil {
-		return false
+// sameCategory reports whether a stored category and a category filter name the
+// same metadata kind: CategoryNameRu resolves both to one name. That is the ONE
+// comparison every category filter goes through, entry by entry, so a kind is
+// selected under each spelling a dump stores it with (the Russian name of the
+// current layout, the directory name an older layout keeps as given, "Document",
+// in any case) by each spelling a caller may type. A value CategoryNameRu does
+// not know resolves to itself and so matches its own exact spelling only.
+func sameCategory(stored, filter string) bool {
+	return CategoryNameRu(stored) == CategoryNameRu(NFC(filter))
+}
+
+// sameModuleType is sameCategory for the module type slot, over ModuleNameRu: a
+// module whose file is not spelled the platform's way (objectmodule.bsl) is
+// stored under that file name, and names the same type as "МодульОбъекта".
+func sameModuleType(stored, filter string) bool {
+	return ModuleNameRu(stored) == ModuleNameRu(NFC(filter))
+}
+
+// variantsOf returns the keys of byKey that same equates with filter, sorted.
+func variantsOf(byKey map[string][]int, same func(stored, filter string) bool, filter string) []string {
+	var keys []string
+	for key := range byKey {
+		if same(key, filter) {
+			keys = append(keys, key)
+		}
 	}
-	return len(pi.byCategory[category]) > 0
+	sort.Strings(keys)
+	return keys
+}
+
+// unionIdxs returns the entry indices stored under any of keys, ascending, which
+// is the order intersect needs and the order results are reported in. An entry
+// sits under exactly one key, so the lists never overlap.
+func unionIdxs(byKey map[string][]int, keys []string) []int {
+	if len(keys) == 1 {
+		return byKey[keys[0]]
+	}
+	var idxs []int
+	for _, key := range keys {
+		idxs = append(idxs, byKey[key]...)
+	}
+	sort.Ints(idxs)
+	return idxs
+}
+
+// CategoryVariants returns every category the index stores that names the same
+// kind as filter (see sameCategory), sorted. The full-text path filters by
+// these, so it selects the same modules as the path index does.
+func (pi *PathIndex) CategoryVariants(filter string) []string {
+	if pi == nil {
+		return nil
+	}
+	return variantsOf(pi.byCategory, sameCategory, filter)
+}
+
+// ModuleTypeVariants is CategoryVariants for the module type slot.
+func (pi *PathIndex) ModuleTypeVariants(filter string) []string {
+	if pi == nil {
+		return nil
+	}
+	return variantsOf(pi.byModule, sameModuleType, filter)
+}
+
+// categoryIdxs returns the entries a category filter selects.
+func (pi *PathIndex) categoryIdxs(filter string) []int {
+	return unionIdxs(pi.byCategory, pi.CategoryVariants(filter))
+}
+
+// moduleIdxs returns the entries a module type filter selects.
+func (pi *PathIndex) moduleIdxs(filter string) []int {
+	return unionIdxs(pi.byModule, pi.ModuleTypeVariants(filter))
 }
 
 // Objects returns all unique object names within a category, sorted alphabetically.
@@ -236,8 +301,8 @@ func (pi *PathIndex) Objects(category string) []string {
 			seen[obj] = struct{}{}
 		}
 	} else {
-		idxs, ok := pi.byCategory[category]
-		if !ok {
+		idxs := pi.categoryIdxs(category)
+		if len(idxs) == 0 {
 			return nil
 		}
 		for _, i := range idxs {

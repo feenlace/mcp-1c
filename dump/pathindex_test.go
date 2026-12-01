@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -252,5 +253,94 @@ func BenchmarkPathIndexFilter(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		pi.Filter("Документ", "", "МодульОбъекта")
+	}
+}
+
+// TestPathIndexFiltersMatchEverySpellingOfAKind pins that every lookup of the
+// path index compares a category and a module type the same way (sameCategory,
+// sameModuleType): a kind stored under several spellings is selected as one,
+// across namespaces, in entry order, and an entry removed from one spelling
+// leaves the others selected.
+func TestPathIndexFiltersMatchEverySpellingOfAKind(t *testing.T) {
+	names := []string{
+		"Документ.Новый.МодульОбъекта",
+		"Справочник.Прочее.МодульОбъекта",
+		"Document.Старый.МодульОбъекта",
+		"Документ.Буквальный.objectmodule",
+		"ext.Расш.Документ.Свой.МодульОбъекта",
+		"Документ.Новый.МодульМенеджера",
+	}
+	documents := []string{names[0], names[2], names[3], names[4]}
+	pi := NewPathIndex(names)
+
+	for _, category := range []string{"Документ", "Document", "documents"} {
+		for _, module := range []string{"МодульОбъекта", "ObjectModule", "objectmodule"} {
+			if got := pi.FilterDocIDs(category, module); !slices.Equal(got, documents) {
+				t.Errorf("FilterDocIDs(%q, %q) = %v, want %v", category, module, got, documents)
+			}
+			var filtered []string
+			for _, e := range pi.Filter(category, "", module) {
+				filtered = append(filtered, e.DocID)
+			}
+			if !slices.Equal(filtered, documents) {
+				t.Errorf("Filter(%q, \"\", %q) = %v, want %v", category, module, filtered, documents)
+			}
+			if got := pi.FilterDocIDsIn("ext", category, module); !slices.Equal(got, []string{names[4]}) {
+				t.Errorf("FilterDocIDsIn(ext, %q, %q) = %v, want the extension module", category, module, got)
+			}
+		}
+		if got, want := pi.Objects(category), []string{"Буквальный", "Новый", "Свой", "Старый"}; !slices.Equal(got, want) {
+			t.Errorf("Objects(%q) = %v, want %v", category, got, want)
+		}
+		if got, want := pi.CategoryVariants(category), []string{"Document", "Документ"}; !slices.Equal(got, want) {
+			t.Errorf("CategoryVariants(%q) = %v, want %v", category, got, want)
+		}
+	}
+	if got := pi.FilterDocIDs("документ", ""); got != nil {
+		t.Errorf("a Russian kind name in another case selected %v, want nothing", got)
+	}
+
+	pi.RemoveEntry(names[2])
+	if got, want := pi.FilterDocIDs("Document", "ObjectModule"), []string{names[0], names[3], names[4]}; !slices.Equal(got, want) {
+		t.Errorf("after removing the older-layout module FilterDocIDs = %v, want %v", got, want)
+	}
+}
+
+// TestSameCategoryAndModuleType pins the comparison every filter goes through:
+// two spellings of one kind or one module type are the same, whichever side
+// holds which, and an unknown value equals only itself.
+func TestSameCategoryAndModuleType(t *testing.T) {
+	for _, tt := range []struct {
+		stored, filter string
+		want           bool
+	}{
+		{"Документ", "Document", true},
+		{"Document", "Документ", true},
+		{"Document", "documents", true},
+		{"documents", "DOCUMENT", true},
+		{"Конфигурация", "Configuration", true},
+		{"Документ", "документ", false},
+		{"Документ", "Catalog", false},
+		{"Свой", "Свой", true},
+		{"Свой", "свой", false},
+	} {
+		if got := sameCategory(tt.stored, tt.filter); got != tt.want {
+			t.Errorf("sameCategory(%q, %q) = %v, want %v", tt.stored, tt.filter, got, tt.want)
+		}
+	}
+	for _, tt := range []struct {
+		stored, filter string
+		want           bool
+	}{
+		{"МодульОбъекта", "ObjectModule", true},
+		{"objectmodule", "МодульОбъекта", true},
+		{"objectmodule", "OBJECTMODULE", true},
+		{"МодульФормы", "Module", false},
+		{"Модуль", "Module", false},
+		{"МодульОбъекта", "ManagerModule", false},
+	} {
+		if got := sameModuleType(tt.stored, tt.filter); got != tt.want {
+			t.Errorf("sameModuleType(%q, %q) = %v, want %v", tt.stored, tt.filter, got, tt.want)
+		}
 	}
 }
