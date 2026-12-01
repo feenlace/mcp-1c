@@ -194,17 +194,20 @@ func kindPrefix(full string) string {
 // dump.CategoryNameRu resolves a kind to, case-folded. "Catalog", "catalogs" and
 // "Справочник" share one key, so a kind matches whichever language and number
 // the caller wrote it in and whichever the membership is keyed by. An unknown
-// kind keeps its own case-folded spelling.
+// kind keeps its own case-folded spelling. The name is NFC-composed first, as
+// the search filters compose theirs: a decomposed "ОбщийМодуль" is the same kind.
 func kindKey(kind string) string {
-	return strings.ToLower(dump.CategoryNameRu(kind))
+	return strings.ToLower(dump.CategoryNameRu(dump.NFC(kind)))
 }
 
 // fullNameKey is kindKey for a full metadata name: the kind prefix goes through
 // kindKey and the rest is case-folded, so "Catalogs.Partners", "Catalog.Partners"
 // and "Справочник.Partners" compare equal. A name without a dot is only
-// case-folded. dump.canonicalizeContentPath is not reused: it reads the prefix
-// case-sensitively, knows no plural spelling and drops a name without a dot.
+// case-folded. dump.canonicalizeContentPath is not reused: it reads an applied
+// kind's prefix case-sensitively, knows no plural spelling and drops a name
+// without a dot.
 func fullNameKey(full string) string {
+	full = dump.NFC(full)
 	kind, rest, ok := strings.Cut(full, ".")
 	if !ok {
 		return strings.ToLower(full)

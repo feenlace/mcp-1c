@@ -569,6 +569,16 @@ func TestAnalyzeSubsystemsHandler_KindSpellingsOnAnEnglishBase(t *testing.T) {
 		mustContain(t, out, "(1)", "## Catalog.Partners", "- Sales (корень: Sales)")
 		mustNotContain(t, out, "CommonModule.Partners")
 	}
+	// A kind name that arrives decomposed (NFD) is the same kind, in the prefix
+	// and in object_type; spelled by code point, as dump/nfc.go spells it.
+	const decomposedCommonModule = "Общи\u0438\u0306Модуль"
+	for _, out := range []string{
+		containing(decomposedCommonModule+".Partners", ""),
+		containing("Partners", decomposedCommonModule),
+	} {
+		mustContain(t, out, "(1)", "## CommonModule.Partners")
+		mustNotContain(t, out, "Catalog.Partners")
+	}
 	for _, objectType := range []string{"Catalog", "Catalogs", "catalogs", "Справочник"} {
 		out := containing("Partners", objectType)
 		mustContain(t, out, "(1)", "## Catalog.Partners")
