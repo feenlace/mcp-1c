@@ -56,7 +56,7 @@ func SearchCodeTool() *mcp.Tool {
 				},
 				"category": {
 					"type": "string",
-					"description": "Фильтр по типу метаданных: Документ, Справочник, ОбщийМодуль, Обработка, Отчет, РегистрСведений, РегистрНакопления и т.д. Значение чувствительно к регистру (например, 'Документ', не 'документ'). Действует и в конфигурации, и в расширениях."
+					"description": "Фильтр по виду метаданных. Русское имя вида (Документ, Справочник, ОбщийМодуль, Обработка, Отчет, РегистрСведений, РегистрНакопления и другие) сравнивается с учётом регистра: 'Документ', не 'документ'. Английское имя вида в единственном числе (Document, CommonModule) или во множественном, как каталог выгрузки (Documents, CommonModules), сводится к русскому без учёта регистра. Не сводятся Configuration и английские Bot, IntegrationService, WebSocketClient в единственном числе (во множественном сводятся): для них указывай русское имя. Действует и в конфигурации, и в расширениях."
 				},
 				"module": {
 					"type": "string",
@@ -135,7 +135,7 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 		matches, stats, err := index.SearchWithStats(dump.SearchParams{
 			Query:     input.Query,
 			Namespace: input.Namespace,
-			Category:  input.Category,
+			Category:  dump.CategoryNameRu(input.Category),
 			Module:    input.Module,
 			Mode:      mode,
 			Limit:     limit,

@@ -300,6 +300,57 @@ func TestNewSearchCodeHandler_WithFilters(t *testing.T) {
 	}
 }
 
+// TestNewSearchCodeHandler_EnglishCategory checks that an English kind name in
+// category selects the same modules as its Russian spelling instead of nothing.
+func TestNewSearchCodeHandler_EnglishCategory(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Catalogs/Тест/Ext/ObjectModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+	mkBSL(t, dir, "Documents/Тест/Ext/ObjectModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+	mkBSL(t, dir, "CommonModules/Тест/Ext/Module.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+
+	index, err := dump.NewIndex(dir, "", false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	defer index.Close()
+	waitReady(t, index, 30*time.Second)
+
+	handler := NewSearchCodeHandler(index)
+
+	for _, tt := range []struct {
+		category, mode, want string
+	}{
+		{"Document", "exact", "Документ.Тест.МодульОбъекта"},
+		{"document", "smart", "Документ.Тест.МодульОбъекта"},
+		{"Catalogs", "regex", "Справочник.Тест.МодульОбъекта"},
+		{"CommonModule", "exact", "ОбщийМодуль.Тест.Модуль"},
+	} {
+		args, _ := json.Marshal(map[string]any{
+			"query":    "ОбщаяЛогика",
+			"category": tt.category,
+			"mode":     tt.mode,
+		})
+		result, err := handler(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: args},
+		})
+		if err != nil {
+			t.Fatalf("category %q: unexpected error: %v", tt.category, err)
+		}
+		text := result.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(text, tt.want) {
+			t.Errorf("category %q: expected %q in result, got:\n%s", tt.category, tt.want, text)
+		}
+		for _, other := range []string{"Документ.Тест.", "Справочник.Тест.", "ОбщийМодуль.Тест."} {
+			if !strings.HasPrefix(tt.want, other) && strings.Contains(text, other) {
+				t.Errorf("category %q: module of category %q in result, got:\n%s", tt.category, other, text)
+			}
+		}
+	}
+}
+
 func mkBSL(t *testing.T, base, relPath, content string) {
 	t.Helper()
 	full := filepath.Join(base, filepath.FromSlash(relPath))

@@ -1,5 +1,7 @@
 package dump
 
+import "strings"
+
 // MetadataType describes a single 1C metadata kind with its English singular
 // name (used in tool input), English plural (the dump directory name), and
 // the Russian singular display name.
@@ -216,4 +218,45 @@ func init() {
 		categoryNames[ru] = struct{}{}
 	}
 	categoryNames[configModulePrefix] = struct{}{}
+
+	// English spellings of the same categories, for CategoryNameRu. Both the
+	// singular kind names and the plural dump directory names resolve; keys are
+	// lowercase so the lookup is case-insensitive.
+	categoryEnToRu = make(map[string]string, len(metadataTypes)+len(serviceKindEnToRu)+len(dumpDirNames))
+	for _, mt := range metadataTypes {
+		categoryEnToRu[strings.ToLower(mt.SingularEng)] = mt.RussianName
+	}
+	for en, ru := range serviceKindEnToRu {
+		categoryEnToRu[strings.ToLower(en)] = ru
+	}
+	for dir, ru := range dumpDirNames {
+		categoryEnToRu[strings.ToLower(dir)] = ru
+	}
+}
+
+// categoryEnToRu maps a lowercase English kind name, singular ("document") or
+// plural dump directory ("documents"), to the Russian category the index stores.
+// Populated in init above, after categoryNames is complete.
+var categoryEnToRu map[string]string
+
+// CategoryNameRu resolves a metadata kind name to the Russian singular the
+// index stores as a module category and the platform full name (ПолноеИмя())
+// starts with. search_code uses it for the category filter, analyze_subsystems
+// for the kind prefix of a full object name and for object_type.
+//
+// A Russian kind name is returned unchanged, and only an exact spelling is
+// recognised as one. An English kind name, singular ("Document", "CommonModule")
+// or plural dump directory ("Documents", "Catalogs"), is mapped
+// case-insensitively to its Russian singular ("Документ", "ОбщийМодуль",
+// "Справочник"). Anything else, including the singular of a kind known only by
+// its directory (Bot, IntegrationService, WebSocketClient) and "Configuration",
+// is returned unchanged, so an unknown value still selects nothing.
+func CategoryNameRu(category string) string {
+	if _, ok := categoryNames[category]; ok {
+		return category
+	}
+	if ru, ok := categoryEnToRu[strings.ToLower(category)]; ok {
+		return ru
+	}
+	return category
 }
