@@ -60,7 +60,7 @@ func SearchCodeTool() *mcp.Tool {
 				},
 				"module": {
 					"type": "string",
-					"description": "Фильтр по типу модуля: МодульОбъекта, МодульМенеджера, МодульФормы, МодульНабораЗаписей, МодульКоманды, Модуль. Значение чувствительно к регистру (например, 'МодульОбъекта', не 'модульобъекта'). Принимается и английское имя модуля без учёта регистра: ObjectModule, ManagerModule, RecordSetModule, CommandModule, ValueManagerModule, SessionModule, ManagedApplicationModule, OrdinaryApplicationModule, ExternalConnectionModule. Английские Module и FormModule не сводятся: указывай МодульФормы или Модуль."
+					"description": "Фильтр по типу модуля: МодульОбъекта, МодульМенеджера, МодульФормы, МодульНабораЗаписей, МодульКоманды, Модуль. Значение чувствительно к регистру (например, 'МодульОбъекта', не 'модульобъекта'). Принимается и английское имя модуля без учёта регистра: ObjectModule, ManagerModule, RecordSetModule, CommandModule, ValueManagerModule. Английские Module и FormModule не сводятся: указывай МодульФормы или Модуль. Модули конфигурации (модуль сеанса, приложения, внешнего соединения) этим фильтром не выбираются: для них указывай category Конфигурация."
 				},
 				"mode": {
 					"type": "string",

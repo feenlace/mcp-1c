@@ -515,27 +515,29 @@ var configModuleNames = map[string]string{
 }
 
 // moduleEnToRu maps a lowercase English module name, the file name without
-// ".bsl" ("objectmodule", "sessionmodule"), to the Russian module type the index
-// stores. Derived from moduleNameSuffixes and configModuleNames. "Module" is left
-// out: Module.bsl is a form module or an object's own module depending on its
-// directory, so the file name alone does not say which.
+// ".bsl" ("objectmodule", "managermodule"), to the Russian module type the index
+// stores. Derived from moduleNameSuffixes. "Module" is left out: Module.bsl is a
+// form module or an object's own module depending on its directory, so the file
+// name alone does not say which. configModuleNames is left out too: a
+// configuration module is keyed Конфигурация.МодульСеанса.Модуль, its name
+// stands in the object slot and its module type is configModuleSuffix, so no
+// module type selects it.
 var moduleEnToRu = func() map[string]string {
-	m := make(map[string]string, len(moduleNameSuffixes)+len(configModuleNames))
-	for _, names := range []map[string]string{moduleNameSuffixes, configModuleNames} {
-		for file, ru := range names {
-			if file == "Module.bsl" {
-				continue
-			}
-			m[strings.ToLower(strings.TrimSuffix(file, ".bsl"))] = ru
+	m := make(map[string]string, len(moduleNameSuffixes))
+	for file, ru := range moduleNameSuffixes {
+		if file == "Module.bsl" {
+			continue
 		}
+		m[strings.ToLower(strings.TrimSuffix(file, ".bsl"))] = ru
 	}
 	return m
 }()
 
 // ModuleNameRu resolves a module type filter to the Russian module type the index
-// stores. An English module name ("ObjectModule", "ManagerModule",
-// "SessionModule") is mapped case-insensitively; anything else, including a
-// Russian name and the English "Module" and "FormModule", is returned unchanged.
+// stores. An English module name ("ObjectModule", "ManagerModule") is mapped
+// case-insensitively; anything else, including a Russian name, the English
+// "Module" and "FormModule" and the configuration modules ("SessionModule"), is
+// returned unchanged.
 func ModuleNameRu(module string) string {
 	if ru, ok := moduleEnToRu[strings.ToLower(module)]; ok {
 		return ru

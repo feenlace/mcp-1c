@@ -3,8 +3,9 @@ package dump
 import "testing"
 
 // TestModuleNameRu pins the English module names the module filter accepts: the
-// file names of moduleNameSuffixes and configModuleNames without ".bsl", in any
-// case. A Russian name, the ambiguous "Module" and anything unknown pass through.
+// file names of moduleNameSuffixes without ".bsl", in any case. A Russian name,
+// the ambiguous "Module", a configuration module and anything unknown pass
+// through: no module type selects a configuration module.
 func TestModuleNameRu(t *testing.T) {
 	for _, tt := range []struct{ in, want string }{
 		{"ObjectModule", "МодульОбъекта"},
@@ -12,7 +13,8 @@ func TestModuleNameRu(t *testing.T) {
 		{"RecordSetModule", "МодульНабораЗаписей"},
 		{"CommandModule", "МодульКоманды"},
 		{"ValueManagerModule", "МодульМенеджераЗначения"},
-		{"SessionModule", "МодульСеанса"},
+		{"SessionModule", "SessionModule"},
+		{"ManagedApplicationModule", "ManagedApplicationModule"},
 		{"МодульМенеджера", "МодульМенеджера"},
 		{"Module", "Module"},
 		{"FormModule", "FormModule"},
