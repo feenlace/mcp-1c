@@ -514,6 +514,35 @@ var configModuleNames = map[string]string{
 	"OrdinaryApplicationModule.bsl": "МодульОбычногоПриложения",
 }
 
+// moduleEnToRu maps a lowercase English module name, the file name without
+// ".bsl" ("objectmodule", "sessionmodule"), to the Russian module type the index
+// stores. Derived from moduleNameSuffixes and configModuleNames. "Module" is left
+// out: Module.bsl is a form module or an object's own module depending on its
+// directory, so the file name alone does not say which.
+var moduleEnToRu = func() map[string]string {
+	m := make(map[string]string, len(moduleNameSuffixes)+len(configModuleNames))
+	for _, names := range []map[string]string{moduleNameSuffixes, configModuleNames} {
+		for file, ru := range names {
+			if file == "Module.bsl" {
+				continue
+			}
+			m[strings.ToLower(strings.TrimSuffix(file, ".bsl"))] = ru
+		}
+	}
+	return m
+}()
+
+// ModuleNameRu resolves a module type filter to the Russian module type the index
+// stores. An English module name ("ObjectModule", "ManagerModule",
+// "SessionModule") is mapped case-insensitively; anything else, including a
+// Russian name and the English "Module" and "FormModule", is returned unchanged.
+func ModuleNameRu(module string) string {
+	if ru, ok := moduleEnToRu[strings.ToLower(module)]; ok {
+		return ru
+	}
+	return module
+}
+
 // extensionDirName is the top-level dump directory that holds configuration
 // extensions ("Расширения"). Inside it each extension owns a subtree that
 // mirrors the base-config layout: Расширения/<ext>/<Kind>/<name>/Ext/<File>.bsl.

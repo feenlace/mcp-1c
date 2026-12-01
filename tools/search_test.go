@@ -351,6 +351,48 @@ func TestNewSearchCodeHandler_EnglishCategory(t *testing.T) {
 	}
 }
 
+// TestNewSearchCodeHandler_EnglishModule checks that an English module name in
+// module selects the same modules as its Russian spelling instead of nothing.
+func TestNewSearchCodeHandler_EnglishModule(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Catalogs/Тест/Ext/ObjectModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+	mkBSL(t, dir, "Catalogs/Тест/Ext/ManagerModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+
+	index, err := dump.NewIndex(dir, "", false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	defer index.Close()
+	waitReady(t, index, 30*time.Second)
+
+	handler := NewSearchCodeHandler(index)
+
+	for _, tt := range []struct {
+		module, want, other string
+	}{
+		{"ManagerModule", "Справочник.Тест.МодульМенеджера", "Справочник.Тест.МодульОбъекта"},
+		{"objectmodule", "Справочник.Тест.МодульОбъекта", "Справочник.Тест.МодульМенеджера"},
+	} {
+		args, _ := json.Marshal(map[string]any{
+			"query":  "ОбщаяЛогика",
+			"module": tt.module,
+			"mode":   "exact",
+		})
+		result, err := handler(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: args},
+		})
+		if err != nil {
+			t.Fatalf("module %q: unexpected error: %v", tt.module, err)
+		}
+		text := result.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(text, tt.want) || strings.Contains(text, tt.other) {
+			t.Errorf("module %q: expected only %q in result, got:\n%s", tt.module, tt.want, text)
+		}
+	}
+}
+
 func mkBSL(t *testing.T, base, relPath, content string) {
 	t.Helper()
 	full := filepath.Join(base, filepath.FromSlash(relPath))

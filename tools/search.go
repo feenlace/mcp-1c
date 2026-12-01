@@ -60,7 +60,7 @@ func SearchCodeTool() *mcp.Tool {
 				},
 				"module": {
 					"type": "string",
-					"description": "Фильтр по типу модуля: МодульОбъекта, МодульМенеджера, МодульФормы, МодульНабораЗаписей, МодульКоманды, Модуль. Значение чувствительно к регистру (например, 'МодульОбъекта', не 'модульобъекта')."
+					"description": "Фильтр по типу модуля: МодульОбъекта, МодульМенеджера, МодульФормы, МодульНабораЗаписей, МодульКоманды, Модуль. Значение чувствительно к регистру (например, 'МодульОбъекта', не 'модульобъекта'). Принимается и английское имя модуля без учёта регистра: ObjectModule, ManagerModule, RecordSetModule, CommandModule, ValueManagerModule, SessionModule, ManagedApplicationModule, OrdinaryApplicationModule, ExternalConnectionModule. Английские Module и FormModule не сводятся: указывай МодульФормы или Модуль."
 				},
 				"mode": {
 					"type": "string",
@@ -136,7 +136,7 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 			Query:     input.Query,
 			Namespace: input.Namespace,
 			Category:  dump.CategoryNameRu(input.Category),
-			Module:    input.Module,
+			Module:    dump.ModuleNameRu(input.Module),
 			Mode:      mode,
 			Limit:     limit,
 		})
