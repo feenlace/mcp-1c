@@ -203,6 +203,13 @@ var serviceFormDumpDirs = map[string]string{
 	"FilterCriterion": "FilterCriteria",
 }
 
+// IsServiceFormKind reports whether objectType is one of the kinds
+// serviceFormDumpDirs adds to FindFormFiles.
+func IsServiceFormKind(objectType string) bool {
+	_, ok := serviceFormDumpDirs[objectType]
+	return ok
+}
+
 // commonFormsDumpDir is the dump directory holding common forms.
 //
 // It is a separate constant and NOT an entry in metadataTypes, because a common

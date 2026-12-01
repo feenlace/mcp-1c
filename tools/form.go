@@ -116,9 +116,21 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		}
 
 		// Hit the 1C HTTP endpoint for the form's Name and Title (Synonym).
+		//
+		// Not for a document journal, a settings storage or a filter criterion
+		// read from a dump: the service's НайтиМетаданныеПоТипуИИмени has no
+		// such kinds and answers 404, and that expected 404 would put the
+		// «check the address and credentials» note under a form the dump read
+		// in full. The service is asked only when the dump did not answer, so
+		// a failure is reported exactly as before.
 		var form onec.FormStructure
 		endpoint := fmt.Sprintf("/form/%s/%s", input.ObjectType, input.ObjectName)
-		httpErr := client.Get(ctx, endpoint, &form)
+		var httpErr error
+		askService := func() { httpErr = client.Get(ctx, endpoint, &form) }
+		dumpOnlyKind := dumpDir != "" && dump.IsServiceFormKind(input.ObjectType)
+		if !dumpOnlyKind {
+			askService()
+		}
 
 		// If --dump is wired up, parse the matching Form.xml: that file is
 		// where this code reads Elements/Commands/Handlers from.
@@ -173,6 +185,10 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		var dynamicLists []dump.FormDynamicList
 		if dumpDir != "" {
 			dumpForm, readOutcome, dumpLists, dumpErr := formFromDump(dumpDir, input.ObjectType, input.ObjectName, input.FormName)
+			if dumpOnlyKind && (dumpErr != nil || dumpForm == nil) && !errors.Is(dumpErr, errFormNotInDump) {
+				askService()
+				serviceNamedForm = form.Name != ""
+			}
 			switch {
 			case dumpErr == nil && dumpForm != nil:
 				namedFormWithoutStructure = input.FormName != "" && !suppliesStructure(dumpForm, dumpLists)
