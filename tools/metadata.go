@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -100,14 +101,26 @@ type metadataInput struct {
 	Filter string `json:"filter"`
 }
 
-// noiseSuffixes lists suffixes of auto-generated objects to filter out.
+// noiseSuffixes lists name suffixes of the attached-files catalogs BSP generates
+// for an owner object. The English spelling is what a configuration authored in
+// English (e.g. 1C:ERP WE) names the same catalogs with. Only catalogs are noise:
+// a common command, a defined type or a role whose name ends in the same word is
+// an ordinary object (ОбщаяКоманда.ПрисоединенныеФайлы, ОбщаяКоманда.AttachedFiles).
 var noiseSuffixes = []string{
 	"ПрисоединенныеФайлы",
 	"ПрисоединённыеФайлы",
+	"AttachedFiles",
 }
 
-// isNoise returns true if the object name is auto-generated noise.
-func isNoise(name string) bool {
+// noiseCategory is the get_metadata_tree key of the only kind noiseSuffixes
+// apply to, and noiseKinds are its full-name prefixes: Russian after a dump, and
+// English as ПолноеИмя() spells it in a configuration with ScriptVariant=English.
+const noiseCategory = "Справочники"
+
+var noiseKinds = []string{"Справочник", "Catalog"}
+
+// hasNoiseSuffix reports whether a bare object name ends in one of noiseSuffixes.
+func hasNoiseSuffix(name string) bool {
 	for _, suffix := range noiseSuffixes {
 		if strings.HasSuffix(name, suffix) {
 			return true
@@ -116,17 +129,26 @@ func isNoise(name string) bool {
 	return false
 }
 
-// filterNoise removes auto-generated objects from the metadata tree.
+// isNoise reports whether a full metadata name ("Справочник.КонтрагентыПрисоединенныеФайлы")
+// is an auto-generated attached-files catalog.
+func isNoise(fullName string) bool {
+	kind, name, ok := strings.Cut(fullName, ".")
+	return ok && slices.Contains(noiseKinds, kind) && hasNoiseSuffix(name)
+}
+
+// filterNoise removes auto-generated attached-files catalogs from the metadata tree.
 func filterNoise(tree map[string][]string) {
-	for key, items := range tree {
-		filtered := items[:0]
-		for _, name := range items {
-			if !isNoise(name) {
-				filtered = append(filtered, name)
-			}
-		}
-		tree[key] = filtered
+	items, ok := tree[noiseCategory]
+	if !ok {
+		return
 	}
+	filtered := items[:0]
+	for _, name := range items {
+		if !hasNoiseSuffix(name) {
+			filtered = append(filtered, name)
+		}
+	}
+	tree[noiseCategory] = filtered
 }
 
 // NewMetadataHandler returns a ToolHandler that fetches the metadata tree from 1C.
