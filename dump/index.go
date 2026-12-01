@@ -2926,7 +2926,7 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 			unreadable++
 			continue
 		}
-		lines := strings.Split(content, "\n")
+		lines := splitLines(content)
 
 		// Score each line by counting how many distinct query tokens it contains.
 		// Pick the line with the highest score; on ties, prefer the first occurrence.

@@ -264,6 +264,36 @@ func TestIndex_SearchLineByLineOnCRLF(t *testing.T) {
 	}
 }
 
+// TestIndex_SearchSmartContextOnCRLF pins the smart path on a CRLF module: the
+// quoted context is shown without the carriage returns of the line terminators.
+func TestIndex_SearchSmartContextOnCRLF(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Catalogs/Тест/Ext/ObjectModule.bsl",
+		"Процедура Тест()\r\n\tОбновитьЦены();\r\nКонецПроцедуры\r\n")
+
+	idx, err := NewIndex(dir, "", false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	defer idx.Close()
+	waitReady(t, idx, 30*time.Second)
+
+	matches, _, err := idx.Search(SearchParams{
+		Query: "ОбновитьЦены",
+		Mode:  SearchModeSmart,
+		Limit: 50,
+	})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(matches) != 1 || matches[0].Line != 2 {
+		t.Fatalf("expected one match on line 2, got %+v", matches)
+	}
+	if strings.Contains(matches[0].Context, "\r") {
+		t.Errorf("context must not carry a carriage return: %q", matches[0].Context)
+	}
+}
+
 func TestIndex_SearchRegexInvalid(t *testing.T) {
 	dir := t.TempDir()
 	mkBSLFile(t, dir, "Catalogs/Тест/Ext/ObjectModule.bsl",
