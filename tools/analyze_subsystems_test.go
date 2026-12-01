@@ -287,7 +287,7 @@ func TestComputeIntersections_RootAttribution(t *testing.T) {
 }
 
 // TestComputeSubsystems_OmitsNoise (bug #7) proves an auto-generated
-// attached-files object, in every spelling noiseSuffixes covers, is neither a
+// attached-files catalog, in every spelling noiseSuffixes covers, is neither a
 // false orphan nor an intersection when it appears in >=2 subsystems, mirroring
 // the noise filtering get_metadata_tree applies.
 func TestComputeSubsystems_OmitsNoise(t *testing.T) {
@@ -295,6 +295,7 @@ func TestComputeSubsystems_OmitsNoise(t *testing.T) {
 		"Справочник.КонтрагентыПрисоединенныеФайлы",
 		"Справочник.КонтрагентыПрисоединённыеФайлы",
 		"Справочник.CompaniesAttachedFiles",
+		"Catalog.CompaniesAttachedFiles",
 	} {
 		t.Run(noise, func(t *testing.T) {
 			forest := onec.SubsystemForest{
@@ -310,6 +311,32 @@ func TestComputeSubsystems_OmitsNoise(t *testing.T) {
 			forest.Subsystems = nil
 			forest.AllObjects = []string{noise}
 			mustNotContain(t, computeOrphans(forest), noise)
+		})
+	}
+}
+
+// TestComputeSubsystems_KeepsNonCatalogAttachedFiles proves the noise suffixes
+// apply to catalogs only: a common command, a defined type or a role whose name
+// ends in the same word is an ordinary object and is reported like any other.
+func TestComputeSubsystems_KeepsNonCatalogAttachedFiles(t *testing.T) {
+	for _, obj := range []string{
+		"ОбщаяКоманда.AttachedFiles",
+		"ОбщаяКоманда.ПрисоединенныеФайлы",
+		"ОпределяемыйТип.ПрисоединенныеФайлыИзображенийТорговоеПредложение",
+		"Роль.ReadAttachedFilesRMDocuments",
+	} {
+		t.Run(obj, func(t *testing.T) {
+			forest := onec.SubsystemForest{
+				Subsystems: []onec.SubsystemNode{
+					{Name: "Продажи", FullName: "Подсистема.Продажи", Content: []string{obj}},
+					{Name: "Закупки", FullName: "Подсистема.Закупки", Content: []string{obj}},
+				},
+			}
+			mustContain(t, computeIntersections(forest, false), "## "+obj, "# Объекты в нескольких подсистемах (1)")
+
+			forest.Subsystems = nil
+			forest.AllObjects = []string{obj}
+			mustContain(t, computeOrphans(forest), obj)
 		})
 	}
 }
