@@ -144,7 +144,7 @@ func TestFormatMetadataTree_UnknownCategory(t *testing.T) {
 		"НовыйТип":    {"ОбъектНовогоТипа", "ЕщеОдинОбъект"},
 	}
 
-	result := formatMetadataTree(tree, nil, "")
+	result := formatMetadataTree(tree, nil, "", false)
 
 	// Known category should be rendered.
 	if !strings.Contains(result, "## Справочники") {
@@ -177,7 +177,7 @@ func TestFormatMetadataTree_Order(t *testing.T) {
 		"Роли":                 {"Администратор"},
 	}
 
-	result := formatMetadataTree(tree, nil, "")
+	result := formatMetadataTree(tree, nil, "", false)
 
 	// Known categories must appear before unknown ones.
 	idxSpravochniki := strings.Index(result, "## Справочники")
@@ -213,7 +213,7 @@ func TestFormatMetadataTree_DefinedTypes(t *testing.T) {
 		"ОпределяемыеТипы": {"ЗначениеДоступа", "СуммаДокумента"},
 	}
 
-	result := formatMetadataTree(tree, nil, "")
+	result := formatMetadataTree(tree, nil, "", false)
 
 	if !strings.Contains(result, "## Определяемые типы") {
 		t.Errorf("expected 'Определяемые типы' section title, got:\n%s", result)
@@ -232,7 +232,7 @@ func TestFormatMetadataSummary_DefinedTypes(t *testing.T) {
 		"ОпределяемыеТипы": {"ЗначениеДоступа"},
 	}
 
-	result := formatMetadataSummary(tree, nil)
+	result := formatMetadataSummary(tree, nil, false)
 
 	if !strings.Contains(result, "Определяемые типы") {
 		t.Errorf("expected 'Определяемые типы' in summary, got:\n%s", result)
@@ -312,10 +312,10 @@ func TestMetadataHandler_WarningsSurfaced(t *testing.T) {
 func TestMetadataHandler_NoWarningsIsByteIdentical(t *testing.T) {
 	tree := map[string][]string{"Справочники": {"Контрагенты"}}
 
-	if got, want := formatMetadataSummary(tree, nil), formatMetadataSummary(tree, []string{}); got != want {
+	if got, want := formatMetadataSummary(tree, nil, false), formatMetadataSummary(tree, []string{}, false); got != want {
 		t.Errorf("empty warnings must render identically to nil:\n%q\nvs\n%q", got, want)
 	}
-	if strings.Contains(formatMetadataTree(tree, nil, ""), "Диагностика") {
+	if strings.Contains(formatMetadataTree(tree, nil, "", false), "Диагностика") {
 		t.Error("a clean tree must not emit a diagnostics line")
 	}
 }

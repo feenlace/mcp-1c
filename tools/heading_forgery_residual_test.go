@@ -165,7 +165,7 @@ func containedSinks() []residualSite {
 						"Справочники":  {forgeryPayload},
 						forgeryPayload: {forgeryPayload},
 					},
-					[]string{forgeryPayload})
+					[]string{forgeryPayload}, false)
 			},
 		},
 		{
@@ -178,7 +178,7 @@ func containedSinks() []residualSite {
 						"Справочники":  {forgeryPayload},
 						forgeryPayload: {forgeryPayload},
 					},
-					[]string{forgeryPayload}, "")
+					[]string{forgeryPayload}, "", false)
 			},
 		},
 		{

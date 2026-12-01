@@ -184,24 +184,20 @@ func NewMetadataHandler(client *onec.Client) mcp.ToolHandler {
 			delete(tree, key)
 		}
 
+		catalogsBeforeFilter := len(tree[noiseCategory])
 		filterNoise(tree)
+		noiseFiltered := len(tree[noiseCategory]) < catalogsBeforeFilter
 
 		if input.Filter != "" {
 			filtered := make(map[string][]string)
 			if items, ok := tree[input.Filter]; ok {
 				filtered[input.Filter] = items
 			}
-			// The filter is carried into the renderer because an empty result
-			// has two different meanings and the renderer cannot tell them
-			// apart from the map alone: a category that answered with nothing,
-			// and a category the answer never contained. Both used to print a
-			// bare header and nothing else, which reads as «this category is
-			// empty» for a question 1С never answered.
-			return textResult(formatMetadataTree(filtered, warnings, input.Filter)), nil
+			return textResult(formatMetadataTree(filtered, warnings, input.Filter, noiseFiltered)), nil
 		}
 
 		// Without filter — return only category names and counts.
-		return textResult(formatMetadataSummary(tree, warnings)), nil
+		return textResult(formatMetadataSummary(tree, warnings, noiseFiltered)), nil
 	})
 }
 
@@ -254,16 +250,17 @@ const emptyTreeNotice = "В ответе 1С не оказалось ни одн
 const emptyCategoryNotice = "Категории %q в ответе 1С нет. Вызовите get_metadata_tree " +
 	"без параметра filter, чтобы увидеть категории, которые в ответе есть.\n"
 
+const emptyKeyNotice = "Ключ %q присутствует в ответе 1С, но список объектов пуст.\n"
+
+const emptyKeysNotice = "В ответе 1С есть ключи, но объектов для показа нет.\n"
+
+const filteredCatalogsNotice = "1С вернула справочники, но после исключения справочников присоединённых файлов объектов для показа нет.\n"
+
 // formatMetadataTree formats the metadata tree as markdown text.
-//
-// filter is the category the caller asked for, or "" when it asked for none. It
-// is needed because an empty tree is ambiguous by itself: see emptyTreeNotice
-// and emptyCategoryNotice, which are the two answers it used to conflate into
-// one bare header.
 //
 // warnings carries the collections 1C could not read; it is rendered right under
 // the header so a partial tree cannot be read as a complete one.
-func formatMetadataTree(tree map[string][]string, warnings []string, filter string) string {
+func formatMetadataTree(tree map[string][]string, warnings []string, filter string, noiseFiltered bool) string {
 	var b strings.Builder
 	b.WriteString("# Метаданные конфигурации 1С\n\n")
 	writeMetadataWarnings(&b, warnings)
@@ -310,10 +307,23 @@ func formatMetadataTree(tree map[string][]string, warnings []string, filter stri
 	}
 
 	if shown == 0 {
-		if filter != "" {
+		_, filterPresent := tree[filter]
+		switch {
+		case filter != "" && !filterPresent:
 			fmt.Fprintf(&b, emptyCategoryNotice, filter)
-		} else {
+		case filter == noiseCategory && noiseFiltered:
+			b.WriteString(filteredCatalogsNotice)
+		case filter != "":
+			if !rendered[filter] {
+				b.WriteString(unknownKeyNotice + "\n\n")
+			}
+			fmt.Fprintf(&b, emptyKeyNotice, filter)
+		case len(tree) == 0:
 			b.WriteString(emptyTreeNotice)
+		case noiseFiltered:
+			b.WriteString(filteredCatalogsNotice)
+		default:
+			b.WriteString(emptyKeysNotice)
 		}
 	}
 
@@ -322,7 +332,7 @@ func formatMetadataTree(tree map[string][]string, warnings []string, filter stri
 
 // formatMetadataSummary returns a compact summary: category names with object counts.
 // warnings carries the collections 1C could not read (see writeMetadataWarnings).
-func formatMetadataSummary(tree map[string][]string, warnings []string) string {
+func formatMetadataSummary(tree map[string][]string, warnings []string, noiseFiltered bool) string {
 	var b strings.Builder
 	b.WriteString("# Метаданные конфигурации 1С (сводка)\n\n")
 	writeMetadataWarnings(&b, warnings)
@@ -349,7 +359,14 @@ func formatMetadataSummary(tree map[string][]string, warnings []string) string {
 	}
 
 	if known == 0 && len(unknown) == 0 {
-		b.WriteString(emptyTreeNotice)
+		switch {
+		case len(tree) == 0:
+			b.WriteString(emptyTreeNotice)
+		case noiseFiltered:
+			b.WriteString(filteredCatalogsNotice)
+		default:
+			b.WriteString(emptyKeysNotice)
+		}
 		return b.String()
 	}
 

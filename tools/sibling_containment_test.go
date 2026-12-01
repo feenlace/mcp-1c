@@ -219,7 +219,7 @@ func TestDiagnosticCausesIsOneSeam(t *testing.T) {
 func TestUnknownMetadataKeyHeadingIsContained(t *testing.T) {
 	for what, key := range hostileQueries {
 		t.Run(what, func(t *testing.T) {
-			out := formatMetadataTree(map[string][]string{key: {"Объект1"}}, nil, key)
+			out := formatMetadataTree(map[string][]string{key: {"Объект1"}}, nil, key, false)
 			heads := headingLines(out)
 			// TWO headings: this renderer's own `# Метаданные конфигурации 1С` title
 			// and the one `## ` section. A third would be the key having escaped.
@@ -237,7 +237,7 @@ func TestUnknownMetadataKeyHeadingIsContained(t *testing.T) {
 	// THE OTHER HALF: a KNOWN category is ours and is NOT wrapped in code marks.
 	// Without this the test above would also pass on a change that put every
 	// heading in this file inside a span.
-	known := formatMetadataTree(map[string][]string{"Справочники": {"Номенклатура"}}, nil, "")
+	known := formatMetadataTree(map[string][]string{"Справочники": {"Номенклатура"}}, nil, "", false)
 	kh := headingLines(known)
 	if len(kh) != 2 {
 		t.Fatalf("a known category produced %d heading lines, want 2:\n%s", len(kh), known)
@@ -286,7 +286,7 @@ func TestMetadataSummaryUnknownKeyCannotForgeAHeading(t *testing.T) {
 
 	for what, key := range hostileQueries {
 		t.Run(what, func(t *testing.T) {
-			out := formatMetadataSummary(map[string][]string{key: {"Объект1"}}, nil)
+			out := formatMetadataSummary(map[string][]string{key: {"Объект1"}}, nil, false)
 			// ONE heading: this renderer's own «# Метаданные конфигурации 1С (сводка)».
 			// A second is the key having escaped its list item.
 			if heads := headingLines(out); len(heads) != 1 {
@@ -309,7 +309,7 @@ func TestMetadataSummaryUnknownKeyCannotForgeAHeading(t *testing.T) {
 	ordinary := formatMetadataSummary(map[string][]string{
 		"Справочники": {"Номенклатура"},
 		"НовыйВид":    {"Объект1"},
-	}, nil)
+	}, nil, false)
 	for _, want := range []string{
 		"- **Справочники** (1) — filter=\"Справочники\"\n",
 		"- **НовыйВид** (1) — filter=\"НовыйВид\"\n",
@@ -336,7 +336,7 @@ func TestMetadataSectionItemCannotForgeAHeading(t *testing.T) {
 
 	for what, name := range hostileQueries {
 		t.Run(what, func(t *testing.T) {
-			out := formatMetadataTree(map[string][]string{"Справочники": {name}}, nil, "")
+			out := formatMetadataTree(map[string][]string{"Справочники": {name}}, nil, "", false)
 			// TWO headings: the «# Метаданные конфигурации 1С» title and the one
 			// `## Справочники` section. A third is the object name having escaped.
 			if heads := headingLines(out); len(heads) != 2 {
@@ -352,7 +352,7 @@ func TestMetadataSectionItemCannotForgeAHeading(t *testing.T) {
 
 	// THE OTHER HALF: an ordinary object name is BYTE-IDENTICAL, with no code marks
 	// added. This is the assertion that refuses inlineCode here.
-	ordinary := formatMetadataTree(map[string][]string{"Справочники": {"Номенклатура"}}, nil, "")
+	ordinary := formatMetadataTree(map[string][]string{"Справочники": {"Номенклатура"}}, nil, "", false)
 	if !strings.Contains(ordinary, "## Справочники\n- Номенклатура\n") {
 		t.Errorf("an ordinary metadata section moved:\n%s", ordinary)
 	}

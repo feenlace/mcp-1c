@@ -57,6 +57,26 @@ func TestSearchCodeTool(t *testing.T) {
 			t.Errorf("missing property %q in schema", field)
 		}
 	}
+	query, ok := props["query"].(map[string]any)
+	if !ok {
+		t.Fatal("query schema is not an object")
+	}
+	description, ok := query["description"].(string)
+	if !ok {
+		t.Fatal("query description is not a string")
+	}
+	for _, want := range []string{
+		"В режиме regex", "^ и $ означают начало и конец строки",
+		"В режиме exact", "^ и $ ищутся как обычные символы",
+		"совпадение не может переходить на соседнюю строку",
+	} {
+		if !strings.Contains(description, want) {
+			t.Errorf("query description does not explain %q: %s", want, description)
+		}
+	}
+	if strings.Contains(description, "запрос с переводом строки ничего не найдёт") {
+		t.Errorf("query description incorrectly excludes a matching regex alternative: %s", description)
+	}
 }
 
 func TestFormatSearchResult(t *testing.T) {

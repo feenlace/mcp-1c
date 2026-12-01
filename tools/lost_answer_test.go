@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -123,6 +124,79 @@ func TestEmptyAnswerIsNotAnEmptyConfiguration(t *testing.T) {
 	}
 	if !strings.Contains(ok, "Для получения списка объектов вызови") {
 		t.Fatalf("the invitation is missing from an answer that has something to filter:\n%s", ok)
+	}
+}
+
+func TestMetadataHandlerDistinguishesEmptyResults(t *testing.T) {
+	allEmpty := make(map[string][]string, len(metadataCategories))
+	for _, cat := range metadataCategories {
+		allEmpty[cat.key] = []string{}
+	}
+	emptyBody, err := json.Marshal(allEmpty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allEmpty["Справочники"] = []string{"CompaniesAttachedFiles", "КонтрагентыПрисоединенныеФайлы"}
+	filteredBody, err := json.Marshal(allEmpty)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name, body, args string
+		want, reject     []string
+	}{
+		{"absent category", `{"Документы":["Заказ"]}`, `{"filter":"Справочники"}`,
+			[]string{`Категории "Справочники" в ответе 1С нет`}, nil},
+		{"category name is exact", `{"Справочники":[]}`, `{"filter":"справочники"}`,
+			[]string{`Категории "справочники" в ответе 1С нет`}, nil},
+		{"category alias is not a key", `{"Справочники":[]}`, `{"filter":"Catalogs"}`,
+			[]string{`Категории "Catalogs" в ответе 1С нет`}, nil},
+		{"present empty category", `{"Справочники":[]}`, `{"filter":"Справочники"}`,
+			[]string{`Ключ "Справочники" присутствует в ответе 1С, но список объектов пуст`}, []string{"Категории", "после исключения"}},
+		{"present null category", `{"Справочники":null}`, `{"filter":"Справочники"}`,
+			[]string{`Ключ "Справочники" присутствует в ответе 1С, но список объектов пуст`}, []string{"Категории", "после исключения"}},
+		{"unknown empty key", `{"НовыйТип":[]}`, `{"filter":"НовыйТип"}`,
+			[]string{`Ключ "НовыйТип" присутствует в ответе 1С, но список объектов пуст`, "этот сервер не знает"}, []string{"Категории"}},
+		{"unknown empty key is escaped", `{"НовыйТип\n## подмена":[]}`, `{"filter":"НовыйТип\n## подмена"}`,
+			[]string{`Ключ "НовыйТип\n## подмена"`, "этот сервер не знает"}, []string{"\n## подмена"}},
+		{"filtered category", `{"Справочники":["CompaniesAttachedFiles","КонтрагентыПрисоединенныеФайлы"]}`, `{"filter":"Справочники"}`,
+			[]string{"после исключения справочников присоединённых файлов объектов для показа нет"}, []string{"Категории", "CompaniesAttachedFiles"}},
+		{"filtered category with warnings", `{"Справочники":["CompaniesAttachedFiles"],"warnings":["нет доступа"]}`, `{"filter":"Справочники"}`,
+			[]string{"после исключения справочников присоединённых файлов объектов для показа нет", "нет доступа"}, []string{"Категории"}},
+		{"another empty category", `{"Справочники":["CompaniesAttachedFiles"],"Документы":[]}`, `{"filter":"Документы"}`,
+			[]string{`Ключ "Документы" присутствует в ответе 1С, но список объектов пуст`}, []string{"Категории", "после исключения"}},
+		{"empty summary", string(emptyBody), `{}`,
+			[]string{"В ответе 1С есть ключи, но объектов для показа нет"}, []string{"не оказалось ни одной категории", "после исключения"}},
+		{"empty unknown key summary", `{"НовыйТип":[]}`, `{}`,
+			[]string{"В ответе 1С есть ключи, но объектов для показа нет"}, []string{"не оказалось ни одной категории", "категории метаданных"}},
+		{"filtered summary", string(filteredBody), `{}`,
+			[]string{"после исключения справочников присоединённых файлов объектов для показа нет"}, []string{"не оказалось ни одной категории", "Версию расширения", "Права учётной записи"}},
+		{"filtered summary with warnings", `{"Справочники":["CompaniesAttachedFiles"],"warnings":["нет доступа"],"errors":["ошибка чтения"]}`, `{}`,
+			[]string{"после исключения справочников присоединённых файлов объектов для показа нет", "нет доступа", "ошибка чтения"}, []string{"не оказалось ни одной категории"}},
+		{"mixed summary", `{"Справочники":["CompaniesAttachedFiles","Контрагенты"],"ОбщиеКоманды":["AttachedFiles"]}`, `{}`,
+			[]string{`**Справочники** (1)`, `**Общие команды** (1)`}, []string{"после исключения", "не оказалось ни одной категории"}},
+		{"mixed category", `{"Справочники":["CompaniesAttachedFiles","Контрагенты"]}`, `{"filter":"Справочники"}`,
+			[]string{"Контрагенты"}, []string{"после исключения", "CompaniesAttachedFiles"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewMetadataHandler(metadataReplay(t, tc.body))
+			text, isErr, err := callTool(t, h, tc.args)
+			if err != nil || isErr {
+				t.Fatalf("metadata call failed: err=%v isError=%v text=%s", err, isErr, text)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("missing %q in %s", want, text)
+				}
+			}
+			for _, reject := range tc.reject {
+				if strings.Contains(text, reject) {
+					t.Errorf("unexpected %q in %s", reject, text)
+				}
+			}
+		})
 	}
 }
 
