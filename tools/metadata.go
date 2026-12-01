@@ -100,10 +100,13 @@ type metadataInput struct {
 	Filter string `json:"filter"`
 }
 
-// noiseSuffixes lists suffixes of auto-generated objects to filter out.
+// noiseSuffixes lists suffixes of auto-generated objects to filter out. The
+// English spelling is what a configuration authored in English (e.g. 1C:ERP WE)
+// names the same attached-files catalogs with.
 var noiseSuffixes = []string{
 	"ПрисоединенныеФайлы",
 	"ПрисоединённыеФайлы",
+	"AttachedFiles",
 }
 
 // isNoise returns true if the object name is auto-generated noise.

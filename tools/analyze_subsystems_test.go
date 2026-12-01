@@ -286,20 +286,32 @@ func TestComputeIntersections_RootAttribution(t *testing.T) {
 	mustContain(t, normal, "## Справочник.Контрагенты", "корень: Продажи")
 }
 
-// TestComputeIntersections_OmitsNoise (bug #7) proves an auto-generated noise
-// object appearing in >=2 subsystems is NOT reported by intersections, mirroring
-// the noise filtering computeOrphans already applies.
-func TestComputeIntersections_OmitsNoise(t *testing.T) {
-	noise := "Справочник.КонтрагентыПрисоединенныеФайлы"
-	forest := onec.SubsystemForest{
-		Subsystems: []onec.SubsystemNode{
-			{Name: "Продажи", FullName: "Подсистема.Продажи", Content: []string{noise}},
-			{Name: "Закупки", FullName: "Подсистема.Закупки", Content: []string{noise}},
-		},
+// TestComputeSubsystems_OmitsNoise (bug #7) proves an auto-generated
+// attached-files object, in every spelling noiseSuffixes covers, is neither a
+// false orphan nor an intersection when it appears in >=2 subsystems, mirroring
+// the noise filtering get_metadata_tree applies.
+func TestComputeSubsystems_OmitsNoise(t *testing.T) {
+	for _, noise := range []string{
+		"Справочник.КонтрагентыПрисоединенныеФайлы",
+		"Справочник.КонтрагентыПрисоединённыеФайлы",
+		"Справочник.CompaniesAttachedFiles",
+	} {
+		t.Run(noise, func(t *testing.T) {
+			forest := onec.SubsystemForest{
+				Subsystems: []onec.SubsystemNode{
+					{Name: "Продажи", FullName: "Подсистема.Продажи", Content: []string{noise}},
+					{Name: "Закупки", FullName: "Подсистема.Закупки", Content: []string{noise}},
+				},
+			}
+			out := computeIntersections(forest, false)
+			mustNotContain(t, out, noise)
+			mustContain(t, out, "# Объекты в нескольких подсистемах (0)")
+
+			forest.Subsystems = nil
+			forest.AllObjects = []string{noise}
+			mustNotContain(t, computeOrphans(forest), noise)
+		})
 	}
-	out := computeIntersections(forest, false)
-	mustNotContain(t, out, noise, "ПрисоединенныеФайлы")
-	mustContain(t, out, "# Объекты в нескольких подсистемах (0)")
 }
 
 func TestComputeIntersections_None(t *testing.T) {
