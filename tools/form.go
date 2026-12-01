@@ -24,6 +24,7 @@ func FormStructureTool() *mcp.Tool {
 			"Используй когда нужно понять как выглядит форма документа, справочника или обработки. " +
 			"Полный состав формы (элементы, команды, обработчики) читается из выгрузки, из Form.xml, поэтому для него нужен запуск сервера с флагом --dump (выгрузка конфигурации в файлы). Без --dump возвращается только то, что отдал HTTP-сервис 1С, и на практике это имя и заголовок формы. " +
 			"Общие формы (тип ОбщаяФорма или CommonForm) читаются только из выгрузки: HTTP-сервис 1С их не отдаёт. " +
+			"Формы журналов документов, хранилищ настроек и критериев отбора (DocumentJournal, SettingsStorage, FilterCriterion) тоже читаются только из выгрузки, и HTTP-сервис 1С о них не запрашивается: без --dump или без такой формы в выгрузке вызов завершается отказом с причиной. " +
 			"Сводка динамических списков перечисляет имя реквизита, признак произвольного запроса и основную таблицу. " +
 			"Текст запроса в неё не входит намеренно: это ответ о структуре, а один такой запрос бывает и в несколько сотен строк. " +
 			"Повторный вызов текста не добавит.",
@@ -83,6 +84,10 @@ type formInput struct {
 //     one cannot: the alternative is a confident answer about a form nobody
 //     asked about.
 //   - If both HTTP and dump fail we return an error.
+//   - A document journal, a settings storage or a filter criterion has no HTTP
+//     leg at all (dump.IsServiceFormKind): the form comes from the dump, and
+//     when it does not, the call is refused locally with the cause
+//     (formDumpOnlyRefusal).
 //   - The remaining dump-only failures (HTTP OK, dump unreadable) are logged at
 //     WARN, do not fail the call, and add a note to the response body. The WARN
 //     alone is NOT visible in the default stdio mode: the default logger is set
@@ -115,21 +120,26 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 			return nil, fmt.Errorf("object_type and object_name are required")
 		}
 
+		// A document journal, a settings storage or a filter criterion is
+		// answered from the dump or not at all; the 1C service is never asked
+		// about one. Its НайтиМетаданныеПоТипуИИмени has no such kinds and
+		// answers 404, and that 404 says nothing true here: under a form the
+		// dump read it would add the «check the address and credentials» note,
+		// and with no form from the dump it would be the whole answer, with
+		// advice to name the kind CommonForm. Every way the dump can fail to
+		// supply the form is refused locally instead, with its own cause
+		// (formDumpOnlyRefusal).
+		dumpOnlyKind := dump.IsServiceFormKind(input.ObjectType)
+		if dumpOnlyKind && dumpDir == "" {
+			return nil, &formDumpOnlyRefusal{noDump: true}
+		}
+
 		// Hit the 1C HTTP endpoint for the form's Name and Title (Synonym).
-		//
-		// Not for a document journal, a settings storage or a filter criterion
-		// read from a dump: the service's НайтиМетаданныеПоТипуИИмени has no
-		// such kinds and answers 404, and that expected 404 would put the
-		// «check the address and credentials» note under a form the dump read
-		// in full. The service is asked only when the dump did not answer, so
-		// a failure is reported exactly as before.
 		var form onec.FormStructure
 		endpoint := fmt.Sprintf("/form/%s/%s", input.ObjectType, input.ObjectName)
 		var httpErr error
-		askService := func() { httpErr = client.Get(ctx, endpoint, &form) }
-		dumpOnlyKind := dumpDir != "" && dump.IsServiceFormKind(input.ObjectType)
 		if !dumpOnlyKind {
-			askService()
+			httpErr = client.Get(ctx, endpoint, &form)
 		}
 
 		// If --dump is wired up, parse the matching Form.xml: that file is
@@ -185,10 +195,6 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		var dynamicLists []dump.FormDynamicList
 		if dumpDir != "" {
 			dumpForm, readOutcome, dumpLists, dumpErr := formFromDump(dumpDir, input.ObjectType, input.ObjectName, input.FormName)
-			if dumpOnlyKind && (dumpErr != nil || dumpForm == nil) && !errors.Is(dumpErr, errFormNotInDump) {
-				askService()
-				serviceNamedForm = form.Name != ""
-			}
 			switch {
 			case dumpErr == nil && dumpForm != nil:
 				namedFormWithoutStructure = input.FormName != "" && !suppliesStructure(dumpForm, dumpLists)
@@ -208,6 +214,11 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 				// dump is a local file tree, so its form list stays valid and
 				// actionable even when the 1C service is unreachable.
 				return nil, dumpErr
+			case dumpOnlyKind:
+				// The dump is the only source for this kind and it did not answer.
+				// The cause travels as a CODE from the closed set, for the reason
+				// given on the next case.
+				return nil, &formDumpOnlyRefusal{reason: classifyDumpLegFailure(dumpErr)}
 			case httpErr != nil:
 				// Both sources failed. The HTTP error is wrapped so the renderer
 				// still classifies it with errors.As and answers about the 1C
@@ -286,10 +297,10 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		// would additionally SWALLOW one of them if that guarantee ever broke,
 		// and a note going missing is harder to notice than one too many.
 		if dumpRead.partial {
-			text += formPartialParseNote(bodyHasComposition)
+			text += formPartialParseNote(bodyHasComposition, !dumpOnlyKind)
 		}
 		if dumpRead.noFormRoot {
-			text += formNoFormRootNote(bodyHasComposition)
+			text += formNoFormRootNote(bodyHasComposition, !dumpOnlyKind)
 		}
 		if len(dumpRead.unknownElements) > 0 {
 			text += formUnknownElementsNote(dumpRead.unknownElements)
@@ -299,7 +310,7 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		// It also stands alone, for the form that is simply empty in the dump:
 		// that file is read whole, holds a form, and sets neither flag.
 		if namedFormWithoutStructure {
-			text += formNameNoStructureNote(serviceNamedForm)
+			text += formNameNoStructureNote(serviceNamedForm, !dumpOnlyKind)
 		}
 		return textResult(text), nil
 	})
@@ -388,19 +399,34 @@ const formNameDumpUnreadableNote = "> Параметр `form_name` при это
 // filled the heading from the dump form, the dump form is the one form_name
 // selected, and the sentence is refuted by the heading two lines above it.
 // serviceNamedForm is measured before the merge for exactly this reason.
-func formNameNoStructureNote(serviceNamedForm bool) string {
+//
+// serviceAsked is false for a kind the service is never asked about
+// (dump.IsServiceFormKind): the heading is then the dump's because nobody else
+// was asked for one, not because the service returned none.
+func formNameNoStructureNote(serviceNamedForm, serviceAsked bool) string {
 	note := "> Параметр `form_name` не дал состава формы: форма с таким именем " +
 		"в выгрузке найдена, но ни одного элемента, ни одной команды и ни одного обработчика из неё " +
 		"не прочитано, и в разделы состава формы выше из выгрузки не попало ничего. "
-	if serviceNamedForm {
+	switch {
+	case serviceNamedForm:
 		note += "Форму для ответа выбирает сам HTTP-сервис 1С, параметр `form_name` " +
 			"на этот выбор не влияет. "
-	} else {
+	case serviceAsked:
 		note += "Имя формы в заголовке выше взято из выгрузки именно по этому параметру: " +
 			"своего имени формы HTTP-сервис 1С не вернул. "
+	default:
+		note += "Имя формы в заголовке выше взято из выгрузки именно по этому параметру: " +
+			formServiceNotAskedClause + ". "
 	}
 	return note + "Проверьте полноту выгрузки конфигурации, указанной в `--dump`.\n"
 }
+
+// formServiceNotAskedClause is the clause the form notes use, in place of what
+// the 1C service returned, for a kind the handler never asks it about
+// (dump.IsServiceFormKind).
+//
+// Customer-facing RU: no тире.
+const formServiceNotAskedClause = "HTTP-сервис 1С о формах этого вида не запрашивается"
 
 // maxOtherFormNames caps how many of the object's remaining form names the note
 // below prints.
@@ -581,16 +607,28 @@ func compactErrorText(err error) string {
 // instead. bodyHasComposition == false is a joint fact, not a guess: the merge
 // only ever fills those three collections from the dump when they are non-empty,
 // so an empty body means neither source supplied composition.
-func formPartialParseNote(bodyHasComposition bool) string {
+//
+// serviceAsked is false for a kind the service is never asked about
+// (dump.IsServiceFormKind). Everything above the note is then the dump's, so the
+// middle clause names the dump as the only source instead of offering the
+// service as a possible one, or as one that gave nothing.
+func formPartialParseNote(bodyHasComposition, serviceAsked bool) string {
 	note := "> Файл формы в выгрузке прочитан не полностью: разбор XML остановился " +
 		"на ошибке в файле, поэтому всё, что записано в файле дальше, прочитано не было. "
-	if bodyHasComposition {
+	switch {
+	case bodyHasComposition && serviceAsked:
 		note += "Из выгрузки в ответ могло попасть мало или совсем ничего, а разделы состава формы " +
 			"выше могут содержать данные, которые вернул HTTP-сервис 1С. Состав формы выше может " +
 			"быть неполным. "
-	} else {
+	case bodyHasComposition:
+		note += "Разделы состава формы выше взяты только из выгрузки, из прочитанной части файла, " +
+			"и могут быть неполными: " + formServiceNotAskedClause + ". "
+	case serviceAsked:
 		note += "Разделов состава формы выше нет ни одного: до места ошибки из файла не прочитано " +
 			"ни элементов, ни команд, ни обработчиков, и HTTP-сервис 1С их тоже не дал. "
+	default:
+		note += "Разделов состава формы выше нет ни одного: до места ошибки из файла не прочитано " +
+			"ни элементов, ни команд, ни обработчиков, а " + formServiceNotAskedClause + ". "
 	}
 	return note + "Обычные причины: файл Form.xml обрезан или повреждён. " +
 		"Проверьте полноту выгрузки конфигурации, указанной в `--dump`.\n"
@@ -630,15 +668,24 @@ func formPartialParseNote(bodyHasComposition bool) string {
 // Where the sections DO exist the sentence is exact and stays: the merge fills
 // them from the dump only when the dump supplied them, and a file that never
 // entered a <Form> supplied none, so anything on screen is the service's.
-func formNoFormRootNote(bodyHasComposition bool) string {
+//
+// serviceAsked is false for a kind the service is never asked about
+// (dump.IsServiceFormKind). The body then has no sections, a file without a
+// <Form> being its only source, and the note says the service was not asked
+// instead of saying it returned nothing.
+func formNoFormRootNote(bodyHasComposition, serviceAsked bool) string {
 	note := "> Файл формы в выгрузке прочитан целиком, но описания формы в нём нет: " +
 		"в файле ни разу не встретился элемент `Form`, поэтому из выгрузки не взяты ни элементы, " +
 		"ни команды, ни обработчики. "
-	if bodyHasComposition {
+	switch {
+	case bodyHasComposition:
 		note += "Всё, что показано выше в разделах состава формы, вернул HTTP-сервис 1С. "
-	} else {
+	case serviceAsked:
 		note += "Разделов состава формы выше нет ни одного: выгрузка состава не дала, " +
 			"и HTTP-сервис 1С его тоже не вернул. "
+	default:
+		note += "Разделов состава формы выше нет ни одного: выгрузка состава не дала, а " +
+			formServiceNotAskedClause + ". "
 	}
 	return note + "Обычные причины: файл Form.xml пустой либо содержит не ту разметку. " +
 		"Проверьте полноту выгрузки конфигурации, указанной в `--dump`.\n"
@@ -761,6 +808,27 @@ func (e *dumpLegFailure) Unwrap() error { return e.err }
 // withDumpLegReason attaches a classified dump-leg cause to err.
 func withDumpLegReason(err error, reason dumpLegReason) error {
 	return &dumpLegFailure{err: err, reason: reason}
+}
+
+// formDumpOnlyRefusal is the failure of a form only the dump can supply, the
+// form of a kind dump.IsServiceFormKind names. There is no 1C leg behind it, so
+// it is not a dumpLegFailure: that one reports the dump as the SECOND source
+// that failed, after an HTTP error this refusal does not have. renderFailure
+// gives it its own lines.
+type formDumpOnlyRefusal struct {
+	// noDump: the server runs without --dump, so there was nothing to read from.
+	noDump bool
+	// reason: why the dump did not supply the form. Read only when noDump is
+	// false. A CODE from the closed set, never the lower layer's message.
+	reason dumpLegReason
+}
+
+// Error is the operator's text; the reader's is built by renderFailure.
+func (e *formDumpOnlyRefusal) Error() string {
+	if e.noDump {
+		return "form of a dump-only kind requested without --dump"
+	}
+	return "form of a dump-only kind not read from the dump: " + e.reason.code()
 }
 
 // classifyDumpLegFailure maps a dump-leg error onto the closed vocabulary.

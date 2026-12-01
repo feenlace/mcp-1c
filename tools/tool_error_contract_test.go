@@ -66,8 +66,10 @@ const (
 	// altogether, and the level check NewEventLogHandler owed its own schema,
 	// plus one for the namespace enum search_code declares and now enforces,
 	// plus one for the empty event name get_event_log refuses before the call,
-	// plus one for the empty event LIST it refuses there too.
-	wantSites = 57
+	// plus one for the empty event LIST it refuses there too,
+	// plus the two refusals get_form_structure gives for a kind only the dump can
+	// answer: a server without --dump, and a dump that did not supply the form.
+	wantSites = 59
 
 	// wantProtocolSites: 8 decode failures plus the 2 recovered-panic marks. The
 	// eighth decode failure is metadata's, which used to be discarded.
@@ -79,8 +81,10 @@ const (
 	// refusing an empty event name, and get_event_log refusing an event list that
 	// is present and empty. All four sit on the operational side for the reason
 	// ProtocolError's doc gives, that a VALUE the caller chose is a mistake the
-	// caller can only fix from text it can read.
-	wantOperationalSites = 40
+	// caller can only fix from text it can read. Two more are get_form_structure's
+	// refusals for a kind only the dump can answer, which the caller fixes the
+	// same way: by starting the server with --dump or by correcting the name.
+	wantOperationalSites = 42
 
 	// wantToolHandlerFuncs is every top-level func in the package returning
 	// mcp.ToolHandler, INCLUDING the two wrappers that are not constructors. It is
@@ -116,7 +120,7 @@ var wantPerConstructor = map[string]siteClasses{
 	"NewAnalyzeSubsystemsHandlerWithSource": {protocol: 2, operational: 5},
 	"NewConfigurationInfoHandler":           {protocol: 0, operational: 1},
 	"NewEventLogHandler":                    {protocol: 1, operational: 4},
-	"NewFormStructureHandler":               {protocol: 1, operational: 4},
+	"NewFormStructureHandler":               {protocol: 1, operational: 6},
 	"NewMetadataHandler":                    {protocol: 1, operational: 1},
 	"NewObjectStructureHandlerWithSource":   {protocol: 2, operational: 3},
 	"NewQueryHandler":                       {protocol: 1, operational: 3},
