@@ -229,9 +229,26 @@ func init() {
 	for en, ru := range serviceKindEnToRu {
 		categoryEnToRu[strings.ToLower(en)] = ru
 	}
+	// A kind neither table names in the singular (Bots, IntegrationServices,
+	// WebSocketClients) is known by its dump directory alone. Those directory
+	// names are regular English plurals, so the singular is the name without the
+	// final "s". TestCategoryNameRuKnowsBothNumbersOfEveryKind fails for a future
+	// kind the rule does not fit, instead of leaving it resolvable in the plural
+	// only.
+	hasSingular := make(map[string]bool, len(categoryEnToRu))
+	for _, ru := range categoryEnToRu {
+		hasSingular[ru] = true
+	}
 	for dir, ru := range dumpDirNames {
+		if singular, ok := strings.CutSuffix(dir, "s"); ok && !hasSingular[ru] {
+			categoryEnToRu[strings.ToLower(singular)] = ru
+		}
 		categoryEnToRu[strings.ToLower(dir)] = ru
 	}
+	// The configuration's own modules are stored under configModulePrefix, which
+	// is not a kind and has no dump directory; its English name is the metadata
+	// class the root of Configuration.xml is named after.
+	categoryEnToRu["configuration"] = configModulePrefix
 }
 
 // categoryEnToRu maps a lowercase English kind name, singular ("document") or
@@ -241,17 +258,18 @@ var categoryEnToRu map[string]string
 
 // CategoryNameRu resolves a metadata kind name to the Russian singular the
 // index stores as a module category and the platform full name (ПолноеИмя())
-// starts with. The search index uses it for a category filter it does not store
-// as given (resolveCategory), analyze_subsystems for the kind prefix of a full
-// object name and for object_type.
+// starts with. It is the one translation of a kind name: the search index
+// compares a category filter with each stored category through it
+// (sameCategory), analyze_subsystems compares kind prefixes and object_type
+// through it.
 //
 // A Russian kind name is returned unchanged, and only an exact spelling is
 // recognised as one. An English kind name, singular ("Document", "CommonModule")
 // or plural dump directory ("Documents", "Catalogs"), is mapped
 // case-insensitively to its Russian singular ("Документ", "ОбщийМодуль",
-// "Справочник"). Anything else, including the singular of a kind known only by
-// its directory (Bot, IntegrationService, WebSocketClient) and "Configuration",
-// is returned unchanged, so an unknown value still selects nothing.
+// "Справочник"), and "Configuration" to the category of the configuration's own
+// modules. Anything else is returned unchanged, so an unknown value still
+// selects nothing but its own exact spelling.
 func CategoryNameRu(category string) string {
 	if _, ok := categoryNames[category]; ok {
 		return category
