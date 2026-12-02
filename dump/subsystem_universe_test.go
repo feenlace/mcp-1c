@@ -2,8 +2,10 @@ package dump
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -144,6 +146,110 @@ func TestEnumerateAppliedObjects_SymlinkFileEscapeSkipped(t *testing.T) {
 	want := []string{"Справочник.Real"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("EnumerateAppliedObjects = %v, want %v (escaping symlink must be skipped)", got, want)
+	}
+}
+
+// Performance guard: a root-shape <Name>.xml is judged by its directory listing,
+// with no second lookup per object (on Windows that lookup dominated the walk of a
+// large dump). The root is closed before the call, so any lookup through it would
+// fail and drop the object.
+func TestEnumerateAppliedObjects_RootShapeJudgedByListing(t *testing.T) {
+	dir := t.TempDir()
+	secWrite(t, filepath.Join(dir, "Catalogs", "Real.xml"), objBody("Real"))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := readDirInRoot(root, "Catalogs")
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("readDirInRoot = %v, %v; want one entry", entries, err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if name, ok := appliedObjectName(root, "Catalogs", entries[0]); !ok || name != "Real" {
+		t.Errorf("appliedObjectName = %q, %v; want \"Real\", true from the listing alone", name, ok)
+	}
+}
+
+// Only a regular <Name>.xml is a root-shape object: a directory named <Name>.xml, a
+// symlink (inside the dump or dangling) and, on Windows, a junction are neither
+// counted nor followed.
+func TestEnumerateAppliedObjects_NonRegularRootShapeNotCounted(t *testing.T) {
+	newDump := func(t *testing.T) (dir, cat string) {
+		dir = t.TempDir()
+		cat = filepath.Join(dir, "Catalogs")
+		secWrite(t, filepath.Join(cat, "Real.xml"), objBody("Real"))
+		return dir, cat
+	}
+	want := []string{"Справочник.Real"}
+
+	t.Run("dir-named-xml", func(t *testing.T) {
+		dir, cat := newDump(t)
+		secWrite(t, filepath.Join(cat, "Folder.xml", "Ext", "Folder.xml"), objBody("Folder"))
+		if got := EnumerateAppliedObjects(dir); !reflect.DeepEqual(got, want) {
+			t.Errorf("EnumerateAppliedObjects = %v, want %v (a directory named .xml is not an object)", got, want)
+		}
+	})
+
+	t.Run("symlink", func(t *testing.T) {
+		dir, cat := newDump(t)
+		if err := os.Symlink("Real.xml", filepath.Join(cat, "Link.xml")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		if err := os.Symlink("Missing.xml", filepath.Join(cat, "Dangling.xml")); err != nil {
+			t.Fatal(err)
+		}
+		if got := EnumerateAppliedObjects(dir); !reflect.DeepEqual(got, want) {
+			t.Errorf("EnumerateAppliedObjects = %v, want %v (a symlinked .xml is not an object)", got, want)
+		}
+	})
+
+	t.Run("junction", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("junctions are a Windows reparse point")
+		}
+		dir, cat := newDump(t)
+		target := t.TempDir()
+		secWrite(t, filepath.Join(target, "Ext", "Junction.xml"), objBody("Junction"))
+		for _, name := range []string{"Junction", "Junction.xml"} {
+			mklinkJunction(t, filepath.Join(cat, name), target)
+		}
+		if got := EnumerateAppliedObjects(dir); !reflect.DeepEqual(got, want) {
+			t.Errorf("EnumerateAppliedObjects = %v, want %v (a junction is neither counted nor followed)", got, want)
+		}
+	})
+}
+
+// An object directory is skipped only beside a REGULAR <Name>.xml: when the
+// root-shape file is a link, the Ext shape still counts the object.
+func TestEnumerateAppliedObjects_ExtShapeBesideNonRegularRootFile(t *testing.T) {
+	dir := t.TempDir()
+	cat := filepath.Join(dir, "Catalogs")
+	secWrite(t, filepath.Join(cat, "Both.xml"), objBody("Both"))
+	secWrite(t, filepath.Join(cat, "Both", "Ext", "ObjectModule.bsl"), "")
+	secWrite(t, filepath.Join(cat, "Linked", "Ext", "Linked.xml"), objBody("Linked"))
+	link, target := filepath.Join(cat, "Linked.xml"), t.TempDir()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		mklinkJunction(t, link, target)
+	}
+
+	got := EnumerateAppliedObjects(dir)
+	want := []string{"Справочник.Both", "Справочник.Linked"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("EnumerateAppliedObjects = %v, want %v", got, want)
+	}
+}
+
+// mklinkJunction creates a Windows junction (a mount-point reparse point, which
+// needs no symlink privilege) at link pointing to the directory target.
+func mklinkJunction(t *testing.T, link, target string) {
+	t.Helper()
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v: %s", err, out)
 	}
 }
 
