@@ -243,6 +243,9 @@ const (
 	// the older layout's singular CommonModule directory keys its Module.bsl as
 	// Модуль, a common module named Forms is no form, and a form of an
 	// older-layout object keys under its kind rather than as a standalone form.
+	// An object or a form named Ext keys under its kind too. A file that is no
+	// module keeps its name without the extension, in any case: Custom.BSL keys
+	// as Документ.D.Custom, no longer as Документ.D.Custom.BSL.
 	// The search filters type each entry by its key, so a v12 generation would
 	// keep the old keys and answer the module filter by the file name's spelling.
 	dumpIndexSchemaVersion = 13

@@ -354,8 +354,8 @@ func computeContaining(forest onec.SubsystemForest, object, objectType string) s
 	// filterByType compares it: the dump and a Russian configuration key
 	// membership by Russian full names, a configuration with ScriptVariant =
 	// English by English ones ("Catalog.Partners"), and the caller may write the
-	// kind in either language and either number.
-	q := strings.ToLower(strings.TrimSpace(object))
+	// kind in either language and either number. A short name is compared by the
+	// same key, so it is composed and case-folded as a full name is.
 	want := fullNameKey(strings.TrimSpace(object))
 
 	var matched []string
@@ -366,7 +366,7 @@ func computeContaining(forest onec.SubsystemForest, object, objectType string) s
 	}
 	if len(matched) == 0 {
 		for full := range membership {
-			if strings.ToLower(shortName(full)) == q {
+			if fullNameKey(shortName(full)) == want {
 				matched = append(matched, full)
 			}
 		}

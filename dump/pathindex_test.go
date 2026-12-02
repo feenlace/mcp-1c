@@ -315,7 +315,8 @@ func TestPathIndexFiltersMatchEverySpellingOfAKind(t *testing.T) {
 // is no form. An entry whose slots its caller supplied is of a kind or a type
 // only where it gave the exact Russian name: an extension named ObjectModule is
 // found by that name only. Spaces are ignored around a name the filter
-// recognises and nowhere else, and a decomposed filter is composed.
+// recognises and nowhere else, and a decomposed filter is composed, a name it
+// does not recognise included.
 func TestPathIndexFiltersSelectByWhatAnEntryIs(t *testing.T) {
 	key := func(path string) string { return bslPathToModuleName(path) }
 	var (
@@ -332,6 +333,7 @@ func TestPathIndexFiltersSelectByWhatAnEntryIs(t *testing.T) {
 		odd         = key("OddCustom/Объект/Ext/ObjectModule.bsl")
 		formModule  = key("Documents/Док/Forms/Ф2/Ext/Form/FormModule.bsl")
 		oldDocument = key("Document/Старый/Ext/ObjectModule.bsl")
+		ownKind     = key("СвойВид/Объект/Ext/Мой.bsl")
 	)
 	const (
 		handler    = "ext.ObjectModule.HTTPHandler.Обработчик"
@@ -339,7 +341,7 @@ func TestPathIndexFiltersSelectByWhatAnEntryIs(t *testing.T) {
 		liveEnglsh = "ext.Live.Document.Чужой"
 	)
 	pi := NewPathIndex([]string{common, commonLower, commonOld, commonForms, form, formLower, commonForm, session,
-		literal, standard, odd, formModule, oldDocument})
+		literal, standard, odd, formModule, oldDocument, ownKind})
 	pi.AddEntryWithMeta(handler, "Расширение", "ObjectModule")
 	pi.AddEntryWithMeta(typed, "Документ", "МодульОбъекта")
 	pi.AddEntryWithMeta(liveEnglsh, "Document", "Live")
@@ -372,6 +374,7 @@ func TestPathIndexFiltersSelectByWhatAnEntryIs(t *testing.T) {
 		{"OddCustom", "", []string{odd}},
 		{" OddCustom ", "", nil},
 		{"Расширение", "", []string{handler}},
+		{"Свои\u0306Вид", "Мои\u0306", []string{ownKind}},
 		{"Общи\u0438\u0306Модуль", "Модуль", []string{common, commonLower, commonOld, commonForms}},
 	} {
 		got := pi.FilterDocIDs(tt.category, tt.module)

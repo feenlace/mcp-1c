@@ -487,12 +487,12 @@ func eachIndexAndMode(t *testing.T, dir string, check func(t *testing.T, index *
 // filterTestBody is the module text the filter tests search for.
 const filterTestBody = "Процедура ОбщаяЛогика()\nКонецПроцедуры\n"
 
-// TestNewSearchCodeHandler_LiteralModuleName pins a module whose file name is not
+// TestNewSearchCodeHandler_LowercaseModuleFileName pins a module whose file name is not
 // the platform's spelling: Documents/Literal/Ext/objectmodule.bsl holds the
 // object module all the same and is keyed Документ.Literal.МодульОбъекта. The
 // filter must select it together with the other object modules, whichever
 // spelling of that type the caller used.
-func TestNewSearchCodeHandler_LiteralModuleName(t *testing.T) {
+func TestNewSearchCodeHandler_LowercaseModuleFileName(t *testing.T) {
 	dir := t.TempDir()
 	mkBSL(t, dir, "Documents/Literal/Ext/objectmodule.bsl", filterTestBody)
 	mkBSL(t, dir, "Documents/Standard/Ext/ObjectModule.bsl", filterTestBody)
@@ -664,21 +664,26 @@ func TestNewSearchCodeHandler_ModuleFileName(t *testing.T) {
 // object module file in capitals, a configuration module and a standalone
 // form's module in lowercase are the modules their platform spelling holds, and
 // a form of an object in a dump of the older layout belongs to that object's
-// kind rather than being taken for a standalone form.
+// kind rather than being taken for a standalone form. So do an object and a form
+// named Ext: the Ext the module hangs from is the one past the kind pairs.
 func TestNewSearchCodeHandler_ModuleTypeFromPath(t *testing.T) {
 	dir := t.TempDir()
 	mkBSL(t, dir, "Documents/Заглавный/Ext/OBJECTMODULE.BSL", filterTestBody)
 	mkBSL(t, dir, "Ext/sessionmodule.bsl", filterTestBody)
 	mkBSL(t, dir, "Document/СтарыйДок/Forms/Ф/Ext/Form/Module.bsl", filterTestBody)
 	mkBSL(t, dir, "MyEPF/Forms/Форма2/Ext/Form/module.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Ext/Forms/Ф/Ext/Form/Module.bsl", filterTestBody)
+	mkBSL(t, dir, "Catalogs/Спр/Forms/Ext/Ext/Form/Module.bsl", filterTestBody)
 
 	const (
 		capitals   = "Документ.Заглавный.МодульОбъекта"
 		session    = "Конфигурация.МодульСеанса.Модуль"
 		oldForm    = "Document.СтарыйДок.Форма.Ф.МодульФормы"
 		standalone = "Форма.MyEPF/Forms/Форма2.МодульФормы"
+		extObject  = "Документ.Ext.Форма.Ф.МодульФормы"
+		extForm    = "Справочник.Спр.Форма.Ext.МодульФормы"
 	)
-	all := []string{capitals, session, oldForm, standalone}
+	all := []string{capitals, session, oldForm, standalone, extObject, extForm}
 	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
 		for _, tt := range []struct {
 			category, module string
@@ -686,9 +691,11 @@ func TestNewSearchCodeHandler_ModuleTypeFromPath(t *testing.T) {
 		}{
 			{"", "МодульОбъекта", []string{capitals}},
 			{"Configuration", "Модуль", []string{session}},
-			{"Document", "МодульФормы", []string{oldForm}},
+			{"Document", "МодульФормы", []string{oldForm, extObject}},
 			{"Форма", "", []string{standalone}},
-			{"", "МодульФормы", []string{oldForm, standalone}},
+			{"", "МодульФормы", []string{oldForm, standalone, extObject, extForm}},
+			{"Document", "", []string{capitals, oldForm, extObject}},
+			{"Catalog", "МодульФормы", []string{extForm}},
 		} {
 			text := searchCodeText(t, index, map[string]any{
 				"query": "ОбщаяЛогика", "category": tt.category, "module": tt.module, "mode": mode,

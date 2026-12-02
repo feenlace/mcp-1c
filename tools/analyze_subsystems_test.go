@@ -542,6 +542,7 @@ func TestAnalyzeSubsystemsHandler_KindSpellingsOnAnEnglishBase(t *testing.T) {
 	forest := onec.SubsystemForest{
 		Subsystems: []onec.SubsystemNode{
 			{Name: "Sales", Content: []string{"Catalog.Partners", "CommonModule.Partners"}},
+			{Name: "Settings", Content: []string{"Catalog.Свойства"}},
 		},
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -578,6 +579,10 @@ func TestAnalyzeSubsystemsHandler_KindSpellingsOnAnEnglishBase(t *testing.T) {
 	} {
 		mustContain(t, out, "(1)", "## CommonModule.Partners")
 		mustNotContain(t, out, "Catalog.Partners")
+	}
+	// An object name that arrives decomposed is the same name, full or short.
+	for _, object := range []string{"Catalog.Сво\u0438\u0306ства", "Сво\u0438\u0306ства"} {
+		mustContain(t, containing(object, ""), "(1)", "## Catalog.Свойства", "- Settings (корень: Settings)")
 	}
 	for _, objectType := range []string{"Catalog", "Catalogs", "catalogs", "Справочник"} {
 		out := containing("Partners", objectType)

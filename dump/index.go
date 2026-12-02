@@ -462,6 +462,10 @@ var plainModuleDirs = map[string]bool{
 	"WebSocketClients":    true,
 }
 
+// ownModuleType is the module type of the Module.bsl an object of a kind in
+// plainModuleDirs holds outside a form: the object's own module.
+const ownModuleType = "Модуль"
+
 // configModuleDirName is the top-level dump directory that holds the modules of
 // the CONFIGURATION itself. Unlike every other top-level directory it is not a
 // metadata kind: its .bsl files sit directly inside it, with no <objectName>
@@ -550,15 +554,16 @@ const moduleFileName = "module"
 // moduleFileTypes are the two module types a file named Module.bsl is stored
 // under: a form module, and for the kinds in plainModuleDirs the object's own
 // module.
-var moduleFileTypes = []string{moduleNameSuffixes["Module.bsl"], configModuleSuffix}
+var moduleFileTypes = []string{moduleNameSuffixes["Module.bsl"], ownModuleType}
 
 // moduleTypeNames is the set of module types a key carries: the types of
-// moduleNameSuffixes and configModuleSuffix.
+// moduleNameSuffixes, ownModuleType and configModuleSuffix.
 var moduleTypeNames = func() map[string]bool {
-	m := make(map[string]bool, len(moduleNameSuffixes)+1)
+	m := make(map[string]bool, len(moduleNameSuffixes)+2)
 	for _, ru := range moduleNameSuffixes {
 		m[ru] = true
 	}
+	m[ownModuleType] = true
 	m[configModuleSuffix] = true
 	return m
 }()
@@ -597,16 +602,22 @@ func moduleFileOf(fileName string) (string, bool) {
 	return file, ok
 }
 
+// configModuleByStem is moduleFileByStem for the configuration modules: a file
+// name without ".bsl", in lowercase, to the Russian name of the module it holds.
+var configModuleByStem = func() map[string]string {
+	m := make(map[string]string, len(configModuleNames))
+	for file, ru := range configModuleNames {
+		m[strings.ToLower(strings.TrimSuffix(file, ".bsl"))] = ru
+	}
+	return m
+}()
+
 // configModuleOf returns the configuration module a file directly under the
 // root Ext directory holds, its name given in any case, and false when it holds
 // none.
 func configModuleOf(fileName string) (string, bool) {
-	for file, ru := range configModuleNames {
-		if strings.EqualFold(file, fileName) {
-			return ru, true
-		}
-	}
-	return "", false
+	ru, ok := configModuleByStem[strings.ToLower(bslStem(fileName))]
+	return ru, ok
 }
 
 // plainModuleKind reports whether a kind directory or a stored category names
@@ -630,7 +641,7 @@ func plainModuleKind(category string) bool {
 // the name, in any case, is not a module file name. plainKind reports whether
 // the object is of a kind in plainModuleDirs (plainModuleKind) and inForm
 // whether the file sits in one of its forms: Module.bsl is the object's own
-// module (configModuleSuffix) of a plain kind outside a form, and a form module
+// module (ownModuleType) of a plain kind outside a form, and a form module
 // otherwise. baseConfigModuleName keys every module file by it, so the type in
 // a key never depends on how the file name is spelled.
 func moduleTypeOfFile(fileName string, plainKind, inForm bool) (string, bool) {
@@ -639,7 +650,7 @@ func moduleTypeOfFile(fileName string, plainKind, inForm bool) (string, bool) {
 		return "", false
 	}
 	if file == "Module.bsl" && plainKind && !inForm {
-		return configModuleSuffix, true
+		return ownModuleType, true
 	}
 	return moduleNameSuffixes[file], true
 }
@@ -789,35 +800,50 @@ func anchorKindOK(r []string) bool {
 		return ok
 	}
 
-	// d: index of the first "Ext" below the kind, measured from r[0].
-	d := -1
-	for i := 1; i < len(r); i++ {
-		if r[i] == configModuleDirName {
-			d = i
+	// Every segment between the object and its Ext arrives in PAIRS, one nested
+	// kind plus one child name, and each pair must open with a subdirectory this
+	// package can name; anything else is a directory that merely happens to sit
+	// there, and reading it as a kind is how a wrapper above the root gets
+	// mistaken for one. kindPairs reads them by position, so an object or a form
+	// named Ext is a name and the Ext the module hangs from is the one past the
+	// pairs.
+	d, _, _ := kindPairs(r, 2)
+	return moduleTail(r, d)
+}
+
+// kindPairs is the one reading of the nested kind pairs of a path. From index
+// from it passes, two segments at a time, every pair that opens with a kind
+// subdirSegmentNames knows, and returns the index of the first segment past
+// them: in a dump shape, the Ext the module hangs from. inForm reports whether
+// some pair is a form, lastForm whether the last one is. The reading is
+// positional, and why that is a safety condition is told in
+// baseConfigModuleName: an object or a child named Forms, Tables or Ext is a
+// name, never a kind and never the Ext.
+func kindPairs(parts []string, from int) (end int, inForm, lastForm bool) {
+	end = from
+	for end+1 < len(parts) {
+		if _, ok := subdirSegmentNames[parts[end]]; !ok {
 			break
 		}
+		lastForm = parts[end] == "Forms"
+		inForm = inForm || lastForm
+		end += 2
 	}
-	// Every segment between the object and its Ext arrives in PAIRS, one nested
-	// kind plus one child name, so an odd distance is not a dump shape at all. Each
-	// pair must open with a subdirectory this package can name; anything else is a
-	// directory that merely happens to sit there, and reading it as a kind is how a
-	// wrapper above the root gets mistaken for one.
-	if d < 2 || d%2 != 0 {
+	return end, inForm, lastForm
+}
+
+// moduleTail reports whether parts from index ext are the tail a module hangs
+// by: "Ext/<File>.bsl", or "Ext/Form/<File>.bsl" for a form module, the file a
+// module file in any case of its name.
+func moduleTail(parts []string, ext int) bool {
+	if ext >= len(parts) || parts[ext] != configModuleDirName {
 		return false
 	}
-	for i := 2; i < d; i += 2 {
-		if _, ok := subdirSegmentNames[r[i]]; !ok {
-			return false
-		}
-	}
-
-	// The tail is "Ext/<File>.bsl", or "Ext/Form/<File>.bsl" for a form module.
-	tail := r[d:]
+	tail := parts[ext:]
 	if len(tail) != 2 && !(len(tail) == 3 && tail[1] == formSubdirName) {
 		return false
 	}
-
-	_, ok := moduleFileOf(r[len(r)-1])
+	_, ok := moduleFileOf(tail[len(tail)-1])
 	return ok
 }
 
@@ -856,11 +882,10 @@ func anchorIndex(parts []string) int {
 // olderLayoutForm reports whether parts, taken from the dump root, are the form
 // module of an object in a dump of the older layout: a kind directory named in
 // the singular (Document, which categoryKind knows and dumpDirNames does not),
-// the object, nested pairs every one of which subdirSegmentNames knows, the last
-// of them a form, and Ext/Form/<file>.
+// the object, nested pairs (kindPairs), the last of them a form, and
+// Ext/Form/<file>.
 func olderLayoutForm(parts []string) bool {
-	n := len(parts)
-	if n < 7 || (n-5)%2 != 0 {
+	if len(parts) == 0 {
 		return false
 	}
 	if _, plural := dumpDirNames[parts[0]]; plural {
@@ -869,12 +894,8 @@ func olderLayoutForm(parts []string) bool {
 	if kind, ok := categoryKind(parts[0]); !ok || kind == configModulePrefix {
 		return false
 	}
-	for i := 2; i < n-3; i += 2 {
-		if _, ok := subdirSegmentNames[parts[i]]; !ok {
-			return false
-		}
-	}
-	return parts[n-5] == "Forms"
+	ext, _, lastForm := kindPairs(parts, 2)
+	return lastForm && ext == len(parts)-3 && moduleTail(parts, ext)
 }
 
 // bslPathToModuleName converts a relative file path from the dump to a human-readable module name.
@@ -949,11 +970,17 @@ func deriveBSLModuleName(relPath string, standaloneForms bool) string {
 	// A form of an object in a dump of the older layout, whose kind directory is
 	// singular (Document/Д/Forms/Ф/Ext/Form/Module.bsl), is no standalone form: it
 	// is keyed under its kind like the object's other modules.
+	//
+	// A standalone form is one pair, Forms/<name>, read by kindPairs where it
+	// starts, over the form tail of a Module.bsl, and its module type is the one
+	// moduleTypeOfFile gives a Module.bsl inside a form.
 	if n := len(parts); standaloneForms && anchor == 0 && !(dumpRootMarker(parts[0]) && anchorShapeOK(parts)) && n >= 6 &&
-		!olderLayoutForm(parts) &&
-		parts[n-5] == "Forms" && parts[n-4] != "" && parts[n-6] != "" &&
-		parts[n-3] == "Ext" && parts[n-2] == "Form" && strings.EqualFold(parts[n-1], "Module.bsl") {
-		return "Форма." + encodeKeyPath(NFC(strings.Join(parts[:n-3], "/"))) + ".МодульФормы"
+		!olderLayoutForm(parts) && parts[n-4] != "" && parts[n-6] != "" {
+		ext, _, form := kindPairs(parts, n-5)
+		if file, _ := moduleFileOf(parts[n-1]); form && ext == n-3 && moduleTail(parts, ext) && file == "Module.bsl" {
+			suffix, _ := moduleTypeOfFile(file, false, true)
+			return "Форма." + encodeKeyPath(NFC(strings.Join(parts[:n-3], "/"))) + "." + suffix
+		}
 	}
 	return NFC(baseConfigModuleName(parts))
 }
@@ -1018,17 +1045,12 @@ func baseConfigModuleName(parts []string) string {
 	// reads an OBJECT whose own name happens to be Tables or Forms as a nested kind
 	// and mints "Справочник.Forms.Форма.Ext.МодульОбъекта" for
 	// Catalogs/Forms/Ext/ObjectModule.bsl, where the object's Ext lands in the child
-	// slot. The loop stops at the first segment that is not a known kind, which for
-	// a well-formed path is the object's own "Ext".
+	// slot. kindPairs holds that reading; it stops at the first segment that is not
+	// a known kind, which for a well-formed path is the object's own "Ext".
 	var infix strings.Builder
-	inForm := false
-	for i := 2; i+1 < len(parts); i += 2 {
-		kind, ok := subdirSegmentNames[parts[i]]
-		if !ok {
-			break
-		}
-		infix.WriteString("." + kind + "." + parts[i+1])
-		inForm = inForm || parts[i] == "Forms"
+	end, inForm, _ := kindPairs(parts, 2)
+	for i := 2; i < end; i += 2 {
+		infix.WriteString("." + subdirSegmentNames[parts[i]] + "." + parts[i+1])
 	}
 
 	// The suffix is the module type of a module file, whatever the case of its

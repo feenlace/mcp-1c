@@ -435,6 +435,10 @@ var unwrappedKeyDigestCorpus = []string{
 	"Documents/Строчный/Ext/OBJECTMODULE.BSL",
 	"Documents/Строчный/Forms/Ф/Ext/Form/module.bsl",
 	"Ext/sessionmodule.bsl",
+	// An object and a form named Ext: the pairs are read by position, so the Ext
+	// the module hangs from is the one past them, and both key under their kind.
+	"Documents/Ext/Forms/Ф/Ext/Form/Module.bsl",
+	"Catalogs/Спр/Forms/Ext/Ext/Form/Module.bsl",
 }
 
 // unrootedKeyDigestCorpus holds paths no dump root marker opens, so a wrapper
@@ -549,7 +553,7 @@ var anchoredKeyDigestCorpus = []string{
 // IT MOVED ACROSS 12 -> 13 by rows added for the v13 derivation change only; the
 // rows already here key as they did, which the digest standing still before the
 // rows were added showed.
-const bslUnwrappedCorpusDigest = "f35a4bab34fb16c1fb0d0580a5d047b86adaf86242035643a51520763b905353"
+const bslUnwrappedCorpusDigest = "3327fab569860262500300e9287d6b7c0c6cde4dc0f6e7af4103e7d8e7123e8a"
 
 // THE DIGEST DID NOT MOVE ACROSS THE 4 -> 5 BUMP, and that is the finding rather
 // than a formality. v5 adds an indexed "namespace" field to bslDocument; it does
@@ -583,7 +587,7 @@ const bslUnwrappedCorpusDigest = "f35a4bab34fb16c1fb0d0580a5d047b86adaf862420356
 // for the nested kinds, and rows alone move a digest without saying anything about
 // derivation.
 const (
-	bslKeyCorpusDigest              = "c8a4a982fd7a773067a06c7ba223246ae882d0670b9d9502405a923b2ccd730f"
+	bslKeyCorpusDigest              = "40ac67f3ed76889c6c8aa4cc388d81d3d71c9d08fc62035a6884e89b6f2feb3c"
 	pinnedSchemaVersionForKeyDigest = 13
 )
 
