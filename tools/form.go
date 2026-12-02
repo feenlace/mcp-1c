@@ -136,7 +136,9 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 
 		// Hit the 1C HTTP endpoint for the form's Name and Title (Synonym).
 		var form onec.FormStructure
-		endpoint := fmt.Sprintf("/form/%s/%s", input.ObjectType, input.ObjectName)
+		// Composed, the spelling 1C names its metadata in: a name copied from a
+		// dump unpacked on macOS arrives decomposed and would not be found.
+		endpoint := fmt.Sprintf("/form/%s/%s", dump.NFC(input.ObjectType), dump.NFC(input.ObjectName))
 		var httpErr error
 		if !dumpOnlyKind {
 			httpErr = client.Get(ctx, endpoint, &form)
@@ -966,16 +968,20 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 	var autoChosen string
 	var otherForms []string
 	if formName != "" {
-		// FindFormFiles reports form names composed, so the requested name is
-		// composed before it is looked up: copied from a listing of a dump
-		// unpacked on macOS it arrives decomposed.
-		formName = dump.NFC(formName)
-		path, ok := formFiles[formName]
-		if !ok {
+		// Names are compared composed: form_name copied from a listing of a
+		// dump unpacked on macOS arrives decomposed, and a common form is keyed
+		// by object_name as the caller spelled it. The key and the path stay as
+		// FindFormFiles reported them, for the read and for the answer, and the
+		// names an error lists are those keys, so none of them is equal to
+		// the name it was refused for.
+		for name, path := range formFiles {
+			if dump.NFC(name) == dump.NFC(formName) && (selectedPath == "" || name == formName) {
+				selectedName, selectedPath = name, path
+			}
+		}
+		if selectedPath == "" {
 			return nil, dumpFormRead{}, nil, &formNotInDumpError{requested: formName, available: joinMapKeys(formFiles)}
 		}
-		selectedPath = path
-		selectedName = formName
 	} else {
 		// Pick the first form alphabetically for deterministic results.
 		keys := make([]string, 0, len(formFiles))

@@ -52,3 +52,32 @@ func TestFindFormFiles_FormNamesAreComposed(t *testing.T) {
 		})
 	}
 }
+
+// TestFindFormFiles_ObjectDirectoryInEitherNormalForm pins the object's own
+// directory against object_name: a dump unpacked on macOS lists it decomposed
+// while the name arrives composed, and on a filesystem that tells the two apart
+// the object had no forms. The path keeps the spelling on disk; a common form
+// stays keyed by object_name as given.
+func TestFindFormFiles_ObjectDirectoryInEitherNormalForm(t *testing.T) {
+	const form = `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"/>`
+	for _, tc := range []struct{ kind, onDisk, asked string }{
+		{"Catalog", langNameNFD, langNameNFC},
+		{"Catalog", langNameNFC, langNameNFD},
+		{"CommonForm", langNameNFD, langNameNFC},
+		{"CommonForm", langNameNFC, langNameNFD},
+	} {
+		dumpDir := t.TempDir()
+		rel, key := filepath.Join("Catalogs", tc.onDisk, "Forms", "F", "Ext", "Form.xml"), "F"
+		if tc.kind == "CommonForm" {
+			rel, key = filepath.Join("CommonForms", tc.onDisk, "Ext", "Form.xml"), tc.asked
+		}
+		writeFile(t, filepath.Join(dumpDir, rel), form)
+		forms, err := FindFormFiles(dumpDir, tc.kind, tc.asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := forms[key], filepath.Join(dumpDir, rel); got != want || len(forms) != 1 {
+			t.Errorf("%s %+q on disk, asked %+q: forms = %v, want %q at %q", tc.kind, tc.onDisk, tc.asked, forms, key, want)
+		}
+	}
+}

@@ -206,13 +206,15 @@ var serviceFormDumpDirs = map[string]string{
 // serviceFormDumpDir returns the dump directory of a kind serviceFormDumpDirs
 // names. Both spellings of the kind are accepted, as isCommonFormType accepts
 // both of the common form: the English singular the schema advertises, and the
-// Russian name dumpDirNames gives that directory.
+// Russian name dumpDirNames gives that directory. The Russian name is compared
+// composed (NFC), so КритерийОтбора typed with a decomposed short I is the same
+// kind.
 func serviceFormDumpDir(objectType string) (string, bool) {
 	if dir, ok := serviceFormDumpDirs[objectType]; ok {
 		return dir, true
 	}
 	for _, dir := range serviceFormDumpDirs {
-		if objectType == dumpDirNames[dir] {
+		if NFC(objectType) == dumpDirNames[dir] {
 			return dir, true
 		}
 	}
@@ -317,6 +319,8 @@ var maxFormFileBytes int64 = 16 << 20
 // FindFormFiles locates all Form.xml files for the given object in the dump directory.
 // It returns a map of form name to absolute file path. A form name is NFC-composed
 // whatever normal form its directory is listed in; the path keeps the spelling on disk.
+// The object's own directory is found by objectName in either normal form
+// (otherSpellingInRoot), and a common form is reported under objectName as given.
 //
 // objectName reaches this function from the get_form_structure tool input, so the
 // lookup is confined twice over. The lexical guard below keeps objectName a single
@@ -444,6 +448,12 @@ func findFormsAtRoot(root *os.Root, dumpDir, prefix, dirName, objectName string,
 
 	relForms := filepath.Join(prefix, dirName, objectName, "Forms")
 	entries, err := readDirInRoot(root, relForms)
+	if errors.Is(err, os.ErrNotExist) {
+		if listed, ok := otherSpellingInRoot(root, filepath.Join(prefix, dirName), objectName); ok {
+			relForms = filepath.Join(prefix, dirName, listed, "Forms")
+			entries, err = readDirInRoot(root, relForms)
+		}
+	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil // No forms directory - not an error.
@@ -503,6 +513,20 @@ func findFormsAtRoot(root *os.Root, dumpDir, prefix, dirName, objectName string,
 	return result, nil
 }
 
+// otherSpellingInRoot returns the spelling under which dir lists name when no
+// entry is spelled as asked: the entry entryNamedNFC finds, equal to name after
+// NFC. object_name arrives composed, and a dump unpacked on macOS lists an
+// object directory decomposed, which a filesystem that tells the two forms
+// apart does not find by the composed name. It is asked only when the path
+// built from name does not exist, so a form found as spelled lists nothing, and
+// the map FindFormFiles returns keeps the name as asked: only the path takes
+// the spelling on disk.
+func otherSpellingInRoot(root *os.Root, dir, name string) (string, bool) {
+	var cost extensionScanCost
+	listed, ok := entryNamedNFC(root, dir, name, &cost)
+	return listed, ok && listed != name
+}
+
 // isCommonFormType reports whether objectType names the common-form kind.
 //
 // Both spellings are accepted because both reach this package from tool input:
@@ -545,6 +569,12 @@ func findCommonFormFileAt(root *os.Root, dumpDir, prefix, objectName string) (ma
 	relXML := filepath.Join(prefix, commonFormsDumpDir, objectName, "Ext", "Form.xml")
 
 	st, err := root.Lstat(relXML)
+	if errors.Is(err, os.ErrNotExist) {
+		if listed, ok := otherSpellingInRoot(root, filepath.Join(prefix, commonFormsDumpDir), objectName); ok {
+			relXML = filepath.Join(prefix, commonFormsDumpDir, listed, "Ext", "Form.xml")
+			st, err = root.Lstat(relXML)
+		}
+	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil // No such common form - not an error, same as an object with no forms.
