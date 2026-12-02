@@ -603,9 +603,10 @@ func TestNewSearchCodeHandler_CategoryFilterKeepsContentRanking(t *testing.T) {
 // the name of the file Module.bsl, which holds a form module or an object's own
 // module depending on its directory, so in any case it selects both types, and
 // with them a file spelled module.bsl, stored under that name as given. The
-// Russian names keep telling the two types apart; the literal spelling, which
-// says nothing about its type, goes with either. A filter with spaces around it
-// is the same filter.
+// Russian names keep telling the two types apart, for module.bsl too: its type
+// is the one its place in the dump gives it, a form module in a form and the
+// object's own module in a common module. A recognised name with spaces around
+// it is the same name.
 func TestNewSearchCodeHandler_ModuleFileName(t *testing.T) {
 	dir := t.TempDir()
 	mkBSL(t, dir, "CommonModules/Общий/Ext/Module.bsl", filterTestBody)
@@ -630,8 +631,8 @@ func TestNewSearchCodeHandler_ModuleFileName(t *testing.T) {
 			{"", "Module", []string{common, commonLower, form, formLower}},
 			{"", "module", []string{common, commonLower, form, formLower}},
 			{"", " MODULE ", []string{common, commonLower, form, formLower}},
-			{"", "Модуль", []string{common, commonLower, formLower}},
-			{"", "МодульФормы", []string{commonLower, form, formLower}},
+			{"", "Модуль", []string{common, commonLower}},
+			{"", "МодульФормы", []string{form, formLower}},
 			{"CommonModule", "Module", []string{common, commonLower}},
 			{" commonmodules ", "Модуль", []string{common, commonLower}},
 		} {
@@ -716,4 +717,37 @@ func TestSearchCodeDescription_EnglishFilterNamesHold(t *testing.T) {
 	if text := answer("module", "FormModule"); !strings.Contains(text, "Ничего не найдено") {
 		t.Errorf("module FormModule selected something the description says it does not:\n%s", text)
 	}
+}
+
+// TestNewSearchCodeHandler_ExtensionNamedLikeAModule pins a runtime-ingested
+// module whose module slot holds a name its caller supplied, here an extension
+// named ObjectModule. That name is no module type: the literal filter
+// ObjectModule finds it, the module type МодульОбъекта does not.
+func TestNewSearchCodeHandler_ExtensionNamedLikeAModule(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Documents/Док/Ext/ObjectModule.bsl", filterTestBody)
+
+	const (
+		handler = "ext.ObjectModule.HTTPHandler.Обработчик"
+		object  = "Документ.Док.МодульОбъекта"
+	)
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		if err := index.IndexDocWithMeta(handler, filterTestBody, "Расширение", "ObjectModule"); err != nil {
+			t.Fatalf("IndexDocWithMeta: %v", err)
+		}
+		for _, tt := range []struct {
+			module string
+			want   []string
+		}{
+			{"МодульОбъекта", []string{object}},
+			{"ObjectModule", []string{handler, object}},
+		} {
+			text := searchCodeText(t, index, map[string]any{"query": "ОбщаяЛогика", "module": tt.module, "mode": mode})
+			for _, name := range []string{handler, object} {
+				if got, want := strings.Contains(text, "`"+name+"`"), slices.Contains(tt.want, name); got != want {
+					t.Errorf("module %q: %s in the answer = %v, want %v:\n%s", tt.module, name, got, want, text)
+				}
+			}
+		}
+	})
 }

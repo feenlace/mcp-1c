@@ -259,9 +259,8 @@ var categoryEnToRu map[string]string
 // CategoryNameRu resolves a metadata kind name to the Russian singular the
 // index stores as a module category and the platform full name (ПолноеИмя())
 // starts with. It is the one translation of a kind name: the search index
-// compares a category filter with each stored category through it
-// (sameCategory), analyze_subsystems compares kind prefixes and object_type
-// through it.
+// recognises a kind through it (categoryKind), analyze_subsystems compares kind
+// prefixes and object_type through it.
 //
 // A Russian kind name is returned unchanged, and only an exact spelling is
 // recognised as one. An English kind name, singular ("Document", "CommonModule")
@@ -278,4 +277,16 @@ func CategoryNameRu(category string) string {
 		return ru
 	}
 	return category
+}
+
+// categoryKind returns the kind a category names, the Russian singular
+// CategoryNameRu resolves it to, and false when it names none. It is the one
+// place a category is recognised as a kind, a stored one and a filter alike: the
+// value is composed (NFC) and the spaces around it are ignored. A value it does
+// not recognise is no alias, and a filter so spelled selects by its exact
+// spelling alone.
+func categoryKind(category string) (string, bool) {
+	kind := CategoryNameRu(strings.TrimSpace(NFC(category)))
+	_, ok := categoryNames[kind]
+	return kind, ok
 }
