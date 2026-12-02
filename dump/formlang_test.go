@@ -205,8 +205,8 @@ func TestDecomposedSpellingsOfOneNameAreChosenAlike(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := filepath.Join(dumpDir, "Catalogs", "X", "Forms", first, "Ext", "Form.xml")
-	if len(forms) != 1 || forms[composed] != want {
-		t.Errorf("forms = %v, want the composed name alone, read from the first spelling", forms)
+	if len(forms) != 1 || forms[first] != want {
+		t.Errorf("forms = %v, want the first spelling alone, as listed", forms)
 	}
 	if got := FormLanguage(dumpDir, want); got != "ru" {
 		t.Errorf("FormLanguage = %q, want the language of the first spelling (ru)", got)
@@ -244,5 +244,40 @@ func TestFormLanguage_ReadsValuesNotMarkup(t *testing.T) {
 				t.Errorf("FormLanguage = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestFormLanguage_ReadsTheObjectsOwnProperties pins WHICH <Properties> the
+// language is read from: the one of the object the file describes, a child of
+// the object element. A <Properties> nested deeper, here inside InternalInfo,
+// is not the configuration's, and the real one after it decides.
+func TestFormLanguage_ReadsTheObjectsOwnProperties(t *testing.T) {
+	dumpDir := t.TempDir()
+	writeFile(t, filepath.Join(dumpDir, "Configuration.xml"),
+		`<MetaDataObject><Configuration><InternalInfo><Properties><DefaultLanguage>Language.English</DefaultLanguage></Properties></InternalInfo>`+
+			`<Properties><DefaultLanguage>Language.Russian</DefaultLanguage></Properties></Configuration></MetaDataObject>`)
+	for name, code := range map[string]string{"English": "en", "Russian": "ru"} {
+		writeFile(t, filepath.Join(dumpDir, "Languages", name+".xml"),
+			`<MetaDataObject><Language><Properties><LanguageCode>`+code+`</LanguageCode></Properties></Language></MetaDataObject>`)
+	}
+	form := filepath.Join(dumpDir, "Catalogs", "X", "Forms", "F", "Ext", "Form.xml")
+	if got := FormLanguage(dumpDir, form); got != "ru" {
+		t.Errorf("FormLanguage = %q, want ru", got)
+	}
+}
+
+// TestFormLanguage_LanguageFileNameInAnotherCase pins the language file against
+// a reference that differs from its name in case only: 1C names are compared
+// without regard to case, so Language.Russian names Languages/russian.xml. The
+// listing is searched by SameName and the file is read under its listed name.
+func TestFormLanguage_LanguageFileNameInAnotherCase(t *testing.T) {
+	dumpDir := t.TempDir()
+	writeFile(t, filepath.Join(dumpDir, "Configuration.xml"),
+		`<MetaDataObject><Configuration><Properties><DefaultLanguage>Language.Russian</DefaultLanguage></Properties></Configuration></MetaDataObject>`)
+	writeFile(t, filepath.Join(dumpDir, "Languages", "russian.xml"),
+		`<MetaDataObject><Language><Properties><LanguageCode>ru</LanguageCode></Properties></Language></MetaDataObject>`)
+	form := filepath.Join(dumpDir, "Catalogs", "X", "Forms", "F", "Ext", "Form.xml")
+	if got := FormLanguage(dumpDir, form); got != "ru" {
+		t.Errorf("FormLanguage = %q, want ru", got)
 	}
 }

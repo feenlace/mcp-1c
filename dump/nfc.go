@@ -73,3 +73,12 @@ func NFC(s string) string {
 	}
 	return nfcReplacer.Replace(s)
 }
+
+// SameName reports whether a and b name the same 1C metadata object or form.
+// 1C compares names without regard to case, and a dump unpacked on macOS spells
+// them decomposed, so both are compared after NFC with Unicode case folding. It
+// is the one comparison get_form_structure applies to object, form and
+// language file names; object kinds are not compared with it.
+func SameName(a, b string) bool {
+	return strings.EqualFold(NFC(a), NFC(b))
+}

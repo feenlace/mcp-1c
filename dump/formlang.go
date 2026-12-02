@@ -15,7 +15,7 @@ import (
 // extension directory inside it. The code is read from
 // <owner>/Configuration.xml (DefaultLanguage = Language.<Name>) and
 // <owner>/Languages/<Name>.xml (LanguageCode); the language file is found by
-// its name in either Unicode normal form (entryNamedNFC).
+// its name in either Unicode normal form and either case (entrySameName).
 //
 // Every failure returns "", which makes ParseFormXMLLang keep the first
 // non-empty item, the order it used before the language was read. Both files are read with
@@ -68,7 +68,7 @@ func FormLanguage(dumpDir, formPath string) string {
 		return ""
 	}
 	langDir := filepath.Join(prefix, "Languages")
-	file, ok := entryNamedNFC(root, langDir, name+".xml", &cost)
+	file, ok := entrySameName(root, langDir, name+".xml", &cost)
 	if !ok {
 		return ""
 	}
@@ -76,56 +76,63 @@ func FormLanguage(dumpDir, formPath string) string {
 	return code
 }
 
-// entryNamedNFC returns the name, spelled as the directory lists it, of the
-// entry of dir under root that is named name up to the normal form NFC
-// recomposes (nfc.go).
+// entrySameName returns the name, spelled as the directory lists it, of the
+// entry of dir under root that SameName finds equal to name: the same up to the
+// normal form NFC recomposes (nfc.go) and up to case, as 1C compares names.
 //
 // The name of a language file comes from XML content, DefaultLanguage, and
 // manifestElementText hands it over composed. The directory entry it refers to
-// need not be: a dump unpacked on macOS lists Languages/Русский.xml decomposed. Asked for
-// by the composed name, that file is not found on a filesystem that tells the
-// two forms apart, and on one that does not it is found and then refused by
+// need not be: a dump unpacked on macOS lists Languages/Русский.xml decomposed,
+// and a name may differ in case from the reference. Asked for by the name as
+// referenced, that file is not found on a filesystem that tells the spellings
+// apart, and on one that does not it is found and then refused by
 // readManifestInRoot, which confirms the name byte for byte against the listing.
 // So the listing is searched first and the name it holds is the one opened: the
 // read that follows runs every one of its checks on a name that exists as
 // spelled.
 //
 // An entry spelled exactly as name wins. Failing that, it is the first entry in
-// listing order that equals it after NFC, the rule findFormsAtRoot applies to
-// form directories: the composed spelling is the name, and among decomposed
-// spellings of it the listing order decides, the same way on every run.
-func entryNamedNFC(root *os.Root, dir, name string, cost *extensionScanCost) (string, bool) {
+// listing order that SameName finds equal, the rule findFormsAtRoot applies to
+// form directories with no composed spelling among them, the same way on every
+// run.
+func entrySameName(root *os.Root, dir, name string, cost *extensionScanCost) (string, bool) {
 	cost.ReadDirs++
 	entries, err := readDirInRoot(root, dir)
 	if err != nil {
 		return "", false
 	}
-	want := NFC(name)
 	found := ""
 	for _, entry := range entries {
 		switch listed := entry.Name(); {
 		case listed == name:
 			return listed, true
-		case found == "" && NFC(listed) == want:
+		case found == "" && SameName(listed, name):
 			found = listed
 		}
 	}
 	return found, found != ""
 }
 
+// manifestPropertiesDepth is the depth of the <Properties> of the object a
+// metadata file describes: MetaDataObject, then the object, then Properties,
+// the depth InspectExternalSource reads an external object's name at.
+const manifestPropertiesDepth = 3
+
 // manifestElementText returns the value of the <tag> that is a child of the
-// first <Properties> of the file name in dir under root, read by
-// readManifestInRoot. The value is read by an XML decoder, so a character
-// reference, an entity and a CDATA section give the value they spell, and a
-// tag that is commented out, quoted in character data or sits outside
-// <Properties> is not an element there. An element the file head does not
-// close, or a head the decoder rejects before it, gives no value.
+// object's <Properties> (manifestPropertiesDepth) in the file name in dir under
+// root, read by readManifestInRoot. The value is read by an XML decoder, so a
+// character reference and a CDATA section give the value they spell, and a tag
+// that is commented out, quoted in character data or sits outside that
+// <Properties>, a nested one included, is not read. A named entity declared in
+// a DTD is not expanded: the decoder refuses it, and the value is then not read.
+// An element the file head does not close gives no value either.
 func manifestElementText(root *os.Root, dir, name, tag string, cost *extensionScanCost) (string, bool) {
 	head, _, present, reason := readManifestInRoot(root, dir, name, cost)
 	if !present || reason != 0 {
 		return "", false
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(head))
+	depth := 0
 	inProperties := false
 	for {
 		tok, err := decoder.Token()
@@ -134,25 +141,28 @@ func manifestElementText(root *os.Root, dir, name, tag string, cost *extensionSc
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			depth++
 			switch {
-			case !inProperties:
-				inProperties = t.Name.Local == "Properties"
-			case t.Name.Local == tag:
+			case inProperties && t.Name.Local == tag:
 				var text string
 				if decoder.DecodeElement(&text, &t) != nil {
 					return "", false
 				}
 				text = NFC(strings.TrimSpace(text))
 				return text, text != ""
-			default:
+			case depth == manifestPropertiesDepth && !inProperties && t.Name.Local == "Properties":
+				inProperties = true
+			case depth >= manifestPropertiesDepth:
 				if decoder.Skip() != nil {
 					return "", false
 				}
+				depth--
 			}
 		case xml.EndElement:
 			if inProperties {
 				return "", false
 			}
+			depth--
 		}
 	}
 }

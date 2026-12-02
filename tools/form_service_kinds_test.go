@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/feenlace/mcp-1c/dump"
 )
 
 // TestFormFromDump_ReadsServiceKindForms pins the kinds that carry object forms
@@ -276,5 +279,24 @@ func TestNewFormStructureHandler_ServiceKindsUnderTheirRussianNames(t *testing.T
 				t.Errorf("without --dump the call was not refused locally:\n%s", text)
 			}
 		})
+	}
+}
+
+// TestDumpReasonUnknownTypeNamesEveryAcceptedKindName pins the unknown_type
+// sentence against the check it explains: every name the check accepts for the
+// dump-only kinds and the common form, the Russian ones included, is named in
+// it, so the advice does not send the reader away from a name that works.
+func TestDumpReasonUnknownTypeNamesEveryAcceptedKindName(t *testing.T) {
+	text := dumpLegReasonText[dumpReasonUnknownType]
+	for _, kind := range []string{
+		"DocumentJournal", "SettingsStorage", "FilterCriterion", "CommonForm",
+		"ЖурналДокументов", "ХранилищеНастроек", "КритерийОтбора", "ОбщаяФорма",
+	} {
+		if _, err := dump.FindFormFiles(t.TempDir(), kind, "X"); errors.Is(err, dump.ErrFormUnknownObjectType) {
+			t.Fatalf("control failed: %s is not accepted by the check", kind)
+		}
+		if !strings.Contains(text, kind) {
+			t.Errorf("the unknown_type reason does not name %s:\n%s", kind, text)
+		}
 	}
 }

@@ -1581,7 +1581,8 @@ func TestFormStaticMetadataWarningAndDumpEnrichment(t *testing.T) {
 // does. form_name arrives composed, or decomposed when it is copied from a
 // listing of that dump, and either finds the form: answered "not found" beside
 // an "available" name that reads exactly the same, the caller has nothing to
-// correct. The names are spelled by code point, as dump/nfc.go spells them.
+// correct. The answer names the form as the directory lists it, as main does.
+// The names are spelled by code point, as dump/nfc.go spells them.
 func TestFormFromDump_FormNameMatchesADecomposedDirectory(t *testing.T) {
 	const composed, decomposed = "ФормаНастро\u0439ки", "ФормаНастро\u0438\u0306ки"
 	dumpDir := t.TempDir()
@@ -1592,8 +1593,8 @@ func TestFormFromDump_FormNameMatchesADecomposedDirectory(t *testing.T) {
 		if err != nil {
 			t.Fatalf("form_name %q: %v", formName, err)
 		}
-		if form.Name != composed || len(form.Elements) != 1 {
-			t.Errorf("form_name %q: form = %+v, want %q with one element", formName, form, composed)
+		if form.Name != decomposed || len(form.Elements) != 1 {
+			t.Errorf("form_name %q: form = %+v, want %q with one element", formName, form, decomposed)
 		}
 	}
 }

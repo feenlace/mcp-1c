@@ -317,10 +317,12 @@ var ErrFormXMLTooLarge = errors.New("файл формы слишком вели
 var maxFormFileBytes int64 = 16 << 20
 
 // FindFormFiles locates all Form.xml files for the given object in the dump directory.
-// It returns a map of form name to absolute file path. A form name is NFC-composed
-// whatever normal form its directory is listed in; the path keeps the spelling on disk.
-// The object's own directory is found by objectName in either normal form
-// (otherSpellingInRoot), and a common form is reported under objectName as given.
+// It returns a map of form name to absolute file path. An object form is named as
+// its directory is listed, one key per name in the SameName sense (FormNamed); a
+// common form is named by objectName as given. The object's own directory is found
+// by objectName in either normal form and either case (otherSpellingInRoot); the
+// path is the one the file was opened by: the name as asked when the filesystem
+// finds it so, else the spelling the directory lists.
 //
 // objectName reaches this function from the get_form_structure tool input, so the
 // lookup is confined twice over. The lexical guard below keeps objectName a single
@@ -494,14 +496,17 @@ func findFormsAtRoot(root *os.Root, dumpDir, prefix, dirName, objectName string,
 			continue
 		}
 		if st.Mode().IsRegular() {
-			// The form is REPORTED under its composed name, the form the caller's
-			// form_name arrives in, and READ from the path as the directory lists
-			// it: a dump unpacked on macOS lists a name with a short I or an IO
-			// decomposed. Of two spellings of one name the composed one is the
-			// form; a decomposed spelling never replaces it.
-			name := NFC(entry.Name())
-			if _, taken := result[name]; taken && entry.Name() != name {
-				continue
+			// The form is reported under its name as the directory lists it and
+			// read from that path. Names SameName finds equal are one form, as
+			// they are to 1C: a dump unpacked on macOS lists a name with a short
+			// I or an IO decomposed. Of such spellings the composed one is the
+			// form, and among the rest the first in listing order.
+			name := entry.Name()
+			if prev, taken := FormNamed(result, name); taken {
+				if NFC(prev) == prev || NFC(name) != name {
+					continue
+				}
+				delete(result, prev)
 			}
 			result[name] = filepath.Join(dumpDir, relXML)
 		}
@@ -514,17 +519,34 @@ func findFormsAtRoot(root *os.Root, dumpDir, prefix, dirName, objectName string,
 }
 
 // otherSpellingInRoot returns the spelling under which dir lists name when no
-// entry is spelled as asked: the entry entryNamedNFC finds, equal to name after
-// NFC. object_name arrives composed, and a dump unpacked on macOS lists an
-// object directory decomposed, which a filesystem that tells the two forms
-// apart does not find by the composed name. It is asked only when the path
-// built from name does not exist, so a form found as spelled lists nothing, and
-// the map FindFormFiles returns keeps the name as asked: only the path takes
-// the spelling on disk.
+// entry is spelled as asked: the entry entrySameName finds, equal to name after
+// NFC and up to case. object_name arrives composed and in the caller's case,
+// and a dump unpacked on macOS lists an object directory decomposed, which a
+// filesystem that tells the spellings apart does not find by the name as
+// asked. It is asked only when the path built from name does not exist, so a
+// form found as spelled lists nothing. The map FindFormFiles returns keeps the
+// object name as asked; the path is the one the file was opened by.
 func otherSpellingInRoot(root *os.Root, dir, name string) (string, bool) {
 	var cost extensionScanCost
-	listed, ok := entryNamedNFC(root, dir, name, &cost)
+	listed, ok := entrySameName(root, dir, name, &cost)
 	return listed, ok && listed != name
+}
+
+// FormNamed returns the key of forms, a map FindFormFiles returned, that names
+// the form name: the key spelled exactly so, else the one SameName finds equal.
+// FindFormFiles keeps at most one key per name in that sense, so the answer
+// does not depend on map order, and a name it does not find is equal to none
+// of the keys.
+func FormNamed(forms map[string]string, name string) (string, bool) {
+	if _, ok := forms[name]; ok {
+		return name, true
+	}
+	for key := range forms {
+		if SameName(key, name) {
+			return key, true
+		}
+	}
+	return "", false
 }
 
 // isCommonFormType reports whether objectType names the common-form kind.
@@ -1316,7 +1338,9 @@ func readCharData(decoder *xml.Decoder, depth *int) string {
 // Russian one, else the first non-empty one - the order subsystem_reader.go
 // pick() uses, with the configuration's own language put in front. With lang
 // empty (the language could not be read) it returns the first non-empty value,
-// as it did before languages were read at all. Go's xml.Decoder resolves
+// as it did before languages were read at all. Language codes are compared
+// without regard to case: LanguageCode EN and <v8:lang>en</v8:lang> are one
+// language. Go's xml.Decoder resolves
 // prefixed names so we only inspect the Local part.
 func readLocalizedString(decoder *xml.Decoder, depth *int, lang string) string {
 	var first, ru, preferred string
@@ -1354,10 +1378,10 @@ func readLocalizedString(decoder *xml.Decoder, depth *int, lang string) string {
 				if first == "" {
 					first = val
 				}
-				if itemLang == "ru" && ru == "" {
+				if strings.EqualFold(itemLang, "ru") && ru == "" {
 					ru = val
 				}
-				if lang != "" && itemLang == lang && preferred == "" {
+				if lang != "" && strings.EqualFold(itemLang, lang) && preferred == "" {
 					preferred = val
 				}
 			} else {

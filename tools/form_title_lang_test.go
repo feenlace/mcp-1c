@@ -142,3 +142,20 @@ func TestFormFromDump_LanguageFileNameDecomposed(t *testing.T) {
 		t.Errorf("element titles = %+v, want the Russian one", form.Elements)
 	}
 }
+
+// TestFormFromDump_LanguageCodeInAnotherCase pins the language code against the
+// <v8:lang> of the titles: LanguageCode EN and en are one language, so the
+// English title is shown and not the Vietnamese one that stands first.
+func TestFormFromDump_LanguageCodeInAnotherCase(t *testing.T) {
+	dumpDir := t.TempDir()
+	writeDumpLanguage(t, dumpDir, "English", "EN")
+	writeDumpForm(t, dumpDir, "DataProcessors", "RegisterChanges", "NodeMessageNumbers", multilingualTitleFormXML)
+
+	form, _, _, err := formFromDump(dumpDir, "DataProcessor", "RegisterChanges", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if form.Title != "Node message numeration" {
+		t.Errorf("form title = %q, want the English one", form.Title)
+	}
+}

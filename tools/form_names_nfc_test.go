@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,7 +24,7 @@ const (
 // common form, which is keyed by object_name as the caller spelled it. With
 // both written decomposed, form_name used to be composed before the lookup and
 // missed the key, and the error listed the very same name as available. The
-// names are compared composed now; the answer keeps the key as given.
+// names are compared as 1C compares them now; the answer keeps the key as given.
 func TestFormFromDump_CommonFormNameInEitherNormalForm(t *testing.T) {
 	for _, kind := range []string{"CommonForm", "ОбщаяФорма"} {
 		for _, tc := range []struct{ name, object, form string }{
@@ -113,16 +114,17 @@ func TestNewFormStructureHandler_ObjectNameReachesTheServiceComposed(t *testing.
 	}
 }
 
-// TestNewFormStructureHandler_ServiceFormNameInEitherNormalForm pins the merge
-// of the 1C reply with the form read from the dump when the two spell one name
-// in different normal forms. It is one form: the service's title and command
+// TestNewFormStructureHandler_ServiceFormNameInAnySpelling pins the merge of
+// the 1C reply with the form read from the dump when the two spell one name in
+// different normal forms or cases. It is one form: the service's title and command
 // stay beside the dump's element. Compared as bytes, the names differed, the
 // dump form replaced the reply wholesale and the title and command were lost.
-func TestNewFormStructureHandler_ServiceFormNameInEitherNormalForm(t *testing.T) {
+func TestNewFormStructureHandler_ServiceFormNameInAnySpelling(t *testing.T) {
 	for _, tc := range []struct{ name, service, onDisk string }{
 		{"service NFD, dump NFC", settingsNFD, settingsNFC},
 		{"service NFC, dump NFD", settingsNFC, settingsNFD},
 		{"both NFD", settingsNFD, settingsNFD},
+		{"service in another case", strings.ToLower(settingsNFC), settingsNFC},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -148,5 +150,63 @@ func TestNewFormStructureHandler_ServiceFormNameInEitherNormalForm(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+// TestFormFromDump_FormNameInAnyCase pins form_name and object_name against
+// names that differ from the dump in case only: 1C compares names without
+// regard to case, so the form is found, the answer names it as the dump lists
+// it (an object form) or as object_name gives it (a common form), and the
+// names an error lists never include one equal to the name refused. The
+// answer used to depend on whether the filesystem ignores case.
+func TestFormFromDump_FormNameInAnyCase(t *testing.T) {
+	t.Run("common form", func(t *testing.T) {
+		dumpDir := t.TempDir()
+		dir := filepath.Join(dumpDir, "CommonForms", "Настройки", "Ext")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "Form.xml"), []byte(formXMLWithTitle("", "Поле")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		form, _, _, err := formFromDump(dumpDir, "CommonForm", "настройки", "Настройки")
+		if err != nil {
+			t.Fatalf("form_name refused: %v", err)
+		}
+		if form.Name != "настройки" || len(form.Elements) != 1 {
+			t.Errorf("form = %+v, want the form under object_name as given, with one element", form)
+		}
+	})
+	t.Run("object form", func(t *testing.T) {
+		dumpDir := t.TempDir()
+		writeDumpForm(t, dumpDir, "Catalogs", "Валюты", "ФормаЭлемента", formXMLWithTitle("", "Поле"))
+		form, _, _, err := formFromDump(dumpDir, "Catalog", "валюты", "формаэлемента")
+		if err != nil {
+			t.Fatalf("form_name refused: %v", err)
+		}
+		if form.Name != "ФормаЭлемента" || len(form.Elements) != 1 {
+			t.Errorf("form = %+v, want ФормаЭлемента as listed, with one element", form)
+		}
+		_, _, _, err = formFromDump(dumpDir, "Catalog", "Валюты", "ФормаСписка")
+		if !errors.Is(err, errFormNotInDump) || !strings.Contains(err.Error(), "ФормаЭлемента") {
+			t.Errorf("an unknown form_name: err = %v, want not found listing ФормаЭлемента", err)
+		}
+	})
+}
+
+// TestFormFromDump_AutoChoiceByComposedName pins the form picked when form_name
+// is empty: the first by the composed name, as a dump of the same configuration
+// taken elsewhere picks it. A decomposed short I sorts before every Cyrillic
+// letter as bytes, so a dump unpacked on macOS picked Йод over Иволга.
+func TestFormFromDump_AutoChoiceByComposedName(t *testing.T) {
+	dumpDir := t.TempDir()
+	writeDumpForm(t, dumpDir, "Catalogs", "Валюты", "Иволга", formXMLWithTitle("", "Поле"))
+	writeDumpForm(t, dumpDir, "Catalogs", "Валюты", "И\u0306од", formXMLWithTitle("", "Поле"))
+	form, read, _, err := formFromDump(dumpDir, "Catalog", "Валюты", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if form.Name != "Иволга" || read.autoChosenForm != "Иволга" {
+		t.Errorf("picked %q, want Иволга", form.Name)
 	}
 }

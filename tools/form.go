@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -386,7 +387,8 @@ const formNameDumpUnreadableNote = "> Параметр `form_name` при это
 // HTTP half of the answer is still valid.
 //
 // Every clause is limited to what the code guarantees. "Найдена" is guaranteed
-// by formFromDump, which reaches this branch only after formFiles[formName] hit.
+// by formFromDump, which reaches this branch only after dump.FormNamed found
+// form_name among the forms of the object.
 // "Ни одного элемента, ни одной команды и ни одного обработчика не прочитано"
 // describes what THIS run read, not what the file contains, because a partial
 // parse can leave a rich file yielding nothing. "В разделы состава формы выше
@@ -775,8 +777,9 @@ var dumpLegReasonText = map[dumpLegReason]string{
 		"или проверьте полноту и доступность файлов описания расширений.",
 	dumpReasonUnknownType: "вид объекта из выгрузки не читается. Проверьте значение object_type: " +
 		"формы читаются для прикладных видов (Document, Catalog и другие), для журнала документов " +
-		"(DocumentJournal), хранилища настроек (SettingsStorage), критерия отбора (FilterCriterion) " +
-		"и для общей формы (CommonForm). Имя вида пишется точно так, в единственном числе.",
+		"(DocumentJournal или ЖурналДокументов), хранилища настроек (SettingsStorage или " +
+		"ХранилищеНастроек), критерия отбора (FilterCriterion или КритерийОтбора) и для общей формы " +
+		"(CommonForm или ОбщаяФорма). Имя вида пишется точно так, в единственном числе.",
 	dumpReasonNotFound: "формы этого объекта в выгрузке нет. Проверьте имя объекта и полноту " +
 		"выгрузки конфигурации, указанной в `--dump`.",
 	dumpReasonNotRegular: "файл формы в выгрузке не является обычным файлом и прочитан не был. " +
@@ -968,27 +971,29 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 	var autoChosen string
 	var otherForms []string
 	if formName != "" {
-		// Names are compared composed: form_name copied from a listing of a
-		// dump unpacked on macOS arrives decomposed, and a common form is keyed
-		// by object_name as the caller spelled it. The key and the path stay as
+		// Names are compared as 1C compares them (dump.SameName, through
+		// dump.FormNamed): form_name copied from a listing of a dump unpacked on
+		// macOS arrives decomposed, and its case need not match the directory or
+		// the object_name a common form is keyed by. The key and the path stay as
 		// FindFormFiles reported them, for the read and for the answer, and the
-		// names an error lists are those keys, so none of them is equal to
-		// the name it was refused for.
-		for name, path := range formFiles {
-			if dump.NFC(name) == dump.NFC(formName) && (selectedPath == "" || name == formName) {
-				selectedName, selectedPath = name, path
-			}
-		}
-		if selectedPath == "" {
+		// names an error lists are those keys, so none of them names the form
+		// it was refused for.
+		name, ok := dump.FormNamed(formFiles, formName)
+		if !ok {
 			return nil, dumpFormRead{}, nil, &formNotInDumpError{requested: formName, available: joinMapKeys(formFiles)}
 		}
+		selectedName, selectedPath = name, formFiles[name]
 	} else {
-		// Pick the first form alphabetically for deterministic results.
+		// Pick the first form alphabetically for deterministic results, by the
+		// composed name, so a dump unpacked on macOS picks the form the same
+		// dump picks elsewhere.
 		keys := make([]string, 0, len(formFiles))
 		for name := range formFiles {
 			keys = append(keys, name)
 		}
-		slices.Sort(keys)
+		slices.SortFunc(keys, func(a, b string) int {
+			return cmp.Or(cmp.Compare(dump.NFC(a), dump.NFC(b)), cmp.Compare(a, b))
+		})
 		selectedName = keys[0]
 		selectedPath = formFiles[selectedName]
 		// Recorded only when there WAS a choice. One form is not a pick, and a
@@ -1101,8 +1106,9 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 // response then shows no title line at all, which is the intended trade: a
 // missing title leaves the answer incomplete, a borrowed one makes it false.
 //
-// The names are compared composed (NFC): the reply and the dump may spell one
-// name in different normal forms, and that is still one form.
+// The names are compared as 1C compares them (dump.SameName): the reply and
+// the dump may spell one name in different normal forms or cases, and that is
+// still one form.
 //
 // When the two names agree, both sources describe the same form, so HTTP data
 // is not foreign and the older per-collection merge applies: a non-empty dump
@@ -1125,7 +1131,7 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 // exchange for a summary table. The lists themselves come from the dump either
 // way, which is why they can be merged on their own line without a branch.
 func mergeDumpIntoForm(form *onec.FormStructure, dumpForm *onec.FormStructure, dumpLists []dump.FormDynamicList) []dump.FormDynamicList {
-	if suppliesNameBoundStructure(dumpForm) && dumpForm.Name != "" && dump.NFC(dumpForm.Name) != dump.NFC(form.Name) {
+	if suppliesNameBoundStructure(dumpForm) && dumpForm.Name != "" && !dump.SameName(dumpForm.Name, form.Name) {
 		*form = *dumpForm
 		return dumpLists
 	}
