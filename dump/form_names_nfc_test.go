@@ -110,3 +110,61 @@ func TestFindFormFiles_ObjectDirectoryInAnySpelling(t *testing.T) {
 		}
 	}
 }
+
+// TestObjectDirInRoot_ListsTheKindOnlyForAnAbsentObject pins when the listing
+// of the kind directory is read: only when the object directory itself is
+// absent, not for an object that has a directory and no forms in it. A kind
+// directory holds up to thousands of objects, and FindFormFiles is asked for
+// objects without forms as often as for others.
+func TestObjectDirInRoot_ListsTheKindOnlyForAnAbsentObject(t *testing.T) {
+	dumpDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dumpDir, "Catalogs", "NoForms"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dumpDir, "Catalogs", langNameNFD), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dumpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	var cost extensionScanCost
+	if got := objectDirInRoot(root, "Catalogs", "NoForms", &cost); got != filepath.Join("Catalogs", "NoForms") || cost.ReadDirs != 0 {
+		t.Errorf("an object directory spelled as asked: path %q, %d listings read, want it as asked and none", got, cost.ReadDirs)
+	}
+
+	// POSITIVE CONTROL: an object absent as asked is looked up in the listing,
+	// and the counter sees that read.
+	cost = extensionScanCost{}
+	got := objectDirInRoot(root, "Catalogs", langNameNFC, &cost)
+	if cost.ReadDirs != 1 {
+		t.Fatalf("control failed: %d listings read for an object absent as asked, want 1", cost.ReadDirs)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dumpDir, "Catalogs")); len(entries) == 2 && got != filepath.Join("Catalogs", langNameNFD) {
+		t.Errorf("path %q, want the decomposed spelling the directory lists", got)
+	}
+}
+
+// TestFindFormFiles_DumpOnlyKindNameInAnyCase pins the kinds only the dump
+// reads forms of, the common form among them, against the case of their name:
+// no table of the 1C service decides it, so as with an object name, case does
+// not matter, in English and in Russian.
+func TestFindFormFiles_DumpOnlyKindNameInAnyCase(t *testing.T) {
+	const form = `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"/>`
+	dumpDir := t.TempDir()
+	writeFile(t, filepath.Join(dumpDir, "DocumentJournals", "J", "Forms", "F", "Ext", "Form.xml"), form)
+	writeFile(t, filepath.Join(dumpDir, "CommonForms", "C", "Ext", "Form.xml"), form)
+	for _, tc := range []struct{ kind, object string }{
+		{"documentjournal", "J"},
+		{"журналдокументов", "J"},
+		{"commonform", "C"},
+		{"общаяформа", "C"},
+	} {
+		forms, err := FindFormFiles(dumpDir, tc.kind, tc.object)
+		if err != nil || len(forms) != 1 {
+			t.Errorf("kind %q: forms = %v, err = %v, want the one form", tc.kind, forms, err)
+		}
+	}
+}

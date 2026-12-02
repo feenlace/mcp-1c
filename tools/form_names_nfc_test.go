@@ -54,12 +54,13 @@ func TestFormFromDump_CommonFormNameInEitherNormalForm(t *testing.T) {
 	}
 }
 
-// TestNewFormStructureHandler_ServiceKindNameDecomposed pins the kind name
-// against the choice of source: КритерийОтбора typed with a decomposed short I
-// is the filter criterion kind, read from the dump without a request to the 1C
-// service, as its composed spelling is. It used to miss the kind, send a GET
-// and leave the form in the dump unread.
-func TestNewFormStructureHandler_ServiceKindNameDecomposed(t *testing.T) {
+// TestNewFormStructureHandler_ServiceKindNameInAnySpelling pins the kind name
+// against the choice of source: КритерийОтбора typed with a decomposed short I,
+// and a journal kind in lower case, English or Russian, are the same kinds,
+// read from the dump without a request to the 1C service, as their usual
+// spelling is. They used to miss the kind, send a GET and leave the form in the
+// dump unread.
+func TestNewFormStructureHandler_ServiceKindNameInAnySpelling(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -67,12 +68,15 @@ func TestNewFormStructureHandler_ServiceKindNameDecomposed(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	for _, kind := range []string{
-		"Критери\u0439Отбора",
-		"Критерии\u0306Отбора",
+	for _, tc := range []struct{ kind, dir string }{
+		{"Критери\u0439Отбора", "FilterCriteria"},
+		{"Критерии\u0306Отбора", "FilterCriteria"},
+		{"documentjournal", "DocumentJournals"},
+		{"журналдокументов", "DocumentJournals"},
 	} {
+		kind := tc.kind
 		dumpDir := t.TempDir()
-		writeDumpForm(t, dumpDir, "FilterCriteria", "Interactions", "ListForm",
+		writeDumpForm(t, dumpDir, tc.dir, "Interactions", "ListForm",
 			`<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"><ChildItems><Table name="List" id="1"/></ChildItems></Form>`)
 		requests.Store(0)
 		result, err := callFormHandler(t, srv.URL, dumpDir, kind, "Interactions", "")

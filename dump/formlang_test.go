@@ -3,6 +3,7 @@ package dump
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -279,5 +280,47 @@ func TestFormLanguage_LanguageFileNameInAnotherCase(t *testing.T) {
 	form := filepath.Join(dumpDir, "Catalogs", "X", "Forms", "F", "Ext", "Form.xml")
 	if got := FormLanguage(dumpDir, form); got != "ru" {
 		t.Errorf("FormLanguage = %q, want ru", got)
+	}
+}
+
+// TestOneSpellingRuleForLanguageAndForms pins the one rule the language file and
+// the form directories share among spellings SameName finds equal: the one
+// spelled exactly as asked, else the first composed one, else the first. Here
+// nothing is spelled as the composed reference: the decomposed spelling in the
+// reference's case sorts first, and the composed one in another case is read
+// for both, the language and the form.
+func TestOneSpellingRuleForLanguageAndForms(t *testing.T) {
+	decomposed, otherCase := langNameNFD, strings.ToLower(langNameNFC)
+	dumpDir := t.TempDir()
+	writeFile(t, filepath.Join(dumpDir, "Configuration.xml"),
+		`<MetaDataObject><Configuration><Properties><DefaultLanguage>Language.`+langNameNFC+
+			`</DefaultLanguage></Properties></Configuration></MetaDataObject>`)
+	for name, code := range map[string]string{decomposed: "en", otherCase: "ru"} {
+		writeFile(t, filepath.Join(dumpDir, "Languages", name+".xml"),
+			`<MetaDataObject><Language><Properties><LanguageCode>`+code+`</LanguageCode></Properties></Language></MetaDataObject>`)
+		writeFile(t, filepath.Join(dumpDir, "Catalogs", "X", "Forms", name, "Ext", "Form.xml"),
+			`<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"/>`)
+	}
+	entries, err := os.ReadDir(filepath.Join(dumpDir, "Languages"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Skip("this filesystem keeps one entry for both spellings of the name")
+	}
+	if entries[0].Name() != decomposed+".xml" {
+		t.Fatal("control failed: the fixture expects the decomposed spelling to be listed first")
+	}
+
+	forms, err := FindFormFiles(dumpDir, "Catalog", "X")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dumpDir, "Catalogs", "X", "Forms", otherCase, "Ext", "Form.xml")
+	if len(forms) != 1 || forms[otherCase] != want {
+		t.Errorf("forms = %v, want the composed spelling alone", forms)
+	}
+	if got := FormLanguage(dumpDir, want); got != "ru" {
+		t.Errorf("FormLanguage = %q, want the language of the composed spelling (ru)", got)
 	}
 }

@@ -283,15 +283,16 @@ func TestNewFormStructureHandler_ServiceKindsUnderTheirRussianNames(t *testing.T
 }
 
 // TestDumpReasonUnknownTypeNamesEveryAcceptedKindName pins the unknown_type
-// sentence against the check it explains: every name the check accepts for the
-// dump-only kinds and the common form, the Russian ones included, is named in
-// it, so the advice does not send the reader away from a name that works.
+// sentence against the check it explains: every name of a dump-only kind and of
+// the common form, English and Russian, taken from the table the check reads
+// (dump.FormKindNames), is accepted by FindFormFiles and named in the sentence.
 func TestDumpReasonUnknownTypeNamesEveryAcceptedKindName(t *testing.T) {
 	text := dumpLegReasonText[dumpReasonUnknownType]
-	for _, kind := range []string{
-		"DocumentJournal", "SettingsStorage", "FilterCriterion", "CommonForm",
-		"ЖурналДокументов", "ХранилищеНастроек", "КритерийОтбора", "ОбщаяФорма",
-	} {
+	kinds := dump.FormKindNames()
+	if len(kinds) != 8 {
+		t.Fatalf("control failed: FormKindNames = %v, want an English and a Russian name for each of four kinds", kinds)
+	}
+	for _, kind := range kinds {
 		if _, err := dump.FindFormFiles(t.TempDir(), kind, "X"); errors.Is(err, dump.ErrFormUnknownObjectType) {
 			t.Fatalf("control failed: %s is not accepted by the check", kind)
 		}

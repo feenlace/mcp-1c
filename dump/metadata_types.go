@@ -152,7 +152,7 @@ func init() {
 	dumpDirNames["EventSubscriptions"] = "ПодпискаНаСобытие"
 	dumpDirNames["FunctionalOptions"] = "ФункциональнаяОпция"
 	dumpDirNames["FunctionalOptionsParameters"] = "ПараметрФункциональныхОпций"
-	dumpDirNames["Languages"] = "Язык"
+	dumpDirNames[languagesDumpDir] = "Язык"
 	dumpDirNames["Roles"] = "Роль"
 	dumpDirNames["ScheduledJobs"] = "РегламентноеЗадание"
 	dumpDirNames["SessionParameters"] = "ПараметрСеанса"

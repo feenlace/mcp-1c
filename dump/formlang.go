@@ -59,7 +59,7 @@ func FormLanguage(dumpDir, formPath string) string {
 	defer func() { _ = root.Close() }()
 
 	var cost extensionScanCost
-	ref, ok := manifestElementText(root, prefix, extManifestClassic, "DefaultLanguage", &cost)
+	ref, ok := manifestElementText(root, prefix, dumpManifestConfiguration, "DefaultLanguage", &cost)
 	if !ok {
 		return ""
 	}
@@ -67,7 +67,7 @@ func FormLanguage(dumpDir, formPath string) string {
 	if !ok || name == "" || strings.ContainsAny(name, `/\`+"\x00") || strings.Contains(name, "..") {
 		return ""
 	}
-	langDir := filepath.Join(prefix, "Languages")
+	langDir := filepath.Join(prefix, languagesDumpDir)
 	file, ok := entrySameName(root, langDir, name+".xml", &cost)
 	if !ok {
 		return ""
@@ -91,27 +91,46 @@ func FormLanguage(dumpDir, formPath string) string {
 // read that follows runs every one of its checks on a name that exists as
 // spelled.
 //
-// An entry spelled exactly as name wins. Failing that, it is the first entry in
-// listing order that SameName finds equal, the rule findFormsAtRoot applies to
-// form directories with no composed spelling among them, the same way on every
-// run.
+// Of several such entries preferredSpelling picks one, the rule findFormsAtRoot
+// applies to form directories, the same way on every run.
 func entrySameName(root *os.Root, dir, name string, cost *extensionScanCost) (string, bool) {
 	cost.ReadDirs++
 	entries, err := readDirInRoot(root, dir)
 	if err != nil {
 		return "", false
 	}
-	found := ""
+	var same []string
 	for _, entry := range entries {
-		switch listed := entry.Name(); {
-		case listed == name:
-			return listed, true
-		case found == "" && SameName(listed, name):
-			found = listed
+		if SameName(entry.Name(), name) {
+			same = append(same, entry.Name())
 		}
 	}
-	return found, found != ""
+	if len(same) == 0 {
+		return "", false
+	}
+	return preferredSpelling(same, name), true
 }
+
+// preferredSpelling returns, of spellings of one name in listing order, the one
+// read as that name: the one spelled exactly as want, else the first composed
+// one (NFC leaves it as it is), else the first. A form directory has no want
+// and passes "".
+func preferredSpelling(spellings []string, want string) string {
+	for _, s := range spellings {
+		if s == want {
+			return s
+		}
+	}
+	for _, s := range spellings {
+		if NFC(s) == s {
+			return s
+		}
+	}
+	return spellings[0]
+}
+
+// languagesDumpDir is the dump directory holding the language files.
+const languagesDumpDir = "Languages"
 
 // manifestPropertiesDepth is the depth of the <Properties> of the object a
 // metadata file describes: MetaDataObject, then the object, then Properties,
