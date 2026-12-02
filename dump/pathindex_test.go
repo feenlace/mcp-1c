@@ -436,3 +436,33 @@ func TestPathIndexFiltersSelectByWhatAnEntryIs(t *testing.T) {
 		t.Errorf("after removing a typed entry FilterDocIDs(МодульФормы) = %v, want %v", got, []string{form, commonForm})
 	}
 }
+
+func TestPathIndexListsTheEffectiveModuleType(t *testing.T) {
+	const commonPath = "CommonModule/Only/Ext/Module.bsl"
+	const formPath = "Documents/Item/Forms/Editor/Ext/Form/Module.bsl"
+	const commonID = "CommonModule.Only.МодульФормы"
+	const formID = "Документ.Item.Форма.Editor.МодульФормы"
+	pi := NewPathIndexWithFiles([]string{commonID, formID}, map[string]string{
+		commonID: commonPath,
+		formID:   formPath,
+	})
+
+	for _, tt := range []struct {
+		category, object, id, module string
+	}{
+		{"ОбщийМодуль", "Only", commonID, "Модуль"},
+		{"Документ", "Item", formID, "МодульФормы"},
+	} {
+		got := pi.Filter(tt.category, tt.object, "")
+		if len(got) != 1 || got[0].DocID != tt.id || got[0].ModuleType != tt.module {
+			t.Errorf("Filter(%q, %q) = %v, want %s of type %s", tt.category, tt.object, got, tt.id, tt.module)
+		}
+		if types := pi.ModuleTypes(tt.category, tt.object); !slices.Equal(types, []string{tt.module}) {
+			t.Errorf("ModuleTypes(%q, %q) = %v, want [%s]", tt.category, tt.object, types, tt.module)
+		}
+	}
+	got := pi.Filter("", "", "")
+	if len(got) != 2 || got[0].ModuleType != "Модуль" || got[1].ModuleType != "МодульФормы" {
+		t.Errorf("unfiltered listing = %v, want the same effective types", got)
+	}
+}

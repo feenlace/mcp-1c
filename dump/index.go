@@ -1209,6 +1209,11 @@ type SearchParams struct {
 	Limit    int        // default: 50, max: 500
 }
 
+const (
+	liveOverlayField = "live_overlay"
+	liveOverlayTerm  = "live"
+)
+
 // bslDocument is the struct indexed by Bleve. Field names must match mapping keys.
 // Implements mapping.Classifier so Bleve routes it to the "module" document mapping.
 //
@@ -1224,11 +1229,12 @@ type SearchParams struct {
 // («Фильтр по типу метаданных») and that cannot express "common modules that live
 // in extensions" at all.
 type bslDocument struct {
-	Name      string `json:"name"`
-	Namespace string `json:"namespace"`
-	Category  string `json:"category"`
-	Module    string `json:"module"`
-	Content   string `json:"content"`
+	Name      string  `json:"name"`
+	Namespace string  `json:"namespace"`
+	Category  string  `json:"category"`
+	Module    string  `json:"module"`
+	Content   string  `json:"content"`
+	Overlay   *string `json:"live_overlay"` // set only when indexing into memory
 }
 
 func (bslDocument) Type() string { return "module" }
@@ -1723,11 +1729,12 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, manifest *Mani
 		return err
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
+	modules := len(idx.names)
 	idx.ready.Store(true)
-	slog.Info("Opened cached index", "shards", len(shards), "modules", len(idx.names))
+	slog.Info("Opened cached index", "shards", len(shards), "modules", modules)
 	if showProgress.Load() {
 		fmt.Fprintf(os.Stderr, "[%s] Индекс загружен из кэша: %d модулей\n",
-			time.Now().Format("15:04:05"), len(idx.names))
+			time.Now().Format("15:04:05"), modules)
 	}
 	return nil
 }
@@ -1785,6 +1792,7 @@ func (idx *Index) reindexGeneration(dir, cacheDir string) error {
 		return err
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
+	modules := len(idx.names)
 	idx.ready.Store(true)
 
 	// THE FLAT CACHE GOES TOO, and only now that the replacement is proven.
@@ -1824,10 +1832,10 @@ func (idx *Index) reindexGeneration(dir, cacheDir string) error {
 	}
 
 	slog.Info("Reindex built and adopted a fresh generation",
-		"gen", gensig, "modules", len(idx.names))
+		"gen", gensig, "modules", modules)
 	if showProgress.Load() {
 		fmt.Fprintf(os.Stderr, "[%s] Переиндексация завершена: %d модулей (поколение %s)\n",
-			time.Now().Format("15:04:05"), len(idx.names), gensig)
+			time.Now().Format("15:04:05"), modules, gensig)
 	}
 	return nil
 }
@@ -2763,8 +2771,7 @@ func (idx *Index) IndexDoc(id string, content string) error {
 	// The document replaces whatever this ID held, so does its entry: a path index
 	// keeping the values of the document replaced would filter by them.
 	if idx.pathIndex != nil {
-		idx.pathIndex.RemoveEntry(id)
-		idx.pathIndex.AddEntryWithFile(id, path)
+		idx.pathIndex.setEntry(derivedEntry(id, path))
 	}
 	idx.mu.Unlock()
 
@@ -2782,14 +2789,18 @@ func (idx *Index) IndexDoc(id string, content string) error {
 // runtime extension ingest when the base shards are read-only (immutable
 // generation serve). The overlay is added to the search alias so smart search
 // merges base (read-only, shared) + overlay (in-memory, per-process). Created at
-// most once per Index (guarded by idx.mu); closed in Close.
-func (idx *Index) ensureOverlay() (bleve.Index, error) {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
+// most once per Index with idx.mu held. It is closed in Close.
+func (idx *Index) ensureOverlayLocked() (bleve.Index, error) {
 	if idx.overlay != nil {
 		return idx.overlay, nil
 	}
-	ov, err := bleve.NewUsing("", buildBSLMapping(), "scorch", "scorch", map[string]any{
+	overlayMapping := buildBSLMapping()
+	originField := bleve.NewKeywordFieldMapping()
+	originField.Store = false
+	originField.DocValues = false
+	originField.IncludeInAll = false
+	overlayMapping.TypeMapping["module"].AddFieldMappingsAt(liveOverlayField, originField)
+	ov, err := bleve.NewUsing("", overlayMapping, "scorch", "scorch", map[string]any{
 		"unsafe_batch":           true,
 		"scorchPersisterOptions": scorchPersisterCfg(),
 	})
@@ -2830,17 +2841,22 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 		Content:   content,
 	}
 
-	readOnly, shards := idx.writeTarget() // snapshot under mu; see IndexDoc
+	// Publish the live Bleve document and its filter metadata together.
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	readOnly, shards := idx.readOnly, idx.shards
 	if readOnly {
 		// Base shards are immutable (read-only generation serve). Live
 		// extensions are per-process, so they go to an in-memory overlay that
 		// is merged into the search alias; the immutable base is never written.
 		// The overlay is NOT touched by a reload, so an ingested extension
 		// survives one.
-		ov, err := idx.ensureOverlay()
+		ov, err := idx.ensureOverlayLocked()
 		if err != nil {
 			return err
 		}
+		origin := liveOverlayTerm
+		doc.Overlay = &origin
 		if err := ov.Index(id, doc); err != nil {
 			return fmt.Errorf("indexing doc %q in overlay: %w", id, err)
 		}
@@ -2854,21 +2870,18 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 		}
 	}
 
-	// Check existence under both locks to decide whether this is a new doc.
-	idx.contentMu.RLock()
+	idx.contentMu.Lock()
 	_, inContent := idx.contentByName[id]
-	idx.contentMu.RUnlock()
+	// A live document has no file revision to revalidate.
+	idx.contentByName[id] = cachedModule{content: content}
+	idx.contentMu.Unlock()
 
-	idx.mu.Lock()
 	_, inPath := idx.pathByName[id]
 	if !inContent && !inPath {
 		idx.names = append(idx.names, id)
 	}
-	// The document replaces whatever this ID held, so does its entry: a path index
-	// keeping the values of the document replaced would filter by them.
 	if idx.pathIndex != nil {
-		idx.pathIndex.RemoveEntry(id)
-		idx.pathIndex.AddEntryWithMeta(id, category, module)
+		idx.pathIndex.setEntry(entryWithMeta(id, category, module))
 	}
 	if readOnly {
 		if idx.overlayMeta == nil {
@@ -2876,13 +2889,6 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 		}
 		idx.overlayMeta[id] = docMeta{category: category, module: module}
 	}
-	idx.mu.Unlock()
-
-	// fromFile stays false for the same reason as in IndexDoc: a runtime-ingested
-	// document has no file behind it to revalidate against.
-	idx.contentMu.Lock()
-	idx.contentByName[id] = cachedModule{content: content}
-	idx.contentMu.Unlock()
 
 	return nil
 }
@@ -3002,8 +3008,8 @@ var beforeSmartSearch = func() {}
 // names. stored are the values the path index keeps the selected modules under
 // (PathIndex.fullTextFilter), so the full-text path selects the modules the path
 // index selects for regex and exact, from an index built before the filter
-// learned those spellings too. When it selects none, the filter as given is the
-// one term.
+// learned those spellings too. When the path index is unavailable, the filter
+// as given is the one term.
 //
 // The terms depend on the kind and never on how the caller spelled it, so every
 // spelling builds one query and gets one answer, ranking included. With one
@@ -3052,21 +3058,49 @@ func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query
 		tq.SetField("namespace")
 		queries = append(queries, tq)
 	}
-	categories, moduleTypes, others := idx.pathIndex.fullTextFilter(params.Category, params.Module)
+	pi := idx.pathIndex
+	categories, moduleTypes, others := pi.fullTextFilter(params.Category, params.Module)
+	if pi != nil && (params.Category != "" && len(categories) == 0 || params.Module != "" && len(moduleTypes) == 0) {
+		return bleve.NewMatchNoneQuery()
+	}
 	if params.Category != "" {
 		queries = append(queries, keywordFilter("category", params.Category, categories))
 	}
 	if params.Module != "" {
-		queries = append(queries, keywordFilter("module", params.Module, moduleTypes))
+		if slices.Contains(moduleTypes, "") {
+			// A root-level file can have no module keyword in v12.
+			ids := bleve.NewDocIDQuery(pi.FilterDocIDs("", params.Module))
+			ids.SetBoost(0)
+			queries = append(queries, ids)
+		} else {
+			queries = append(queries, keywordFilter("module", params.Module, moduleTypes))
+		}
 	}
-	var q query.Query = bleve.NewConjunctionQuery(queries...)
+	q := bleve.NewConjunctionQuery(queries...)
+	var obsolete []query.Query
 	if len(others) > 0 {
-		bq := bleve.NewBooleanQuery()
-		bq.AddMust(q)
-		bq.AddMustNot(bleve.NewDocIDQuery(others))
-		q = bq
+		obsolete = append(obsolete, bleve.NewDocIDQuery(others))
 	}
-	return q
+	if len(idx.overlayMeta) > 0 && (params.Category != "" || params.Module != "") {
+		liveIDs := make([]string, 0, len(idx.overlayMeta))
+		for id := range idx.overlayMeta {
+			liveIDs = append(liveIDs, id)
+		}
+		// A file shard can still hold a copy after DeleteDoc and re-ingest.
+		stale := bleve.NewBooleanQuery()
+		stale.AddMust(bleve.NewDocIDQuery(liveIDs))
+		live := bleve.NewTermQuery(liveOverlayTerm)
+		live.SetField(liveOverlayField)
+		stale.AddMustNot(live)
+		obsolete = append(obsolete, stale)
+	}
+	if len(obsolete) == 0 {
+		return q
+	}
+	bq := bleve.NewBooleanQuery()
+	bq.AddMust(q)
+	bq.AddMustNot(obsolete...)
+	return bq
 }
 
 // searchSmart performs full-text BM25 search via Bleve.

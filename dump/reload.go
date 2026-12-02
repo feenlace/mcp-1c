@@ -312,7 +312,7 @@ func (idx *Index) Reload() (ReloadReport, error) {
 			"refusing to replace a working index with it", sigAfter, len(names))
 	}
 
-	oldShards, oldReg := idx.swapGeneration(sigAfter, shards, reg,
+	oldShards, oldReg, activeCount := idx.swapGeneration(sigAfter, shards, reg,
 		names, pathByName, pathToDocID, NewPathIndexWithFiles(names, pathByName), input.layout)
 
 	// Retire the old generation only AFTER the swap has published its replacement.
@@ -337,7 +337,7 @@ func (idx *Index) Reload() (ReloadReport, error) {
 	}
 
 	rep.Changed = true
-	rep.ModulesAfter = len(names)
+	rep.ModulesAfter = activeCount
 	rep.Elapsed = time.Since(start)
 	// names belongs to the successfully published generation. Do not read the
 	// live index's mutable maps here; reloadMu serializes this write with Reload
@@ -351,8 +351,8 @@ func (idx *Index) Reload() (ReloadReport, error) {
 }
 
 // swapGeneration publishes an already-opened generation as the index's current
-// one and returns the shards and reader registration it replaced, for the caller
-// to retire.
+// one and returns its active module count and the shards and reader registration
+// it replaced, for the caller to retire.
 //
 // The bleve alias swap happens INSIDE the same mu critical section as the
 // name/path/PathIndex replacement, so no reader can observe the shards of one
@@ -374,7 +374,7 @@ func (idx *Index) swapGeneration(
 	pathByName, pathToDocID map[string]string,
 	pathIndex *PathIndex,
 	layout extensionLayout,
-) (oldShards []bleve.Index, oldReg *readerRegistration) {
+) (oldShards []bleve.Index, oldReg *readerRegistration, activeCount int) {
 	idx.mu.Lock()
 	oldShards = idx.shards
 	oldReg = idx.readerReg
@@ -415,18 +415,17 @@ func (idx *Index) swapGeneration(
 	// when the caller ingested it: the last write of an ID is its entry.
 	for _, id := range slices.Sorted(maps.Keys(idx.overlayMeta)) {
 		meta := idx.overlayMeta[id]
-		if pathIndex.Contains(id) {
-			pathIndex.RemoveEntry(id)
-		} else {
+		if !pathIndex.Contains(id) {
 			idx.names = append(idx.names, id)
 		}
-		pathIndex.AddEntryWithMeta(id, meta.category, meta.module)
+		pathIndex.setEntry(entryWithMeta(id, meta.category, meta.module))
 	}
 	// The attached generation is always opened read-only, so an index that was
 	// serving a legacy read-write flat cache becomes read-only after its first
 	// reload. Runtime writes are rejected from here on, exactly as they are for a
 	// process that opened a generation at start.
 	idx.readOnly = true
+	activeCount = len(idx.names)
 	idx.mu.Unlock()
 
 	idx.contentMu.Lock()
@@ -441,7 +440,7 @@ func (idx *Index) swapGeneration(
 	idx.unreadable = nil
 	idx.contentMu.Unlock()
 
-	return oldShards, oldReg
+	return oldShards, oldReg, activeCount
 }
 
 // writeTarget snapshots, under mu, the two fields a runtime write needs: whether

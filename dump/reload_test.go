@@ -794,48 +794,173 @@ func TestIndexDocWithMeta_ReplacesTheEntryOfItsID(t *testing.T) {
 // and of the module type do not select it and the values as entered do.
 func TestIndexDocWithMeta_TheLastWriteOfAnIDIsItsEntry(t *testing.T) {
 	dir := t.TempDir()
-	mkBSLFile(t, dir, "Расширения/E/Documents/D/Ext/ObjectModule.bsl", "Процедура ОбщийМаркер()\nКонецПроцедуры\n")
+	mkBSLFile(t, dir, "Расширения/E/Documents/D/Ext/ObjectModule.bsl", "SharedNeedle OldNeedle\n")
+	mkBSLFile(t, dir, "Documents/Anchor/Ext/ObjectModule.bsl", "AnchorNeedle\n")
 	idx := openReloadableIndex(t, dir, t.TempDir())
 
 	const id = "ext.E.Документ.D.МодульОбъекта"
+	const rival = "ext.E.HTTPHandler.Contender"
+	const handler = "ext.objectmodule.HTTPHandler.Handler"
+	body := "NewNeedle " + strings.Repeat("SharedNeedle ", 20) + "\n"
 	if !slices.Contains(idx.ModuleNames(), id) {
 		t.Fatalf("the dump module is not keyed %s: %v", id, idx.ModuleNames())
 	}
-	if err := idx.IndexDocWithMeta(id, "Процедура ОбщийМаркер()\nКонецПроцедуры\n", "Документ", "МодульОбъекта"); err != nil {
-		t.Fatalf("IndexDocWithMeta: %v", err)
+	for _, doc := range []struct{ id, content, category, module string }{
+		{id, body, "Документ", "МодульОбъекта"},
+		{rival, "SharedNeedle " + strings.Repeat("OtherToken ", 300) + "\n", "Документ", "МодульОбъекта"},
+		{handler, "HandlerNeedle\n", "Расширение", "objectmodule"},
+	} {
+		if err := idx.IndexDocWithMeta(doc.id, doc.content, doc.category, doc.module); err != nil {
+			t.Fatalf("IndexDocWithMeta(%q): %v", doc.id, err)
+		}
 	}
 	check := func(when string) {
 		t.Helper()
 		for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
 			for _, tt := range []struct {
-				category, module string
-				want             int
+				query, category, module, namespace string
+				want                               []string
 			}{
-				{"Document", "", 0},
-				{"", "ObjectModule", 0},
-				{"Документ", "", 1},
-				{"", "МодульОбъекта", 1},
+				{"SharedNeedle", "Document", "", "", nil},
+				{"SharedNeedle", "", "ObjectModule", "", nil},
+				{"SharedNeedle", "", "objectmodule", "ext", nil},
+				{"NewNeedle", "Документ", "МодульОбъекта", "ext", []string{id}},
+				{"OldNeedle", "Документ", "МодульОбъекта", "ext", nil},
+				{"SharedNeedle", "Документ", "МодульОбъекта", "ext", []string{id, rival}},
+				{"HandlerNeedle", "Расширение", "objectmodule", "ext", []string{handler}},
 			} {
-				params := SearchParams{Query: "ОбщийМаркер", Mode: mode, Category: tt.category, Module: tt.module, Limit: 50}
-				_, total, err := idx.Search(params)
-				if mode == SearchModeSmart && total > tt.want {
-					// Smart answers from the generation and the overlay, which here
-					// both hold a document of this ID.
-					total = tt.want
+				params := SearchParams{
+					Query: tt.query, Mode: mode, Category: tt.category,
+					Module: tt.module, Namespace: tt.namespace, Limit: 50,
 				}
-				if err != nil || total != tt.want {
-					t.Errorf("%s, %s, category %q, module %q: total=%d err=%v, want %d",
-						when, mode, tt.category, tt.module, total, err, tt.want)
+				assertFilteredHits(t, idx, when, params, len(tt.want), tt.want)
+			}
+		}
+		assertFilteredHits(t, idx, when, SearchParams{
+			Query: "SharedNeedle", Mode: SearchModeSmart, Category: "Документ",
+			Module: "МодульОбъекта", Namespace: "ext", Limit: 1,
+		}, 2, []string{id})
+	}
+	check("same stored metadata")
+	if err := idx.DeleteDoc(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := idx.GetContent(id); ok || slices.Contains(idx.ModuleNames(), id) {
+		t.Fatalf("the deleted live document %q is still available", id)
+	}
+	if err := idx.IndexDocWithMeta(id, body, "Документ", "МодульОбъекта"); err != nil {
+		t.Fatalf("IndexDocWithMeta after delete: %v", err)
+	}
+	check("same stored metadata after delete and re-ingest")
+	if err := idx.IndexDocWithMeta(id, body, "NewCategory", "NewOwner"); err != nil {
+		t.Fatalf("IndexDocWithMeta with new module: %v", err)
+	}
+	checkNewOwner := func(when string) {
+		t.Helper()
+		for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
+			for _, tt := range []struct {
+				query, category, module, namespace string
+				want                               []string
+			}{
+				{"SharedNeedle", "Document", "", "", nil},
+				{"SharedNeedle", "Document", "", "ext", nil},
+				{"SharedNeedle", "", "objectmodule", "", nil},
+				{"SharedNeedle", "", "ObjectModule", "", nil},
+				{"NewNeedle", "NewCategory", "NewOwner", "ext", []string{id}},
+				{"AnchorNeedle", "Document", "objectmodule", "", []string{"Документ.Anchor.МодульОбъекта"}},
+				{"AnchorNeedle", "Document", "objectmodule", "ext", nil},
+				{"OldNeedle", "NewCategory", "NewOwner", "ext", nil},
+				{"HandlerNeedle", "Расширение", "objectmodule", "ext", []string{handler}},
+			} {
+				params := SearchParams{
+					Query: tt.query, Mode: mode, Category: tt.category,
+					Module: tt.module, Namespace: tt.namespace, Limit: 50,
 				}
+				assertFilteredHits(t, idx, when, params, len(tt.want), tt.want)
 			}
 		}
 	}
-	check("after the ingest")
-	mkBSLFile(t, dir, "CommonModules/Свежий/Ext/Module.bsl", "Процедура Свежий() Экспорт\nКонецПроцедуры\n")
-	mustReload(t, idx)
-	check("after the reload")
+	checkNewOwner("new owner before reload")
+	mkBSLFile(t, dir, "CommonModules/Свежий/Ext/Module.bsl", "Procedure Fresh()\nEndProcedure\n")
+	if rep := mustReload(t, idx); !rep.Changed {
+		t.Fatal("added file did not trigger a generation swap")
+	}
+	checkNewOwner("new owner after reload")
 	if n := len(slices.DeleteFunc(idx.ModuleNames(), func(name string) bool { return name != id })); n != 1 {
 		t.Errorf("after the reload the module list holds %s %d times, want once", id, n)
+	}
+}
+
+func assertFilteredHits(t *testing.T, idx *Index, when string, params SearchParams, total int, want []string) {
+	t.Helper()
+	hits, stats, err := idx.SearchWithStats(params)
+	ids := make([]string, len(hits))
+	for i, hit := range hits {
+		ids[i] = hit.Module
+	}
+	slices.Sort(ids)
+	want = slices.Sorted(slices.Values(want))
+	if err != nil || stats.Total != total || stats.Unreadable != 0 || !slices.Equal(ids, want) {
+		t.Errorf("%s, %+v: ids=%v stats=%+v err=%v, want ids=%v total=%d and no unreadable modules",
+			when, params, ids, stats, err, want, total)
+	}
+}
+
+func TestReload_CountsUniqueFileAndLiveModules(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Documents/Original/Ext/ObjectModule.bsl", "OriginalNeedle\n")
+	idx := openReloadableIndex(t, dir, t.TempDir())
+	const liveID = "ext.Live.HTTPHandler.Handler"
+	if err := idx.IndexDocWithMeta(liveID, "LiveNeedle\n", "Расширение", "Handler"); err != nil {
+		t.Fatal(err)
+	}
+	mkBSLFile(t, dir, "CommonModules/Added/Ext/Module.bsl", "AddedNeedle\n")
+
+	rep := mustReload(t, idx)
+	var want = []string{liveID, "Документ.Original.МодульОбъекта", "ОбщийМодуль.Added.Модуль"}
+	if !rep.Changed || rep.ModulesBefore != 2 || rep.ModulesAfter != 3 {
+		t.Errorf("changed reload: changed=%v before=%d after=%d, want true, 2, 3", rep.Changed, rep.ModulesBefore, rep.ModulesAfter)
+	}
+	if got := slices.Sorted(slices.Values(idx.ModuleNames())); !slices.Equal(got, want) {
+		t.Errorf("active modules = %v, want %v", got, want)
+	}
+	if rep := mustReload(t, idx); rep.Changed || rep.ModulesBefore != 3 || rep.ModulesAfter != 3 {
+		t.Errorf("unchanged reload: changed=%v before=%d after=%d, want false, 3, 3", rep.Changed, rep.ModulesBefore, rep.ModulesAfter)
+	}
+}
+
+func TestIndexDocWithMeta_ReusesThePathEntrySlot(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Расширения/E/Documents/Stable/Ext/ObjectModule.bsl", "StableNeedle\n")
+	idx := openReloadableIndex(t, dir, t.TempDir())
+
+	const firstID = "ext.E.Документ.Stable.МодульОбъекта"
+	const secondID = "ext.E.HTTPHandler.Later"
+	if err := idx.IndexDocWithMeta(firstID, "FirstNeedle\n", "Old", "Old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.IndexDocWithMeta(secondID, "SecondNeedle\n", "Live", "Current"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 16 {
+		module := "Old"
+		if i%2 == 1 {
+			module = "Current"
+		}
+		if err := idx.IndexDocWithMeta(firstID, "FirstNeedle\n", "Live", module); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pi := idx.GetPathIndex()
+	if count, entries, slots, modules := pi.Count(), len(pi.Filter("", "", "")), len(pi.entries), idx.ModuleCount(); count != 2 || entries != 2 || slots != 2 || modules != 2 {
+		t.Errorf("after 17 writes: count=%d entries=%d slots=%d modules=%d, want 2 each", count, entries, slots, modules)
+	}
+	if got := pi.FilterDocIDsIn("ext", "Live", "Old"); len(got) != 0 {
+		t.Errorf("old module's reverse index still has %v", got)
+	}
+	if got, want := pi.FilterDocIDsIn("ext", "Live", "Current"), []string{firstID, secondID}; !slices.Equal(got, want) {
+		t.Errorf("namespace, category and module intersection = %v, want %v", got, want)
 	}
 }
 
@@ -989,5 +1114,43 @@ func TestReload_KeepsTheEntriesOfIngestedDocuments(t *testing.T) {
 					mode, f.Category, f.Module, total, err)
 			}
 		}
+	}
+}
+
+func TestSearch_ModuleFilterUsesTheFileTypeOrFullBasename(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModule/Only/Ext/Module.bsl", "CommonNeedle\n")
+	for _, file := range []string{
+		"Documents/Lower/Ext/FormModule.bsl",
+		"Documents/Upper/Ext/FormModule.BSL",
+		"Documents/Payroll/Ext/Ref.Payroll.bsl",
+		"Documents/Other/Ext/Other.BSL",
+		"Loose.bsl",
+	} {
+		mkBSLFile(t, dir, file, "LiteralNeedle\n")
+	}
+	cache := t.TempDir()
+	for _, pass := range []string{"fresh", "from cache"} {
+		t.Run(pass, func(t *testing.T) {
+			idx := openReloadableIndex(t, dir, cache)
+			for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
+				for _, tt := range []struct {
+					query, module string
+					want          []string
+				}{
+					{"CommonNeedle", "МодульФормы", nil},
+					{"CommonNeedle", "Модуль", []string{"CommonModule.Only.МодульФормы"}},
+					{"LiteralNeedle", "FormModule", []string{"Документ.Lower.FormModule", "Документ.Upper.FormModule.BSL"}},
+					{"LiteralNeedle", "Ref.Payroll", []string{"Документ.Payroll.Ref.Payroll"}},
+					{"LiteralNeedle", "Other", []string{"Документ.Other.Other.BSL"}},
+					{"LiteralNeedle", "Payroll", nil},
+					{"LiteralNeedle", "BSL", nil},
+					{"LiteralNeedle", "Loose", []string{"Loose.bsl"}},
+				} {
+					params := SearchParams{Query: tt.query, Module: tt.module, Mode: mode}
+					assertFilteredHits(t, idx, pass, params, len(tt.want), tt.want)
+				}
+			}
+		})
 	}
 }

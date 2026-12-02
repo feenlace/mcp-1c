@@ -465,13 +465,15 @@ func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegist
 			return
 		}
 		idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
-		writeDumpInfo(cpath, idx.dir, len(idx.names), time.Since(start))
+		// Once ready, live writes and Reload can replace these slices.
+		shards, modules := len(idx.shards), len(idx.names)
+		writeDumpInfo(cpath, idx.dir, modules, time.Since(start))
 		idx.ready.Store(true)
 		slog.Info("Opened read-only index generation",
-			"shards", len(idx.shards), "modules", len(idx.names), "gen", filepath.Base(genDir))
+			"shards", shards, "modules", modules, "gen", filepath.Base(genDir))
 		if showProgress.Load() {
 			fmt.Fprintf(os.Stderr, "[%s] Индекс открыт только для чтения: %d модулей\n",
-				time.Now().Format("15:04:05"), len(idx.names))
+				time.Now().Format("15:04:05"), modules)
 		}
 	}()
 
@@ -637,16 +639,17 @@ func (idx *Index) FinishServeOpen(cacheDir string, gen *ServeGeneration, prepErr
 	// top-level dump-to-cache mapping here once the read-only index is complete.
 	// writeDumpInfo is deliberately best-effort, so a metadata write failure cannot
 	// turn a successful serve open into a failed index.
-	writeDumpInfo(cpath, idx.dir, idx.ModuleCount(), time.Since(idx.serveStartedAt))
+	shards, modules := len(idx.shards), len(idx.names)
+	writeDumpInfo(cpath, idx.dir, modules, time.Since(idx.serveStartedAt))
 	// Publish readiness after the mapping: Reload must not swap in a new
 	// generation and write its mapping before this initial write finishes.
 	idx.ready.Store(true) // release: publishes shards+names to acquire-side readers
 
 	slog.Info("Finished async serve index open",
-		"shards", len(idx.shards), "modules", len(idx.names), "gen", gensig)
+		"shards", shards, "modules", modules, "gen", gensig)
 	if showProgress.Load() {
 		fmt.Fprintf(os.Stderr, "[%s] Индекс открыт только для чтения: %d модулей\n",
-			time.Now().Format("15:04:05"), len(idx.names))
+			time.Now().Format("15:04:05"), modules)
 	}
 }
 

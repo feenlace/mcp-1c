@@ -13,7 +13,7 @@ type PathEntry struct {
 	Namespace  string // "ext" for a module belonging to an extension, else ""
 	Category   string // e.g. "Документ"
 	ObjectName string // e.g. "РеализацияТоваров"
-	ModuleType string // e.g. "МодульОбъекта"
+	ModuleType string // effective module type or literal name
 
 	// kind and moduleType are what the entry IS: the kind its category names
 	// (categoryKind) and the module type of its module. A dump module is typed by
@@ -22,6 +22,7 @@ type PathEntry struct {
 	// type: its values are names, whatever they spell.
 	kind       string
 	moduleType string
+	rawModule  string // keyword stored in the Bleve v12 document
 }
 
 // PathIndex provides fast in-memory lookups over decomposed BSL module paths.
@@ -31,7 +32,8 @@ type PathIndex struct {
 	entries     []PathEntry
 	byNamespace map[string][]int // namespace -> indices into entries
 	byCategory  map[string][]int // category -> indices into entries
-	byModule    map[string][]int // moduleType -> indices into entries
+	byModule    map[string][]int // literal module name -> indices into entries
+	byRawModule map[string][]int // rawModule -> indices into entries
 	byKind      map[string][]int // PathEntry.kind -> indices into entries
 	byType      map[string][]int // PathEntry.moduleType -> indices into entries
 	byObject    map[string][]int // objectName -> indices into entries
@@ -54,6 +56,7 @@ func NewPathIndexWithFiles(names []string, files map[string]string) *PathIndex {
 		byNamespace: make(map[string][]int, 2),
 		byCategory:  make(map[string][]int, 32),
 		byModule:    make(map[string][]int, 16),
+		byRawModule: make(map[string][]int, 16),
 		byKind:      make(map[string][]int, 32),
 		byType:      make(map[string][]int, 8),
 		byObject:    make(map[string][]int, len(names)/3),
@@ -61,7 +64,7 @@ func NewPathIndexWithFiles(names []string, files map[string]string) *PathIndex {
 	}
 
 	for _, name := range names {
-		pi.addEntryInternal(derivedEntry(name, files[name]))
+		pi.setEntry(derivedEntry(name, files[name]))
 	}
 
 	return pi
@@ -75,7 +78,7 @@ func (pi *PathIndex) Filter(category, objectName, moduleType string) []PathEntry
 	}
 
 	// Defensive: normalise lookup args to NFC so an NFD-supplied filter matches
-	// the NFC keys (byCategory/byObject/byModule are keyed by NFC docID parts).
+	// NFC keys built from docID parts and literal module names.
 	// No-op on already-NFC input.
 	category = NFC(category)
 	objectName = NFC(objectName)
@@ -258,26 +261,11 @@ func (pi *PathIndex) categoryIdxs(filter string) []int {
 // a caller named МодульОбъекта is selected by "МодульОбъекта" as entered and not
 // by "objectmodule".
 func (pi *PathIndex) moduleIdxs(filter string) []int {
-	idxs := pi.untyped(pi.byModule[NFC(filter)])
+	idxs := pi.byModule[NFC(filter)]
 	for _, moduleType := range moduleTypesOf(filter) {
 		idxs = unionIdxs(idxs, pi.byType[moduleType])
 	}
 	return idxs
-}
-
-// untyped returns the entries of idxs of no module type: the half of a module
-// filter that compares the value as entered reaches only entries whose value is
-// a name. An entry that is of a type is selected by what it is, so a
-// common module whose key reads МодульФормы is not selected by МодульФормы, and
-// a module named МодульОбъекта.bsl, of no type, is selected by that name alone.
-func (pi *PathIndex) untyped(idxs []int) []int {
-	var out []int
-	for _, i := range idxs {
-		if pi.entries[i].moduleType == "" {
-			out = append(out, i)
-		}
-	}
-	return out
 }
 
 // unionIdxs merges two ascending lists of entry indices into one without
@@ -323,7 +311,7 @@ func (pi *PathIndex) fullTextFilter(category, moduleType string) (categories, mo
 	}
 	if moduleType != "" {
 		var more []string
-		moduleTypes, more = pi.storedUnder(pi.moduleIdxs(moduleType), pi.byModule, func(e PathEntry) string { return e.ModuleType })
+		moduleTypes, more = pi.storedUnder(pi.moduleIdxs(moduleType), pi.byRawModule, func(e PathEntry) string { return e.rawModule })
 		others = append(others, more...)
 	}
 	return categories, moduleTypes, others
@@ -410,7 +398,7 @@ func (pi *PathIndex) Count() int {
 	if pi == nil {
 		return 0
 	}
-	return len(pi.entries)
+	return len(pi.docIDSet)
 }
 
 // Contains reports whether the given docID is present in the index.
@@ -439,7 +427,7 @@ func (pi *PathIndex) AddEntryWithFile(docID, file string) {
 	if _, exists := pi.docIDSet[docID]; exists {
 		return
 	}
-	pi.addEntryInternal(derivedEntry(docID, file))
+	pi.setEntry(derivedEntry(docID, file))
 }
 
 // AddEntryWithMeta adds a new entry with explicit category and module type,
@@ -453,6 +441,10 @@ func (pi *PathIndex) AddEntryWithMeta(docID, category, moduleType string) {
 		return
 	}
 
+	pi.setEntry(entryWithMeta(docID, category, moduleType))
+}
+
+func entryWithMeta(docID, category, moduleType string) PathEntry {
 	// The category and the module type are the caller's; the OBJECT NAME and the
 	// NAMESPACE are still derived, and they are derived by the same splitter as
 	// everywhere else. A fourth private copy of that rule is how the first three
@@ -468,13 +460,14 @@ func (pi *PathIndex) AddEntryWithMeta(docID, category, moduleType string) {
 	// one may be the literal name of an extension (a handler named МодульОбъекта
 	// or ObjectModule), and nothing tells it from a type. They are matched as
 	// entered.
-	pi.addEntryInternal(PathEntry{
+	return PathEntry{
 		DocID:      docID,
 		Namespace:  namespace,
 		Category:   category,
 		ObjectName: objectName,
 		ModuleType: moduleType,
-	})
+		rawModule:  moduleType,
+	}
 }
 
 // derivedEntry returns the entry of a module whose slots are derived from its
@@ -484,40 +477,56 @@ func (pi *PathIndex) AddEntryWithMeta(docID, category, moduleType string) {
 func derivedEntry(docID, file string) PathEntry {
 	var entry PathEntry
 	entry.DocID = docID
-	entry.Namespace, entry.Category, entry.ObjectName, entry.ModuleType = splitModuleKey(docID)
+	entry.Namespace, entry.Category, entry.ObjectName, entry.rawModule = splitModuleKey(docID)
+	entry.ModuleType = entry.rawModule
 	if kind, ok := categoryKind(entry.Category); ok {
 		entry.kind = kind
 	}
 	if file != "" {
-		entry.moduleType = fileModuleType(docID, entry.Category, path.Base(filepath.ToSlash(file)))
+		base := path.Base(filepath.ToSlash(file))
+		entry.moduleType = fileModuleType(docID, entry.Category, base)
+		entry.ModuleType = entry.moduleType
+		if entry.ModuleType == "" {
+			entry.ModuleType = NFC(bslStem(base))
+		}
 	} else if moduleTypeNames[entry.ModuleType] {
 		entry.moduleType = entry.ModuleType
 	}
 	return entry
 }
 
-func (pi *PathIndex) addEntryInternal(entry PathEntry) {
-	idx := len(pi.entries)
-	pi.entries = append(pi.entries, entry)
-	pi.docIDSet[entry.DocID] = idx
+func (pi *PathIndex) setEntry(entry PathEntry) {
+	idx, exists := pi.docIDSet[entry.DocID]
+	if exists {
+		pi.removeReverseIndexes(pi.entries[idx], idx)
+		pi.entries[idx] = entry
+	} else {
+		idx = len(pi.entries)
+		pi.entries = append(pi.entries, entry)
+		pi.docIDSet[entry.DocID] = idx
+	}
+	addPathIndex(pi.byNamespace, entry.Namespace, idx)
+	addPathIndex(pi.byCategory, entry.Category, idx)
+	addPathIndex(pi.byRawModule, entry.rawModule, idx)
+	addPathIndex(pi.byObject, entry.ObjectName, idx)
+	addPathIndex(pi.byKind, entry.kind, idx)
+	if entry.moduleType == "" {
+		addPathIndex(pi.byModule, entry.ModuleType, idx)
+	} else {
+		addPathIndex(pi.byType, entry.moduleType, idx)
+	}
+}
 
-	if entry.Namespace != "" {
-		pi.byNamespace[entry.Namespace] = append(pi.byNamespace[entry.Namespace], idx)
+// A replacement can rejoin a reverse index before its last slot.
+func addPathIndex(index map[string][]int, value string, idx int) {
+	if value == "" {
+		return
 	}
-	if entry.Category != "" {
-		pi.byCategory[entry.Category] = append(pi.byCategory[entry.Category], idx)
-	}
-	if entry.ModuleType != "" {
-		pi.byModule[entry.ModuleType] = append(pi.byModule[entry.ModuleType], idx)
-	}
-	if entry.ObjectName != "" {
-		pi.byObject[entry.ObjectName] = append(pi.byObject[entry.ObjectName], idx)
-	}
-	if entry.kind != "" {
-		pi.byKind[entry.kind] = append(pi.byKind[entry.kind], idx)
-	}
-	if entry.moduleType != "" {
-		pi.byType[entry.moduleType] = append(pi.byType[entry.moduleType], idx)
+	indices := index[value]
+	if len(indices) == 0 || indices[len(indices)-1] < idx {
+		index[value] = append(indices, idx)
+	} else {
+		index[value] = slices.Insert(indices, sort.SearchInts(indices, idx), idx)
 	}
 }
 
@@ -539,58 +548,37 @@ func (pi *PathIndex) RemoveEntry(docID string) {
 	// Clear the entry (lazy deletion -- slot remains but is empty).
 	pi.entries[idx] = PathEntry{}
 
-	// Remove from index maps.
-	if entry.Namespace != "" {
-		pi.byNamespace[entry.Namespace] = removeInt(pi.byNamespace[entry.Namespace], idx)
-		if len(pi.byNamespace[entry.Namespace]) == 0 {
-			delete(pi.byNamespace, entry.Namespace)
-		}
-	}
-	if entry.Category != "" {
-		pi.byCategory[entry.Category] = removeInt(pi.byCategory[entry.Category], idx)
-		if len(pi.byCategory[entry.Category]) == 0 {
-			delete(pi.byCategory, entry.Category)
-		}
-	}
-	if entry.ModuleType != "" {
-		pi.byModule[entry.ModuleType] = removeInt(pi.byModule[entry.ModuleType], idx)
-		if len(pi.byModule[entry.ModuleType]) == 0 {
-			delete(pi.byModule, entry.ModuleType)
-		}
-	}
-	if entry.ObjectName != "" {
-		pi.byObject[entry.ObjectName] = removeInt(pi.byObject[entry.ObjectName], idx)
-		if len(pi.byObject[entry.ObjectName]) == 0 {
-			delete(pi.byObject, entry.ObjectName)
-		}
-	}
-	if entry.kind != "" {
-		pi.byKind[entry.kind] = removeInt(pi.byKind[entry.kind], idx)
-		if len(pi.byKind[entry.kind]) == 0 {
-			delete(pi.byKind, entry.kind)
-		}
-	}
-	if entry.moduleType != "" {
-		pi.byType[entry.moduleType] = removeInt(pi.byType[entry.moduleType], idx)
-		if len(pi.byType[entry.moduleType]) == 0 {
-			delete(pi.byType, entry.moduleType)
-		}
+	pi.removeReverseIndexes(entry, idx)
+}
+
+func (pi *PathIndex) removeReverseIndexes(entry PathEntry, idx int) {
+	removePathIndex(pi.byNamespace, entry.Namespace, idx)
+	removePathIndex(pi.byCategory, entry.Category, idx)
+	removePathIndex(pi.byRawModule, entry.rawModule, idx)
+	removePathIndex(pi.byObject, entry.ObjectName, idx)
+	removePathIndex(pi.byKind, entry.kind, idx)
+	if entry.moduleType == "" {
+		removePathIndex(pi.byModule, entry.ModuleType, idx)
+	} else {
+		removePathIndex(pi.byType, entry.moduleType, idx)
 	}
 }
 
-// removeInt removes the first occurrence of v from a sorted int slice.
-func removeInt(s []int, v int) []int {
-	for i, x := range s {
-		if x == v {
-			return append(s[:i], s[i+1:]...)
-		}
+func removePathIndex(index map[string][]int, value string, idx int) {
+	if value == "" {
+		return
 	}
-	return s
+	indices := index[value]
+	pos := sort.SearchInts(indices, idx)
+	if len(indices) == 1 {
+		delete(index, value)
+	} else {
+		index[value] = slices.Delete(indices, pos, pos+1)
+	}
 }
 
 // intersect returns the sorted intersection of two sorted int slices.
-// Both inputs must be sorted in ascending order (which they are, since indices
-// are appended in order during NewPathIndex).
+// Both inputs must be sorted in ascending order.
 func intersect(a, b []int) []int {
 	if len(a) == 0 || len(b) == 0 {
 		return nil
