@@ -410,18 +410,16 @@ func (idx *Index) swapGeneration(
 	idx.noteCollapsedKeys(names)
 	// The overlay is not replaced, so the documents a caller ingested into it are
 	// still served: they go back into the names and the path index with the values
-	// the caller gave them, or a filter would stop selecting them. A dump module of
-	// the same ID keeps its own entry. names is the generation's own slice, which
-	// the caller still reads, so it is copied before anything is added to it.
-	if len(idx.overlayMeta) > 0 {
-		idx.names = slices.Clone(names)
-	}
+	// the caller gave them, or a filter would stop selecting them. Where a dump
+	// module has the same ID, the caller's entry replaces the module's, as it did
+	// when the caller ingested it: the last write of an ID is its entry.
 	for _, id := range slices.Sorted(maps.Keys(idx.overlayMeta)) {
-		if pathIndex.Contains(id) {
-			continue
-		}
 		meta := idx.overlayMeta[id]
-		idx.names = append(idx.names, id)
+		if pathIndex.Contains(id) {
+			pathIndex.RemoveEntry(id)
+		} else {
+			idx.names = append(idx.names, id)
+		}
 		pathIndex.AddEntryWithMeta(id, meta.category, meta.module)
 	}
 	// The attached generation is always opened read-only, so an index that was

@@ -233,15 +233,17 @@ func (pi *PathIndex) Categories() []string {
 }
 
 // categoryIdxs returns the entries a category filter selects, ascending: every
-// entry of no kind whose category is the filter exactly as given, and, when the
-// filter names a kind (categoryKind), every entry that is of that kind. That is the ONE
+// entry whose category is the filter exactly as given, and, when the filter
+// names a kind (categoryKind), every entry that is of that kind. An entry of a
+// kind whose category is the filter as given is of the kind the filter names,
+// so the first half adds only entries of no kind. That is the ONE
 // rule every category filter goes through. A kind is so selected under each
 // spelling a dump stores it with (the Russian name of the current layout, the
 // directory name an older layout keeps as given, "Document", in any case) by
 // each spelling a caller may type, and a value that names no kind, or a name a
 // caller stored in the slot (AddEntryWithMeta), only by its own spelling.
 func (pi *PathIndex) categoryIdxs(filter string) []int {
-	idxs := pi.untyped(pi.byCategory[NFC(filter)], func(e PathEntry) string { return e.kind })
+	idxs := pi.byCategory[NFC(filter)]
 	if kind, ok := categoryKind(filter); ok {
 		idxs = unionIdxs(idxs, pi.byKind[kind])
 	}
@@ -256,22 +258,22 @@ func (pi *PathIndex) categoryIdxs(filter string) []int {
 // a caller named МодульОбъекта is selected by "МодульОбъекта" as entered and not
 // by "objectmodule".
 func (pi *PathIndex) moduleIdxs(filter string) []int {
-	idxs := pi.untyped(pi.byModule[NFC(filter)], func(e PathEntry) string { return e.moduleType })
+	idxs := pi.untyped(pi.byModule[NFC(filter)])
 	for _, moduleType := range moduleTypesOf(filter) {
 		idxs = unionIdxs(idxs, pi.byType[moduleType])
 	}
 	return idxs
 }
 
-// untyped returns the entries of idxs that typeOf gives no type: the half of a
+// untyped returns the entries of idxs of no module type: the half of a module
 // filter that compares the value as entered reaches only entries whose value is
-// a name. An entry that is of a kind or a type is selected by what it is, so a
+// a name. An entry that is of a type is selected by what it is, so a
 // common module whose key reads МодульФормы is not selected by МодульФормы, and
 // a module named МодульОбъекта.bsl, of no type, is selected by that name alone.
-func (pi *PathIndex) untyped(idxs []int, typeOf func(PathEntry) string) []int {
+func (pi *PathIndex) untyped(idxs []int) []int {
 	var out []int
 	for _, i := range idxs {
-		if typeOf(pi.entries[i]) == "" {
+		if pi.entries[i].moduleType == "" {
 			out = append(out, i)
 		}
 	}

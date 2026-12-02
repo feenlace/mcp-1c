@@ -654,24 +654,25 @@ func moduleTypeOfFile(fileName string, plainKind, inForm bool) (string, bool) {
 // The type is read from the file's own name, in any case, and from what the key
 // derived from its path keeps of that path: the kind the category names, and
 // whether the module sits in a form; a configuration module is of the type its
-// key gives it. The key's pairs are the path's kind pairs
-// read by position, so a form is a "Форма" pair at a pair position, or the key
-// of a standalone form. The key itself is not changed: a Module.bsl of the
-// older layout's CommonModule directory keeps its key CommonModule.X.МодульФормы
-// and is of the type Модуль, and module.bsl keeps its literal key and is of the
-// type its place gives it.
+// key gives it. The kind of an extension's module is the one past the
+// extension's name, the slot its category is read from in either layout of the
+// extension. The key's pairs are the path's kind pairs read by position, so a
+// form is a "Форма" pair at a pair position, or the key of a standalone form.
+// The key itself is not changed: a Module.bsl of the older layout's
+// CommonModule directory keeps its key CommonModule.X.МодульФормы and is of the
+// type Модуль, and module.bsl keeps its literal key and is of the type its place
+// gives it.
 func fileModuleType(docID, category, fileName string) string {
 	if category == configModulePrefix {
 		return configModuleSuffix
 	}
+	parts := strings.Split(docID, ".")
+	if strings.HasPrefix(docID, extKeyPrefix) && len(parts) >= 5 {
+		category = parts[2]
+	}
 	form := subdirSegmentNames["Forms"]
 	inForm := category == form
-	parts := strings.Split(docID, ".")
-	start := 0
-	if strings.HasPrefix(docID, extKeyPrefix) && len(parts) >= 5 && parts[2] == category {
-		start = 2
-	}
-	for i := start + 2; !inForm && i+1 < len(parts)-1; i += 2 {
+	for i := 2; !inForm && i+1 < len(parts)-1; i += 2 {
 		inForm = parts[i] == form
 	}
 	moduleType, _ := moduleTypeOfFile(fileName, plainModuleKind(category), inForm)
@@ -3439,9 +3440,9 @@ func (idx *Index) filterModules(namespace, category, moduleType string) ([]strin
 	// filterModules is only called after Ready() == true): a path index over the
 	// names, so the filters select by the same rule.
 	idx.mu.RLock()
-	allNames := slices.Clone(idx.names)
+	pi := NewPathIndexWithFiles(idx.names, idx.pathByName)
 	idx.mu.RUnlock()
-	return NewPathIndex(allNames).FilterDocIDsIn(namespace, category, moduleType), nil
+	return pi.FilterDocIDsIn(namespace, category, moduleType), nil
 }
 
 type flatUpdate struct {

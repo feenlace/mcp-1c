@@ -312,7 +312,8 @@ func TestPathIndexFiltersMatchEverySpellingOfAKind(t *testing.T) {
 // entered. The keys are the ones the path has always derived, and a module of a
 // dump is typed by its file: module.bsl is a form module in a form and the
 // object's own module of a common module, in the older layout's CommonModule
-// directory too, whose key reads МодульФормы, and a common module named Forms is
+// directory too, whose key reads МодульФормы, of the base configuration and of
+// an extension alike, and a common module named Forms is
 // no form. A file that is no module file, МодульОбъекта.bsl included, is of no
 // type. The values a caller supplied are names: a handler named ObjectModule or
 // МодульОбъекта is found by that name as entered only. Spaces are ignored around
@@ -341,9 +342,11 @@ func TestPathIndexFiltersSelectByWhatAnEntryIs(t *testing.T) {
 		formModule  = key("Documents/Док/Forms/Ф2/Ext/Form/FormModule.bsl")
 		oldDocument = key("Document/Старый/Ext/ObjectModule.bsl")
 		ownKind     = key("СвойВид/Объект/Ext/Мой.bsl")
+		extOld      = key("Расширения/E/CommonModule/C/Ext/Module.bsl")
 	)
-	if commonOld != "CommonModule.OldCM.МодульФормы" || commonLower != "ОбщийМодуль.CommonLower.module" {
-		t.Fatalf("keys changed: %q, %q; this filter must not change a key", commonOld, commonLower)
+	if commonOld != "CommonModule.OldCM.МодульФормы" || commonLower != "ОбщийМодуль.CommonLower.module" ||
+		extOld != "ext.E.CommonModule.C.МодульФормы" {
+		t.Fatalf("keys changed: %q, %q, %q; this filter must not change a key", commonOld, commonLower, extOld)
 	}
 	const (
 		handler    = "ext.ObjectModule.HTTPHandler.Обработчик"
@@ -352,13 +355,13 @@ func TestPathIndexFiltersSelectByWhatAnEntryIs(t *testing.T) {
 		liveEnglsh = "ext.Live.Document.Чужой"
 	)
 	pi := NewPathIndexWithFiles([]string{common, commonLower, commonOld, commonForms, form, formLower, commonForm, session,
-		literal, standard, custom, odd, formModule, oldDocument, ownKind}, files)
+		literal, standard, custom, odd, formModule, oldDocument, ownKind, extOld}, files)
 	pi.AddEntryWithMeta(handler, "Расширение", "ObjectModule")
 	pi.AddEntryWithMeta(handlerRu, "Расширение", "МодульОбъекта")
 	pi.AddEntryWithMeta(callerRu, "Документ", "МодульОбъекта")
 	pi.AddEntryWithMeta(liveEnglsh, "Document", "Live")
 
-	plain := []string{common, commonLower, commonOld, commonForms, session}
+	plain := []string{common, commonLower, commonOld, commonForms, session, extOld}
 	forms := []string{form, formLower, commonForm}
 	both := slices.Concat(plain, forms)
 	objects := []string{literal, standard, odd, oldDocument}
@@ -413,7 +416,7 @@ func TestPathIndexFiltersSelectByWhatAnEntryIs(t *testing.T) {
 		{"Документ", "", []string{"Document", "Документ"}, []string{liveEnglsh}},
 		{"", "МодульОбъекта", []string{"objectmodule", "МодульОбъекта"}, nil},
 		{"", "objectmodule", []string{"objectmodule", "МодульОбъекта"}, []string{callerRu, custom, handlerRu}},
-		{"", "МодульФормы", []string{"module", "МодульФормы"}, []string{commonLower, commonForms, commonOld}},
+		{"", "МодульФормы", []string{"module", "МодульФормы"}, []string{commonLower, commonForms, commonOld, extOld}},
 	} {
 		categories, modules, others := pi.fullTextFilter(tt.category, tt.module)
 		stored := categories

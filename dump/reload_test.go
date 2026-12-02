@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -753,8 +754,8 @@ func TestReload_FromLegacyFlatCache(t *testing.T) {
 
 // TestIndexDocWithMeta_ReplacesTheEntryOfItsID pins that ingesting a document
 // again under the same ID replaces its path index entry with the document: the
-// filters select it by the values it holds now, in every mode, and no longer by
-// the ones it held before.
+// filters select it by the category and the module it holds now, in every
+// mode, and no longer by the ones it held before.
 func TestIndexDocWithMeta_ReplacesTheEntryOfItsID(t *testing.T) {
 	dir := t.TempDir()
 	mkBSLFile(t, dir, "Document/Legacy/Ext/ObjectModule.bsl", "Процедура Прочее()\nКонецПроцедуры\n")
@@ -765,16 +766,202 @@ func TestIndexDocWithMeta_ReplacesTheEntryOfItsID(t *testing.T) {
 	if err := idx.IndexDocWithMeta(id, body, "ОбщийМодуль", "Модуль"); err != nil {
 		t.Fatalf("IndexDocWithMeta: %v", err)
 	}
-	if err := idx.IndexDocWithMeta(id, body, "Документ", "Модуль"); err != nil {
+	if err := idx.IndexDocWithMeta(id, body, "Документ", "МодульОбъекта"); err != nil {
 		t.Fatalf("IndexDocWithMeta again: %v", err)
 	}
 	for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
-		for category, want := range map[string]int{"Документ": 1, "ОбщийМодуль": 0} {
-			params := SearchParams{Query: "ПеренесённыйМаркер", Mode: mode, Category: category, Limit: 50}
-			if _, total, err := idx.Search(params); err != nil || total != want {
-				t.Errorf("%s, category %s: total=%d err=%v, want %d", mode, category, total, err, want)
+		for _, tt := range []struct {
+			category, module string
+			want             int
+		}{
+			{"Документ", "", 1},
+			{"ОбщийМодуль", "", 0},
+			{"", "МодульОбъекта", 1},
+			{"", "Модуль", 0},
+		} {
+			params := SearchParams{Query: "ПеренесённыйМаркер", Mode: mode, Category: tt.category, Module: tt.module, Limit: 50}
+			if _, total, err := idx.Search(params); err != nil || total != tt.want {
+				t.Errorf("%s, category %q, module %q: total=%d err=%v, want %d", mode, tt.category, tt.module, total, err, tt.want)
 			}
 		}
+	}
+}
+
+// TestIndexDocWithMeta_TheLastWriteOfAnIDIsItsEntry pins the rule for a caller
+// that ingests a document under the ID of a module of the dump: the caller's
+// values are its entry, as the caller's document is its content, before a
+// reload and after it alike. They are names, so the English names of the kind
+// and of the module type do not select it and the values as entered do.
+func TestIndexDocWithMeta_TheLastWriteOfAnIDIsItsEntry(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Расширения/E/Documents/D/Ext/ObjectModule.bsl", "Процедура ОбщийМаркер()\nКонецПроцедуры\n")
+	idx := openReloadableIndex(t, dir, t.TempDir())
+
+	const id = "ext.E.Документ.D.МодульОбъекта"
+	if !slices.Contains(idx.ModuleNames(), id) {
+		t.Fatalf("the dump module is not keyed %s: %v", id, idx.ModuleNames())
+	}
+	if err := idx.IndexDocWithMeta(id, "Процедура ОбщийМаркер()\nКонецПроцедуры\n", "Документ", "МодульОбъекта"); err != nil {
+		t.Fatalf("IndexDocWithMeta: %v", err)
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
+			for _, tt := range []struct {
+				category, module string
+				want             int
+			}{
+				{"Document", "", 0},
+				{"", "ObjectModule", 0},
+				{"Документ", "", 1},
+				{"", "МодульОбъекта", 1},
+			} {
+				params := SearchParams{Query: "ОбщийМаркер", Mode: mode, Category: tt.category, Module: tt.module, Limit: 50}
+				_, total, err := idx.Search(params)
+				if mode == SearchModeSmart && total > tt.want {
+					// Smart answers from the generation and the overlay, which here
+					// both hold a document of this ID.
+					total = tt.want
+				}
+				if err != nil || total != tt.want {
+					t.Errorf("%s, %s, category %q, module %q: total=%d err=%v, want %d",
+						when, mode, tt.category, tt.module, total, err, tt.want)
+				}
+			}
+		}
+	}
+	check("after the ingest")
+	mkBSLFile(t, dir, "CommonModules/Свежий/Ext/Module.bsl", "Процедура Свежий() Экспорт\nКонецПроцедуры\n")
+	mustReload(t, idx)
+	check("after the reload")
+	if n := len(slices.DeleteFunc(idx.ModuleNames(), func(name string) bool { return name != id })); n != 1 {
+		t.Errorf("after the reload the module list holds %s %d times, want once", id, n)
+	}
+}
+
+// TestDeleteDoc_DeletedDocumentStaysDeletedAcrossAReload pins that a document a
+// caller deleted from the overlay is not put back by a reload, which puts back
+// the documents the overlay still holds.
+func TestDeleteDoc_DeletedDocumentStaysDeletedAcrossAReload(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Documents/Real/Ext/ObjectModule.bsl", "Процедура Прочее()\nКонецПроцедуры\n")
+	idx := openReloadableIndex(t, dir, t.TempDir())
+
+	const id = "ext.Live.Удалённый"
+	if err := idx.IndexDocWithMeta(id, "Процедура УдалённыйМаркер()\nКонецПроцедуры\n", "Расширение", "Удалённый"); err != nil {
+		t.Fatalf("IndexDocWithMeta: %v", err)
+	}
+	if err := idx.DeleteDoc(id); err != nil {
+		t.Fatalf("DeleteDoc: %v", err)
+	}
+	mkBSLFile(t, dir, "CommonModules/Свежий/Ext/Module.bsl", "Процедура Свежий() Экспорт\nКонецПроцедуры\n")
+	mustReload(t, idx)
+	if slices.Contains(idx.ModuleNames(), id) {
+		t.Errorf("a reload put the deleted %s back into the module list", id)
+	}
+	idx.mu.RLock()
+	got := idx.pathIndex.FilterDocIDs("Расширение", "")
+	idx.mu.RUnlock()
+	if len(got) != 0 {
+		t.Errorf("a reload put the deleted %s back into the path index: %v", id, got)
+	}
+}
+
+// TestIndexDoc_ReplacesTheEntryOfItsID pins that a document written with
+// IndexDoc under the ID of one ingested with IndexDocWithMeta takes the entry
+// its key gives it, as its document does, rather than keeping the values the
+// earlier write gave.
+func TestIndexDoc_ReplacesTheEntryOfItsID(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Documents/Real/Ext/ObjectModule.bsl", "Процедура Прочее()\nКонецПроцедуры\n")
+	idx, err := NewIndex(dir, t.TempDir(), false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	t.Cleanup(func() { idx.Close() })
+	waitReady(t, idx, 60*time.Second)
+
+	const id = "ОбщийМодуль.Новый.Модуль"
+	const body = "Процедура НовыйМаркер()\nКонецПроцедуры\n"
+	if err := idx.IndexDocWithMeta(id, body, "Свой", "Имя"); err != nil {
+		t.Fatalf("IndexDocWithMeta: %v", err)
+	}
+	if err := idx.IndexDoc(id, body); err != nil {
+		t.Fatalf("IndexDoc: %v", err)
+	}
+	for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
+		for _, tt := range []struct {
+			category, module string
+			want             int
+		}{
+			{"Свой", "", 0},
+			{"", "Имя", 0},
+			{"CommonModule", "Module", 1},
+		} {
+			params := SearchParams{Query: "НовыйМаркер", Mode: mode, Category: tt.category, Module: tt.module, Limit: 50}
+			if _, total, err := idx.Search(params); err != nil || total != tt.want {
+				t.Errorf("%s, category %q, module %q: total=%d err=%v, want %d", mode, tt.category, tt.module, total, err, tt.want)
+			}
+		}
+	}
+}
+
+// TestServedIndexTypesModulesByTheirFiles pins that every way a served index
+// is opened, a generation opened read-only, the serve placeholder finished in
+// place and a reload, types the modules of the dump by their files: module.bsl
+// of a common module, in the older layout's CommonModule directory too, is the
+// object's own module, module.bsl of a form a form module and objectmodule.bsl
+// an object module, while their keys stay the ones the path has always given.
+func TestServedIndexTypesModulesByTheirFiles(t *testing.T) {
+	const body = "Процедура ТипМаркер()\nКонецПроцедуры\n"
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/Строчный/Ext/module.bsl", body)
+	mkBSLFile(t, dir, "CommonModule/Старый/Ext/Module.bsl", body)
+	mkBSLFile(t, dir, "Documents/Док/Forms/Ф/Ext/Form/module.bsl", body)
+	mkBSLFile(t, dir, "Documents/Литерал/Ext/objectmodule.bsl", body)
+
+	check := func(t *testing.T, idx *Index, when string) {
+		t.Helper()
+		for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
+			for module, want := range map[string]int{"Модуль": 2, "МодульФормы": 1, "МодульОбъекта": 1, "Module": 3} {
+				params := SearchParams{Query: "ТипМаркер", Mode: mode, Module: module, Limit: 50}
+				if _, total, err := idx.Search(params); err != nil || total != want {
+					t.Errorf("%s, %s, module %s: total=%d err=%v, want %d", when, mode, module, total, err, want)
+				}
+			}
+		}
+	}
+	t.Run("read-only", func(t *testing.T) {
+		idx := openReloadableIndex(t, dir, t.TempDir())
+		check(t, idx, "opened")
+		mkBSLFile(t, dir, "Documents/Прочий/Ext/ManagerModule.bsl", "Процедура Прочее()\nКонецПроцедуры\n")
+		mustReload(t, idx)
+		check(t, idx, "reloaded")
+	})
+	t.Run("serve", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		idx := NewServePlaceholder(dir)
+		t.Cleanup(func() { _ = idx.Close() })
+		idx.FinishServeOpen(cacheDir, mustPrepareServeGeneration(t, dir, cacheDir), nil)
+		<-idx.Done()
+		waitReady(t, idx, 60*time.Second)
+		check(t, idx, "served")
+	})
+}
+
+// TestFilterModules_FallbackTypesModulesByTheirFiles pins that the path index
+// filterModules builds when it finds none types the modules by their files
+// like the one it stands in for.
+func TestFilterModules_FallbackTypesModulesByTheirFiles(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/Строчный/Ext/module.bsl", "Процедура Прочее()\nКонецПроцедуры\n")
+	idx := openReloadableIndex(t, dir, t.TempDir())
+	idx.mu.Lock()
+	idx.pathIndex = nil
+	idx.mu.Unlock()
+	got, err := idx.filterModules("", "", "Модуль")
+	if want := []string{"ОбщийМодуль.Строчный.module"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("filterModules(Модуль) = %v, %v, want %v", got, err, want)
 	}
 }
 
