@@ -536,6 +536,31 @@ const remedyEventLogEventFilterUnresolved = "Так расширение отв�
 // Customer-facing RU: no тире.
 const lineDumpLegReason = "Чтение из выгрузки тоже не удалось, причина `%s`: %s"
 
+// lineFormDumpOnly opens the refusal of a form only the dump can supply
+// (formDumpOnlyRefusal). It says the service was NOT asked, because the reader's
+// first move after a form failure is to check the 1C side, and here there is
+// nothing on that side to check.
+//
+// IT NAMES NO TOOL, for the reason given on remedyFormNotFound.
+//
+// Customer-facing RU: no тире.
+const lineFormDumpOnly = "❌ Форма не прочитана. Формы журнала документов, хранилища настроек и " +
+	"критерия отбора читаются только из выгрузки конфигурации: HTTP-сервис 1С объекты этих видов " +
+	"не находит, поэтому запрос к нему не выполнялся."
+
+// remedyFormDumpOnlyNoDump is the cause when there is no dump to read from.
+//
+// Customer-facing RU: no тире.
+const remedyFormDumpOnlyNoDump = "Сервер запущен без флага `--dump`. Запустите его с `--dump`, " +
+	"указав каталог выгрузки конфигурации, и повторите вызов."
+
+// lineFormDumpOnlyReason is the cause when the dump is there and did not supply
+// the form: the CODE and the reader's sentence from dumpLegReasonText, as in
+// lineDumpLegReason, without its «тоже»: here the dump is the only source.
+//
+// Customer-facing RU: no тире.
+const lineFormDumpOnlyReason = "Причина `%s`: %s"
+
 // formNotFoundStatus is the status the extension answers when it cannot resolve
 // the object a form was asked for.
 //
@@ -569,7 +594,7 @@ const formNotFoundStatus = 404
 const remedyFormNotFound = "Так отвечает расширение, когда объект с таким видом и именем оно в базе " +
 	"не нашло.\n\n" +
 	"Проверьте:\n" +
-	"1. Имя объекта: оно ищется по точному написанию, как в конфигураторе.\n" +
+	"1. Имя объекта: как в конфигураторе. Регистр букв значения не имеет, как и то, набраны й и ё одним знаком или двумя.\n" +
 	"2. Вид объекта. Общие формы этот адрес не отдаёт вовсе: расширение ищет объект по карте " +
 	"видов, и в ней перечислены только прикладные объекты, справочники, документы, регистры и " +
 	"подобные им. В дереве метаданных общая форма при этом видна, и это не противоречие: " +
@@ -852,7 +877,15 @@ func renderFailure(heading string, err error) string {
 	var re *onec.RequestError
 	var we *epf.WaitTimeoutError
 	var unknown *epf.UnknownOutcome
+	var dumpOnly *formDumpOnlyRefusal
 	switch {
+	case errors.As(err, &dumpOnly):
+		p.add(lineFormDumpOnly)
+		if dumpOnly.noDump {
+			p.add(remedyFormDumpOnlyNoDump)
+		} else {
+			p.add(fmt.Sprintf(lineFormDumpOnlyReason, dumpOnly.reason.code(), dumpLegReasonText[dumpOnly.reason]))
+		}
 	case errors.As(err, &we):
 		if we.EarlierDeadline {
 			p.add(fmt.Sprintf("Истёк более ранний срок ожидания вызывающей стороны или сервера (%s). Проверьте срок вызова и `--request-timeout` / `MCP_1C_REQUEST_TIMEOUT`.", we.Budget))

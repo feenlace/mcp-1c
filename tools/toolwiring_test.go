@@ -241,6 +241,27 @@ func operationalSites() []operationalSite {
 			heading: headingForm, wants: []string{oops},
 		},
 		{
+			// A kind only the dump can answer, on a server without a dump. The
+			// client behind it answers 500 to everything, and none of that may
+			// show: the refusal is made before the service is asked.
+			name: "form dump-only kind without dump", site: `form.go "&formDumpOnlyRefusal{noDump: true}"`,
+			build: func(t *testing.T) mcp.ToolHandler {
+				return NewFormStructureHandler(envelope1C(t, 500, oops), "")
+			},
+			args:    `{"object_type":"DocumentJournal","object_name":"НетТакого"}`,
+			heading: headingForm, wants: []string{"без флага `--dump`"},
+		},
+		{
+			// Distinguished from the row above the way the two sites differ in the
+			// source: here a dump is configured and holds no such object.
+			name: "form dump-only kind not in dump", site: `form.go "&formDumpOnlyRefusal{reason: classifyDumpLegFailure(dumpErr)}"`,
+			build: func(t *testing.T) mcp.ToolHandler {
+				return NewFormStructureHandler(envelope1C(t, 500, oops), t.TempDir())
+			},
+			args:    `{"object_type":"DocumentJournal","object_name":"НетТакого"}`,
+			heading: headingForm, wants: []string{"`not_found`"},
+		},
+		{
 			name: "metadata fetch", site: `metadata.go "fetching metadata from 1C"`,
 			build:   func(t *testing.T) mcp.ToolHandler { return NewMetadataHandler(envelope1C(t, 500, oops)) },
 			args:    `{}`,
