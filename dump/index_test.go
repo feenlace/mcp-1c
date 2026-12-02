@@ -217,6 +217,83 @@ func TestIndex_SearchRegex(t *testing.T) {
 	}
 }
 
+// TestIndex_SearchLineByLineOnCRLF pins regex and exact search on a module with
+// CRLF line endings, which is how Designer's DumpConfigToFiles writes every
+// module. An end-of-line anchor must match, and neither the matched line nor the
+// context may carry the carriage return.
+func TestIndex_SearchLineByLineOnCRLF(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Catalogs/Тест/Ext/ObjectModule.bsl",
+		"Процедура Тест()\r\n\tА = 1;\r\n\tБ = 2;\r\nКонецПроцедуры\r\n")
+
+	idx, err := NewIndex(dir, "", false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	defer idx.Close()
+	waitReady(t, idx, 30*time.Second)
+
+	matches, total, err := idx.Search(SearchParams{
+		Query: `;$`,
+		Mode:  SearchModeRegex,
+		Limit: 50,
+	})
+	if err != nil {
+		t.Fatalf("Search regex: %v", err)
+	}
+	if total != 2 || len(matches) != 2 {
+		t.Fatalf("expected 2 lines ending with ';', got total=%d matches=%d", total, len(matches))
+	}
+	if matches[0].Line != 2 || matches[1].Line != 3 {
+		t.Errorf("expected lines 2 and 3, got %d and %d", matches[0].Line, matches[1].Line)
+	}
+	if strings.Contains(matches[0].Context, "\r") {
+		t.Errorf("context must not carry a carriage return: %q", matches[0].Context)
+	}
+
+	_, total, err = idx.Search(SearchParams{
+		Query: "КонецПроцедуры\r",
+		Mode:  SearchModeExact,
+		Limit: 50,
+	})
+	if err != nil {
+		t.Fatalf("Search exact: %v", err)
+	}
+	if total != 0 {
+		t.Errorf("a line terminator must not be part of the line, got %d exact matches", total)
+	}
+}
+
+// TestIndex_SearchSmartContextOnCRLF pins the smart path on a CRLF module: the
+// quoted context is shown without the carriage returns of the line terminators.
+func TestIndex_SearchSmartContextOnCRLF(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Catalogs/Тест/Ext/ObjectModule.bsl",
+		"Процедура Тест()\r\n\tОбновитьЦены();\r\nКонецПроцедуры\r\n")
+
+	idx, err := NewIndex(dir, "", false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	defer idx.Close()
+	waitReady(t, idx, 30*time.Second)
+
+	matches, _, err := idx.Search(SearchParams{
+		Query: "ОбновитьЦены",
+		Mode:  SearchModeSmart,
+		Limit: 50,
+	})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(matches) != 1 || matches[0].Line != 2 {
+		t.Fatalf("expected one match on line 2, got %+v", matches)
+	}
+	if strings.Contains(matches[0].Context, "\r") {
+		t.Errorf("context must not carry a carriage return: %q", matches[0].Context)
+	}
+}
+
 func TestIndex_SearchRegexInvalid(t *testing.T) {
 	dir := t.TempDir()
 	mkBSLFile(t, dir, "Catalogs/Тест/Ext/ObjectModule.bsl",

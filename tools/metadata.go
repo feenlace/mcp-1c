@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -100,14 +101,26 @@ type metadataInput struct {
 	Filter string `json:"filter"`
 }
 
-// noiseSuffixes lists suffixes of auto-generated objects to filter out.
+// noiseSuffixes lists name suffixes of the attached-files catalogs BSP generates
+// for an owner object. The English spelling is what a configuration authored in
+// English (e.g. 1C:ERP WE) names the same catalogs with. Only catalogs are noise:
+// a common command, a defined type or a role whose name ends in the same word is
+// an ordinary object (ОбщаяКоманда.ПрисоединенныеФайлы, ОбщаяКоманда.AttachedFiles).
 var noiseSuffixes = []string{
 	"ПрисоединенныеФайлы",
 	"ПрисоединённыеФайлы",
+	"AttachedFiles",
 }
 
-// isNoise returns true if the object name is auto-generated noise.
-func isNoise(name string) bool {
+// noiseCategory is the get_metadata_tree key of the only kind noiseSuffixes
+// apply to, and noiseKinds are its full-name prefixes: Russian after a dump, and
+// English as ПолноеИмя() spells it in a configuration with ScriptVariant=English.
+const noiseCategory = "Справочники"
+
+var noiseKinds = []string{"Справочник", "Catalog"}
+
+// hasNoiseSuffix reports whether a bare object name ends in one of noiseSuffixes.
+func hasNoiseSuffix(name string) bool {
 	for _, suffix := range noiseSuffixes {
 		if strings.HasSuffix(name, suffix) {
 			return true
@@ -116,17 +129,26 @@ func isNoise(name string) bool {
 	return false
 }
 
-// filterNoise removes auto-generated objects from the metadata tree.
+// isNoise reports whether a full metadata name ("Справочник.КонтрагентыПрисоединенныеФайлы")
+// is an auto-generated attached-files catalog.
+func isNoise(fullName string) bool {
+	kind, name, ok := strings.Cut(fullName, ".")
+	return ok && slices.Contains(noiseKinds, kind) && hasNoiseSuffix(name)
+}
+
+// filterNoise removes auto-generated attached-files catalogs from the metadata tree.
 func filterNoise(tree map[string][]string) {
-	for key, items := range tree {
-		filtered := items[:0]
-		for _, name := range items {
-			if !isNoise(name) {
-				filtered = append(filtered, name)
-			}
-		}
-		tree[key] = filtered
+	items, ok := tree[noiseCategory]
+	if !ok {
+		return
 	}
+	filtered := items[:0]
+	for _, name := range items {
+		if !hasNoiseSuffix(name) {
+			filtered = append(filtered, name)
+		}
+	}
+	tree[noiseCategory] = filtered
 }
 
 // NewMetadataHandler returns a ToolHandler that fetches the metadata tree from 1C.
@@ -162,24 +184,20 @@ func NewMetadataHandler(client *onec.Client) mcp.ToolHandler {
 			delete(tree, key)
 		}
 
+		catalogsBeforeFilter := len(tree[noiseCategory])
 		filterNoise(tree)
+		noiseFiltered := len(tree[noiseCategory]) < catalogsBeforeFilter
 
 		if input.Filter != "" {
 			filtered := make(map[string][]string)
 			if items, ok := tree[input.Filter]; ok {
 				filtered[input.Filter] = items
 			}
-			// The filter is carried into the renderer because an empty result
-			// has two different meanings and the renderer cannot tell them
-			// apart from the map alone: a category that answered with nothing,
-			// and a category the answer never contained. Both used to print a
-			// bare header and nothing else, which reads as «this category is
-			// empty» for a question 1С never answered.
-			return textResult(formatMetadataTree(filtered, warnings, input.Filter)), nil
+			return textResult(formatMetadataTree(filtered, warnings, input.Filter, noiseFiltered)), nil
 		}
 
 		// Without filter — return only category names and counts.
-		return textResult(formatMetadataSummary(tree, warnings)), nil
+		return textResult(formatMetadataSummary(tree, warnings, noiseFiltered)), nil
 	})
 }
 
@@ -232,16 +250,17 @@ const emptyTreeNotice = "В ответе 1С не оказалось ни одн
 const emptyCategoryNotice = "Категории %q в ответе 1С нет. Вызовите get_metadata_tree " +
 	"без параметра filter, чтобы увидеть категории, которые в ответе есть.\n"
 
+const emptyKeyNotice = "Ключ %q присутствует в ответе 1С, но список объектов пуст.\n"
+
+const emptyKeysNotice = "В ответе 1С есть ключи, но объектов для показа нет.\n"
+
+const filteredCatalogsNotice = "1С вернула справочники, но после исключения справочников присоединённых файлов объектов для показа нет.\n"
+
 // formatMetadataTree formats the metadata tree as markdown text.
-//
-// filter is the category the caller asked for, or "" when it asked for none. It
-// is needed because an empty tree is ambiguous by itself: see emptyTreeNotice
-// and emptyCategoryNotice, which are the two answers it used to conflate into
-// one bare header.
 //
 // warnings carries the collections 1C could not read; it is rendered right under
 // the header so a partial tree cannot be read as a complete one.
-func formatMetadataTree(tree map[string][]string, warnings []string, filter string) string {
+func formatMetadataTree(tree map[string][]string, warnings []string, filter string, noiseFiltered bool) string {
 	var b strings.Builder
 	b.WriteString("# Метаданные конфигурации 1С\n\n")
 	writeMetadataWarnings(&b, warnings)
@@ -288,10 +307,23 @@ func formatMetadataTree(tree map[string][]string, warnings []string, filter stri
 	}
 
 	if shown == 0 {
-		if filter != "" {
+		_, filterPresent := tree[filter]
+		switch {
+		case filter != "" && !filterPresent:
 			fmt.Fprintf(&b, emptyCategoryNotice, filter)
-		} else {
+		case filter == noiseCategory && noiseFiltered:
+			b.WriteString(filteredCatalogsNotice)
+		case filter != "":
+			if !rendered[filter] {
+				b.WriteString(unknownKeyNotice + "\n\n")
+			}
+			fmt.Fprintf(&b, emptyKeyNotice, filter)
+		case len(tree) == 0:
 			b.WriteString(emptyTreeNotice)
+		case noiseFiltered:
+			b.WriteString(filteredCatalogsNotice)
+		default:
+			b.WriteString(emptyKeysNotice)
 		}
 	}
 
@@ -300,7 +332,7 @@ func formatMetadataTree(tree map[string][]string, warnings []string, filter stri
 
 // formatMetadataSummary returns a compact summary: category names with object counts.
 // warnings carries the collections 1C could not read (see writeMetadataWarnings).
-func formatMetadataSummary(tree map[string][]string, warnings []string) string {
+func formatMetadataSummary(tree map[string][]string, warnings []string, noiseFiltered bool) string {
 	var b strings.Builder
 	b.WriteString("# Метаданные конфигурации 1С (сводка)\n\n")
 	writeMetadataWarnings(&b, warnings)
@@ -327,7 +359,14 @@ func formatMetadataSummary(tree map[string][]string, warnings []string) string {
 	}
 
 	if known == 0 && len(unknown) == 0 {
-		b.WriteString(emptyTreeNotice)
+		switch {
+		case len(tree) == 0:
+			b.WriteString(emptyTreeNotice)
+		case noiseFiltered:
+			b.WriteString(filteredCatalogsNotice)
+		default:
+			b.WriteString(emptyKeysNotice)
+		}
 		return b.String()
 	}
 

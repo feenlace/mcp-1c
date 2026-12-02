@@ -708,37 +708,50 @@ func extensionNameOf(dir string) (string, bool) {
 // manifestVerdictOf classifies the extension manifest of dir.
 // Form fallback keeps manifest probes inside the same dump root as form files.
 func manifestVerdictInRoot(root *os.Root, dir string, cost *extensionScanCost) (manifestVerdict, string, layoutDoubtReason) {
-	path := filepath.Join(dir, extManifestClassic)
+	head, complete, present, reason := readManifestInRoot(root, dir, extManifestClassic, cost)
+	if reason != 0 {
+		return manifestUndecided, "", reason
+	}
+	if !present {
+		return manifestAbsent, "", 0
+	}
+	return classifyManifestMode(head, complete, true)
+}
+
+// readManifestInRoot reads the head of the file name in dir under root the way
+// manifestVerdictOf does outside a root: lstat first, the name confirmed
+// byte-exactly against the listing, non-regular files refused, and at most
+// maxManifestHeadBytes read through readManifestFile. present is false when no
+// entry is named exactly name; reason is set when one is but cannot be read.
+func readManifestInRoot(root *os.Root, dir, name string, cost *extensionScanCost) (head []byte, complete, present bool, reason layoutDoubtReason) {
+	path := filepath.Join(dir, name)
 	cost.Lstats++
 	lst, err := root.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return manifestAbsent, "", 0
+			return nil, false, false, 0
 		}
-		return manifestUndecided, "", doubtManifestUnreadable
+		return nil, false, false, doubtManifestUnreadable
 	}
 	cost.ReadDirs++
 	entries, err := readDirInRoot(root, dir)
 	if err != nil {
-		return manifestUndecided, "", doubtManifestUnreadable
+		return nil, false, false, doubtManifestUnreadable
 	}
-	if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == extManifestClassic }) {
-		return manifestAbsent, "", 0
+	if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == name }) {
+		return nil, false, false, 0
 	}
 	if !lst.Mode().IsRegular() {
-		return manifestUndecided, "", doubtManifestNotRegular
+		return nil, false, true, doubtManifestNotRegular
 	}
 	cost.Reads++
 	f, err := root.OpenFile(path, os.O_RDONLY|nonblockOpenFlag, 0)
 	if err != nil {
-		return manifestUndecided, "", doubtManifestUnreadable
+		return nil, false, true, doubtManifestUnreadable
 	}
 	defer f.Close()
-	head, complete, reason := readManifestFile(f, lst)
-	if reason != 0 {
-		return manifestUndecided, "", reason
-	}
-	return classifyManifestMode(head, complete, true)
+	head, complete, reason = readManifestFile(f, lst)
+	return head, complete, true, reason
 }
 
 func manifestVerdictOf(dir string, cost *extensionScanCost) (manifestVerdict, string, layoutDoubtReason) {

@@ -190,6 +190,95 @@ type FormHandlerInfo struct {
 // objectTypeToDumpDir is defined in metadata_types.go and maps 1C object type
 // names (as used in the tool input) to dump directory names.
 
+// serviceFormDumpDirs extends objectTypeToDumpDir, for FindFormFiles only, with
+// the dump directories of the kinds that carry object forms but are not in
+// metadataTypes (see metadata_types.go). Their forms have the object-form path
+// shape, <Kind>/<Object>/Forms/<Form>/Ext/Form.xml: 11 DocumentJournals, 13
+// SettingsStorages and 1 FilterCriteria form in an English ERP dump, 64, 20
+// and 3 in a Russian one. The kind names come from the tables that already
+// name these directories: dumpDirNames for the Russian one, serviceKindEnToRu
+// for the English singular.
+var serviceFormDumpDirs = []string{"DocumentJournals", "SettingsStorages", "FilterCriteria"}
+
+// appliedKind returns the key of objectTypeToDumpDir that objectType names,
+// compared without regard to case, as 1C compares names: catalog is Catalog.
+// Only the English singular is a key, so a Russian or a plural name is not an
+// applied kind here.
+func appliedKind(objectType string) (string, bool) {
+	if _, ok := objectTypeToDumpDir[objectType]; ok {
+		return objectType, true
+	}
+	for kind := range objectTypeToDumpDir {
+		if strings.EqualFold(kind, objectType) {
+			return kind, true
+		}
+	}
+	return "", false
+}
+
+// CanonicalKind returns objectType as the 1C service expects it in a request:
+// an applied kind spelled as objectTypeToDumpDir spells it, since the
+// service's table of kinds compares them case-sensitively, and any other name
+// composed (NFC), as object names are sent.
+func CanonicalKind(objectType string) string {
+	if kind, ok := appliedKind(objectType); ok {
+		return kind
+	}
+	return NFC(objectType)
+}
+
+// serviceFormDumpDir returns the dump directory of a kind serviceFormDumpDirs
+// names, by kindOfDumpDir.
+func serviceFormDumpDir(objectType string) (string, bool) {
+	for _, dir := range serviceFormDumpDirs {
+		if kindOfDumpDir(objectType, dir) {
+			return dir, true
+		}
+	}
+	return "", false
+}
+
+// kindOfDumpDir reports whether objectType names the kind of the dump directory
+// dir, for the kinds only the dump reads forms of: those of serviceFormDumpDirs
+// and the common form. Both names of the kind are accepted, the English
+// singular the schema advertises (read through ServiceKindNameRu, which ignores
+// case) and the Russian name dumpDirNames gives the directory, compared by
+// SameName. No table of the 1C service decides the case of these kinds: it
+// reads none of their forms.
+func kindOfDumpDir(objectType, dir string) bool {
+	name := objectType
+	if ru, ok := ServiceKindNameRu(objectType); ok {
+		name = ru
+	}
+	return SameName(name, dumpDirNames[dir])
+}
+
+// FormKindNames returns the names kindOfDumpDir accepts, as the tables spell
+// them: for each kind of serviceFormDumpDirs and for the common form, the
+// English singular and then the Russian name. The unknown_type reason of
+// get_form_structure lists them from here, so it names what the check accepts.
+func FormKindNames() []string {
+	dirs := append(slices.Clone(serviceFormDumpDirs), commonFormsDumpDir)
+	names := make([]string, 0, 2*len(dirs))
+	for _, dir := range dirs {
+		ru := dumpDirNames[dir]
+		for en, name := range serviceKindEnToRu {
+			if name == ru {
+				names = append(names, en)
+			}
+		}
+		names = append(names, ru)
+	}
+	return names
+}
+
+// IsServiceFormKind reports whether objectType is one of the kinds
+// serviceFormDumpDirs adds to FindFormFiles, under either of its names.
+func IsServiceFormKind(objectType string) bool {
+	_, ok := serviceFormDumpDir(objectType)
+	return ok
+}
+
 // commonFormsDumpDir is the dump directory holding common forms.
 //
 // It is a separate constant and NOT an entry in metadataTypes, because a common
@@ -279,7 +368,12 @@ var ErrFormXMLTooLarge = errors.New("файл формы слишком вели
 var maxFormFileBytes int64 = 16 << 20
 
 // FindFormFiles locates all Form.xml files for the given object in the dump directory.
-// It returns a map of form name to absolute file path.
+// It returns a map of form name to absolute file path. An object form is named as
+// its directory is listed, one key per name in the SameName sense (FormNamed); a
+// common form is named by objectName as given. The object's own directory is found
+// by objectName in either normal form and either case (objectDirInRoot); the
+// path is the one the file was opened by: the name as asked when the filesystem
+// finds it so, else the spelling the directory lists.
 //
 // objectName reaches this function from the get_form_structure tool input, so the
 // lookup is confined twice over. The lexical guard below keeps objectName a single
@@ -295,7 +389,11 @@ var maxFormFileBytes int64 = 16 << 20
 // symlinked Form.xml is neither read NOR listed, so the return value cannot serve
 // as an existence oracle for paths outside the dump.
 func FindFormFiles(dumpDir, objectType, objectName string) (map[string]string, error) {
-	dirName, known := objectTypeToDumpDir[objectType]
+	kind, known := appliedKind(objectType)
+	dirName := objectTypeToDumpDir[kind]
+	if !known {
+		dirName, known = serviceFormDumpDir(objectType)
+	}
 	commonForm := isCommonFormType(objectType)
 	if !known && !commonForm {
 		return nil, fmt.Errorf("%w: unknown object type %q for dump lookup",
@@ -402,7 +500,7 @@ func findFormsAtRoot(root *os.Root, dumpDir, prefix, dirName, objectName string,
 		return findCommonFormFileAt(root, dumpDir, prefix, objectName)
 	}
 
-	relForms := filepath.Join(prefix, dirName, objectName, "Forms")
+	relForms := filepath.Join(objectDirInRoot(root, filepath.Join(prefix, dirName), objectName, &extensionScanCost{}), "Forms")
 	entries, err := readDirInRoot(root, relForms)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -413,7 +511,8 @@ func findFormsAtRoot(root *os.Root, dumpDir, prefix, dirName, objectName string,
 		return nil, ErrFormsDirUnreadable
 	}
 
-	result := make(map[string]string)
+	var listed []string
+	paths := make(map[string]string)
 	unreadable := false
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -444,8 +543,29 @@ func findFormsAtRoot(root *os.Root, dumpDir, prefix, dirName, objectName string,
 			continue
 		}
 		if st.Mode().IsRegular() {
-			result[entry.Name()] = filepath.Join(dumpDir, relXML)
+			listed = append(listed, entry.Name())
+			paths[entry.Name()] = filepath.Join(dumpDir, relXML)
 		}
+	}
+
+	// A form is reported under its name as the directory lists it and read from
+	// that path. Names SameName finds equal are one form, as they are to 1C: a
+	// dump unpacked on macOS lists a name with a short I or an IO decomposed.
+	// Of such spellings preferredSpelling picks the one, the rule the language
+	// file and the object directory are found by.
+	result := make(map[string]string)
+	for i, name := range listed {
+		if _, taken := FormNamed(result, name); taken {
+			continue
+		}
+		var same []string
+		for _, other := range listed[i:] {
+			if SameName(other, name) {
+				same = append(same, other)
+			}
+		}
+		chosen := preferredSpelling(same, "")
+		result[chosen] = paths[chosen]
 	}
 
 	if len(result) == 0 && unreadable {
@@ -454,13 +574,50 @@ func findFormsAtRoot(root *os.Root, dumpDir, prefix, dirName, objectName string,
 	return result, nil
 }
 
-// isCommonFormType reports whether objectType names the common-form kind.
-//
-// Both spellings are accepted because both reach this package from tool input:
-// the English name is what the schema advertises and the Russian one is what the
-// metadata tree shows, and they name the same kind.
+// objectDirInRoot returns the path of the object directory name in dir under
+// root: dir/name when that path exists, or cannot be told absent, else the
+// spelling entrySameName finds in the listing of dir, equal to name after NFC
+// and up to case. object_name arrives composed and in the caller's case, and a
+// dump unpacked on macOS lists an object directory decomposed, which a
+// filesystem that tells the spellings apart does not find by the name as
+// asked. The listing is read only when the object directory itself is absent,
+// not for an object that merely has no forms; cost counts that read. The map
+// FindFormFiles returns keeps the object name as asked; the path is the one the
+// file was opened by, so with two directories of one object on disk the
+// filesystem decides which.
+func objectDirInRoot(root *os.Root, dir, name string, cost *extensionScanCost) string {
+	path := filepath.Join(dir, name)
+	if _, err := root.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return path
+	}
+	if listed, ok := entrySameName(root, dir, name, cost); ok {
+		return filepath.Join(dir, listed)
+	}
+	return path
+}
+
+// FormNamed returns the key of forms, a map FindFormFiles returned, that names
+// the form name: the key spelled exactly so, else the one SameName finds equal.
+// FindFormFiles keeps at most one key per name in that sense, so the answer
+// does not depend on map order, and a name it does not find is equal to none
+// of the keys.
+func FormNamed(forms map[string]string, name string) (string, bool) {
+	if _, ok := forms[name]; ok {
+		return name, true
+	}
+	for key := range forms {
+		if SameName(key, name) {
+			return key, true
+		}
+	}
+	return "", false
+}
+
+// isCommonFormType reports whether objectType names the common-form kind, by
+// kindOfDumpDir: the English name is what the schema advertises and the Russian
+// one is what the metadata tree shows, and they name the same kind.
 func isCommonFormType(objectType string) bool {
-	return objectType == "CommonForm" || objectType == dumpDirNames[commonFormsDumpDir]
+	return kindOfDumpDir(objectType, commonFormsDumpDir)
 }
 
 // findCommonFormFile resolves the single Form.xml of a common form.
@@ -493,7 +650,7 @@ func findCommonFormFile(root *os.Root, dumpDir, objectName string) (map[string]s
 }
 
 func findCommonFormFileAt(root *os.Root, dumpDir, prefix, objectName string) (map[string]string, error) {
-	relXML := filepath.Join(prefix, commonFormsDumpDir, objectName, "Ext", "Form.xml")
+	relXML := filepath.Join(objectDirInRoot(root, filepath.Join(prefix, commonFormsDumpDir), objectName, &extensionScanCost{}), "Ext", "Form.xml")
 
 	st, err := root.Lstat(relXML)
 	if err != nil {
@@ -518,13 +675,22 @@ func findCommonFormFileAt(root *os.Root, dumpDir, prefix, objectName string) (ma
 // them can escape the dump. ParseFormXML performs no containment of its own: given
 // a path to a regular file anywhere it will read that file. Any caller that lets a
 // user influence the path must obtain it from FindFormFiles rather than building it
-// - the get_form_structure handler, the only caller in this module, does exactly
-// that.
+// - the get_form_structure handler, which reads through ParseFormXMLLang, does
+// exactly that.
 //
 // The final component must be a plain regular file. That refuses a form file
 // swapped for a symlink in the window between FindFormFiles vetting it and this
 // read, and it refuses a writer-less FIFO whose read would otherwise block forever.
 func ParseFormXML(path string) (*FormInfo, error) {
+	return ParseFormXMLLang(path, "")
+}
+
+// ParseFormXMLLang is ParseFormXML with a preferred language for localized
+// titles: the item in lang, else the Russian item, else the first non-empty
+// one. An empty lang keeps ParseFormXML's order, the first non-empty item.
+// FormLanguage supplies the language of the configuration that owns a dumped
+// form.
+func ParseFormXMLLang(path, lang string) (*FormInfo, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
 		return nil, ErrFormXMLUnreadable
@@ -551,7 +717,7 @@ func ParseFormXML(path string) (*FormInfo, error) {
 		return nil, ErrFormXMLTooLarge
 	}
 
-	return parseFormXMLData(data)
+	return parseFormXMLDataLang(data, lang)
 }
 
 // parseFormXMLData parses XML data from a 1C form dump file.
@@ -585,6 +751,12 @@ func ParseFormXML(path string) (*FormInfo, error) {
 //   - <ChildItems> are recursive - elements at any depth are flattened.
 //   - The Go xml.Decoder resolves prefixed names so we match on Local only.
 func parseFormXMLData(data []byte) (*FormInfo, error) {
+	return parseFormXMLDataLang(data, "")
+}
+
+// parseFormXMLDataLang is parseFormXMLData with the preferred title language
+// described at ParseFormXMLLang.
+func parseFormXMLDataLang(data []byte, lang string) (*FormInfo, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	form := &FormInfo{}
 
@@ -657,11 +829,11 @@ func parseFormXMLData(data []byte) (*FormInfo, error) {
 			if depth == formDepth+1 {
 				switch local {
 				case "Title":
-					form.Title = readLocalizedString(decoder, &depth)
+					form.Title = readLocalizedString(decoder, &depth, lang)
 				case "Events":
 					form.Handlers = parseEventsSection(decoder, &depth)
 				case "ChildItems":
-					form.Elements = append(form.Elements, parseChildItemsRecursive(decoder, &depth)...)
+					form.Elements = append(form.Elements, parseChildItemsRecursive(decoder, &depth, lang)...)
 				case "Commands":
 					form.Commands = parseCommandsSection(decoder, &depth)
 				case "Attributes":
@@ -671,11 +843,11 @@ func parseFormXMLData(data []byte) (*FormInfo, error) {
 						// The form's own AutoCommandBar: the bar itself is not
 						// recorded, but its buttons are, the same as for a
 						// table's command bar in parseFormElement.
-						form.Elements = append(form.Elements, descendIntoChildItems(decoder, &depth)...)
+						form.Elements = append(form.Elements, descendIntoChildItems(decoder, &depth, lang)...)
 					} else if isFormElementTag(local) {
 						// Form has a direct UI child without a <ChildItems>
 						// wrapper (rare but possible).
-						appendElement(&form.Elements, t, decoder, &depth)
+						appendElement(&form.Elements, t, decoder, &depth, lang)
 					} else {
 						skipElement(decoder, &depth)
 					}
@@ -718,7 +890,7 @@ func unknownElements(elements []FormElementInfo) []FormUnknownElement {
 // Transparent containers (e.g. AutoCommandBar) are not recorded themselves
 // but their nested ChildItems are descended into so buttons inside command
 // bars surface in the flat list.
-func parseChildItemsRecursive(decoder *xml.Decoder, depth *int) []FormElementInfo {
+func parseChildItemsRecursive(decoder *xml.Decoder, depth *int, lang string) []FormElementInfo {
 	var elements []FormElementInfo
 	sectionDepth := *depth
 
@@ -737,14 +909,14 @@ func parseChildItemsRecursive(decoder *xml.Decoder, depth *int) []FormElementInf
 			case isServiceElementTag(local):
 				skipElement(decoder, depth)
 			case isTransparentContainerTag(local):
-				elements = append(elements, descendIntoChildItems(decoder, depth)...)
+				elements = append(elements, descendIntoChildItems(decoder, depth, lang)...)
 			case isFormElementTag(local):
-				appendElement(&elements, t, decoder, depth)
+				appendElement(&elements, t, decoder, depth, lang)
 			default:
 				// Unknown tag inside ChildItems: record it under its raw tag
 				// rather than drop it, so the form is not shown smaller than it
 				// is. FormInfo.UnknownElements reports it separately.
-				appendElement(&elements, t, decoder, depth)
+				appendElement(&elements, t, decoder, depth, lang)
 			}
 
 		case xml.EndElement:
@@ -761,7 +933,7 @@ func parseChildItemsRecursive(decoder *xml.Decoder, depth *int) []FormElementInf
 // surrounding element itself is not recorded. Used for transparent
 // containers such as AutoCommandBar where the wrapper is noise but its
 // inner buttons are meaningful.
-func descendIntoChildItems(decoder *xml.Decoder, depth *int) []FormElementInfo {
+func descendIntoChildItems(decoder *xml.Decoder, depth *int, lang string) []FormElementInfo {
 	var elements []FormElementInfo
 	containerDepth := *depth
 
@@ -775,7 +947,7 @@ func descendIntoChildItems(decoder *xml.Decoder, depth *int) []FormElementInfo {
 		case xml.StartElement:
 			*depth++
 			if *depth == containerDepth+1 && t.Name.Local == "ChildItems" {
-				elements = append(elements, parseChildItemsRecursive(decoder, depth)...)
+				elements = append(elements, parseChildItemsRecursive(decoder, depth, lang)...)
 			} else {
 				skipElement(decoder, depth)
 			}
@@ -791,15 +963,15 @@ func descendIntoChildItems(decoder *xml.Decoder, depth *int) []FormElementInfo {
 
 // appendElement parses one form element starting at its xml.StartElement and
 // appends it (plus any nested ChildItems descendants) into elements.
-func appendElement(elements *[]FormElementInfo, start xml.StartElement, decoder *xml.Decoder, depth *int) {
-	elem, nested := parseFormElement(decoder, start, depth)
+func appendElement(elements *[]FormElementInfo, start xml.StartElement, decoder *xml.Decoder, depth *int, lang string) {
+	elem, nested := parseFormElement(decoder, start, depth, lang)
 	*elements = append(*elements, elem)
 	*elements = append(*elements, nested...)
 }
 
 // parseFormElement reads a single form element. It returns the element itself
 // plus any descendants found inside nested <ChildItems> blocks.
-func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int) (FormElementInfo, []FormElementInfo) {
+func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int, lang string) (FormElementInfo, []FormElementInfo) {
 	elem := FormElementInfo{
 		Type: start.Name.Local,
 		Name: attr(start, "name"),
@@ -822,7 +994,7 @@ func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int) 
 			if *depth == elemDepth+1 {
 				switch {
 				case local == "Title":
-					elem.Title = readLocalizedString(decoder, depth)
+					elem.Title = readLocalizedString(decoder, depth, lang)
 				case local == "DataPath":
 					elem.DataPath = readCharData(decoder, depth)
 				case local == "Events":
@@ -831,11 +1003,11 @@ func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int) 
 					// to their own elements via the same code path.
 					elem.Events = parseEventsSection(decoder, depth)
 				case local == "ChildItems":
-					nested = append(nested, parseChildItemsRecursive(decoder, depth)...)
+					nested = append(nested, parseChildItemsRecursive(decoder, depth, lang)...)
 				case isTransparentContainerTag(local):
 					// e.g. a Table containing <AutoCommandBar><ChildItems>...</ChildItems></AutoCommandBar>
 					// - surface its buttons in the flat list.
-					nested = append(nested, descendIntoChildItems(decoder, depth)...)
+					nested = append(nested, descendIntoChildItems(decoder, depth, lang)...)
 				default:
 					skipElement(decoder, depth)
 				}
@@ -1218,31 +1390,55 @@ func readCharData(decoder *xml.Decoder, depth *int) string {
 }
 
 // readLocalizedString reads a 1C localized string (v8:LocalStringType).
-// It returns the first available <v8:item><v8:content> value - typically
-// the Russian text. Go's xml.Decoder resolves prefixed names so we only
-// inspect the Local part.
-func readLocalizedString(decoder *xml.Decoder, depth *int) string {
-	var result string
+// With lang known it returns the <v8:item><v8:content> value in lang, else the
+// Russian one, else the first non-empty one - the order subsystem_reader.go
+// pick() uses, with the configuration's own language put in front. With lang
+// empty (the language could not be read) it returns the first non-empty value,
+// as it did before languages were read at all. Language codes are compared
+// without regard to case: LanguageCode EN and <v8:lang>en</v8:lang> are one
+// language. Go's xml.Decoder resolves
+// prefixed names so we only inspect the Local part.
+func readLocalizedString(decoder *xml.Decoder, depth *int, lang string) string {
+	var first, ru, preferred string
 	titleDepth := *depth
+
+	result := func() string {
+		switch {
+		case preferred != "":
+			return preferred
+		case lang != "" && ru != "":
+			return ru
+		}
+		return first
+	}
 
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
-			return result
+			return result()
 		}
 
 		switch t := tok.(type) {
 		case xml.CharData:
 			text := strings.TrimSpace(string(t))
-			if text != "" && result == "" {
-				result = text
+			if text != "" && first == "" {
+				first = text
 			}
 		case xml.StartElement:
 			*depth++
 			if t.Name.Local == "item" {
-				val := readLocalizedItem(decoder, depth)
-				if val != "" && result == "" {
-					result = val
+				itemLang, val := readLocalizedItem(decoder, depth)
+				if val == "" {
+					break
+				}
+				if first == "" {
+					first = val
+				}
+				if strings.EqualFold(itemLang, "ru") && ru == "" {
+					ru = val
+				}
+				if lang != "" && strings.EqualFold(itemLang, lang) && preferred == "" {
+					preferred = val
 				}
 			} else {
 				skipElement(decoder, depth)
@@ -1251,37 +1447,39 @@ func readLocalizedString(decoder *xml.Decoder, depth *int) string {
 		case xml.EndElement:
 			*depth--
 			if *depth < titleDepth {
-				return result
+				return result()
 			}
 		}
 	}
 }
 
-// readLocalizedItem reads a single <v8:item> entry and returns the
-// <v8:content> child text.
-func readLocalizedItem(decoder *xml.Decoder, depth *int) string {
-	var content string
+// readLocalizedItem reads a single <v8:item> entry and returns its
+// <v8:lang> and <v8:content> child texts.
+func readLocalizedItem(decoder *xml.Decoder, depth *int) (lang, content string) {
 	itemDepth := *depth
 
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
-			return content
+			return lang, content
 		}
 
 		switch t := tok.(type) {
 		case xml.StartElement:
 			*depth++
-			if t.Name.Local == "content" {
+			switch t.Name.Local {
+			case "content":
 				content = readCharData(decoder, depth)
-			} else {
+			case "lang":
+				lang = readCharData(decoder, depth)
+			default:
 				skipElement(decoder, depth)
 			}
 
 		case xml.EndElement:
 			*depth--
 			if *depth < itemDepth {
-				return content
+				return lang, content
 			}
 		}
 	}

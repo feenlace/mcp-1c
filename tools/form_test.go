@@ -1575,3 +1575,26 @@ func TestFormStaticMetadataWarningAndDumpEnrichment(t *testing.T) {
 		t.Fatal("complete dump retained static-only warning")
 	}
 }
+
+// TestFormFromDump_FormNameMatchesADecomposedDirectory pins form_name against a
+// form directory whose name the dump lists decomposed, as one unpacked on macOS
+// does. form_name arrives composed, or decomposed when it is copied from a
+// listing of that dump, and either finds the form: answered "not found" beside
+// an "available" name that reads exactly the same, the caller has nothing to
+// correct. The answer names the form as the directory lists it, as main does.
+// The names are spelled by code point, as dump/nfc.go spells them.
+func TestFormFromDump_FormNameMatchesADecomposedDirectory(t *testing.T) {
+	const composed, decomposed = "ФормаНастро\u0439ки", "ФормаНастро\u0438\u0306ки"
+	dumpDir := t.TempDir()
+	writeDumpForm(t, dumpDir, "Catalogs", "Валюты", decomposed, formXMLWithTitle("Настройки", "Поле"))
+
+	for _, formName := range []string{composed, decomposed, ""} {
+		form, _, _, err := formFromDump(dumpDir, "Catalog", "Валюты", formName)
+		if err != nil {
+			t.Fatalf("form_name %q: %v", formName, err)
+		}
+		if form.Name != decomposed || len(form.Elements) != 1 {
+			t.Errorf("form_name %q: form = %+v, want %q with one element", formName, form, decomposed)
+		}
+	}
+}

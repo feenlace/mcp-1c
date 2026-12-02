@@ -534,7 +534,7 @@ var textAnchors = []struct{ clause, owner string }{
 		"tools: TestInstructionsLimitIsDeclaredAsACount"},
 	{"ограничить размер ответа нечем, поэтому сужай вызов аргументами заранее",
 		"server: TestInstructionsLimitSentenceMatchesTheSchemas"},
-	{"убирает имена, оканчивающиеся на ПрисоединенныеФайлы",
+	{"убирает справочники с именами, оканчивающимися на ПрисоединенныеФайлы",
 		"tools: TestInstructionsFilteredCategoryDropsOnlyAttachedFiles"},
 	{"Значение filter бери из сводки",
 		"tools: TestInstructionsMetadataSummaryIsOneLinePerCategory"},

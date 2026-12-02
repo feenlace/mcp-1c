@@ -76,6 +76,55 @@ func TestMetadataHandler(t *testing.T) {
 	}
 }
 
+// TestMetadataHandler_NoiseIsCatalogsOnly proves the attached-files filter drops
+// catalogs only: the catalog goes in both spellings, while a common command named
+// AttachedFiles / ПрисоединенныеФайлы stays in the tree and in its count.
+func TestMetadataHandler_NoiseIsCatalogsOnly(t *testing.T) {
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/metadata" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{
+			"Справочники":["Companies","CompaniesAttachedFiles","Контрагенты","КонтрагентыПрисоединенныеФайлы"],
+			"ОбщиеКоманды":["AttachedFiles","ПрисоединенныеФайлы"]
+		}`))
+	}))
+	defer mockServer.Close()
+	handler := NewMetadataHandler(onec.NewClient(mockServer.URL, "", ""))
+
+	call := func(args string) string {
+		t.Helper()
+		result, err := handler(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(args)},
+		})
+		if err != nil || result.IsError {
+			t.Fatalf("call %s failed: %v %+v", args, err, result)
+		}
+		return result.Content[0].(*mcp.TextContent).Text
+	}
+
+	catalogs := call(`{"filter":"Справочники"}`)
+	for _, name := range []string{"CompaniesAttachedFiles", "КонтрагентыПрисоединенныеФайлы"} {
+		if strings.Contains(catalogs, name) {
+			t.Errorf("the attached-files catalog %q was not filtered out:\n%s", name, catalogs)
+		}
+	}
+	commands := call(`{"filter":"ОбщиеКоманды"}`)
+	for _, name := range []string{"AttachedFiles", "ПрисоединенныеФайлы"} {
+		if !strings.Contains(commands, name) {
+			t.Errorf("the common command %q was filtered out as noise:\n%s", name, commands)
+		}
+	}
+	summary := call(`{}`)
+	for _, want := range []string{"**Справочники** (2)", "**Общие команды** (2)"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("the summary lacks %q:\n%s", want, summary)
+		}
+	}
+}
+
 func TestMetadataTool(t *testing.T) {
 	tool := MetadataTool()
 	if tool == nil {
@@ -95,7 +144,7 @@ func TestFormatMetadataTree_UnknownCategory(t *testing.T) {
 		"НовыйТип":    {"ОбъектНовогоТипа", "ЕщеОдинОбъект"},
 	}
 
-	result := formatMetadataTree(tree, nil, "")
+	result := formatMetadataTree(tree, nil, "", false)
 
 	// Known category should be rendered.
 	if !strings.Contains(result, "## Справочники") {
@@ -128,7 +177,7 @@ func TestFormatMetadataTree_Order(t *testing.T) {
 		"Роли":                 {"Администратор"},
 	}
 
-	result := formatMetadataTree(tree, nil, "")
+	result := formatMetadataTree(tree, nil, "", false)
 
 	// Known categories must appear before unknown ones.
 	idxSpravochniki := strings.Index(result, "## Справочники")
@@ -164,7 +213,7 @@ func TestFormatMetadataTree_DefinedTypes(t *testing.T) {
 		"ОпределяемыеТипы": {"ЗначениеДоступа", "СуммаДокумента"},
 	}
 
-	result := formatMetadataTree(tree, nil, "")
+	result := formatMetadataTree(tree, nil, "", false)
 
 	if !strings.Contains(result, "## Определяемые типы") {
 		t.Errorf("expected 'Определяемые типы' section title, got:\n%s", result)
@@ -183,7 +232,7 @@ func TestFormatMetadataSummary_DefinedTypes(t *testing.T) {
 		"ОпределяемыеТипы": {"ЗначениеДоступа"},
 	}
 
-	result := formatMetadataSummary(tree, nil)
+	result := formatMetadataSummary(tree, nil, false)
 
 	if !strings.Contains(result, "Определяемые типы") {
 		t.Errorf("expected 'Определяемые типы' in summary, got:\n%s", result)
@@ -263,10 +312,10 @@ func TestMetadataHandler_WarningsSurfaced(t *testing.T) {
 func TestMetadataHandler_NoWarningsIsByteIdentical(t *testing.T) {
 	tree := map[string][]string{"Справочники": {"Контрагенты"}}
 
-	if got, want := formatMetadataSummary(tree, nil), formatMetadataSummary(tree, []string{}); got != want {
+	if got, want := formatMetadataSummary(tree, nil, false), formatMetadataSummary(tree, []string{}, false); got != want {
 		t.Errorf("empty warnings must render identically to nil:\n%q\nvs\n%q", got, want)
 	}
-	if strings.Contains(formatMetadataTree(tree, nil, ""), "Диагностика") {
+	if strings.Contains(formatMetadataTree(tree, nil, "", false), "Диагностика") {
 		t.Error("a clean tree must not emit a diagnostics line")
 	}
 }

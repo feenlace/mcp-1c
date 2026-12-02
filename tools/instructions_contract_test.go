@@ -376,7 +376,7 @@ func TestInstructionsMetadataSummaryIsOneLinePerCategory(t *testing.T) {
 		tree[cat.key] = []string{fmt.Sprintf("Объект%dА", i), fmt.Sprintf("Объект%dБ", i)}
 	}
 
-	out := formatMetadataSummary(tree, nil)
+	out := formatMetadataSummary(tree, nil, false)
 
 	rows := 0
 	for _, line := range strings.Split(out, "\n") {
@@ -423,7 +423,7 @@ func TestInstructionsMetadataSummaryIsOneLinePerCategory(t *testing.T) {
 	for i := range whole {
 		whole[i] = fmt.Sprintf("Объект%02d", i)
 	}
-	filteredOut := formatMetadataTree(map[string][]string{cat.key: whole}, nil, cat.key)
+	filteredOut := formatMetadataTree(map[string][]string{cat.key: whole}, nil, cat.key, false)
 	for _, name := range whole {
 		if !strings.Contains(filteredOut, name) {
 			t.Errorf("the renderer dropped %q from the filtered answer, and the text tells the model a "+
