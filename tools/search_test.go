@@ -719,6 +719,44 @@ func TestSearchCodeDescription_EnglishFilterNamesHold(t *testing.T) {
 	}
 }
 
+// TestNewSearchCodeHandler_LiteralFilterKeepsItsSpaces pins that a filter value
+// is taken as typed. Spaces around a name the filter recognises are ignored, and
+// nowhere else: " OddCustom " is not the category OddCustom a dump directory of
+// that name gives, and a module filter of spaces alone is a filter that matches
+// no module, not an absent one.
+func TestNewSearchCodeHandler_LiteralFilterKeepsItsSpaces(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "OddCustom/Объект/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Док/Ext/ObjectModule.bsl", filterTestBody)
+
+	const (
+		odd = "OddCustom.Объект.МодульОбъекта"
+		doc = "Документ.Док.МодульОбъекта"
+	)
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		for _, tt := range []struct {
+			category, module string
+			want             []string
+		}{
+			{"OddCustom", "", []string{odd}},
+			{" OddCustom ", "", nil},
+			{"", "   ", nil},
+			{" Документ ", "", []string{doc}},
+			{"", " ObjectModule ", []string{odd, doc}},
+		} {
+			text := searchCodeText(t, index, map[string]any{
+				"query": "ОбщаяЛогика", "category": tt.category, "module": tt.module, "mode": mode,
+			})
+			for _, name := range []string{odd, doc} {
+				if got, want := strings.Contains(text, "`"+name+"`"), slices.Contains(tt.want, name); got != want {
+					t.Errorf("category %q, module %q: %s in the answer = %v, want %v:\n%s",
+						tt.category, tt.module, name, got, want, text)
+				}
+			}
+		}
+	})
+}
+
 // TestNewSearchCodeHandler_ExtensionNamedLikeAModule pins a runtime-ingested
 // module whose module slot holds a name its caller supplied, here an extension
 // named ObjectModule. That name is no module type: the literal filter

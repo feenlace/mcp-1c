@@ -135,8 +135,8 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 		matches, stats, err := index.SearchWithStats(dump.SearchParams{
 			Query:     input.Query,
 			Namespace: input.Namespace,
-			Category:  strings.TrimSpace(input.Category),
-			Module:    strings.TrimSpace(input.Module),
+			Category:  input.Category,
+			Module:    input.Module,
 			Mode:      mode,
 			Limit:     limit,
 		})
