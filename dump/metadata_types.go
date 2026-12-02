@@ -1,5 +1,7 @@
 package dump
 
+import "strings"
+
 // MetadataType describes a single 1C metadata kind with its English singular
 // name (used in tool input), English plural (the dump directory name), and
 // the Russian singular display name.
@@ -218,4 +220,75 @@ func init() {
 		categoryNames[ru] = struct{}{}
 	}
 	categoryNames[configModulePrefix] = struct{}{}
+
+	// English spellings of the same categories, for CategoryNameRu. Both the
+	// singular kind names and the plural dump directory names resolve; keys are
+	// lowercase so the lookup is case-insensitive.
+	categoryEnToRu = make(map[string]string, len(metadataTypes)+len(serviceKindEnToRu)+len(dumpDirNames))
+	for _, mt := range metadataTypes {
+		categoryEnToRu[strings.ToLower(mt.SingularEng)] = mt.RussianName
+	}
+	for en, ru := range serviceKindEnToRu {
+		categoryEnToRu[strings.ToLower(en)] = ru
+	}
+	// A kind neither table names in the singular (Bots, IntegrationServices,
+	// WebSocketClients) is known by its dump directory alone. Those directory
+	// names are regular English plurals, so the singular is the name without the
+	// final "s". TestCategoryNameRuKnowsBothNumbersOfEveryKind fails for a future
+	// kind the rule does not fit, instead of leaving it resolvable in the plural
+	// only.
+	hasSingular := make(map[string]bool, len(categoryEnToRu))
+	for _, ru := range categoryEnToRu {
+		hasSingular[ru] = true
+	}
+	for dir, ru := range dumpDirNames {
+		if singular, ok := strings.CutSuffix(dir, "s"); ok && !hasSingular[ru] {
+			categoryEnToRu[strings.ToLower(singular)] = ru
+		}
+		categoryEnToRu[strings.ToLower(dir)] = ru
+	}
+	// The configuration's own modules are stored under configModulePrefix, which
+	// is not a kind and has no dump directory; its English name is the metadata
+	// class the root of Configuration.xml is named after.
+	categoryEnToRu["configuration"] = configModulePrefix
+}
+
+// categoryEnToRu maps a lowercase English kind name, singular ("document") or
+// plural dump directory ("documents"), to the Russian category the index stores.
+// Populated in init above, after categoryNames is complete.
+var categoryEnToRu map[string]string
+
+// CategoryNameRu resolves a metadata kind name to the Russian singular the
+// index stores as a module category and the platform full name (ПолноеИмя())
+// starts with. It is the one translation of a kind name: the search index
+// recognises a kind through it (categoryKind), analyze_subsystems compares kind
+// prefixes and object_type through it.
+//
+// A Russian kind name is returned unchanged, and only an exact spelling is
+// recognised as one. An English kind name, singular ("Document", "CommonModule")
+// or plural dump directory ("Documents", "Catalogs"), is mapped
+// case-insensitively to its Russian singular ("Документ", "ОбщийМодуль",
+// "Справочник"), and "Configuration" to the category of the configuration's own
+// modules. Anything else is returned unchanged, so an unknown value still
+// selects nothing but its own exact spelling.
+func CategoryNameRu(category string) string {
+	if _, ok := categoryNames[category]; ok {
+		return category
+	}
+	if ru, ok := categoryEnToRu[strings.ToLower(category)]; ok {
+		return ru
+	}
+	return category
+}
+
+// categoryKind returns the kind a category names, the Russian singular
+// CategoryNameRu resolves it to, and false when it names none. It is the one
+// place a category is recognised as a kind, a stored one and a filter alike: the
+// value is composed (NFC) and the spaces around it are ignored. A value it does
+// not recognise is no alias, and a filter so spelled selects by its exact
+// spelling alone.
+func categoryKind(category string) (string, bool) {
+	kind := CategoryNameRu(strings.TrimSpace(NFC(category)))
+	_, ok := categoryNames[kind]
+	return kind, ok
 }

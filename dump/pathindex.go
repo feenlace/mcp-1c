@@ -1,6 +1,9 @@
 package dump
 
 import (
+	"path"
+	"path/filepath"
+	"slices"
 	"sort"
 )
 
@@ -11,6 +14,14 @@ type PathEntry struct {
 	Category   string // e.g. "Документ"
 	ObjectName string // e.g. "РеализацияТоваров"
 	ModuleType string // e.g. "МодульОбъекта"
+
+	// kind and moduleType are what the entry IS: the kind its category names
+	// (categoryKind) and the module type of its module. A dump module is typed by
+	// its file (fileModuleType), a runtime one without a file by its key. An entry
+	// whose slots its caller supplied (AddEntryWithMeta) is of no kind and no
+	// type: its values are names, whatever they spell.
+	kind       string
+	moduleType string
 }
 
 // PathIndex provides fast in-memory lookups over decomposed BSL module paths.
@@ -21,6 +32,8 @@ type PathIndex struct {
 	byNamespace map[string][]int // namespace -> indices into entries
 	byCategory  map[string][]int // category -> indices into entries
 	byModule    map[string][]int // moduleType -> indices into entries
+	byKind      map[string][]int // PathEntry.kind -> indices into entries
+	byType      map[string][]int // PathEntry.moduleType -> indices into entries
 	byObject    map[string][]int // objectName -> indices into entries
 	docIDSet    map[string]int   // docID -> index in entries (for fast membership checks)
 }
@@ -29,21 +42,26 @@ type PathIndex struct {
 // Each docID is expected to have the form "Category.ObjectName.ModuleType" (or longer
 // for form modules like "Category.Object.Форма.FormName.ModuleType").
 func NewPathIndex(names []string) *PathIndex {
+	return NewPathIndexWithFiles(names, nil)
+}
+
+// NewPathIndexWithFiles is NewPathIndex for the modules of a dump: files maps a
+// docID to the file it was read from, and an entry with a file is typed by that
+// file (fileModuleType). The keys are not changed.
+func NewPathIndexWithFiles(names []string, files map[string]string) *PathIndex {
 	pi := &PathIndex{
 		entries:     make([]PathEntry, 0, len(names)),
 		byNamespace: make(map[string][]int, 2),
 		byCategory:  make(map[string][]int, 32),
 		byModule:    make(map[string][]int, 16),
+		byKind:      make(map[string][]int, 32),
+		byType:      make(map[string][]int, 8),
 		byObject:    make(map[string][]int, len(names)/3),
 		docIDSet:    make(map[string]int, len(names)),
 	}
 
 	for _, name := range names {
-		var entry PathEntry
-		entry.DocID = name
-		entry.Namespace, entry.Category, entry.ObjectName, entry.ModuleType = splitModuleKey(name)
-
-		pi.addEntryInternal(entry)
+		pi.addEntryInternal(derivedEntry(name, files[name]))
 	}
 
 	return pi
@@ -79,8 +97,8 @@ func (pi *PathIndex) Filter(category, objectName, moduleType string) []PathEntry
 	initialized := false
 
 	if category != "" {
-		idxs, ok := pi.byCategory[category]
-		if !ok {
+		idxs := pi.categoryIdxs(category)
+		if len(idxs) == 0 {
 			return nil
 		}
 		candidates = idxs
@@ -104,8 +122,8 @@ func (pi *PathIndex) Filter(category, objectName, moduleType string) []PathEntry
 	}
 
 	if moduleType != "" {
-		idxs, ok := pi.byModule[moduleType]
-		if !ok {
+		idxs := pi.moduleIdxs(moduleType)
+		if len(idxs) == 0 {
 			return nil
 		}
 		if !initialized {
@@ -167,8 +185,8 @@ func (pi *PathIndex) FilterDocIDsIn(namespace, category, moduleType string) []st
 	}
 
 	if category != "" {
-		idxs, ok := pi.byCategory[category]
-		if !ok {
+		idxs := pi.categoryIdxs(category)
+		if len(idxs) == 0 {
 			return nil
 		}
 		if !initialized {
@@ -183,8 +201,8 @@ func (pi *PathIndex) FilterDocIDsIn(namespace, category, moduleType string) []st
 	}
 
 	if moduleType != "" {
-		idxs, ok := pi.byModule[moduleType]
-		if !ok {
+		idxs := pi.moduleIdxs(moduleType)
+		if len(idxs) == 0 {
 			return nil
 		}
 		if !initialized {
@@ -214,6 +232,125 @@ func (pi *PathIndex) Categories() []string {
 	return cats
 }
 
+// categoryIdxs returns the entries a category filter selects, ascending: every
+// entry whose category is the filter exactly as given, and, when the filter
+// names a kind (categoryKind), every entry that is of that kind. An entry of a
+// kind whose category is the filter as given is of the kind the filter names,
+// so the first half adds only entries of no kind. That is the ONE
+// rule every category filter goes through. A kind is so selected under each
+// spelling a dump stores it with (the Russian name of the current layout, the
+// directory name an older layout keeps as given, "Document", in any case) by
+// each spelling a caller may type, and a value that names no kind, or a name a
+// caller stored in the slot (AddEntryWithMeta), only by its own spelling.
+func (pi *PathIndex) categoryIdxs(filter string) []int {
+	idxs := pi.byCategory[NFC(filter)]
+	if kind, ok := categoryKind(filter); ok {
+		idxs = unionIdxs(idxs, pi.byKind[kind])
+	}
+	return idxs
+}
+
+// moduleIdxs is categoryIdxs for the module type slot: the entries of no type
+// stored under the filter exactly as given, and the entries whose file holds a
+// module type the filter names (moduleTypesOf). So objectmodule.bsl is selected
+// by "МодульОбъекта" and "objectmodule", and module.bsl by "МодульФормы" in a
+// form and by "Модуль" in a common module, never the other way round; a handler
+// a caller named МодульОбъекта is selected by "МодульОбъекта" as entered and not
+// by "objectmodule".
+func (pi *PathIndex) moduleIdxs(filter string) []int {
+	idxs := pi.untyped(pi.byModule[NFC(filter)])
+	for _, moduleType := range moduleTypesOf(filter) {
+		idxs = unionIdxs(idxs, pi.byType[moduleType])
+	}
+	return idxs
+}
+
+// untyped returns the entries of idxs of no module type: the half of a module
+// filter that compares the value as entered reaches only entries whose value is
+// a name. An entry that is of a type is selected by what it is, so a
+// common module whose key reads МодульФормы is not selected by МодульФормы, and
+// a module named МодульОбъекта.bsl, of no type, is selected by that name alone.
+func (pi *PathIndex) untyped(idxs []int) []int {
+	var out []int
+	for _, i := range idxs {
+		if pi.entries[i].moduleType == "" {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// unionIdxs merges two ascending lists of entry indices into one without
+// repeats, ascending, which is the order intersect needs and the order results
+// are reported in. Neither input is modified.
+func unionIdxs(a, b []int) []int {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	out := make([]int, 0, len(a)+len(b))
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		switch {
+		case j == len(b) || (i < len(a) && a[i] < b[j]):
+			out = append(out, a[i])
+			i++
+		case i == len(a) || b[j] < a[i]:
+			out = append(out, b[j])
+			j++
+		default:
+			out = append(out, a[i])
+			i++
+			j++
+		}
+	}
+	return out
+}
+
+// fullTextFilter returns what the full-text path needs to select the entries
+// the two filters select (categoryIdxs, moduleIdxs) by the keyword fields it
+// stores: the categories and the module types those entries are stored under,
+// sorted, and the docIDs stored under one of those values that a filter does
+// not select. An empty filter yields nothing for its slot.
+func (pi *PathIndex) fullTextFilter(category, moduleType string) (categories, moduleTypes, others []string) {
+	if pi == nil {
+		return nil, nil, nil
+	}
+	if category != "" {
+		categories, others = pi.storedUnder(pi.categoryIdxs(category), pi.byCategory, func(e PathEntry) string { return e.Category })
+	}
+	if moduleType != "" {
+		var more []string
+		moduleTypes, more = pi.storedUnder(pi.moduleIdxs(moduleType), pi.byModule, func(e PathEntry) string { return e.ModuleType })
+		others = append(others, more...)
+	}
+	return categories, moduleTypes, others
+}
+
+// storedUnder returns the distinct values slot gives the selected entries,
+// sorted, and the docIDs byValue holds under those values outside the
+// selection.
+func (pi *PathIndex) storedUnder(selected []int, byValue map[string][]int, slot func(PathEntry) string) (values, others []string) {
+	in := make(map[int]bool, len(selected))
+	for _, i := range selected {
+		in[i] = true
+		if v := slot(pi.entries[i]); !slices.Contains(values, v) {
+			values = append(values, v)
+		}
+	}
+	sort.Strings(values)
+	for _, v := range values {
+		for _, i := range byValue[v] {
+			if !in[i] {
+				others = append(others, pi.entries[i].DocID)
+			}
+		}
+	}
+	return values, others
+}
+
 // Objects returns all unique object names within a category, sorted alphabetically.
 // If category is empty, returns all object names across all categories.
 func (pi *PathIndex) Objects(category string) []string {
@@ -228,8 +365,8 @@ func (pi *PathIndex) Objects(category string) []string {
 			seen[obj] = struct{}{}
 		}
 	} else {
-		idxs, ok := pi.byCategory[category]
-		if !ok {
+		idxs := pi.categoryIdxs(category)
+		if len(idxs) == 0 {
 			return nil
 		}
 		for _, i := range idxs {
@@ -290,18 +427,19 @@ func (pi *PathIndex) Contains(docID string) bool {
 // AddEntry adds a new entry to the path index by parsing the docID.
 // If the docID already exists, this is a no-op.
 func (pi *PathIndex) AddEntry(docID string) {
+	pi.AddEntryWithFile(docID, "")
+}
+
+// AddEntryWithFile is AddEntry for a module read from file, which types the
+// entry (fileModuleType); an empty file types it by its key.
+func (pi *PathIndex) AddEntryWithFile(docID, file string) {
 	if pi == nil {
 		return
 	}
 	if _, exists := pi.docIDSet[docID]; exists {
 		return
 	}
-
-	var entry PathEntry
-	entry.DocID = docID
-	entry.Namespace, entry.Category, entry.ObjectName, entry.ModuleType = splitModuleKey(docID)
-
-	pi.addEntryInternal(entry)
+	pi.addEntryInternal(derivedEntry(docID, file))
 }
 
 // AddEntryWithMeta adds a new entry with explicit category and module type,
@@ -326,6 +464,10 @@ func (pi *PathIndex) AddEntryWithMeta(docID, category, moduleType string) {
 	// namespace filter differently depending on which entry point built it.
 	namespace, _, objectName, _ := splitModuleKey(docID)
 
+	// The caller's values are names, not a kind or a type, whatever they spell:
+	// one may be the literal name of an extension (a handler named МодульОбъекта
+	// or ObjectModule), and nothing tells it from a type. They are matched as
+	// entered.
 	pi.addEntryInternal(PathEntry{
 		DocID:      docID,
 		Namespace:  namespace,
@@ -333,6 +475,25 @@ func (pi *PathIndex) AddEntryWithMeta(docID, category, moduleType string) {
 		ObjectName: objectName,
 		ModuleType: moduleType,
 	})
+}
+
+// derivedEntry returns the entry of a module whose slots are derived from its
+// key, with what it is filled in: the kind its category names, and the module
+// type its file holds (fileModuleType), or, without a file, the module type its
+// key carries.
+func derivedEntry(docID, file string) PathEntry {
+	var entry PathEntry
+	entry.DocID = docID
+	entry.Namespace, entry.Category, entry.ObjectName, entry.ModuleType = splitModuleKey(docID)
+	if kind, ok := categoryKind(entry.Category); ok {
+		entry.kind = kind
+	}
+	if file != "" {
+		entry.moduleType = fileModuleType(docID, entry.Category, path.Base(filepath.ToSlash(file)))
+	} else if moduleTypeNames[entry.ModuleType] {
+		entry.moduleType = entry.ModuleType
+	}
+	return entry
 }
 
 func (pi *PathIndex) addEntryInternal(entry PathEntry) {
@@ -351,6 +512,12 @@ func (pi *PathIndex) addEntryInternal(entry PathEntry) {
 	}
 	if entry.ObjectName != "" {
 		pi.byObject[entry.ObjectName] = append(pi.byObject[entry.ObjectName], idx)
+	}
+	if entry.kind != "" {
+		pi.byKind[entry.kind] = append(pi.byKind[entry.kind], idx)
+	}
+	if entry.moduleType != "" {
+		pi.byType[entry.moduleType] = append(pi.byType[entry.moduleType], idx)
 	}
 }
 
@@ -395,6 +562,18 @@ func (pi *PathIndex) RemoveEntry(docID string) {
 		pi.byObject[entry.ObjectName] = removeInt(pi.byObject[entry.ObjectName], idx)
 		if len(pi.byObject[entry.ObjectName]) == 0 {
 			delete(pi.byObject, entry.ObjectName)
+		}
+	}
+	if entry.kind != "" {
+		pi.byKind[entry.kind] = removeInt(pi.byKind[entry.kind], idx)
+		if len(pi.byKind[entry.kind]) == 0 {
+			delete(pi.byKind, entry.kind)
+		}
+	}
+	if entry.moduleType != "" {
+		pi.byType[entry.moduleType] = removeInt(pi.byType[entry.moduleType], idx)
+		if len(pi.byType[entry.moduleType]) == 0 {
+			delete(pi.byType, entry.moduleType)
 		}
 	}
 }

@@ -464,7 +464,7 @@ func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegist
 			idx.setBuildErr(err)
 			return
 		}
-		idx.pathIndex = NewPathIndex(idx.names)
+		idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
 		writeDumpInfo(cpath, idx.dir, len(idx.names), time.Since(start))
 		idx.ready.Store(true)
 		slog.Info("Opened read-only index generation",
@@ -632,7 +632,7 @@ func (idx *Index) FinishServeOpen(cacheDir string, gen *ServeGeneration, prepErr
 		idx.setBuildErr(err)
 		return
 	}
-	idx.pathIndex = NewPathIndex(idx.names)
+	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
 	// Issue #53: ordinary serve opens bypass BuildCache, so record the same
 	// top-level dump-to-cache mapping here once the read-only index is complete.
 	// writeDumpInfo is deliberately best-effort, so a metadata write failure cannot

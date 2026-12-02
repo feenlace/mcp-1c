@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -252,5 +253,186 @@ func BenchmarkPathIndexFilter(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		pi.Filter("Документ", "", "МодульОбъекта")
+	}
+}
+
+// TestPathIndexFiltersMatchEverySpellingOfAKind pins that every lookup of the
+// path index compares a category and a module type the same way (categoryIdxs,
+// moduleIdxs): a kind stored under several spellings is selected as one,
+// across namespaces, in entry order, and an entry removed from one spelling
+// leaves the others selected.
+func TestPathIndexFiltersMatchEverySpellingOfAKind(t *testing.T) {
+	names := []string{
+		"Документ.Новый.МодульОбъекта",
+		"Справочник.Прочее.МодульОбъекта",
+		"Document.Старый.МодульОбъекта",
+		"Документ.Буквальный.МодульОбъекта",
+		"ext.Расш.Документ.Свой.МодульОбъекта",
+		"Документ.Новый.МодульМенеджера",
+	}
+	documents := []string{names[0], names[2], names[3], names[4]}
+	pi := NewPathIndex(names)
+
+	for _, category := range []string{"Документ", "Document", "documents"} {
+		for _, module := range []string{"МодульОбъекта", "ObjectModule", "objectmodule"} {
+			if got := pi.FilterDocIDs(category, module); !slices.Equal(got, documents) {
+				t.Errorf("FilterDocIDs(%q, %q) = %v, want %v", category, module, got, documents)
+			}
+			var filtered []string
+			for _, e := range pi.Filter(category, "", module) {
+				filtered = append(filtered, e.DocID)
+			}
+			if !slices.Equal(filtered, documents) {
+				t.Errorf("Filter(%q, \"\", %q) = %v, want %v", category, module, filtered, documents)
+			}
+			if got := pi.FilterDocIDsIn("ext", category, module); !slices.Equal(got, []string{names[4]}) {
+				t.Errorf("FilterDocIDsIn(ext, %q, %q) = %v, want the extension module", category, module, got)
+			}
+		}
+		if got, want := pi.Objects(category), []string{"Буквальный", "Новый", "Свой", "Старый"}; !slices.Equal(got, want) {
+			t.Errorf("Objects(%q) = %v, want %v", category, got, want)
+		}
+		if got, _, others := pi.fullTextFilter(category, ""); !slices.Equal(got, []string{"Document", "Документ"}) || others != nil {
+			t.Errorf("fullTextFilter(%q) = %v, others %v, want [Document Документ] and no others", category, got, others)
+		}
+	}
+	if got := pi.FilterDocIDs("документ", ""); got != nil {
+		t.Errorf("a Russian kind name in another case selected %v, want nothing", got)
+	}
+
+	pi.RemoveEntry(names[2])
+	if got, want := pi.FilterDocIDs("Document", "ObjectModule"), []string{names[0], names[3], names[4]}; !slices.Equal(got, want) {
+		t.Errorf("after removing the older-layout module FilterDocIDs = %v, want %v", got, want)
+	}
+}
+
+// TestPathIndexFiltersSelectByWhatAnEntryIs pins the rule every filter goes
+// through: an entry is selected when it is of the kind or the module type the
+// filter names, or, when it is of none, when its stored value is the filter as
+// entered. The keys are the ones the path has always derived, and a module of a
+// dump is typed by its file: module.bsl is a form module in a form and the
+// object's own module of a common module, in the older layout's CommonModule
+// directory too, whose key reads МодульФормы, of the base configuration and of
+// an extension alike, and a common module named Forms is
+// no form. A file that is no module file, МодульОбъекта.bsl included, is of no
+// type. The values a caller supplied are names: a handler named ObjectModule or
+// МодульОбъекта is found by that name as entered only. Spaces are ignored around
+// a name the filter recognises and nowhere else, and a decomposed filter is
+// composed, a name it does not recognise included.
+func TestPathIndexFiltersSelectByWhatAnEntryIs(t *testing.T) {
+	files := map[string]string{}
+	key := func(path string) string {
+		k := bslPathToModuleName(path)
+		files[k] = "/dump/" + path
+		return k
+	}
+	var (
+		common      = key("CommonModules/Общий/Ext/Module.bsl")
+		commonLower = key("CommonModules/CommonLower/Ext/module.bsl")
+		commonOld   = key("CommonModule/OldCM/Ext/Module.bsl")
+		commonForms = key("CommonModules/Forms/Ext/Module.bsl")
+		form        = key("Documents/Док/Forms/Ф/Ext/Form/Module.bsl")
+		formLower   = key("Documents/FormLower/Forms/Main/Ext/Form/module.bsl")
+		commonForm  = key("CommonForms/ФормаL/Ext/Form/module.bsl")
+		session     = key("Ext/SessionModule.bsl")
+		literal     = key("Documents/Literal/Ext/objectmodule.bsl")
+		standard    = key("Documents/Standard/Ext/ObjectModule.bsl")
+		custom      = key("Documents/Custom/Ext/МодульОбъекта.bsl")
+		odd         = key("OddCustom/Объект/Ext/ObjectModule.bsl")
+		formModule  = key("Documents/Док/Forms/Ф2/Ext/Form/FormModule.bsl")
+		oldDocument = key("Document/Старый/Ext/ObjectModule.bsl")
+		ownKind     = key("СвойВид/Объект/Ext/Мой.bsl")
+		extOld      = key("Расширения/E/CommonModule/C/Ext/Module.bsl")
+	)
+	if commonOld != "CommonModule.OldCM.МодульФормы" || commonLower != "ОбщийМодуль.CommonLower.module" ||
+		extOld != "ext.E.CommonModule.C.МодульФормы" {
+		t.Fatalf("keys changed: %q, %q, %q; this filter must not change a key", commonOld, commonLower, extOld)
+	}
+	const (
+		handler    = "ext.ObjectModule.HTTPHandler.Обработчик"
+		handlerRu  = "ext.МодульОбъекта.HTTPHandler.Обработчик"
+		callerRu   = "ext.Live.Документ.Свой.МодульОбъекта"
+		liveEnglsh = "ext.Live.Document.Чужой"
+	)
+	pi := NewPathIndexWithFiles([]string{common, commonLower, commonOld, commonForms, form, formLower, commonForm, session,
+		literal, standard, custom, odd, formModule, oldDocument, ownKind, extOld}, files)
+	pi.AddEntryWithMeta(handler, "Расширение", "ObjectModule")
+	pi.AddEntryWithMeta(handlerRu, "Расширение", "МодульОбъекта")
+	pi.AddEntryWithMeta(callerRu, "Документ", "МодульОбъекта")
+	pi.AddEntryWithMeta(liveEnglsh, "Document", "Live")
+
+	plain := []string{common, commonLower, commonOld, commonForms, session, extOld}
+	forms := []string{form, formLower, commonForm}
+	both := slices.Concat(plain, forms)
+	objects := []string{literal, standard, odd, oldDocument}
+	documents := []string{form, formLower, literal, standard, custom, formModule, oldDocument}
+	for _, tt := range []struct {
+		category, module string
+		want             []string
+	}{
+		{"", "Модуль", plain},
+		{"", " Модуль ", plain},
+		{"", "МодульФормы", forms},
+		{"", "Module", both},
+		{"", "module", both},
+		{"", " MODULE ", both},
+		{"", "МодульОбъекта", slices.Concat(objects, []string{custom, handlerRu, callerRu})},
+		{"", "objectmodule", objects},
+		{"", "OBJECTMODULE", objects},
+		{"", "ObjectModule", append([]string{handler}, objects...)},
+		{"", "   ", nil},
+		{"", "FormModule", []string{formModule}},
+		{"CommonModule", "МодульФормы", nil},
+		{"CommonModule", "Модуль", []string{common, commonLower, commonOld, commonForms}},
+		{"Документ", "", append([]string{callerRu}, documents...)},
+		{"Document", "", append([]string{liveEnglsh}, documents...)},
+		{"Документ", "module", []string{form, formLower}},
+		{"OddCustom", "", []string{odd}},
+		{" OddCustom ", "", nil},
+		{"Расширение", "", []string{handler, handlerRu}},
+		{"Расширение", "objectmodule", nil},
+		{"Свои\u0306Вид", "Мои\u0306", []string{ownKind}},
+		{"Общи\u0438\u0306Модуль", "Модуль", []string{common, commonLower, commonOld, commonForms}},
+	} {
+		got := pi.FilterDocIDs(tt.category, tt.module)
+		slices.Sort(got)
+		want := slices.Clone(tt.want)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("FilterDocIDs(%q, %q) = %v, want %v", tt.category, tt.module, got, want)
+		}
+	}
+
+	// The full-text path filters by stored values, and a stored value can be
+	// shared by entries the filter selects and entries it does not: "Document" by
+	// a module of the older layout, of the kind Документ, and by a caller's name;
+	// МодульФормы by forms and by common modules whose key reads it; МодульОбъекта
+	// by object modules and by names. Those it does not select are named for
+	// exclusion.
+	for _, tt := range []struct {
+		category, module string
+		stored, others   []string
+	}{
+		{"Документ", "", []string{"Document", "Документ"}, []string{liveEnglsh}},
+		{"", "МодульОбъекта", []string{"objectmodule", "МодульОбъекта"}, nil},
+		{"", "objectmodule", []string{"objectmodule", "МодульОбъекта"}, []string{callerRu, custom, handlerRu}},
+		{"", "МодульФормы", []string{"module", "МодульФормы"}, []string{commonLower, commonForms, commonOld, extOld}},
+	} {
+		categories, modules, others := pi.fullTextFilter(tt.category, tt.module)
+		stored := categories
+		if tt.module != "" {
+			stored = modules
+		}
+		slices.Sort(others)
+		want := slices.Clone(tt.others)
+		slices.Sort(want)
+		if !slices.Equal(stored, tt.stored) || !slices.Equal(others, want) {
+			t.Errorf("fullTextFilter(%q, %q) = %v, others %v, want %v and %v", tt.category, tt.module, stored, others, tt.stored, want)
+		}
+	}
+
+	pi.RemoveEntry(formLower)
+	if got := pi.FilterDocIDs("", "МодульФормы"); !slices.Equal(got, []string{form, commonForm}) {
+		t.Errorf("after removing a typed entry FilterDocIDs(МодульФормы) = %v, want %v", got, []string{form, commonForm})
 	}
 }

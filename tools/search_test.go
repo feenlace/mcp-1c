@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -320,6 +321,146 @@ func TestNewSearchCodeHandler_WithFilters(t *testing.T) {
 	}
 }
 
+// TestNewSearchCodeHandler_EnglishCategory checks that an English kind name in
+// category selects the same modules as its Russian spelling instead of nothing.
+func TestNewSearchCodeHandler_EnglishCategory(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Catalogs/Тест/Ext/ObjectModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+	mkBSL(t, dir, "Documents/Тест/Ext/ObjectModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+	mkBSL(t, dir, "CommonModules/Тест/Ext/Module.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+
+	index, err := dump.NewIndex(dir, "", false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	defer index.Close()
+	waitReady(t, index, 30*time.Second)
+
+	handler := NewSearchCodeHandler(index)
+
+	for _, tt := range []struct {
+		category, mode, want string
+	}{
+		{"Document", "exact", "Документ.Тест.МодульОбъекта"},
+		{"document", "smart", "Документ.Тест.МодульОбъекта"},
+		{"Catalogs", "regex", "Справочник.Тест.МодульОбъекта"},
+		{"CommonModule", "exact", "ОбщийМодуль.Тест.Модуль"},
+	} {
+		args, _ := json.Marshal(map[string]any{
+			"query":    "ОбщаяЛогика",
+			"category": tt.category,
+			"mode":     tt.mode,
+		})
+		result, err := handler(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: args},
+		})
+		if err != nil {
+			t.Fatalf("category %q: unexpected error: %v", tt.category, err)
+		}
+		text := result.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(text, tt.want) {
+			t.Errorf("category %q: expected %q in result, got:\n%s", tt.category, tt.want, text)
+		}
+		for _, other := range []string{"Документ.Тест.", "Справочник.Тест.", "ОбщийМодуль.Тест."} {
+			if !strings.HasPrefix(tt.want, other) && strings.Contains(text, other) {
+				t.Errorf("category %q: module of category %q in result, got:\n%s", tt.category, other, text)
+			}
+		}
+	}
+}
+
+// TestNewSearchCodeHandler_EnglishModule checks that an English module name in
+// module selects the same modules as its Russian spelling instead of nothing.
+func TestNewSearchCodeHandler_EnglishModule(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Catalogs/Тест/Ext/ObjectModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+	mkBSL(t, dir, "Catalogs/Тест/Ext/ManagerModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+
+	index, err := dump.NewIndex(dir, "", false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	defer index.Close()
+	waitReady(t, index, 30*time.Second)
+
+	handler := NewSearchCodeHandler(index)
+
+	for _, tt := range []struct {
+		module, want, other string
+	}{
+		{"ManagerModule", "Справочник.Тест.МодульМенеджера", "Справочник.Тест.МодульОбъекта"},
+		{"objectmodule", "Справочник.Тест.МодульОбъекта", "Справочник.Тест.МодульМенеджера"},
+	} {
+		args, _ := json.Marshal(map[string]any{
+			"query":  "ОбщаяЛогика",
+			"module": tt.module,
+			"mode":   "exact",
+		})
+		result, err := handler(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: args},
+		})
+		if err != nil {
+			t.Fatalf("module %q: unexpected error: %v", tt.module, err)
+		}
+		text := result.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(text, tt.want) || strings.Contains(text, tt.other) {
+			t.Errorf("module %q: expected only %q in result, got:\n%s", tt.module, tt.want, text)
+		}
+	}
+}
+
+// TestNewSearchCodeHandler_OldLayoutCategory pins a dump of the older layout,
+// Document/<Имя>/Ext/ObjectModule.bsl: its modules are keyed by the directory name
+// as is, so category "Document" must select them, and that from an index
+// reopened from its cache too.
+// A configuration module is selected by category Конфигурация, as the module
+// filter's description tells.
+func TestNewSearchCodeHandler_OldLayoutCategory(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := t.TempDir()
+	mkBSL(t, dir, "Document/Тест/Ext/ObjectModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+	mkBSL(t, dir, "Ext/SessionModule.bsl",
+		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
+
+	search := func(index *dump.Index, args map[string]any) string {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		result, err := NewSearchCodeHandler(index)(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: raw},
+		})
+		if err != nil {
+			t.Fatalf("%v: unexpected error: %v", args, err)
+		}
+		return result.Content[0].(*mcp.TextContent).Text
+	}
+
+	for _, pass := range []string{"fresh", "from cache"} {
+		index, err := dump.NewIndex(dir, cacheDir, false)
+		if err != nil {
+			t.Fatalf("%s: NewIndex: %v", pass, err)
+		}
+		waitReady(t, index, 30*time.Second)
+
+		for _, mode := range []string{"smart", "exact", "regex"} {
+			text := search(index, map[string]any{"query": "ОбщаяЛогика", "category": "Document", "mode": mode})
+			if !strings.Contains(text, "Document.Тест.МодульОбъекта") {
+				t.Errorf("%s, %s: category Document lost the old-layout module:\n%s", pass, mode, text)
+			}
+		}
+		text := search(index, map[string]any{"query": "ОбщаяЛогика", "category": "Конфигурация", "mode": "exact"})
+		if !strings.Contains(text, "Конфигурация.МодульСеанса.Модуль") || strings.Contains(text, "Document.Тест") {
+			t.Errorf("%s: category Конфигурация must select the session module only:\n%s", pass, text)
+		}
+		index.Close()
+	}
+}
+
 func mkBSL(t *testing.T, base, relPath, content string) {
 	t.Helper()
 	full := filepath.Join(base, filepath.FromSlash(relPath))
@@ -329,4 +470,466 @@ func mkBSL(t *testing.T, base, relPath, content string) {
 	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// searchCodeText runs search_code over index and returns the rendered answer.
+func searchCodeText(t *testing.T, index *dump.Index, args map[string]any) string {
+	t.Helper()
+	raw, _ := json.Marshal(args)
+	result, err := NewSearchCodeHandler(index)(context.Background(), &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: raw},
+	})
+	if err != nil {
+		t.Fatalf("%v: unexpected error: %v", args, err)
+	}
+	return result.Content[0].(*mcp.TextContent).Text
+}
+
+// eachIndexAndMode runs check over a freshly built index and over the same index
+// reopened from its cache, in all three search modes: a filter must select the
+// same modules whichever path answers.
+func eachIndexAndMode(t *testing.T, dir string, check func(t *testing.T, index *dump.Index, mode string)) {
+	t.Helper()
+	cacheDir := t.TempDir()
+	for _, pass := range []string{"fresh", "from cache"} {
+		index, err := dump.NewIndex(dir, cacheDir, false)
+		if err != nil {
+			t.Fatalf("%s: NewIndex: %v", pass, err)
+		}
+		waitReady(t, index, 30*time.Second)
+		for _, mode := range []string{"smart", "exact", "regex"} {
+			t.Run(pass+"/"+mode, func(t *testing.T) { check(t, index, mode) })
+		}
+		index.Close()
+	}
+}
+
+// filterTestBody is the module text the filter tests search for.
+const filterTestBody = "Процедура ОбщаяЛогика()\nКонецПроцедуры\n"
+
+// TestNewSearchCodeHandler_LowercaseModuleFileName pins a module whose file name is not
+// the platform's spelling: Documents/Literal/Ext/objectmodule.bsl keeps its key
+// Документ.Literal.objectmodule and holds the object module all the same. The
+// filter must select it together with the other object modules, whichever
+// spelling of that type the caller used.
+func TestNewSearchCodeHandler_LowercaseModuleFileName(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Documents/Literal/Ext/objectmodule.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Standard/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Standard/Ext/ManagerModule.bsl", filterTestBody)
+
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		var first string
+		for _, module := range []string{"objectmodule", "ObjectModule", "OBJECTMODULE", "МодульОбъекта"} {
+			text := searchCodeText(t, index, map[string]any{"query": "ОбщаяЛогика", "module": module, "mode": mode})
+			if first == "" {
+				first = text
+			}
+			if text != first {
+				t.Errorf("module %q is answered differently from another spelling of it:\n%s\n--- the other:\n%s", module, text, first)
+			}
+			for _, want := range []string{"Документ.Literal.objectmodule", "Документ.Standard.МодульОбъекта"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("module %q lost %s:\n%s", module, want, text)
+				}
+			}
+			if strings.Contains(text, "МодульМенеджера") {
+				t.Errorf("module %q selected a manager module:\n%s", module, text)
+			}
+		}
+	})
+}
+
+// TestNewSearchCodeHandler_MixedLayoutCategory pins a dump that holds one kind
+// under three spellings of its category: the current layout (Documents, stored
+// as Документ), the older one (Document, stored as given) and an extension.
+// Every spelling of the kind must select all three documents, the namespace
+// filter must narrow that set rather than empty it, and the filter must apply
+// before the limit does.
+func TestNewSearchCodeHandler_MixedLayoutCategory(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Documents/Новый/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Document/Старый/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Расширения/Расш/Documents/Свой/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Catalogs/Прочее/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Расширения/Расш/Catalogs/Прочее/Ext/ObjectModule.bsl", filterTestBody)
+
+	all := []string{
+		"Документ.Новый.МодульОбъекта",
+		"Document.Старый.МодульОбъекта",
+		"ext.Расш.Документ.Свой.МодульОбъекта",
+	}
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		var first string
+		for _, category := range []string{"Document", "document", "Documents", "DOCUMENT", "Документ"} {
+			text := searchCodeText(t, index, map[string]any{"query": "ОбщаяЛогика", "category": category, "mode": mode})
+			if first == "" {
+				first = text
+			}
+			if text != first {
+				t.Errorf("category %q is answered differently from another spelling of it:\n%s\n--- the other:\n%s", category, text, first)
+			}
+			for _, want := range all {
+				if !strings.Contains(text, want) {
+					t.Errorf("category %q lost %s:\n%s", category, want, text)
+				}
+			}
+			if strings.Contains(text, "Прочее") {
+				t.Errorf("category %q selected a catalog:\n%s", category, text)
+			}
+
+			text = searchCodeText(t, index, map[string]any{
+				"query": "ОбщаяЛогика", "category": category, "namespace": "ext", "mode": mode, "limit": 1,
+			})
+			if !strings.Contains(text, all[2]) {
+				t.Errorf("category %q with namespace ext lost the extension module:\n%s", category, text)
+			}
+			if strings.Contains(text, all[0]) || strings.Contains(text, all[1]) || strings.Contains(text, "Прочее") {
+				t.Errorf("category %q with namespace ext selected a module outside it:\n%s", category, text)
+			}
+		}
+	})
+}
+
+// TestNewSearchCodeHandler_CategoryFilterKeepsContentRanking pins that a
+// category filter only selects. With two stored spellings of one kind in play
+// the rarer one must not lift its module above a better content match, or the
+// limit would cut the better match off.
+func TestNewSearchCodeHandler_CategoryFilterKeepsContentRanking(t *testing.T) {
+	dir := t.TempDir()
+	strong := strings.Repeat("ОбщаяЛогика();\n", 20)
+	weak := "ОбщаяЛогика();\n" + strings.Repeat("Прочее = Прочее + 1;\n", 200)
+	for _, name := range []string{"Сильный1", "Сильный2", "Сильный3", "Сильный4"} {
+		mkBSL(t, dir, "Documents/"+name+"/Ext/ObjectModule.bsl", strong)
+	}
+	mkBSL(t, dir, "Document/Слабый/Ext/ObjectModule.bsl", weak)
+
+	index, err := dump.NewIndex(dir, "", false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	defer index.Close()
+	waitReady(t, index, 30*time.Second)
+
+	for _, category := range []string{"", "Document", "Документ"} {
+		text := searchCodeText(t, index, map[string]any{"query": "ОбщаяЛогика", "category": category, "limit": 4})
+		if strings.Contains(text, "Слабый") || !strings.Contains(text, "Сильный4") {
+			t.Errorf("category %q: the weakest match took a place among the first four:\n%s", category, text)
+		}
+	}
+}
+
+// TestNewSearchCodeHandler_ModuleFileName pins the English name "Module". It is
+// the name of the file Module.bsl, which holds a form module or an object's own
+// module depending on its place in the dump, so in any case it selects both
+// types. The Russian names keep telling the two types apart, and the type is the
+// one the place gives, however the file name is spelled and whatever the key
+// reads: module.bsl is a form module in a form and the object's own module in a
+// common module, Module.bsl of a common module in the older layout's singular
+// CommonModule directory is its own module too, and so is that of a common
+// module named Forms, which is no form, though both keys read МодульФормы. A
+// recognised name with spaces around it is the same name.
+func TestNewSearchCodeHandler_ModuleFileName(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "CommonModules/Общий/Ext/Module.bsl", filterTestBody)
+	mkBSL(t, dir, "CommonModules/ОбщийСтрочный/Ext/module.bsl", filterTestBody)
+	mkBSL(t, dir, "CommonModules/Forms/Ext/Module.bsl", filterTestBody)
+	mkBSL(t, dir, "CommonModule/СтарыйОбщий/Ext/Module.bsl", filterTestBody)
+	mkBSL(t, dir, "CommonModule/СтарыйСтрочный/Ext/module.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Док/Forms/Ф/Ext/Form/Module.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/ДокСтрочный/Forms/Ф/Ext/Form/module.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Док/Ext/ObjectModule.bsl", filterTestBody)
+
+	const (
+		common      = "ОбщийМодуль.Общий.Модуль"
+		commonLower = "ОбщийМодуль.ОбщийСтрочный.module"
+		commonForms = "ОбщийМодуль.Forms.МодульФормы"
+		commonOld   = "CommonModule.СтарыйОбщий.МодульФормы"
+		commonOldLc = "CommonModule.СтарыйСтрочный.module"
+		form        = "Документ.Док.Форма.Ф.МодульФормы"
+		formLower   = "Документ.ДокСтрочный.Форма.Ф.module"
+		object      = "Документ.Док.МодульОбъекта"
+	)
+	commons := []string{common, commonLower, commonForms, commonOld, commonOldLc}
+	forms := []string{form, formLower}
+	all := slices.Concat(commons, forms, []string{object})
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		for _, tt := range []struct {
+			category, module string
+			want             []string
+		}{
+			{"", "Module", slices.Concat(commons, forms)},
+			{"", "module", slices.Concat(commons, forms)},
+			{"", " MODULE ", slices.Concat(commons, forms)},
+			{"", "Модуль", commons},
+			{"", "МодульФормы", forms},
+			{"CommonModule", "Module", commons},
+			{" commonmodules ", "Модуль", commons},
+			{"CommonModule", "МодульФормы", nil},
+		} {
+			text := searchCodeText(t, index, map[string]any{
+				"query": "ОбщаяЛогика", "category": tt.category, "module": tt.module, "mode": mode,
+			})
+			for _, name := range all {
+				if got, want := strings.Contains(text, "`"+name+"`"), slices.Contains(tt.want, name); got != want {
+					t.Errorf("category %q, module %q: %s in the answer = %v, want %v:\n%s",
+						tt.category, tt.module, name, got, want, text)
+				}
+			}
+		}
+	})
+}
+
+// TestNewSearchCodeHandler_ModuleTypeFromPath pins that a module is filtered by
+// what its file makes it, not by how the file name is spelled or what its key
+// reads, and that no key changes: an object module file in capitals and a form
+// module in lowercase are the modules their platform spelling holds, a form
+// module keyed as a standalone form is a form module, and a file that is no
+// module file, МодульОбъекта.bsl, is found by its name as entered and by no
+// module type.
+func TestNewSearchCodeHandler_ModuleTypeFromPath(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Documents/Заглавный/Ext/OBJECTMODULE.BSL", filterTestBody)
+	mkBSL(t, dir, "Documents/Custom/Ext/МодульОбъекта.bsl", filterTestBody)
+	mkBSL(t, dir, "MyEPF/Forms/Форма2/Ext/Form/module.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Ext/Forms/Ф/Ext/Form/Module.bsl", filterTestBody)
+
+	const (
+		capitals = "Документ.Заглавный.OBJECTMODULE.BSL"
+		custom   = "Документ.Custom.МодульОбъекта"
+		epfForm  = "MyEPF.Forms.module"
+		extForm  = "Форма.Documents/Ext/Forms/Ф.МодульФормы"
+	)
+	all := []string{capitals, custom, epfForm, extForm}
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		for _, tt := range []struct {
+			category, module string
+			want             []string
+		}{
+			{"", "objectmodule", []string{capitals}},
+			{"", "ObjectModule", []string{capitals}},
+			{"", "МодульОбъекта", []string{capitals, custom}},
+			{"", "МодульФормы", []string{epfForm, extForm}},
+			{"", "Модуль", nil},
+			{"Document", "", []string{capitals, custom}},
+		} {
+			text := searchCodeText(t, index, map[string]any{
+				"query": "ОбщаяЛогика", "category": tt.category, "module": tt.module, "mode": mode,
+			})
+			for _, name := range all {
+				if got, want := strings.Contains(text, "`"+name+"`"), slices.Contains(tt.want, name); got != want {
+					t.Errorf("category %q, module %q: %s in the answer = %v, want %v:\n%s",
+						tt.category, tt.module, name, got, want, text)
+				}
+			}
+		}
+	})
+}
+
+// TestSearchCodeDescription_EnglishFilterNamesHold binds the filter descriptions
+// to the filters: every English name a description offers selects what its
+// Russian name selects, and the one name the module description turns away
+// selects nothing.
+func TestSearchCodeDescription_EnglishFilterNamesHold(t *testing.T) {
+	dir := t.TempDir()
+	for _, path := range []string{
+		"Documents/Док/Ext/ObjectModule.bsl",
+		"Documents/Док/Ext/ManagerModule.bsl",
+		"Documents/Док/Forms/Ф/Ext/Form/Module.bsl",
+		"Documents/Док/Commands/К/Ext/CommandModule.bsl",
+		"InformationRegisters/Рег/Ext/RecordSetModule.bsl",
+		"Constants/Конст/Ext/ValueManagerModule.bsl",
+		"CommonModules/Общий/Ext/Module.bsl",
+		"Ext/SessionModule.bsl",
+		"Documents/Док/Forms/Ф2/Ext/Form/FormModule.bsl",
+	} {
+		mkBSL(t, dir, path, filterTestBody)
+	}
+	index, err := dump.NewIndex(dir, "", false)
+	if err != nil {
+		t.Fatalf("NewIndex: %v", err)
+	}
+	defer index.Close()
+	waitReady(t, index, 30*time.Second)
+
+	var schema struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+		} `json:"properties"`
+	}
+	schemaBytes, err := json.Marshal(SearchCodeTool().InputSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(schemaBytes, &schema); err != nil {
+		t.Fatal(err)
+	}
+	answer := func(param, value string) string {
+		return searchCodeText(t, index, map[string]any{"query": "ОбщаяЛогика", param: value, "mode": "exact"})
+	}
+	for _, tt := range []struct{ param, english, russian string }{
+		{"category", "Document", "Документ"},
+		{"category", "Documents", "Документ"},
+		{"category", "CommonModule", "ОбщийМодуль"},
+		{"category", "CommonModules", "ОбщийМодуль"},
+		{"category", "Configuration", "Конфигурация"},
+		{"module", "ObjectModule", "МодульОбъекта"},
+		{"module", "ManagerModule", "МодульМенеджера"},
+		{"module", "RecordSetModule", "МодульНабораЗаписей"},
+		{"module", "CommandModule", "МодульКоманды"},
+		{"module", "ValueManagerModule", "МодульМенеджераЗначения"},
+	} {
+		description := schema.Properties[tt.param].Description
+		if !strings.Contains(description, tt.english) || !strings.Contains(description, tt.russian) {
+			t.Errorf("the %s description no longer offers %s and %s; update this table with it", tt.param, tt.english, tt.russian)
+		}
+		english, russian := answer(tt.param, tt.english), answer(tt.param, tt.russian)
+		if english != russian || strings.Contains(russian, "Ничего не найдено") {
+			t.Errorf("%s %s and %s are answered differently, or with nothing:\n%s\n--- %s:\n%s",
+				tt.param, tt.english, tt.russian, english, tt.russian, russian)
+		}
+	}
+	module := schema.Properties["module"].Description
+	if !strings.Contains(module, "FormModule найдёт только файл FormModule.bsl") || !strings.Contains(module, "Ext/SessionModule.bsl") {
+		t.Error("the module description no longer says what FormModule and Module select; update this test with it")
+	}
+	if text := answer("module", "FormModule"); !strings.Contains(text, "Документ.Док.Форма.Ф2.FormModule") || strings.Contains(text, "МодульФормы") {
+		t.Errorf("module FormModule did not select the file of that name alone:\n%s", text)
+	}
+	if text := answer("module", "Module"); !strings.Contains(text, "Конфигурация.МодульСеанса.Модуль") {
+		t.Errorf("module Module lost the configuration module the description promises:\n%s", text)
+	}
+}
+
+// TestNewSearchCodeHandler_LiteralFilterKeepsItsSpaces pins that a filter value
+// is taken as typed. Spaces around a name the filter recognises are ignored, and
+// nowhere else: " OddCustom " is not the category OddCustom a dump directory of
+// that name gives, and a module filter of spaces alone is a filter that matches
+// no module, not an absent one.
+func TestNewSearchCodeHandler_LiteralFilterKeepsItsSpaces(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "OddCustom/Объект/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Док/Ext/ObjectModule.bsl", filterTestBody)
+
+	const (
+		odd = "OddCustom.Объект.МодульОбъекта"
+		doc = "Документ.Док.МодульОбъекта"
+	)
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		for _, tt := range []struct {
+			category, module string
+			want             []string
+		}{
+			{"OddCustom", "", []string{odd}},
+			{" OddCustom ", "", nil},
+			{"", "   ", nil},
+			{" Документ ", "", []string{doc}},
+			{"", " ObjectModule ", []string{odd, doc}},
+		} {
+			text := searchCodeText(t, index, map[string]any{
+				"query": "ОбщаяЛогика", "category": tt.category, "module": tt.module, "mode": mode,
+			})
+			for _, name := range []string{odd, doc} {
+				if got, want := strings.Contains(text, "`"+name+"`"), slices.Contains(tt.want, name); got != want {
+					t.Errorf("category %q, module %q: %s in the answer = %v, want %v:\n%s",
+						tt.category, tt.module, name, got, want, text)
+				}
+			}
+		}
+	})
+}
+
+// TestNewSearchCodeHandler_RuntimeIngestedValues pins the values a caller
+// supplies with IndexDocWithMeta: they are names, not a kind or a module type,
+// whatever they spell, and are found by the filter as entered. A recognised
+// alias selects a module of the dump by its type and a caller's value only where
+// the caller wrote that very spelling: objectmodule finds a handler named
+// objectmodule and not one named МодульОбъекта, МодульОбъекта the other way
+// round, and objectmodule does not find МодульОбъекта.bsl, which is no module
+// file. A value that arrives decomposed is composed first.
+func TestNewSearchCodeHandler_RuntimeIngestedValues(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Documents/Real/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Custom/Ext/МодульОбъекта.bsl", filterTestBody)
+	mkBSL(t, dir, "Document/Legacy/Ext/ObjectModule.bsl", filterTestBody)
+
+	const (
+		real       = "Документ.Real.МодульОбъекта"
+		custom     = "Документ.Custom.МодульОбъекта"
+		legacy     = "Document.Legacy.МодульОбъекта"
+		handlerRu  = "ext.МодульОбъекта.HTTPHandler.Обработчик"
+		handlerLc  = "ext.objectmodule.HTTPHandler.Обработчик"
+		callerRu   = "ext.Live.Документ.Свой.МодульОбъекта"
+		decomposed = "ext.Live.ОбщийМодуль.Разложенный.Модуль"
+	)
+	all := []string{real, custom, legacy, handlerRu, handlerLc, callerRu, decomposed}
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		for _, d := range []struct{ id, category, module string }{
+			{handlerRu, "Расширение", "МодульОбъекта"},
+			{handlerLc, "Расширение", "objectmodule"},
+			{callerRu, "Документ", "МодульОбъекта"},
+			{decomposed, "Общи\u0438\u0306Модуль", "Модуль"},
+		} {
+			if err := index.IndexDocWithMeta(d.id, filterTestBody, d.category, d.module); err != nil {
+				t.Fatalf("IndexDocWithMeta(%s): %v", d.id, err)
+			}
+		}
+		for _, tt := range []struct {
+			category, module string
+			want             []string
+		}{
+			{"", "objectmodule", []string{real, legacy, handlerLc}},
+			{"", "ObjectModule", []string{real, legacy}},
+			{"", "OBJECTMODULE", []string{real, legacy}},
+			{"", "МодульОбъекта", []string{real, legacy, custom, handlerRu, callerRu}},
+			{"Расширение", "objectmodule", []string{handlerLc}},
+			{"Документ", "", []string{real, custom, legacy, callerRu}},
+			{"Document", "", []string{real, custom, legacy}},
+			{"ОбщийМодуль", "", []string{decomposed}},
+			{"CommonModule", "", nil},
+		} {
+			text := searchCodeText(t, index, map[string]any{
+				"query": "ОбщаяЛогика", "category": tt.category, "module": tt.module, "mode": mode,
+			})
+			for _, name := range all {
+				if got, want := strings.Contains(text, "`"+name+"`"), slices.Contains(tt.want, name); got != want {
+					t.Errorf("category %q, module %q: %s in the answer = %v, want %v:\n%s",
+						tt.category, tt.module, name, got, want, text)
+				}
+			}
+		}
+	})
+}
+
+// TestNewSearchCodeHandler_ExtensionNamedLikeAModule pins a runtime-ingested
+// module whose module slot holds a name its caller supplied, here an extension
+// named ObjectModule. That name is no module type: the literal filter
+// ObjectModule finds it, the module type МодульОбъекта does not.
+func TestNewSearchCodeHandler_ExtensionNamedLikeAModule(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "Documents/Док/Ext/ObjectModule.bsl", filterTestBody)
+
+	const (
+		handler = "ext.ObjectModule.HTTPHandler.Обработчик"
+		object  = "Документ.Док.МодульОбъекта"
+	)
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		if err := index.IndexDocWithMeta(handler, filterTestBody, "Расширение", "ObjectModule"); err != nil {
+			t.Fatalf("IndexDocWithMeta: %v", err)
+		}
+		for _, tt := range []struct {
+			module string
+			want   []string
+		}{
+			{"МодульОбъекта", []string{object}},
+			{"ObjectModule", []string{handler, object}},
+		} {
+			text := searchCodeText(t, index, map[string]any{"query": "ОбщаяЛогика", "module": tt.module, "mode": mode})
+			for _, name := range []string{handler, object} {
+				if got, want := strings.Contains(text, "`"+name+"`"), slices.Contains(tt.want, name); got != want {
+					t.Errorf("module %q: %s in the answer = %v, want %v:\n%s", tt.module, name, got, want, text)
+				}
+			}
+		}
+	})
 }

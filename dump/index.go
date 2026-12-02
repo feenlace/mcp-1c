@@ -474,6 +474,10 @@ var plainModuleDirs = map[string]bool{
 	"WebSocketClients":    true,
 }
 
+// ownModuleType is the module type of the Module.bsl an object of a kind in
+// plainModuleDirs holds outside a form: the object's own module.
+const ownModuleType = "Модуль"
+
 // configModuleDirName is the top-level dump directory that holds the modules of
 // the CONFIGURATION itself. Unlike every other top-level directory it is not a
 // metadata kind: its .bsl files sit directly inside it, with no <objectName>
@@ -524,6 +528,155 @@ var configModuleNames = map[string]string{
 	"SessionModule.bsl":             "МодульСеанса",
 	"ExternalConnectionModule.bsl":  "МодульВнешнегоСоединения",
 	"OrdinaryApplicationModule.bsl": "МодульОбычногоПриложения",
+}
+
+// moduleFileByStem maps a module file name without ".bsl", in lowercase, to the
+// platform's spelling of the file ("objectmodule" -> "ObjectModule.bsl"). It is
+// the one table both sides read a module file name through: the type of a dump
+// module (moduleFileOf) and the module filter (ModuleNameRu, moduleTypesOf), so
+// a file and a filter name a module the same way whatever their case.
+var moduleFileByStem = func() map[string]string {
+	m := make(map[string]string, len(moduleNameSuffixes))
+	for file := range moduleNameSuffixes {
+		m[strings.ToLower(strings.TrimSuffix(file, ".bsl"))] = file
+	}
+	return m
+}()
+
+// ModuleNameRu resolves a module type name to the Russian module type the index
+// stores. It is the one translation of a module type: a module filter is
+// recognised through it (moduleTypesOf). An English module name
+// ("ObjectModule", "ManagerModule") is mapped case-insensitively; anything else,
+// including a Russian name, "FormModule" and the configuration modules
+// ("SessionModule"), is returned unchanged. So is "Module", which names a file
+// and not one type: see moduleTypesOf. configModuleNames is left out on
+// purpose: a configuration module is keyed Конфигурация.МодульСеанса.Модуль, its
+// name stands in the object slot and its module type is configModuleSuffix.
+func ModuleNameRu(module string) string {
+	if file, ok := moduleFileByStem[strings.ToLower(module)]; ok && file != "Module.bsl" {
+		return moduleNameSuffixes[file]
+	}
+	return module
+}
+
+// moduleFileName is the English name ModuleNameRu leaves alone, lowercase: the
+// name of the file Module.bsl.
+const moduleFileName = "module"
+
+// moduleFileTypes are the two module types a file named Module.bsl is stored
+// under: a form module, and for the kinds in plainModuleDirs the object's own
+// module.
+var moduleFileTypes = []string{moduleNameSuffixes["Module.bsl"], ownModuleType}
+
+// moduleTypeNames is the set of module types a key carries: the types of
+// moduleNameSuffixes, ownModuleType and configModuleSuffix.
+var moduleTypeNames = func() map[string]bool {
+	m := make(map[string]bool, len(moduleNameSuffixes)+2)
+	for _, ru := range moduleNameSuffixes {
+		m[ru] = true
+	}
+	m[ownModuleType] = true
+	m[configModuleSuffix] = true
+	return m
+}()
+
+// moduleTypesOf returns the module types a module filter names, or nil when it
+// names none. It is the one place a module filter is recognised: the filter is
+// composed (NFC) and the spaces around it are ignored, and then every name
+// stands for the one type ModuleNameRu resolves it to, except "Module" in any
+// case, which is a file name and stands for both types that file holds. A value
+// it does not recognise is no alias and selects by its exact spelling alone.
+func moduleTypesOf(filter string) []string {
+	name := strings.TrimSpace(NFC(filter))
+	if strings.ToLower(name) == moduleFileName {
+		return moduleFileTypes
+	}
+	if ru := ModuleNameRu(name); moduleTypeNames[ru] {
+		return []string{ru}
+	}
+	return nil
+}
+
+// bslStem returns a file name without its ".bsl" extension, which is matched in
+// any case, as the dump walk matches it.
+func bslStem(fileName string) string {
+	if n := len(fileName) - len(".bsl"); n >= 0 && strings.EqualFold(fileName[n:], ".bsl") {
+		return fileName[:n]
+	}
+	return fileName
+}
+
+// moduleFileOf returns the platform's spelling of a module file name given in
+// any case ("objectmodule.bsl", "MODULE.BSL"), and false when it names no module
+// file.
+func moduleFileOf(fileName string) (string, bool) {
+	file, ok := moduleFileByStem[strings.ToLower(bslStem(fileName))]
+	return file, ok
+}
+
+// plainModuleKind reports whether a kind directory or a stored category names
+// one of the kinds of plainModuleDirs, in whichever number and case it is
+// spelled (categoryKind): CommonModule of an older dump is the kind
+// CommonModules is.
+func plainModuleKind(category string) bool {
+	kind, ok := categoryKind(category)
+	if !ok {
+		return false
+	}
+	for dir := range plainModuleDirs {
+		if dumpDirNames[dir] == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// moduleTypeOfFile returns the module type a module file holds, and false when
+// the name, in any case, is not a module file name. plainKind reports whether
+// the object is of a kind in plainModuleDirs (plainModuleKind) and inForm
+// whether the file sits in one of its forms: Module.bsl is the object's own
+// module (ownModuleType) of a plain kind outside a form, and a form module
+// otherwise. baseConfigModuleName keys a module file spelled the platform's way
+// by it, and the path index types every dump module by it (fileModuleType).
+func moduleTypeOfFile(fileName string, plainKind, inForm bool) (string, bool) {
+	file, ok := moduleFileOf(fileName)
+	if !ok {
+		return "", false
+	}
+	if file == "Module.bsl" && plainKind && !inForm {
+		return ownModuleType, true
+	}
+	return moduleNameSuffixes[file], true
+}
+
+// fileModuleType returns the module type of the module a dump file holds, or ""
+// when the file is no module file: its module slot is then a name, not a type.
+// The type is read from the file's own name, in any case, and from what the key
+// derived from its path keeps of that path: the kind the category names, and
+// whether the module sits in a form; a configuration module is of the type its
+// key gives it. The kind of an extension's module is the one past the
+// extension's name, the slot its category is read from in either layout of the
+// extension. The key's pairs are the path's kind pairs read by position, so a
+// form is a "Форма" pair at a pair position, or the key of a standalone form.
+// The key itself is not changed: a Module.bsl of the older layout's
+// CommonModule directory keeps its key CommonModule.X.МодульФормы and is of the
+// type Модуль, and module.bsl keeps its literal key and is of the type its place
+// gives it.
+func fileModuleType(docID, category, fileName string) string {
+	if category == configModulePrefix {
+		return configModuleSuffix
+	}
+	parts := strings.Split(docID, ".")
+	if strings.HasPrefix(docID, extKeyPrefix) && len(parts) >= 5 {
+		category = parts[2]
+	}
+	form := subdirSegmentNames["Forms"]
+	inForm := category == form
+	for i := 2; !inForm && i+1 < len(parts)-1; i += 2 {
+		inForm = parts[i] == form
+	}
+	moduleType, _ := moduleTypeOfFile(fileName, plainModuleKind(category), inForm)
+	return moduleType
 }
 
 // extensionDirName is the top-level dump directory that holds configuration
@@ -859,22 +1012,18 @@ func baseConfigModuleName(parts []string) string {
 
 	objectName := parts[1]
 
-	// Determine suffix from the file name.
+	// Determine suffix from the file name: the module type of a file spelled
+	// the platform's way, the name itself of any other.
 	fileName := parts[len(parts)-1]
-	suffix, ok := moduleNameSuffixes[fileName]
-	if !ok {
-		suffix = strings.TrimSuffix(fileName, ".bsl")
-	}
+	suffix := strings.TrimSuffix(fileName, ".bsl")
 
 	// Fix: the kinds in plainModuleDirs use "Модуль", not "МодульФормы", for
 	// Module.bsl — that file is their object module, not a form module. The
 	// Forms guard is the original one and keeps its intent: a path passing
 	// through a plural "Forms" segment IS a form module and must stay
-	// "МодульФормы" regardless of the kind.
-	if plainModuleDirs[category] && fileName == "Module.bsl" {
-		if !slices.Contains(parts, "Forms") {
-			suffix = "Модуль"
-		}
+	// "МодульФормы" regardless of the kind. moduleTypeOfFile holds the rule.
+	if _, ok := moduleNameSuffixes[fileName]; ok {
+		suffix, _ = moduleTypeOfFile(fileName, plainModuleDirs[category], slices.Contains(parts, "Forms"))
 	}
 
 	// Every nested kind on the way down contributes its own ".<Вид>.<Имя>." to the
@@ -1049,10 +1198,15 @@ type SearchParams struct {
 	// that belong to a configuration extension. Empty = both namespaces. It does
 	// NOT name one particular extension; the value is the namespace token.
 	Namespace string
-	Category  string     // filter by metadata type, empty = all
-	Module    string     // filter by module type, empty = all
-	Mode      SearchMode // default: SearchModeSmart
-	Limit     int        // default: 50, max: 500
+	// Category filters by metadata kind and Module by module type; empty = all.
+	// Either is given as the caller typed it and is not trimmed: a module is
+	// selected when its stored value is the filter exactly, or when it is of the
+	// kind or the module type the filter names (PathIndex.categoryIdxs,
+	// moduleIdxs), in every search mode.
+	Category string
+	Module   string
+	Mode     SearchMode // default: SearchModeSmart
+	Limit    int        // default: 50, max: 500
 }
 
 // bslDocument is the struct indexed by Bleve. Field names must match mapping keys.
@@ -1111,13 +1265,24 @@ func bslDocumentFor(parts moduleNameParts, content string) bslDocument {
 	}
 }
 
+// docMeta is the category and the module type a caller gave a document it
+// ingested (IndexDocWithMeta).
+type docMeta struct {
+	category, module string
+}
+
 // Index provides full-text search over BSL modules using Bleve.
 type Index struct {
 	dir     string
 	alias   bleve.IndexAlias
 	shards  []bleve.Index
 	overlay bleve.Index // per-process in-memory bleve overlay for runtime extension ingest when base is read-only; merged into alias for smart search; nil in RW mode (writes go to shards as before)
-	names   []string
+	// overlayMeta holds the category and the module the caller gave each document
+	// in the overlay. The overlay outlives a reload and the generation's names and
+	// path index do not, so swapGeneration puts these documents back from it.
+	// Guarded by mu.
+	overlayMeta map[string]docMeta
+	names       []string
 	// contentByName caches module source keyed by docID, populated lazily by
 	// GetContent and eagerly by the incremental updater. Every file-backed entry
 	// carries the mtime+size of the revision it was read from and is discarded on
@@ -1557,7 +1722,7 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, manifest *Mani
 	if err := idx.loadFromManifestAndDiff(cpath, manifest, update); err != nil {
 		return err
 	}
-	idx.pathIndex = NewPathIndex(idx.names)
+	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
 	idx.ready.Store(true)
 	slog.Info("Opened cached index", "shards", len(shards), "modules", len(idx.names))
 	if showProgress.Load() {
@@ -1619,7 +1784,7 @@ func (idx *Index) reindexGeneration(dir, cacheDir string) error {
 	if err := idx.loadNamesReadOnly(genDir); err != nil {
 		return err
 	}
-	idx.pathIndex = NewPathIndex(idx.names)
+	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
 	idx.ready.Store(true)
 
 	// THE FLAT CACHE GOES TOO, and only now that the replacement is proven.
@@ -1991,7 +2156,7 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool) {
 
 	idx.shards = shards
 	idx.alias.Add(shards...)
-	idx.pathIndex = NewPathIndex(idx.names)
+	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
 
 	// contentByName is intentionally left empty: the cold build streamed content
 	// from disk (see getContent above) and never populated it. GetContent lazily
@@ -2591,12 +2756,15 @@ func (idx *Index) IndexDoc(id string, content string) error {
 	idx.contentMu.RUnlock()
 
 	idx.mu.Lock()
-	_, inPath := idx.pathByName[id]
+	path, inPath := idx.pathByName[id]
 	if !inContent && !inPath {
 		idx.names = append(idx.names, id)
-		if idx.pathIndex != nil {
-			idx.pathIndex.AddEntry(id)
-		}
+	}
+	// The document replaces whatever this ID held, so does its entry: a path index
+	// keeping the values of the document replaced would filter by them.
+	if idx.pathIndex != nil {
+		idx.pathIndex.RemoveEntry(id)
+		idx.pathIndex.AddEntryWithFile(id, path)
 	}
 	idx.mu.Unlock()
 
@@ -2650,6 +2818,9 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 		return fmt.Errorf("index not ready: cannot IndexDocWithMeta while building")
 	}
 
+	// Keys are NFC (bslPathToModuleName), and so are the caller's values the
+	// index keeps beside them, so a filter compares them in one form.
+	category, module = NFC(category), NFC(module)
 	namespace, _, _, _ := splitModuleKey(id)
 	doc := bslDocument{
 		Name:      id,
@@ -2692,9 +2863,18 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 	_, inPath := idx.pathByName[id]
 	if !inContent && !inPath {
 		idx.names = append(idx.names, id)
-		if idx.pathIndex != nil {
-			idx.pathIndex.AddEntryWithMeta(id, category, module)
+	}
+	// The document replaces whatever this ID held, so does its entry: a path index
+	// keeping the values of the document replaced would filter by them.
+	if idx.pathIndex != nil {
+		idx.pathIndex.RemoveEntry(id)
+		idx.pathIndex.AddEntryWithMeta(id, category, module)
+	}
+	if readOnly {
+		if idx.overlayMeta == nil {
+			idx.overlayMeta = make(map[string]docMeta)
 		}
+		idx.overlayMeta[id] = docMeta{category: category, module: module}
 	}
 	idx.mu.Unlock()
 
@@ -2747,6 +2927,7 @@ func (idx *Index) DeleteDoc(id string) error {
 
 	idx.mu.Lock()
 	delete(idx.pathByName, id)
+	delete(idx.overlayMeta, id)
 	if idx.pathIndex != nil {
 		idx.pathIndex.RemoveEntry(id)
 	}
@@ -2811,6 +2992,83 @@ func (idx *Index) SearchWithStats(params SearchParams) ([]Match, SearchStats, er
 	}
 }
 
+// beforeSmartSearch runs in searchSmart after the filter values are taken from
+// the path index and before the shards are searched. A test sets it to land a
+// reload exactly there; production leaves it empty.
+var beforeSmartSearch = func() {}
+
+// keywordFilter builds the full-text half of a category or module type filter:
+// a document passes when its keyword field holds any spelling of what the filter
+// names. stored are the values the path index keeps the selected modules under
+// (PathIndex.fullTextFilter), so the full-text path selects the modules the path
+// index selects for regex and exact, from an index built before the filter
+// learned those spellings too. When it selects none, the filter as given is the
+// one term.
+//
+// The terms depend on the kind and never on how the caller spelled it, so every
+// spelling builds one query and gets one answer, ranking included. With one
+// stored spelling, which is every dump of a single layout, that query is the
+// plain term query this filter has always been.
+//
+// With several, the terms carry no weight. A term's score grows with its
+// rarity, so a module stored under the rare spelling (the older layout's
+// "Document" beside "Документ") would outrank a better content match and take
+// its place under the limit. A filter selects; the ranking stays the content's.
+func keywordFilter(field, filter string, stored []string) query.Query {
+	if len(stored) == 0 {
+		stored = []string{filter}
+	}
+	if len(stored) == 1 {
+		tq := bleve.NewTermQuery(stored[0])
+		tq.SetField(field)
+		return tq
+	}
+	disjuncts := make([]query.Query, len(stored))
+	for i, term := range stored {
+		tq := bleve.NewTermQuery(term)
+		tq.SetField(field)
+		tq.SetBoost(0)
+		disjuncts[i] = tq
+	}
+	return bleve.NewDisjunctionQuery(disjuncts...)
+}
+
+// filteredQuery returns the content query mq narrowed by the namespace,
+// category and module filters of params, as a conjunction: each filter is its
+// own field, so they intersect rather than compete for one slot. It reads the
+// path index, so the caller holds idx.mu.
+//
+// A stored value can be shared by modules the filter selects and modules it
+// does not (a caller's name beside a type of the same spelling): those are cut
+// out by ID, and the query becomes a BooleanQuery. A must-not clause adds
+// nothing to the score, so the ranking stays the content's.
+func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query {
+	if params.Namespace == "" && params.Category == "" && params.Module == "" {
+		return mq
+	}
+	queries := []query.Query{mq}
+	if params.Namespace != "" {
+		tq := bleve.NewTermQuery(params.Namespace)
+		tq.SetField("namespace")
+		queries = append(queries, tq)
+	}
+	categories, moduleTypes, others := idx.pathIndex.fullTextFilter(params.Category, params.Module)
+	if params.Category != "" {
+		queries = append(queries, keywordFilter("category", params.Category, categories))
+	}
+	if params.Module != "" {
+		queries = append(queries, keywordFilter("module", params.Module, moduleTypes))
+	}
+	var q query.Query = bleve.NewConjunctionQuery(queries...)
+	if len(others) > 0 {
+		bq := bleve.NewBooleanQuery()
+		bq.AddMust(q)
+		bq.AddMustNot(bleve.NewDocIDQuery(others))
+		q = bq
+	}
+	return q
+}
+
 // searchSmart performs full-text BM25 search via Bleve.
 //
 // The hits Bleve returns are re-read through GetContent, which refuses to serve
@@ -2824,31 +3082,7 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 	mq.SetField("content")
 	mq.Analyzer = analyzerBSL
 
-	var q query.Query = mq
-
-	// Apply namespace/category/module filters as conjunction. Each filter is its
-	// own field, so they intersect rather than compete for one slot.
-	if params.Namespace != "" || params.Category != "" || params.Module != "" {
-		queries := []query.Query{mq}
-		if params.Namespace != "" {
-			tq := bleve.NewTermQuery(params.Namespace)
-			tq.SetField("namespace")
-			queries = append(queries, tq)
-		}
-		if params.Category != "" {
-			tq := bleve.NewTermQuery(params.Category)
-			tq.SetField("category")
-			queries = append(queries, tq)
-		}
-		if params.Module != "" {
-			tq := bleve.NewTermQuery(params.Module)
-			tq.SetField("module")
-			queries = append(queries, tq)
-		}
-		q = bleve.NewConjunctionQuery(queries...)
-	}
-
-	req := bleve.NewSearchRequestOptions(q, params.Limit, 0, false)
+	req := bleve.NewSearchRequestOptions(mq, params.Limit, 0, false)
 
 	// THE TIE-BREAK IS ASKED FOR, not left to the engine's internal numbering.
 	//
@@ -2874,7 +3108,18 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 		&search.SortDocID{Desc: false},
 	}
 
-	result, err := idx.alias.Search(req)
+	// The filter values are taken from the path index and the shards are searched
+	// under one read lock. swapGeneration replaces both under the write lock, so
+	// the values always describe the generation searched: a reload that changes
+	// how a kind is stored (Documents/ to Document/) cannot leave the query
+	// asking the new shards for the old spelling and answering with a false zero.
+	result, err := func() (*bleve.SearchResult, error) {
+		idx.mu.RLock()
+		defer idx.mu.RUnlock()
+		req.Query = idx.filteredQuery(mq, params)
+		beforeSmartSearch()
+		return idx.alias.Search(req)
+	}()
 	if err != nil {
 		// AN INDEX WITH NOTHING IN IT IS NOT A FAILED SEARCH. bleve refuses to search
 		// an alias holding no indexes, and an empty dump legitimately produces exactly
@@ -3191,27 +3436,13 @@ func (idx *Index) filterModules(namespace, category, moduleType string) ([]strin
 	}
 	idx.mu.RUnlock()
 
-	// Fallback: linear scan if pathIndex is not yet built (should not happen
-	// since filterModules is only called after Ready() == true).
+	// Fallback if pathIndex is not yet built (should not happen since
+	// filterModules is only called after Ready() == true): a path index over the
+	// names, so the filters select by the same rule.
 	idx.mu.RLock()
-	allNames := slices.Clone(idx.names)
+	pi := NewPathIndexWithFiles(idx.names, idx.pathByName)
 	idx.mu.RUnlock()
-
-	var names []string
-	for _, name := range allNames {
-		parts := parseModuleName(name)
-		if namespace != "" && parts.namespace != namespace {
-			continue
-		}
-		if category != "" && parts.category != category {
-			continue
-		}
-		if moduleType != "" && parts.module != moduleType {
-			continue
-		}
-		names = append(names, name)
-	}
-	return names, nil
+	return pi.FilterDocIDsIn(namespace, category, moduleType), nil
 }
 
 type flatUpdate struct {
@@ -3401,7 +3632,7 @@ func (idx *Index) prewarmWithLayout(cpath string, layout extensionLayout) error 
 	if err := idx.loadNamesReadOnly(genDir); err != nil {
 		return err
 	}
-	idx.pathIndex = NewPathIndex(idx.names)
+	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
 	idx.ready.Store(true)
 	return nil
 }
