@@ -237,18 +237,7 @@ const (
 	// their full relative paths.
 	// v11: standalone forms and colliding BSL paths have distinct DocIDs.
 	// v12: cache admission binds document IDs to effective extension ownership.
-	// v13: the module type in a docID comes from the path and not from the
-	// spelling of the file name. module.bsl, OBJECTMODULE.BSL and
-	// sessionmodule.bsl key as their platform spelling does, a common module in
-	// the older layout's singular CommonModule directory keys its Module.bsl as
-	// Модуль, a common module named Forms is no form, and a form of an
-	// older-layout object keys under its kind rather than as a standalone form.
-	// An object or a form named Ext keys under its kind too. A file that is no
-	// module keeps its name without the extension, in any case: Custom.BSL keys
-	// as Документ.D.Custom, no longer as Документ.D.Custom.BSL.
-	// The search filters type each entry by its key, so a v12 generation would
-	// keep the old keys and answer the module filter by the file name's spelling.
-	dumpIndexSchemaVersion = 13
+	dumpIndexSchemaVersion = 12
 
 	// zapSegmentVersion is the scorch zap segment format version used by every
 	// build path (buildShardOffline / buildIndexBuilder forceSegmentVersion) and
@@ -475,7 +464,7 @@ func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegist
 			idx.setBuildErr(err)
 			return
 		}
-		idx.pathIndex = NewPathIndex(idx.names)
+		idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
 		writeDumpInfo(cpath, idx.dir, len(idx.names), time.Since(start))
 		idx.ready.Store(true)
 		slog.Info("Opened read-only index generation",
@@ -643,7 +632,7 @@ func (idx *Index) FinishServeOpen(cacheDir string, gen *ServeGeneration, prepErr
 		idx.setBuildErr(err)
 		return
 	}
-	idx.pathIndex = NewPathIndex(idx.names)
+	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
 	// Issue #53: ordinary serve opens bypass BuildCache, so record the same
 	// top-level dump-to-cache mapping here once the read-only index is complete.
 	// writeDumpInfo is deliberately best-effort, so a metadata write failure cannot

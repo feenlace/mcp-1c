@@ -351,7 +351,7 @@ func TestBotsRussianNameIsCitedNotDerived(t *testing.T) {
 //
 // The split is structural rather than an index into one slice, so inserting a row
 // in the middle of either half cannot silently move the boundary.
-var keyDigestCorpus = slices.Concat(unwrappedKeyDigestCorpus, anchoredKeyDigestCorpus, unrootedKeyDigestCorpus)
+var keyDigestCorpus = slices.Concat(unwrappedKeyDigestCorpus, anchoredKeyDigestCorpus)
 
 // unwrappedKeyDigestCorpus covers every branch of bslPathToModuleName at a correct
 // root: each dumpDirNames prefix family, the Forms/Commands infix, the
@@ -427,32 +427,6 @@ var unwrappedKeyDigestCorpus = []string{
 	"ExternalDataSources/Источник1/Cubes/К1/DimensionTables/И1/Ext/ManagerModule.bsl",
 	"ExternalDataSources/Источник1/Tables/Т1/Forms/Ф1/Ext/Form/Module.bsl",
 	"Catalogs/Forms/Ext/ObjectModule.bsl",
-	// THE MODULE TYPE IN A KEY COMES FROM THE PATH, NOT FROM THE SPELLING (v13):
-	// a common module named Forms is no form, and a module file name in another
-	// case is the same module file, a configuration module's included.
-	"CommonModules/Forms/Ext/Module.bsl",
-	"CommonModules/Строчный/Ext/module.bsl",
-	"Documents/Строчный/Ext/OBJECTMODULE.BSL",
-	"Documents/Строчный/Forms/Ф/Ext/Form/module.bsl",
-	"Ext/sessionmodule.bsl",
-	// An object and a form named Ext: the pairs are read by position, so the Ext
-	// the module hangs from is the one past them, and both key under their kind.
-	"Documents/Ext/Forms/Ф/Ext/Form/Module.bsl",
-	"Catalogs/Спр/Forms/Ext/Ext/Form/Module.bsl",
-}
-
-// unrootedKeyDigestCorpus holds paths no dump root marker opens, so a wrapper
-// above them is not recovered and they stay out of unwrappedKeyDigestCorpus,
-// whose rows TestAnchorScanRecoversEveryWrapperShape wraps. They pin the v13
-// derivation: a kind of plainModuleDirs keeps Module.bsl its own module in the
-// older layout's singular directory, a form of an older-layout object keys under
-// its kind and not as a standalone form, and a standalone form's module file
-// name is read in any case.
-var unrootedKeyDigestCorpus = []string{
-	"CommonModule/СтарыйОбщий/Ext/Module.bsl",
-	"HTTPService/СтарыйСервис/Ext/Module.bsl",
-	"Document/СтарыйДок/Forms/Ф/Ext/Form/Module.bsl",
-	"MyEPF/Forms/Форма2/Ext/Form/module.bsl",
 }
 
 // anchoredKeyDigestCorpus is the half the anchor scan actually moves. Every row
@@ -499,10 +473,6 @@ var anchoredKeyDigestCorpus = []string{
 	// than that; what it buys is that removing that entry from the table shows up as
 	// a moved key here rather than only as one fewer name in a coverage count.
 	"wrapper/Styles/Основной/Ext/Module.bsl",
-	// A module file name in another case is a module file to the anchor scan too
-	// (v13), a configuration module's included: both used to anchor at 0.
-	"dump_bsl/Catalogs/Номенклатура/Ext/managermodule.bsl",
-	"wrapper/Ext/sessionmodule.bsl",
 }
 
 // bslKeyCorpusDigest is sha256 over "<path>\t<key>\n" for keyDigestCorpus in the
@@ -550,10 +520,7 @@ var anchoredKeyDigestCorpus = []string{
 // outside that measurement by construction: it is not in that manifest.) The bump is justified by the wrongly-rooted
 // user whose PERSISTED DocIDs would otherwise replay the collapsed keys, which is
 // argued where it belongs, at dumpIndexSchemaVersion in generation.go.
-// IT MOVED ACROSS 12 -> 13 by rows added for the v13 derivation change only; the
-// rows already here key as they did, which the digest standing still before the
-// rows were added showed.
-const bslUnwrappedCorpusDigest = "3327fab569860262500300e9287d6b7c0c6cde4dc0f6e7af4103e7d8e7123e8a"
+const bslUnwrappedCorpusDigest = "8394584424212621c7a38b7bd520201f3837e7424e25f0bd987a42477a5e85fa"
 
 // THE DIGEST DID NOT MOVE ACROSS THE 4 -> 5 BUMP, and that is the finding rather
 // than a formality. v5 adds an indexed "namespace" field to bslDocument; it does
@@ -587,8 +554,8 @@ const bslUnwrappedCorpusDigest = "3327fab569860262500300e9287d6b7c0c6cde4dc0f6e7
 // for the nested kinds, and rows alone move a digest without saying anything about
 // derivation.
 const (
-	bslKeyCorpusDigest              = "40ac67f3ed76889c6c8aa4cc388d81d3d71c9d08fc62035a6884e89b6f2feb3c"
-	pinnedSchemaVersionForKeyDigest = 13
+	bslKeyCorpusDigest              = "9d5960b720a0fb81fd25153435f443b96ffd9d27c2abcb20145e0f3447eca017"
+	pinnedSchemaVersionForKeyDigest = 12
 )
 
 func digestOf(paths []string) (string, string) {

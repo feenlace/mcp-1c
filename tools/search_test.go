@@ -488,8 +488,8 @@ func eachIndexAndMode(t *testing.T, dir string, check func(t *testing.T, index *
 const filterTestBody = "Процедура ОбщаяЛогика()\nКонецПроцедуры\n"
 
 // TestNewSearchCodeHandler_LowercaseModuleFileName pins a module whose file name is not
-// the platform's spelling: Documents/Literal/Ext/objectmodule.bsl holds the
-// object module all the same and is keyed Документ.Literal.МодульОбъекта. The
+// the platform's spelling: Documents/Literal/Ext/objectmodule.bsl keeps its key
+// Документ.Literal.objectmodule and holds the object module all the same. The
 // filter must select it together with the other object modules, whichever
 // spelling of that type the caller used.
 func TestNewSearchCodeHandler_LowercaseModuleFileName(t *testing.T) {
@@ -508,7 +508,7 @@ func TestNewSearchCodeHandler_LowercaseModuleFileName(t *testing.T) {
 			if text != first {
 				t.Errorf("module %q is answered differently from another spelling of it:\n%s\n--- the other:\n%s", module, text, first)
 			}
-			for _, want := range []string{"Документ.Literal.МодульОбъекта", "Документ.Standard.МодульОбъекта"} {
+			for _, want := range []string{"Документ.Literal.objectmodule", "Документ.Standard.МодульОбъекта"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("module %q lost %s:\n%s", module, want, text)
 				}
@@ -603,11 +603,12 @@ func TestNewSearchCodeHandler_CategoryFilterKeepsContentRanking(t *testing.T) {
 // the name of the file Module.bsl, which holds a form module or an object's own
 // module depending on its place in the dump, so in any case it selects both
 // types. The Russian names keep telling the two types apart, and the type is the
-// one the place gives, however the file name is spelled: module.bsl is a form
-// module in a form and the object's own module in a common module, Module.bsl
-// of a common module in the older layout's singular CommonModule directory is
-// its own module too, and so is that of a common module named Forms, which is
-// no form. A recognised name with spaces around it is the same name.
+// one the place gives, however the file name is spelled and whatever the key
+// reads: module.bsl is a form module in a form and the object's own module in a
+// common module, Module.bsl of a common module in the older layout's singular
+// CommonModule directory is its own module too, and so is that of a common
+// module named Forms, which is no form, though both keys read МодульФормы. A
+// recognised name with spaces around it is the same name.
 func TestNewSearchCodeHandler_ModuleFileName(t *testing.T) {
 	dir := t.TempDir()
 	mkBSL(t, dir, "CommonModules/Общий/Ext/Module.bsl", filterTestBody)
@@ -621,12 +622,12 @@ func TestNewSearchCodeHandler_ModuleFileName(t *testing.T) {
 
 	const (
 		common      = "ОбщийМодуль.Общий.Модуль"
-		commonLower = "ОбщийМодуль.ОбщийСтрочный.Модуль"
-		commonForms = "ОбщийМодуль.Forms.Модуль"
-		commonOld   = "CommonModule.СтарыйОбщий.Модуль"
-		commonOldLc = "CommonModule.СтарыйСтрочный.Модуль"
+		commonLower = "ОбщийМодуль.ОбщийСтрочный.module"
+		commonForms = "ОбщийМодуль.Forms.МодульФормы"
+		commonOld   = "CommonModule.СтарыйОбщий.МодульФормы"
+		commonOldLc = "CommonModule.СтарыйСтрочный.module"
 		form        = "Документ.Док.Форма.Ф.МодульФормы"
-		formLower   = "Документ.ДокСтрочный.Форма.Ф.МодульФормы"
+		formLower   = "Документ.ДокСтрочный.Форма.Ф.module"
 		object      = "Документ.Док.МодульОбъекта"
 	)
 	commons := []string{common, commonLower, commonForms, commonOld, commonOldLc}
@@ -659,43 +660,38 @@ func TestNewSearchCodeHandler_ModuleFileName(t *testing.T) {
 	})
 }
 
-// TestNewSearchCodeHandler_ModuleTypeFromPath pins that a module is keyed and
-// filtered by what its path makes it, not by how its file name is spelled: an
-// object module file in capitals, a configuration module and a standalone
-// form's module in lowercase are the modules their platform spelling holds, and
-// a form of an object in a dump of the older layout belongs to that object's
-// kind rather than being taken for a standalone form. So do an object and a form
-// named Ext: the Ext the module hangs from is the one past the kind pairs.
+// TestNewSearchCodeHandler_ModuleTypeFromPath pins that a module is filtered by
+// what its file makes it, not by how the file name is spelled or what its key
+// reads, and that no key changes: an object module file in capitals and a form
+// module in lowercase are the modules their platform spelling holds, a form
+// module keyed as a standalone form is a form module, and a file that is no
+// module file, МодульОбъекта.bsl, is found by its name as entered and by no
+// module type.
 func TestNewSearchCodeHandler_ModuleTypeFromPath(t *testing.T) {
 	dir := t.TempDir()
 	mkBSL(t, dir, "Documents/Заглавный/Ext/OBJECTMODULE.BSL", filterTestBody)
-	mkBSL(t, dir, "Ext/sessionmodule.bsl", filterTestBody)
-	mkBSL(t, dir, "Document/СтарыйДок/Forms/Ф/Ext/Form/Module.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Custom/Ext/МодульОбъекта.bsl", filterTestBody)
 	mkBSL(t, dir, "MyEPF/Forms/Форма2/Ext/Form/module.bsl", filterTestBody)
 	mkBSL(t, dir, "Documents/Ext/Forms/Ф/Ext/Form/Module.bsl", filterTestBody)
-	mkBSL(t, dir, "Catalogs/Спр/Forms/Ext/Ext/Form/Module.bsl", filterTestBody)
 
 	const (
-		capitals   = "Документ.Заглавный.МодульОбъекта"
-		session    = "Конфигурация.МодульСеанса.Модуль"
-		oldForm    = "Document.СтарыйДок.Форма.Ф.МодульФормы"
-		standalone = "Форма.MyEPF/Forms/Форма2.МодульФормы"
-		extObject  = "Документ.Ext.Форма.Ф.МодульФормы"
-		extForm    = "Справочник.Спр.Форма.Ext.МодульФормы"
+		capitals = "Документ.Заглавный.OBJECTMODULE.BSL"
+		custom   = "Документ.Custom.МодульОбъекта"
+		epfForm  = "MyEPF.Forms.module"
+		extForm  = "Форма.Documents/Ext/Forms/Ф.МодульФормы"
 	)
-	all := []string{capitals, session, oldForm, standalone, extObject, extForm}
+	all := []string{capitals, custom, epfForm, extForm}
 	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
 		for _, tt := range []struct {
 			category, module string
 			want             []string
 		}{
-			{"", "МодульОбъекта", []string{capitals}},
-			{"Configuration", "Модуль", []string{session}},
-			{"Document", "МодульФормы", []string{oldForm, extObject}},
-			{"Форма", "", []string{standalone}},
-			{"", "МодульФормы", []string{oldForm, standalone, extObject, extForm}},
-			{"Document", "", []string{capitals, oldForm, extObject}},
-			{"Catalog", "МодульФормы", []string{extForm}},
+			{"", "objectmodule", []string{capitals}},
+			{"", "ObjectModule", []string{capitals}},
+			{"", "МодульОбъекта", []string{capitals, custom}},
+			{"", "МодульФормы", []string{epfForm, extForm}},
+			{"", "Модуль", nil},
+			{"Document", "", []string{capitals, custom}},
 		} {
 			text := searchCodeText(t, index, map[string]any{
 				"query": "ОбщаяЛогика", "category": tt.category, "module": tt.module, "mode": mode,
@@ -824,40 +820,53 @@ func TestNewSearchCodeHandler_LiteralFilterKeepsItsSpaces(t *testing.T) {
 }
 
 // TestNewSearchCodeHandler_RuntimeIngestedValues pins the values a caller
-// supplies with IndexDocWithMeta. The exact Russian name of a kind or a module
-// type is that kind or type and is found by its English name too; any other
-// value is a name, found by its own spelling only, even where a module of the
-// dump stores the same spelling as a kind (Document of the older layout). A
-// value that arrives decomposed is composed first.
+// supplies with IndexDocWithMeta: they are names, not a kind or a module type,
+// whatever they spell, and are found by the filter as entered. A recognised
+// alias selects a module of the dump by its type and a caller's value only where
+// the caller wrote that very spelling: objectmodule finds a handler named
+// objectmodule and not one named МодульОбъекта, МодульОбъекта the other way
+// round, and objectmodule does not find МодульОбъекта.bsl, which is no module
+// file. A value that arrives decomposed is composed first.
 func TestNewSearchCodeHandler_RuntimeIngestedValues(t *testing.T) {
 	dir := t.TempDir()
-	mkBSL(t, dir, "Document/Старый/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Real/Ext/ObjectModule.bsl", filterTestBody)
+	mkBSL(t, dir, "Documents/Custom/Ext/МодульОбъекта.bsl", filterTestBody)
+	mkBSL(t, dir, "Document/Legacy/Ext/ObjectModule.bsl", filterTestBody)
 
 	const (
-		old        = "Document.Старый.МодульОбъекта"
-		typed      = "ext.Live.Документ.Свой.МодульОбъекта"
-		anName     = "ext.Live.Document.Чужой"
+		real       = "Документ.Real.МодульОбъекта"
+		custom     = "Документ.Custom.МодульОбъекта"
+		legacy     = "Document.Legacy.МодульОбъекта"
+		handlerRu  = "ext.МодульОбъекта.HTTPHandler.Обработчик"
+		handlerLc  = "ext.objectmodule.HTTPHandler.Обработчик"
+		callerRu   = "ext.Live.Документ.Свой.МодульОбъекта"
 		decomposed = "ext.Live.ОбщийМодуль.Разложенный.Модуль"
 	)
-	all := []string{old, typed, anName, decomposed}
+	all := []string{real, custom, legacy, handlerRu, handlerLc, callerRu, decomposed}
 	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
-		if err := index.IndexDocWithMeta(typed, filterTestBody, "Документ", "МодульОбъекта"); err != nil {
-			t.Fatalf("IndexDocWithMeta: %v", err)
-		}
-		if err := index.IndexDocWithMeta(anName, filterTestBody, "Document", "Live"); err != nil {
-			t.Fatalf("IndexDocWithMeta: %v", err)
-		}
-		if err := index.IndexDocWithMeta(decomposed, filterTestBody, "Общи\u0438\u0306Модуль", "Модуль"); err != nil {
-			t.Fatalf("IndexDocWithMeta: %v", err)
+		for _, d := range []struct{ id, category, module string }{
+			{handlerRu, "Расширение", "МодульОбъекта"},
+			{handlerLc, "Расширение", "objectmodule"},
+			{callerRu, "Документ", "МодульОбъекта"},
+			{decomposed, "Общи\u0438\u0306Модуль", "Модуль"},
+		} {
+			if err := index.IndexDocWithMeta(d.id, filterTestBody, d.category, d.module); err != nil {
+				t.Fatalf("IndexDocWithMeta(%s): %v", d.id, err)
+			}
 		}
 		for _, tt := range []struct {
 			category, module string
 			want             []string
 		}{
-			{"Документ", "", []string{old, typed}},
-			{"Document", "", []string{old, typed, anName}},
-			{"", "ObjectModule", []string{old, typed}},
-			{"CommonModule", "", []string{decomposed}},
+			{"", "objectmodule", []string{real, legacy, handlerLc}},
+			{"", "ObjectModule", []string{real, legacy}},
+			{"", "OBJECTMODULE", []string{real, legacy}},
+			{"", "МодульОбъекта", []string{real, legacy, custom, handlerRu, callerRu}},
+			{"Расширение", "objectmodule", []string{handlerLc}},
+			{"Документ", "", []string{real, custom, legacy, callerRu}},
+			{"Document", "", []string{real, custom, legacy}},
+			{"ОбщийМодуль", "", []string{decomposed}},
+			{"CommonModule", "", nil},
 		} {
 			text := searchCodeText(t, index, map[string]any{
 				"query": "ОбщаяЛогика", "category": tt.category, "module": tt.module, "mode": mode,

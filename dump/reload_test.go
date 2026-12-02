@@ -750,3 +750,57 @@ func TestReload_FromLegacyFlatCache(t *testing.T) {
 		t.Fatal("the second reload of an unchanged dump still rebuilt")
 	}
 }
+
+// TestIndexDocWithMeta_ReplacesTheEntryOfItsID pins that ingesting a document
+// again under the same ID replaces its path index entry with the document: the
+// filters select it by the values it holds now, in every mode, and no longer by
+// the ones it held before.
+func TestIndexDocWithMeta_ReplacesTheEntryOfItsID(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Document/Legacy/Ext/ObjectModule.bsl", "Процедура Прочее()\nКонецПроцедуры\n")
+	idx := openReloadableIndex(t, dir, t.TempDir())
+
+	const id = "ext.Live.Перенесённый"
+	const body = "Процедура ПеренесённыйМаркер()\nКонецПроцедуры\n"
+	if err := idx.IndexDocWithMeta(id, body, "ОбщийМодуль", "Модуль"); err != nil {
+		t.Fatalf("IndexDocWithMeta: %v", err)
+	}
+	if err := idx.IndexDocWithMeta(id, body, "Документ", "Модуль"); err != nil {
+		t.Fatalf("IndexDocWithMeta again: %v", err)
+	}
+	for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
+		for category, want := range map[string]int{"Документ": 1, "ОбщийМодуль": 0} {
+			params := SearchParams{Query: "ПеренесённыйМаркер", Mode: mode, Category: category, Limit: 50}
+			if _, total, err := idx.Search(params); err != nil || total != want {
+				t.Errorf("%s, category %s: total=%d err=%v, want %d", mode, category, total, err, want)
+			}
+		}
+	}
+}
+
+// TestReload_KeepsTheEntriesOfIngestedDocuments pins that a document a caller
+// ingested into the overlay, which a reload does not replace, keeps the values
+// the caller gave it in the path index across the reload: the filters still
+// select it by its literal module name, in every mode.
+func TestReload_KeepsTheEntriesOfIngestedDocuments(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Documents/Real/Ext/ObjectModule.bsl", "Процедура Прочее()\nКонецПроцедуры\n")
+	idx := openReloadableIndex(t, dir, t.TempDir())
+
+	const id = "ext.objectmodule.HTTPHandler.Обработчик"
+	if err := idx.IndexDocWithMeta(id, "Процедура ОбработчикМаркер()\nКонецПроцедуры\n", "Расширение", "objectmodule"); err != nil {
+		t.Fatalf("IndexDocWithMeta: %v", err)
+	}
+	mkBSLFile(t, dir, "CommonModules/Свежий/Ext/Module.bsl", "Процедура Свежий() Экспорт\nКонецПроцедуры\n")
+	mustReload(t, idx)
+
+	for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
+		for _, f := range []SearchParams{{Module: "objectmodule"}, {Category: "Расширение"}, {}} {
+			f.Query, f.Mode, f.Limit = "ОбработчикМаркер", mode, 50
+			if _, total, err := idx.Search(f); err != nil || total != 1 {
+				t.Errorf("%s, category %q, module %q after the reload: total=%d err=%v, want 1",
+					mode, f.Category, f.Module, total, err)
+			}
+		}
+	}
+}

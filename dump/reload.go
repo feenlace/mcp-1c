@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
@@ -311,7 +313,7 @@ func (idx *Index) Reload() (ReloadReport, error) {
 	}
 
 	oldShards, oldReg := idx.swapGeneration(sigAfter, shards, reg,
-		names, pathByName, pathToDocID, NewPathIndex(names), input.layout)
+		names, pathByName, pathToDocID, NewPathIndexWithFiles(names, pathByName), input.layout)
 
 	// Retire the old generation only AFTER the swap has published its replacement.
 	// alias.Swap took the alias write lock, so no search is inside these shards and
@@ -406,6 +408,22 @@ func (idx *Index) swapGeneration(
 	idx.pathIndex = pathIndex
 	idx.reloadLayout.Store(&layout)
 	idx.noteCollapsedKeys(names)
+	// The overlay is not replaced, so the documents a caller ingested into it are
+	// still served: they go back into the names and the path index with the values
+	// the caller gave them, or a filter would stop selecting them. A dump module of
+	// the same ID keeps its own entry. names is the generation's own slice, which
+	// the caller still reads, so it is copied before anything is added to it.
+	if len(idx.overlayMeta) > 0 {
+		idx.names = slices.Clone(names)
+	}
+	for _, id := range slices.Sorted(maps.Keys(idx.overlayMeta)) {
+		if pathIndex.Contains(id) {
+			continue
+		}
+		meta := idx.overlayMeta[id]
+		idx.names = append(idx.names, id)
+		pathIndex.AddEntryWithMeta(id, meta.category, meta.module)
+	}
 	// The attached generation is always opened read-only, so an index that was
 	// serving a legacy read-write flat cache becomes read-only after its first
 	// reload. Runtime writes are rejected from here on, exactly as they are for a
