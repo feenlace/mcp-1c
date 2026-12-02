@@ -664,6 +664,7 @@ func TestSearchCodeDescription_EnglishFilterNamesHold(t *testing.T) {
 		"Constants/Конст/Ext/ValueManagerModule.bsl",
 		"CommonModules/Общий/Ext/Module.bsl",
 		"Ext/SessionModule.bsl",
+		"Documents/Док/Forms/Ф2/Ext/Form/FormModule.bsl",
 	} {
 		mkBSL(t, dir, path, filterTestBody)
 	}
@@ -711,11 +712,15 @@ func TestSearchCodeDescription_EnglishFilterNamesHold(t *testing.T) {
 				tt.param, tt.english, tt.russian, english, tt.russian, russian)
 		}
 	}
-	if !strings.Contains(schema.Properties["module"].Description, "FormModule не принимается") {
-		t.Error("the module description no longer turns FormModule away; update this test with it")
+	module := schema.Properties["module"].Description
+	if !strings.Contains(module, "FormModule найдёт только файл FormModule.bsl") || !strings.Contains(module, "Ext/SessionModule.bsl") {
+		t.Error("the module description no longer says what FormModule and Module select; update this test with it")
 	}
-	if text := answer("module", "FormModule"); !strings.Contains(text, "Ничего не найдено") {
-		t.Errorf("module FormModule selected something the description says it does not:\n%s", text)
+	if text := answer("module", "FormModule"); !strings.Contains(text, "Документ.Док.Форма.Ф2.FormModule") || strings.Contains(text, "МодульФормы") {
+		t.Errorf("module FormModule did not select the file of that name alone:\n%s", text)
+	}
+	if text := answer("module", "Module"); !strings.Contains(text, "Конфигурация.МодульСеанса.Модуль") {
+		t.Errorf("module Module lost the configuration module the description promises:\n%s", text)
 	}
 }
 
