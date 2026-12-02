@@ -200,6 +200,33 @@ type FormHandlerInfo struct {
 // for the English singular.
 var serviceFormDumpDirs = []string{"DocumentJournals", "SettingsStorages", "FilterCriteria"}
 
+// appliedKind returns the key of objectTypeToDumpDir that objectType names,
+// compared without regard to case, as 1C compares names: catalog is Catalog.
+// Only the English singular is a key, so a Russian or a plural name is not an
+// applied kind here.
+func appliedKind(objectType string) (string, bool) {
+	if _, ok := objectTypeToDumpDir[objectType]; ok {
+		return objectType, true
+	}
+	for kind := range objectTypeToDumpDir {
+		if strings.EqualFold(kind, objectType) {
+			return kind, true
+		}
+	}
+	return "", false
+}
+
+// CanonicalKind returns objectType as the 1C service expects it in a request:
+// an applied kind spelled as objectTypeToDumpDir spells it, since the
+// service's table of kinds compares them case-sensitively, and any other name
+// composed (NFC), as object names are sent.
+func CanonicalKind(objectType string) string {
+	if kind, ok := appliedKind(objectType); ok {
+		return kind
+	}
+	return NFC(objectType)
+}
+
 // serviceFormDumpDir returns the dump directory of a kind serviceFormDumpDirs
 // names, by kindOfDumpDir.
 func serviceFormDumpDir(objectType string) (string, bool) {
@@ -362,7 +389,8 @@ var maxFormFileBytes int64 = 16 << 20
 // symlinked Form.xml is neither read NOR listed, so the return value cannot serve
 // as an existence oracle for paths outside the dump.
 func FindFormFiles(dumpDir, objectType, objectName string) (map[string]string, error) {
-	dirName, known := objectTypeToDumpDir[objectType]
+	kind, known := appliedKind(objectType)
+	dirName := objectTypeToDumpDir[kind]
 	if !known {
 		dirName, known = serviceFormDumpDir(objectType)
 	}

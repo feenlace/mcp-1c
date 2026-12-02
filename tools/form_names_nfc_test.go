@@ -214,3 +214,46 @@ func TestFormFromDump_AutoChoiceByComposedName(t *testing.T) {
 		t.Errorf("picked %q, want Иволга", form.Name)
 	}
 }
+
+// TestNewFormStructureHandler_AppliedKindInAnyCase pins an applied kind against
+// its case: catalog is Catalog, as 1C compares names. The form is read from the
+// dump and the 1C service is asked for /form/Catalog/..., the spelling its
+// case-sensitive table of kinds knows, so both spellings get the same answer.
+// catalog used to miss the dump (unknown_type) and get a 404 from the service.
+func TestNewFormStructureHandler_AppliedKindInAnyCase(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path != "/form/Catalog/Валюты" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": "ФормаЭлемента", "title": "Заголовок от сервиса"})
+	}))
+	t.Cleanup(srv.Close)
+	dumpDir := t.TempDir()
+	writeDumpForm(t, dumpDir, "Catalogs", "Валюты", "ФормаЭлемента", formXMLWithTitle("", "Поле"))
+
+	answers := map[string]string{}
+	for _, kind := range []string{"Catalog", "catalog", "CATALOG"} {
+		result, err := callFormHandler(t, srv.URL, dumpDir, kind, "Валюты", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		answers[kind] = resultText(t, result)
+	}
+	if !strings.Contains(answers["Catalog"], "Заголовок от сервиса") || !strings.Contains(answers["Catalog"], "Поле") {
+		t.Fatalf("control failed: Catalog did not get the service's title and the dump's element:\n%s", answers["Catalog"])
+	}
+	for _, kind := range []string{"catalog", "CATALOG"} {
+		if answers[kind] != answers["Catalog"] {
+			t.Errorf("kind %q answered differently from Catalog:\n%s", kind, answers[kind])
+		}
+	}
+	for _, path := range paths {
+		if path != "/form/Catalog/Валюты" {
+			t.Errorf("the service was asked for %q", path)
+		}
+	}
+}

@@ -136,13 +136,18 @@ func TestObjectDirInRoot_ListsTheKindOnlyForAnAbsentObject(t *testing.T) {
 	}
 
 	// POSITIVE CONTROL: an object absent as asked is looked up in the listing,
-	// and the counter sees that read.
+	// and the counter sees that read. It needs a filesystem that tells the two
+	// normal forms apart (Windows, Linux); APFS finds the decomposed directory by
+	// the composed name, and there is then nothing to look up.
+	if _, err := os.Lstat(filepath.Join(dumpDir, "Catalogs", langNameNFC)); err == nil {
+		t.Skip("this filesystem finds the decomposed directory by the composed name")
+	}
 	cost = extensionScanCost{}
 	got := objectDirInRoot(root, "Catalogs", langNameNFC, &cost)
 	if cost.ReadDirs != 1 {
 		t.Fatalf("control failed: %d listings read for an object absent as asked, want 1", cost.ReadDirs)
 	}
-	if entries, _ := os.ReadDir(filepath.Join(dumpDir, "Catalogs")); len(entries) == 2 && got != filepath.Join("Catalogs", langNameNFD) {
+	if got != filepath.Join("Catalogs", langNameNFD) {
 		t.Errorf("path %q, want the decomposed spelling the directory lists", got)
 	}
 }

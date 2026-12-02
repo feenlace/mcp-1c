@@ -138,8 +138,9 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		// Hit the 1C HTTP endpoint for the form's Name and Title (Synonym).
 		var form onec.FormStructure
 		// Composed, the spelling 1C names its metadata in: a name copied from a
-		// dump unpacked on macOS arrives decomposed and would not be found.
-		endpoint := fmt.Sprintf("/form/%s/%s", dump.NFC(input.ObjectType), dump.NFC(input.ObjectName))
+		// dump unpacked on macOS arrives decomposed and would not be found. The
+		// kind goes as the service's case-sensitive table of kinds spells it.
+		endpoint := fmt.Sprintf("/form/%s/%s", dump.CanonicalKind(input.ObjectType), dump.NFC(input.ObjectName))
 		var httpErr error
 		if !dumpOnlyKind {
 			httpErr = client.Get(ctx, endpoint, &form)
@@ -778,7 +779,7 @@ var dumpLegReasonText = map[dumpLegReason]string{
 	dumpReasonUnknownType: "вид объекта из выгрузки не читается. Проверьте значение object_type: " +
 		"формы читаются для прикладных видов (Document, Catalog и другие), а также для журнала " +
 		"документов, хранилища настроек, критерия отбора и общей формы под именами " +
-		strings.Join(dump.FormKindNames(), ", ") + ". Имя вида пишется в единственном числе.",
+		strings.Join(dump.FormKindNames(), ", ") + ". Имя вида пишется в единственном числе, регистр букв значения не имеет.",
 	dumpReasonNotFound: "формы этого объекта в выгрузке нет. Проверьте имя объекта и полноту " +
 		"выгрузки конфигурации, указанной в `--dump`.",
 	dumpReasonNotRegular: "файл формы в выгрузке не является обычным файлом и прочитан не был. " +
