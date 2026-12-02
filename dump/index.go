@@ -2935,6 +2935,11 @@ func (idx *Index) SearchWithStats(params SearchParams) ([]Match, SearchStats, er
 	}
 }
 
+// beforeSmartSearch runs in searchSmart after the filter values are taken from
+// the path index and before the shards are searched. A test sets it to land a
+// reload exactly there; production leaves it empty.
+var beforeSmartSearch = func() {}
+
 // keywordFilter builds the full-text half of a category or module type filter:
 // a document passes when its keyword field holds any spelling of what the filter
 // names. stored are the values the path index keeps the selected modules under
@@ -2986,6 +2991,13 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 
 	var q query.Query = mq
 
+	// The filter values are taken from the path index and the shards are searched
+	// under one read lock. swapGeneration replaces both under the write lock, so
+	// the values always describe the generation searched: a reload that changes
+	// how a kind is stored (Documents/ to Document/) cannot leave the query
+	// asking the new shards for the old spelling and answering with a false zero.
+	idx.mu.RLock()
+
 	// Apply namespace/category/module filters as conjunction. Each filter is its
 	// own field, so they intersect rather than compete for one slot.
 	if params.Namespace != "" || params.Category != "" || params.Module != "" {
@@ -2995,9 +3007,7 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 			tq.SetField("namespace")
 			queries = append(queries, tq)
 		}
-		idx.mu.RLock()
 		categories, moduleTypes, others := idx.pathIndex.fullTextFilter(params.Category, params.Module)
-		idx.mu.RUnlock()
 		if params.Category != "" {
 			queries = append(queries, keywordFilter("category", params.Category, categories))
 		}
@@ -3043,7 +3053,9 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 		&search.SortDocID{Desc: false},
 	}
 
+	beforeSmartSearch()
 	result, err := idx.alias.Search(req)
+	idx.mu.RUnlock()
 	if err != nil {
 		// AN INDEX WITH NOTHING IN IT IS NOT A FAILED SEARCH. bleve refuses to search
 		// an alias holding no indexes, and an empty dump legitimately produces exactly

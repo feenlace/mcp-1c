@@ -623,6 +623,61 @@ func TestReload_ConcurrentSearchesNeverPanicOrEmpty(t *testing.T) {
 		searches.Load(), reloads, rep.ModulesBefore, rep.ModulesAfter, rep.Elapsed)
 }
 
+// TestReload_SmartFilterAndSearchShareOneGeneration pins that a smart search
+// takes its filter values and searches on one generation. The reload here moves
+// a document from Documents/ (stored as Документ) to Document/ (stored as given)
+// and lands between the two steps when it can: at once when nothing holds the
+// index there, after the search when the search holds it. Values of one
+// generation asked of the other's shards select nothing, and the document,
+// present in both dumps, would be answered with a false zero.
+func TestReload_SmartFilterAndSearchShareOneGeneration(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Documents/Target/Ext/ObjectModule.bsl", "Процедура ЦелевойМаркер()\nКонецПроцедуры\n")
+	idx := openReloadableIndex(t, dir, t.TempDir())
+	params := SearchParams{Query: "ЦелевойМаркер", Mode: SearchModeSmart, Category: "Document", Limit: 50}
+	if _, total, err := idx.Search(params); err != nil || total != 1 {
+		t.Fatalf("before the reload: total=%d err=%v, want 1", total, err)
+	}
+
+	if err := os.RemoveAll(filepath.Join(dir, "Documents")); err != nil {
+		t.Fatal(err)
+	}
+	mkBSLFile(t, dir, "Document/Target/Ext/ObjectModule.bsl", "Процедура ЦелевойМаркер()\nКонецПроцедуры\n")
+
+	reloaded := make(chan error, 1)
+	orig := beforeSmartSearch
+	t.Cleanup(func() { beforeSmartSearch = orig })
+	var once sync.Once
+	beforeSmartSearch = func() {
+		once.Do(func() {
+			if idx.mu.TryLock() {
+				idx.mu.Unlock()
+				_, err := idx.Reload()
+				reloaded <- err
+				return
+			}
+			go func() {
+				_, err := idx.Reload()
+				reloaded <- err
+			}()
+		})
+	}
+	_, during, err := idx.SearchWithStats(params)
+	if err != nil {
+		t.Fatalf("search during the reload: %v", err)
+	}
+	if err := <-reloaded; err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	beforeSmartSearch = orig
+	if during.Total != 1 {
+		t.Errorf("search during the reload: total=%d, want 1", during.Total)
+	}
+	if _, total, err := idx.Search(params); err != nil || total != 1 {
+		t.Errorf("after the reload: total=%d err=%v, want 1", total, err)
+	}
+}
+
 // TestReload_ContentCacheKeepsRuntimeDocuments checks the swap drops file-backed
 // cache entries (whose revision the new generation may contradict) while keeping
 // documents a caller pushed in at runtime, which have no file to revalidate.
