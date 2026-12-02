@@ -113,3 +113,40 @@ func TestNewFormStructureHandler_ObjectNameReachesTheServiceComposed(t *testing.
 	}
 }
 
+// TestNewFormStructureHandler_ServiceFormNameInEitherNormalForm pins the merge
+// of the 1C reply with the form read from the dump when the two spell one name
+// in different normal forms. It is one form: the service's title and command
+// stay beside the dump's element. Compared as bytes, the names differed, the
+// dump form replaced the reply wholesale and the title and command were lost.
+func TestNewFormStructureHandler_ServiceFormNameInEitherNormalForm(t *testing.T) {
+	for _, tc := range []struct{ name, service, onDisk string }{
+		{"service NFD, dump NFC", settingsNFD, settingsNFC},
+		{"service NFC, dump NFD", settingsNFC, settingsNFD},
+		{"both NFD", settingsNFD, settingsNFD},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name":     tc.service,
+					"title":    "Заголовок от сервиса",
+					"commands": []map[string]any{{"name": "КомандаОтСервиса", "action": "Выполнить"}},
+				})
+			}))
+			t.Cleanup(srv.Close)
+			dumpDir := t.TempDir()
+			writeDumpForm(t, dumpDir, "Catalogs", "Валюты", tc.onDisk, formXMLWithTitle("", "Поле"))
+
+			result, err := callFormHandler(t, srv.URL, dumpDir, "Catalog", "Валюты", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := resultText(t, result)
+			for _, want := range []string{"Заголовок от сервиса", "КомандаОтСервиса", "Поле"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("the answer lost %q:\n%s", want, text)
+				}
+			}
+		})
+	}
+}

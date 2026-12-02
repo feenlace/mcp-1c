@@ -1101,6 +1101,9 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 // response then shows no title line at all, which is the intended trade: a
 // missing title leaves the answer incomplete, a borrowed one makes it false.
 //
+// The names are compared composed (NFC): the reply and the dump may spell one
+// name in different normal forms, and that is still one form.
+//
 // When the two names agree, both sources describe the same form, so HTTP data
 // is not foreign and the older per-collection merge applies: a non-empty dump
 // collection wins, because Form.xml holds the form's declared contents in full
@@ -1122,7 +1125,7 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 // exchange for a summary table. The lists themselves come from the dump either
 // way, which is why they can be merged on their own line without a branch.
 func mergeDumpIntoForm(form *onec.FormStructure, dumpForm *onec.FormStructure, dumpLists []dump.FormDynamicList) []dump.FormDynamicList {
-	if suppliesNameBoundStructure(dumpForm) && dumpForm.Name != "" && dumpForm.Name != form.Name {
+	if suppliesNameBoundStructure(dumpForm) && dumpForm.Name != "" && dump.NFC(dumpForm.Name) != dump.NFC(form.Name) {
 		*form = *dumpForm
 		return dumpLists
 	}
