@@ -13,10 +13,11 @@ type PathEntry struct {
 	ObjectName string // e.g. "РеализацияТоваров"
 	ModuleType string // e.g. "МодульОбъекта"
 
-	// kind and moduleType are what the entry IS, as the path it was derived
-	// from tells: the kind its category names (categoryKind) and the module type
-	// its file holds (keyModuleType). An entry whose slots its caller supplied
-	// (AddEntryWithMeta) has neither: its values are names, not types.
+	// kind and moduleType are what the entry IS: the kind its category names
+	// (categoryKind) and the module type its key carries, which the key
+	// derivation takes from the path (moduleTypeOfFile). An entry whose slots its
+	// caller supplied (AddEntryWithMeta) is of a kind or a type only where the
+	// caller gave its exact Russian name; any other value is a name.
 	kind       string
 	moduleType string
 }
@@ -438,20 +439,33 @@ func (pi *PathIndex) AddEntryWithMeta(docID, category, moduleType string) {
 	// namespace filter differently depending on which entry point built it.
 	namespace, _, objectName, _ := splitModuleKey(docID)
 
-	pi.addEntryInternal(PathEntry{
+	// A caller's value is a type only when it is the exact Russian name of one;
+	// any other, an English name included, is a name and is matched literally.
+	entry := PathEntry{
 		DocID:      docID,
 		Namespace:  namespace,
 		Category:   category,
 		ObjectName: objectName,
 		ModuleType: moduleType,
-	})
+	}
+	if _, ok := categoryNames[category]; ok {
+		entry.kind = category
+	}
+	if moduleTypeNames[moduleType] {
+		entry.moduleType = moduleType
+	}
+	pi.addEntryInternal(entry)
 }
 
 // typedEntry returns an entry derived from its key with what it is filled in:
-// the kind its category names and the module type its file holds.
+// the kind its category names and the module type its key carries.
 func typedEntry(entry PathEntry) PathEntry {
-	entry.kind, _ = categoryKind(entry.Category)
-	entry.moduleType = keyModuleType(entry.DocID, entry.Category, entry.ModuleType)
+	if kind, ok := categoryKind(entry.Category); ok {
+		entry.kind = kind
+	}
+	if moduleTypeNames[entry.ModuleType] {
+		entry.moduleType = entry.ModuleType
+	}
 	return entry
 }
 

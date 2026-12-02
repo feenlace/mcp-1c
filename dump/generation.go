@@ -237,7 +237,15 @@ const (
 	// their full relative paths.
 	// v11: standalone forms and colliding BSL paths have distinct DocIDs.
 	// v12: cache admission binds document IDs to effective extension ownership.
-	dumpIndexSchemaVersion = 12
+	// v13: the module type in a docID comes from the path and not from the
+	// spelling of the file name. module.bsl, OBJECTMODULE.BSL and
+	// sessionmodule.bsl key as their platform spelling does, a common module in
+	// the older layout's singular CommonModule directory keys its Module.bsl as
+	// Модуль, a common module named Forms is no form, and a form of an
+	// older-layout object keys under its kind rather than as a standalone form.
+	// The search filters type each entry by its key, so a v12 generation would
+	// keep the old keys and answer the module filter by the file name's spelling.
+	dumpIndexSchemaVersion = 13
 
 	// zapSegmentVersion is the scorch zap segment format version used by every
 	// build path (buildShardOffline / buildIndexBuilder forceSegmentVersion) and

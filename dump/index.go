@@ -514,21 +514,15 @@ var configModuleNames = map[string]string{
 	"OrdinaryApplicationModule.bsl": "МодульОбычногоПриложения",
 }
 
-// moduleEnToRu maps a lowercase English module name, the file name without
-// ".bsl" ("objectmodule", "managermodule"), to the Russian module type the index
-// stores. Derived from moduleNameSuffixes. "Module" is left out: Module.bsl is a
-// form module or an object's own module depending on its directory, so the file
-// name stands for both (moduleTypesOf). configModuleNames is left out too: a
-// configuration module is keyed Конфигурация.МодульСеанса.Модуль, its name
-// stands in the object slot and its module type is configModuleSuffix, so no
-// module type selects it.
-var moduleEnToRu = func() map[string]string {
+// moduleFileByStem maps a module file name without ".bsl", in lowercase, to the
+// platform's spelling of the file ("objectmodule" -> "ObjectModule.bsl"). It is
+// the one table both sides read a module file name through: the key derivation
+// (moduleFileOf) and the module filter (ModuleNameRu, moduleTypesOf), so a file
+// and a filter name a module the same way whatever their case.
+var moduleFileByStem = func() map[string]string {
 	m := make(map[string]string, len(moduleNameSuffixes))
-	for file, ru := range moduleNameSuffixes {
-		if file == "Module.bsl" {
-			continue
-		}
-		m[strings.ToLower(strings.TrimSuffix(file, ".bsl"))] = ru
+	for file := range moduleNameSuffixes {
+		m[strings.ToLower(strings.TrimSuffix(file, ".bsl"))] = file
 	}
 	return m
 }()
@@ -539,10 +533,12 @@ var moduleEnToRu = func() map[string]string {
 // ("ObjectModule", "ManagerModule") is mapped case-insensitively; anything else,
 // including a Russian name, "FormModule" and the configuration modules
 // ("SessionModule"), is returned unchanged. So is "Module", which names a file
-// and not one type: see moduleTypesOf.
+// and not one type: see moduleTypesOf. configModuleNames is left out on
+// purpose: a configuration module is keyed Конфигурация.МодульСеанса.Модуль, its
+// name stands in the object slot and its module type is configModuleSuffix.
 func ModuleNameRu(module string) string {
-	if ru, ok := moduleEnToRu[strings.ToLower(module)]; ok {
-		return ru
+	if file, ok := moduleFileByStem[strings.ToLower(module)]; ok && file != "Module.bsl" {
+		return moduleNameSuffixes[file]
 	}
 	return module
 }
@@ -584,29 +580,61 @@ func moduleTypesOf(filter string) []string {
 	return nil
 }
 
-// moduleFileNames maps a module file name in lowercase to the platform's
-// spelling of it ("objectmodule.bsl" -> "ObjectModule.bsl").
-var moduleFileNames = func() map[string]string {
-	m := make(map[string]string, len(moduleNameSuffixes))
-	for file := range moduleNameSuffixes {
-		m[strings.ToLower(file)] = file
+// bslStem returns a file name without its ".bsl" extension, which is matched in
+// any case, as the dump walk matches it.
+func bslStem(fileName string) string {
+	if n := len(fileName) - len(".bsl"); n >= 0 && strings.EqualFold(fileName[n:], ".bsl") {
+		return fileName[:n]
 	}
-	return m
-}()
+	return fileName
+}
+
+// moduleFileOf returns the platform's spelling of a module file name given in
+// any case ("objectmodule.bsl", "MODULE.BSL"), and false when it names no module
+// file.
+func moduleFileOf(fileName string) (string, bool) {
+	file, ok := moduleFileByStem[strings.ToLower(bslStem(fileName))]
+	return file, ok
+}
+
+// configModuleOf returns the configuration module a file directly under the
+// root Ext directory holds, its name given in any case, and false when it holds
+// none.
+func configModuleOf(fileName string) (string, bool) {
+	for file, ru := range configModuleNames {
+		if strings.EqualFold(file, fileName) {
+			return ru, true
+		}
+	}
+	return "", false
+}
+
+// plainModuleKind reports whether a kind directory or a stored category names
+// one of the kinds of plainModuleDirs, in whichever number and case it is
+// spelled (categoryKind): CommonModule of an older dump is the kind
+// CommonModules is.
+func plainModuleKind(category string) bool {
+	kind, ok := categoryKind(category)
+	if !ok {
+		return false
+	}
+	for dir := range plainModuleDirs {
+		if dumpDirNames[dir] == kind {
+			return true
+		}
+	}
+	return false
+}
 
 // moduleTypeOfFile returns the module type a module file holds, and false when
 // the name, in any case, is not a module file name. plainKind reports whether
-// the object's dump directory is in plainModuleDirs and inForm whether the file
-// sits in one of its forms: Module.bsl is the object's own module
-// (configModuleSuffix) of a plain kind outside a form, and a form module
-// otherwise.
-//
-// It is the one rule for both sides of a module filter: baseConfigModuleName
-// keys a module by it, and the path index types each entry by it
-// (keyModuleType), so a file spelled module.bsl, keyed by its name as given, has
-// the type Module.bsl has in the same place.
+// the object is of a kind in plainModuleDirs (plainModuleKind) and inForm
+// whether the file sits in one of its forms: Module.bsl is the object's own
+// module (configModuleSuffix) of a plain kind outside a form, and a form module
+// otherwise. baseConfigModuleName keys every module file by it, so the type in
+// a key never depends on how the file name is spelled.
 func moduleTypeOfFile(fileName string, plainKind, inForm bool) (string, bool) {
-	file, ok := moduleFileNames[strings.ToLower(fileName)]
+	file, ok := moduleFileOf(fileName)
 	if !ok {
 		return "", false
 	}
@@ -614,39 +642,6 @@ func moduleTypeOfFile(fileName string, plainKind, inForm bool) (string, bool) {
 		return configModuleSuffix, true
 	}
 	return moduleNameSuffixes[file], true
-}
-
-// keyModuleType returns the module type of the module a path-derived key names,
-// or "" when its module slot names none. category and module are the key's
-// slots (splitModuleKey). A module slot holding a module type is that type; one
-// holding a file name the platform spells otherwise ("objectmodule", "module")
-// is typed by moduleTypeOfFile from what the key keeps of the path: the
-// category the dump directory became, and the "Форма" pair a form adds.
-func keyModuleType(docID, category, module string) string {
-	if moduleTypeNames[module] {
-		return module
-	}
-	plainKind := false
-	for dir := range plainModuleDirs {
-		if dumpDirNames[dir] == category {
-			plainKind = true
-			break
-		}
-	}
-	parts := strings.Split(docID, ".")
-	start := 0
-	if strings.HasPrefix(docID, extKeyPrefix) && len(parts) >= 5 && parts[2] == category {
-		start = 2
-	}
-	inForm := false
-	for i := start + 2; i+1 < len(parts)-1; i += 2 {
-		if parts[i] == subdirSegmentNames["Forms"] {
-			inForm = true
-			break
-		}
-	}
-	moduleType, _ := moduleTypeOfFile(module+".bsl", plainKind, inForm)
-	return moduleType
 }
 
 // extensionDirName is the top-level dump directory that holds configuration
@@ -790,7 +785,7 @@ func anchorKindOK(r []string) bool {
 		if len(r) != 2 {
 			return false
 		}
-		_, ok := configModuleNames[r[1]]
+		_, ok := configModuleOf(r[1])
 		return ok
 	}
 
@@ -822,7 +817,7 @@ func anchorKindOK(r []string) bool {
 		return false
 	}
 
-	_, ok := moduleNameSuffixes[r[len(r)-1]]
+	_, ok := moduleFileOf(r[len(r)-1])
 	return ok
 }
 
@@ -856,6 +851,30 @@ func anchorIndex(parts []string) int {
 		}
 	}
 	return 0
+}
+
+// olderLayoutForm reports whether parts, taken from the dump root, are the form
+// module of an object in a dump of the older layout: a kind directory named in
+// the singular (Document, which categoryKind knows and dumpDirNames does not),
+// the object, nested pairs every one of which subdirSegmentNames knows, the last
+// of them a form, and Ext/Form/<file>.
+func olderLayoutForm(parts []string) bool {
+	n := len(parts)
+	if n < 7 || (n-5)%2 != 0 {
+		return false
+	}
+	if _, plural := dumpDirNames[parts[0]]; plural {
+		return false
+	}
+	if kind, ok := categoryKind(parts[0]); !ok || kind == configModulePrefix {
+		return false
+	}
+	for i := 2; i < n-3; i += 2 {
+		if _, ok := subdirSegmentNames[parts[i]]; !ok {
+			return false
+		}
+	}
+	return parts[n-5] == "Forms"
 }
 
 // bslPathToModuleName converts a relative file path from the dump to a human-readable module name.
@@ -927,9 +946,13 @@ func deriveBSLModuleName(relPath string, standaloneForms bool) string {
 		return NFC("ext." + extName + "." + baseConfigModuleName(parts[2:]))
 	}
 
+	// A form of an object in a dump of the older layout, whose kind directory is
+	// singular (Document/Д/Forms/Ф/Ext/Form/Module.bsl), is no standalone form: it
+	// is keyed under its kind like the object's other modules.
 	if n := len(parts); standaloneForms && anchor == 0 && !(dumpRootMarker(parts[0]) && anchorShapeOK(parts)) && n >= 6 &&
+		!olderLayoutForm(parts) &&
 		parts[n-5] == "Forms" && parts[n-4] != "" && parts[n-6] != "" &&
-		parts[n-3] == "Ext" && parts[n-2] == "Form" && parts[n-1] == "Module.bsl" {
+		parts[n-3] == "Ext" && parts[n-2] == "Form" && strings.EqualFold(parts[n-1], "Module.bsl") {
 		return "Форма." + encodeKeyPath(NFC(strings.Join(parts[:n-3], "/"))) + ".МодульФормы"
 	}
 	return NFC(baseConfigModuleName(parts))
@@ -968,7 +991,7 @@ func baseConfigModuleName(parts []string) string {
 	// same branch covers an extension's own configuration modules: an extension
 	// root mirrors the configuration root, Ext directory included.
 	if len(parts) == 2 && parts[0] == configModuleDirName {
-		if ru, ok := configModuleNames[parts[1]]; ok {
+		if ru, ok := configModuleOf(parts[1]); ok {
 			return configModulePrefix + "." + ru + "." + configModuleSuffix
 		}
 	}
@@ -981,20 +1004,6 @@ func baseConfigModuleName(parts []string) string {
 	}
 
 	objectName := parts[1]
-
-	// Determine suffix from the file name: the module type of a file spelled
-	// the platform's way, the name itself of any other.
-	fileName := parts[len(parts)-1]
-	suffix := strings.TrimSuffix(fileName, ".bsl")
-
-	// Fix: the kinds in plainModuleDirs use "Модуль", not "МодульФормы", for
-	// Module.bsl — that file is their object module, not a form module. The
-	// Forms guard is the original one and keeps its intent: a path passing
-	// through a plural "Forms" segment IS a form module and must stay
-	// "МодульФормы" regardless of the kind. moduleTypeOfFile holds the rule.
-	if _, ok := moduleNameSuffixes[fileName]; ok {
-		suffix, _ = moduleTypeOfFile(fileName, plainModuleDirs[category], slices.Contains(parts, "Forms"))
-	}
 
 	// Every nested kind on the way down contributes its own ".<Вид>.<Имя>." to the
 	// key (e.g. ".Форма.ФормаДок." or ".Куб.К.ТаблицаИзмерения.Т."). The pairs are
@@ -1012,12 +1021,28 @@ func baseConfigModuleName(parts []string) string {
 	// slot. The loop stops at the first segment that is not a known kind, which for
 	// a well-formed path is the object's own "Ext".
 	var infix strings.Builder
+	inForm := false
 	for i := 2; i+1 < len(parts); i += 2 {
 		kind, ok := subdirSegmentNames[parts[i]]
 		if !ok {
 			break
 		}
 		infix.WriteString("." + kind + "." + parts[i+1])
+		inForm = inForm || parts[i] == "Forms"
+	}
+
+	// The suffix is the module type of a module file, whatever the case of its
+	// name, and the name itself without ".bsl" for any other file. The kinds in
+	// plainModuleDirs use "Модуль", not "МодульФормы", for Module.bsl: that file
+	// is their object module, not a form module, in either number of the kind
+	// directory. A Module.bsl inside a form is a form module regardless of the
+	// kind; "inside a form" is read from the positional pairs above, so an
+	// object that is itself named Forms is not one. moduleTypeOfFile holds the
+	// rule.
+	fileName := parts[len(parts)-1]
+	suffix, ok := moduleTypeOfFile(fileName, plainModuleKind(category), inForm)
+	if !ok {
+		suffix = bslStem(fileName)
 	}
 
 	return prefix + "." + objectName + infix.String() + "." + suffix
@@ -2774,6 +2799,9 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 		return fmt.Errorf("index not ready: cannot IndexDocWithMeta while building")
 	}
 
+	// Keys are NFC (bslPathToModuleName), and so are the caller's values the
+	// index keeps beside them, so a filter compares them in one form.
+	category, module = NFC(category), NFC(module)
 	namespace, _, _, _ := splitModuleKey(id)
 	doc := bslDocument{
 		Name:      id,
@@ -2976,6 +3004,42 @@ func keywordFilter(field, filter string, stored []string) query.Query {
 	return bleve.NewDisjunctionQuery(disjuncts...)
 }
 
+// filteredQuery returns the content query mq narrowed by the namespace,
+// category and module filters of params, as a conjunction: each filter is its
+// own field, so they intersect rather than compete for one slot. It reads the
+// path index, so the caller holds idx.mu.
+//
+// A stored value can be shared by modules the filter selects and modules it
+// does not (a caller's name beside a type of the same spelling): those are cut
+// out by ID, and the query becomes a BooleanQuery. A must-not clause adds
+// nothing to the score, so the ranking stays the content's.
+func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query {
+	if params.Namespace == "" && params.Category == "" && params.Module == "" {
+		return mq
+	}
+	queries := []query.Query{mq}
+	if params.Namespace != "" {
+		tq := bleve.NewTermQuery(params.Namespace)
+		tq.SetField("namespace")
+		queries = append(queries, tq)
+	}
+	categories, moduleTypes, others := idx.pathIndex.fullTextFilter(params.Category, params.Module)
+	if params.Category != "" {
+		queries = append(queries, keywordFilter("category", params.Category, categories))
+	}
+	if params.Module != "" {
+		queries = append(queries, keywordFilter("module", params.Module, moduleTypes))
+	}
+	var q query.Query = bleve.NewConjunctionQuery(queries...)
+	if len(others) > 0 {
+		bq := bleve.NewBooleanQuery()
+		bq.AddMust(q)
+		bq.AddMustNot(bleve.NewDocIDQuery(others))
+		q = bq
+	}
+	return q
+}
+
 // searchSmart performs full-text BM25 search via Bleve.
 //
 // The hits Bleve returns are re-read through GetContent, which refuses to serve
@@ -2989,45 +3053,7 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 	mq.SetField("content")
 	mq.Analyzer = analyzerBSL
 
-	var q query.Query = mq
-
-	// The filter values are taken from the path index and the shards are searched
-	// under one read lock. swapGeneration replaces both under the write lock, so
-	// the values always describe the generation searched: a reload that changes
-	// how a kind is stored (Documents/ to Document/) cannot leave the query
-	// asking the new shards for the old spelling and answering with a false zero.
-	idx.mu.RLock()
-
-	// Apply namespace/category/module filters as conjunction. Each filter is its
-	// own field, so they intersect rather than compete for one slot.
-	if params.Namespace != "" || params.Category != "" || params.Module != "" {
-		queries := []query.Query{mq}
-		if params.Namespace != "" {
-			tq := bleve.NewTermQuery(params.Namespace)
-			tq.SetField("namespace")
-			queries = append(queries, tq)
-		}
-		categories, moduleTypes, others := idx.pathIndex.fullTextFilter(params.Category, params.Module)
-		if params.Category != "" {
-			queries = append(queries, keywordFilter("category", params.Category, categories))
-		}
-		if params.Module != "" {
-			queries = append(queries, keywordFilter("module", params.Module, moduleTypes))
-		}
-		q = bleve.NewConjunctionQuery(queries...)
-		// A stored value can be shared by modules the filter selects and modules it
-		// does not (module.bsl of a form and of a common module): those are cut out
-		// by ID. A must-not clause adds nothing to the score, so the ranking stays
-		// the content's.
-		if len(others) > 0 {
-			bq := bleve.NewBooleanQuery()
-			bq.AddMust(q)
-			bq.AddMustNot(bleve.NewDocIDQuery(others))
-			q = bq
-		}
-	}
-
-	req := bleve.NewSearchRequestOptions(q, params.Limit, 0, false)
+	req := bleve.NewSearchRequestOptions(mq, params.Limit, 0, false)
 
 	// THE TIE-BREAK IS ASKED FOR, not left to the engine's internal numbering.
 	//
@@ -3053,9 +3079,18 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 		&search.SortDocID{Desc: false},
 	}
 
-	beforeSmartSearch()
-	result, err := idx.alias.Search(req)
-	idx.mu.RUnlock()
+	// The filter values are taken from the path index and the shards are searched
+	// under one read lock. swapGeneration replaces both under the write lock, so
+	// the values always describe the generation searched: a reload that changes
+	// how a kind is stored (Documents/ to Document/) cannot leave the query
+	// asking the new shards for the old spelling and answering with a false zero.
+	result, err := func() (*bleve.SearchResult, error) {
+		idx.mu.RLock()
+		defer idx.mu.RUnlock()
+		req.Query = idx.filteredQuery(mq, params)
+		beforeSmartSearch()
+		return idx.alias.Search(req)
+	}()
 	if err != nil {
 		// AN INDEX WITH NOTHING IN IT IS NOT A FAILED SEARCH. bleve refuses to search
 		// an alias holding no indexes, and an empty dump legitimately produces exactly
