@@ -130,8 +130,8 @@ func TestFormLanguage_LanguageFileChecksSurviveTheNameLookup(t *testing.T) {
 }
 
 // TestFormLanguage_ReadsOnlyARealPropertiesElement pins WHERE the two elements
-// are read from: the <Properties> of the document, with comments and CDATA
-// sections taken out first, as the extension manifest is read. A reference
+// are read from: the <Properties> of the document, read by an XML decoder, to
+// which a comment is no element and a CDATA section is character data. A reference
 // that is commented out, quoted in a CDATA section or sits outside
 // <Properties> names no language, and the real one after it does.
 func TestFormLanguage_ReadsOnlyARealPropertiesElement(t *testing.T) {
@@ -210,5 +210,39 @@ func TestDecomposedSpellingsOfOneNameAreChosenAlike(t *testing.T) {
 	}
 	if got := FormLanguage(dumpDir, want); got != "ru" {
 		t.Errorf("FormLanguage = %q, want the language of the first spelling (ru)", got)
+	}
+}
+
+// TestFormLanguage_ReadsValuesNotMarkup pins that DefaultLanguage and
+// LanguageCode are compared by the value they hold, not by how the XML spells
+// it: a character reference, a CDATA section and plain text that read alike
+// select the same language. Read as markup, a referenced letter left the
+// language file unfound and a spelled-out code matched no title, so the form
+// answered with its first title.
+func TestFormLanguage_ReadsValuesNotMarkup(t *testing.T) {
+	for _, tc := range []struct{ name, ref, code, want string }{
+		{"plain", "Language." + langNameNFC, "ru", "ru"},
+		{"reference, decimal character reference", "Language.&#1056;усски\u0439", "ru", "ru"},
+		{"reference, hexadecimal character reference", "Language.&#x420;усски\u0439", "ru", "ru"},
+		{"reference, the short I as a character reference", "Language.Русски&#1081;", "ru", "ru"},
+		{"reference, CDATA section", "<![CDATA[Language." + langNameNFC + "]]>", "ru", "ru"},
+		{"code, plain", "Language." + langNameNFC, "en", "en"},
+		{"code, character reference", "Language." + langNameNFC, "e&#110;", "en"},
+		{"code, CDATA section", "Language." + langNameNFC, "<![CDATA[en]]>", "en"},
+		{"code, split by a comment", "Language." + langNameNFC, "e<!-- -->n", "en"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dumpDir := t.TempDir()
+			writeFile(t, filepath.Join(dumpDir, "Configuration.xml"),
+				`<MetaDataObject><Configuration><Properties><DefaultLanguage>`+tc.ref+
+					`</DefaultLanguage></Properties></Configuration></MetaDataObject>`)
+			writeFile(t, filepath.Join(dumpDir, "Languages", langNameNFC+".xml"),
+				`<MetaDataObject><Language><Properties><LanguageCode>`+tc.code+
+					`</LanguageCode></Properties></Language></MetaDataObject>`)
+			form := filepath.Join(dumpDir, "Catalogs", "X", "Forms", "F", "Ext", "Form.xml")
+			if got := FormLanguage(dumpDir, form); got != tc.want {
+				t.Errorf("FormLanguage = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

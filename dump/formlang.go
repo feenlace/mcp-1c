@@ -1,6 +1,8 @@
 package dump
 
 import (
+	"bytes"
+	"encoding/xml"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,8 +81,8 @@ func FormLanguage(dumpDir, formPath string) string {
 // recomposes (nfc.go).
 //
 // The name of a language file comes from XML content, DefaultLanguage, and
-// elementText hands it over composed. The directory entry it refers to need not
-// be: a dump unpacked on macOS lists Languages/Русский.xml decomposed. Asked for
+// manifestElementText hands it over composed. The directory entry it refers to
+// need not be: a dump unpacked on macOS lists Languages/Русский.xml decomposed. Asked for
 // by the composed name, that file is not found on a filesystem that tells the
 // two forms apart, and on one that does not it is found and then refused by
 // readManifestInRoot, which confirms the name byte for byte against the listing.
@@ -111,19 +113,46 @@ func entryNamedNFC(root *os.Root, dir, name string, cost *extensionScanCost) (st
 	return found, found != ""
 }
 
-// manifestElementText returns the text of the first <tag> in the <Properties>
-// of the file name in dir under root: the file is read by readManifestInRoot
-// and the element is looked for where manifestProperties bounds it, so a tag
-// that is commented out, quoted in a CDATA section or sits outside <Properties>
-// is not read.
+// manifestElementText returns the value of the <tag> that is a child of the
+// first <Properties> of the file name in dir under root, read by
+// readManifestInRoot. The value is read by an XML decoder, so a character
+// reference, an entity and a CDATA section give the value they spell, and a
+// tag that is commented out, quoted in character data or sits outside
+// <Properties> is not an element there. An element the file head does not
+// close, or a head the decoder rejects before it, gives no value.
 func manifestElementText(root *os.Root, dir, name, tag string, cost *extensionScanCost) (string, bool) {
 	head, _, present, reason := readManifestInRoot(root, dir, name, cost)
 	if !present || reason != 0 {
 		return "", false
 	}
-	props, scan := manifestProperties(head)
-	if scan != propertiesFound {
-		return "", false
+	decoder := xml.NewDecoder(bytes.NewReader(head))
+	inProperties := false
+	for {
+		tok, err := decoder.Token()
+		if err != nil {
+			return "", false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch {
+			case !inProperties:
+				inProperties = t.Name.Local == "Properties"
+			case t.Name.Local == tag:
+				var text string
+				if decoder.DecodeElement(&text, &t) != nil {
+					return "", false
+				}
+				text = NFC(strings.TrimSpace(text))
+				return text, text != ""
+			default:
+				if decoder.Skip() != nil {
+					return "", false
+				}
+			}
+		case xml.EndElement:
+			if inProperties {
+				return "", false
+			}
+		}
 	}
-	return elementText(props, tag)
 }

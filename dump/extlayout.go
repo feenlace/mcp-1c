@@ -865,6 +865,8 @@ func classifyManifest(head []byte, complete bool) (manifestVerdict, string, layo
 // itself ended at EOF. A cut-off export cannot prove another source absent.
 // The ordinary module-index classifier retains its previous negative verdicts.
 func classifyManifestMode(head []byte, complete, strict bool) (manifestVerdict, string, layoutDoubtReason) {
+	const openProps, closeProps = "<Properties>", "</Properties>"
+
 	// A MARKER THAT IS NOT PART OF THE DOCUMENT STRUCTURE IS NOT EVIDENCE, and this
 	// file already says so about the branch it deleted: the EDT check gated on a
 	// naked substring, so a base configuration mentioning the marker «anywhere at
@@ -879,64 +881,12 @@ func classifyManifestMode(head []byte, complete, strict bool) (manifestVerdict, 
 	// commented block placed BEFORE the real one renamed a genuine extension,
 	// because bytes.Index takes the first hit. CDATA is a fourth way in, a processing
 	// instruction a fifth, and a markup declaration a sixth.
-	props, scan := manifestProperties(head)
-	switch scan {
-	case propertiesNoiseUnclosed:
+	head, whole := stripMarkupNoise(head)
+	if !whole {
 		if complete {
 			return manifestUndecided, "", doubtManifestMalformed
 		}
 		return manifestUndecided, "", doubtManifestTruncated
-	case propertiesUnscannable:
-		return manifestUndecided, "", doubtManifestUnscannable
-	case propertiesAbsent:
-		if complete {
-			if strict {
-				return manifestUndecided, "", doubtManifestMalformed
-			}
-			return manifestNotExtension, "", 0
-		}
-		return manifestUndecided, "", doubtManifestTruncated
-	}
-
-	if !bytes.Contains(props, []byte("<ObjectBelonging>Adopted</ObjectBelonging>")) {
-		return manifestNotExtension, "", 0
-	}
-	name, ok := elementText(props, "Name")
-	if !ok || !validExtensionName(name) {
-		// An extension we cannot name. Refusing is the whole point: the name is
-		// about to become a key component and part of a rendered answer, and a
-		// name that is not an identifier would arrive there as one.
-		return manifestUndecided, "", doubtNameRejected
-	}
-	return manifestExtension, name, 0
-}
-
-// manifestPropertiesScan says how the search for a manifest's <Properties> ended.
-type manifestPropertiesScan int
-
-const (
-	// propertiesFound: the content of a complete <Properties> element is returned.
-	propertiesFound manifestPropertiesScan = iota
-	// propertiesNoiseUnclosed: a comment, CDATA section or processing instruction
-	// opens in the head and does not close in it.
-	propertiesNoiseUnclosed
-	// propertiesUnscannable: a markup declaration this reader cannot bound.
-	propertiesUnscannable
-	// propertiesAbsent: the head holds no complete <Properties> element.
-	propertiesAbsent
-)
-
-// manifestProperties returns the content of the <Properties> element of a
-// manifest head, the one place an element of a manifest is read from. It is
-// what classifyManifestMode decides from, and what FormLanguage reads
-// DefaultLanguage and LanguageCode from: a marker that is not part of the
-// document structure is not evidence for either.
-func manifestProperties(head []byte) ([]byte, manifestPropertiesScan) {
-	const openProps, closeProps = "<Properties>", "</Properties>"
-
-	head, whole := stripMarkupNoise(head)
-	if !whole {
-		return nil, propertiesNoiseUnclosed
 	}
 
 	// WHAT IS LEFT THAT THIS SCAN CANNOT BOUND. See unscannableOpen: once the kinds
@@ -955,19 +905,43 @@ func manifestProperties(head []byte) ([]byte, manifestPropertiesScan) {
 	// too. Reusing Malformed would have made its own doc comment false, which is the
 	// defect class this file keeps being repaired for.
 	if bytes.Contains(head, []byte(unscannableOpen)) {
-		return nil, propertiesUnscannable
+		return manifestUndecided, "", doubtManifestUnscannable
 	}
 
 	i := bytes.Index(head, []byte(openProps))
 	if i < 0 {
-		return nil, propertiesAbsent
+		if complete {
+			if strict {
+				return manifestUndecided, "", doubtManifestMalformed
+			}
+			return manifestNotExtension, "", 0
+		}
+		return manifestUndecided, "", doubtManifestTruncated
 	}
 	rest := head[i+len(openProps):]
 	j := bytes.Index(rest, []byte(closeProps))
 	if j < 0 {
-		return nil, propertiesAbsent
+		if complete {
+			if strict {
+				return manifestUndecided, "", doubtManifestMalformed
+			}
+			return manifestNotExtension, "", 0
+		}
+		return manifestUndecided, "", doubtManifestTruncated
 	}
-	return rest[:j], propertiesFound
+	props := rest[:j]
+
+	if !bytes.Contains(props, []byte("<ObjectBelonging>Adopted</ObjectBelonging>")) {
+		return manifestNotExtension, "", 0
+	}
+	name, ok := elementText(props, "Name")
+	if !ok || !validExtensionName(name) {
+		// An extension we cannot name. Refusing is the whole point: the name is
+		// about to become a key component and part of a rendered answer, and a
+		// name that is not an identifier would arrive there as one.
+		return manifestUndecided, "", doubtNameRejected
+	}
+	return manifestExtension, name, 0
 }
 
 // validExtensionName reports whether a manifest-declared name may become part of a
