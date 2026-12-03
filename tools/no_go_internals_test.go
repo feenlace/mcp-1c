@@ -1,12 +1,13 @@
 package tools
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -211,49 +213,46 @@ func handlerByName(t *testing.T, name string) mcp.ToolHandler {
 	return nil
 }
 
-// TestEveryDotComesFromEmbedding pins the condition jsonshape.callerFieldName
-// relies on: in this module a dot in a decoder field path can only be an
-// embedded Go type, never a nested JSON object, so taking the last segment
-// yields the key the caller wrote.
-//
-// If somebody gives a tool a genuinely nested input, the last segment stops
-// being the whole truth and this fails rather than quietly shortening a path the
-// caller does need.
-func TestEveryDotComesFromEmbedding(t *testing.T) {
-	types := []reflect.Type{
-		reflect.TypeOf(metadataInput{}),
-		reflect.TypeOf(searchCodeInput{}),
-		reflect.TypeOf(objectInput{}),
-		reflect.TypeOf(queryLimitInput{}),
-		reflect.TypeOf(queryInput{}),
-		reflect.TypeOf(formInput{}),
-		reflect.TypeOf(analyzeSubsystemsInput{}),
-		reflect.TypeOf(onec.EventLogRequest{}),
+func TestArgumentDecodePaths(t *testing.T) {
+	cases := []struct {
+		name, args, legacyPath, modernPath, field, got string
+		target                                         any
+		handler                                        mcp.ToolHandler
+	}{
+		{"execute_query", `{"query":[1]}`, "queryLimitInput.query", "query", "query", "массив", &queryInput{}, NewQueryHandler(nil)},
+		{"get_form_structure", `{"object_type":42}`, "objectInput.object_type", "object_type", "object_type", "число", &formInput{}, NewFormStructureHandler(nil, "")},
+		{"help_add", `{"manifest_path":42}`, "HelpPatchRequest.manifest_path", "manifest_path", "manifest_path", "число", &HelpAddRequest{}, NewHelpAddHandler("", nil)},
+		{"get_event_log", `{"event":[42]}`, "event", "event.0", "event", "число", &onec.EventLogRequest{}, NewEventLogHandler(nil)},
 	}
-	if len(types) == 0 {
-		t.Fatal("no input types listed, so the walk proves nothing")
-	}
-	checked := 0
-	for _, tp := range types {
-		for i := 0; i < tp.NumField(); i++ {
-			f := tp.Field(i)
-			checked++
-			if f.Anonymous {
-				continue // embedded: the case the strip handles
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var err error
+			if c.name == "help_add" {
+				err = localDecode([]byte(c.args), c.target)
+			} else {
+				err = json.Unmarshal([]byte(c.args), c.target)
 			}
-			ft := f.Type
-			for ft.Kind() == reflect.Pointer {
-				ft = ft.Elem()
+			var ute *json.UnmarshalTypeError
+			if !errors.As(err, &ute) {
+				t.Fatalf("expected decoder type mismatch, got %v", err)
 			}
-			if ft.Kind() == reflect.Struct {
-				t.Errorf("%s.%s is a NAMED struct field, so a decode failure inside it would "+
-					"produce a dotted path whose first segment the caller did write; "+
-					"jsonshape.callerFieldName would shorten it wrongly", tp.Name(), f.Name)
+			if ute.Field != c.legacyPath && ute.Field != c.modernPath {
+				t.Fatalf("decoder field = %q, want %q or %q", ute.Field, c.legacyPath, c.modernPath)
 			}
-		}
+			field := c.field
+			if c.name == "get_event_log" && ute.Field == c.modernPath {
+				field = c.modernPath
+			}
+			_, _, err = callTool(t, c.handler, c.args)
+			var protocol *jsonrpc.Error
+			if !errors.As(err, &protocol) || protocol.Code != jsonrpc.CodeInvalidParams {
+				t.Fatalf("expected invalid-params protocol error, got %v", err)
+			}
+			want := fmt.Sprintf("аргумент %q должен быть: строка, а получено: %s", field, c.got)
+			if protocol.Message != want {
+				t.Fatalf("diagnostic = %q, want %q", protocol.Message, want)
+			}
+			t.Logf("decoder field %q, code %d, diagnostic %q", ute.Field, protocol.Code, protocol.Message)
+		})
 	}
-	if checked == 0 {
-		t.Fatal("the walk inspected no fields at all")
-	}
-	t.Logf("input types: %d, fields inspected: %d", len(types), checked)
 }

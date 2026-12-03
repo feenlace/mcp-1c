@@ -2,12 +2,117 @@ package onec
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestClientEmbeddedResponseDecodeError(t *testing.T) {
+	type embeddedResponse struct {
+		Query string `json:"query"`
+	}
+	type response struct{ embeddedResponse }
+
+	methods := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods <- r.Method
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"query":42}`))
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "", "")
+	var result response
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			var err error
+			if method == http.MethodGet {
+				err = client.Get(context.Background(), "/test", &result)
+			} else {
+				err = client.Post(context.Background(), "/test", struct{}{}, &result)
+			}
+			var decodeErr *DecodeError
+			var ute *json.UnmarshalTypeError
+			if !errors.As(err, &decodeErr) || !errors.As(err, &ute) {
+				t.Fatalf("expected DecodeError wrapping UnmarshalTypeError, got %v", err)
+			}
+			if ute.Field != "embeddedResponse.query" && ute.Field != "query" {
+				t.Fatalf("unexpected decoder field %q", ute.Field)
+			}
+			want := `ответ 1С разобрать не удалось: в поле "query" пришло число, а ожидалась строка`
+			if err.Error() != want {
+				t.Fatalf("diagnostic = %q, want %q", err, want)
+			}
+			t.Logf("decoder field %q, diagnostic %q", ute.Field, err)
+		})
+	}
+	if len(methods) != 2 {
+		t.Fatalf("received %d HTTP requests, want 2", len(methods))
+	}
+	if get, post := <-methods, <-methods; get != http.MethodGet || post != http.MethodPost {
+		t.Fatalf("HTTP methods = %s, %s, want GET then POST", get, post)
+	}
+}
+
+func TestClientResponseDecodePaths(t *testing.T) {
+	responses := map[string]string{
+		"/categories": `{"Справочники":[42]}`,
+		"/dotted":     `{"queryLimitInput.query":[42]}`,
+		"/escaped":    `{"a~/b":[42]}`,
+		"/events":     `{"events":[{"level":42}]}`,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(responses[r.URL.Path]))
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, "", "")
+	cases := []struct {
+		path, legacyPath, modernPath, legacyField string
+		target                                    any
+	}{
+		{"/categories", "", "Справочники.0", "", new(map[string][]string)},
+		{"/dotted", "", "queryLimitInput.query.0", "", new(map[string][]string)},
+		{"/escaped", "", "a~0~1b.0", "", new(map[string][]string)},
+		{"/events", "events.level", "events.0.level", "level", new(EventLogResult)},
+	}
+	for _, c := range cases {
+		t.Run(c.path, func(t *testing.T) {
+			var err error
+			if c.path == "/events" {
+				err = client.Post(context.Background(), c.path, struct{}{}, c.target)
+			} else {
+				err = client.Get(context.Background(), c.path, c.target)
+			}
+			var decodeErr *DecodeError
+			var ute *json.UnmarshalTypeError
+			if !errors.As(err, &decodeErr) || !errors.As(err, &ute) {
+				t.Fatalf("expected DecodeError wrapping UnmarshalTypeError, got %v", err)
+			}
+			var field string
+			switch ute.Field {
+			case c.legacyPath:
+				field = c.legacyField
+			case c.modernPath:
+				field = c.modernPath
+			default:
+				t.Fatalf("decoder field = %q, want %q or %q", ute.Field, c.legacyPath, c.modernPath)
+			}
+			want := "ответ 1С разобрать не удалось: пришёл число, а ожидался строка"
+			if field != "" {
+				want = fmt.Sprintf("ответ 1С разобрать не удалось: в поле %q пришло число, а ожидалась строка", field)
+			}
+			if err.Error() != want {
+				t.Fatalf("diagnostic = %q, want %q", err, want)
+			}
+			t.Logf("decoder field %q, diagnostic %q", ute.Field, err)
+		})
+	}
+}
 
 func TestNewClient(t *testing.T) {
 	c := NewClient("http://localhost:8080/1c-mcp", "", "")

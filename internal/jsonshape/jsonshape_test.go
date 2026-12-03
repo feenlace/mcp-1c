@@ -102,6 +102,25 @@ func TestTypeMismatchUnderMapValue(t *testing.T) {
 	}
 }
 
+func TestTypeMismatchArrayElementPath(t *testing.T) {
+	var input struct {
+		Event []string `json:"event"`
+	}
+	err := json.Unmarshal([]byte(`{"event":[42]}`), &input)
+	var ute *json.UnmarshalTypeError
+	if !errors.As(err, &ute) {
+		t.Fatalf("expected a type mismatch, got %v", err)
+	}
+	if ute.Field != "event" && ute.Field != "event.0" {
+		t.Fatalf("unexpected decoder field %q", ute.Field)
+	}
+	field, want, got, ok := TypeMismatch(err)
+	if !ok || field != ute.Field || want != kindString || got != kindNumber {
+		t.Fatalf("got (%q, %q, %q, %v), want (%q, %q, %q, true)",
+			field, want, got, ok, ute.Field, kindString, kindNumber)
+	}
+}
+
 // TestNoGoTypeNameSurvives is the property the package exists for.
 func TestNoGoTypeNameSurvives(t *testing.T) {
 	type inner struct {
