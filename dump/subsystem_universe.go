@@ -89,18 +89,12 @@ func EnumerateUniverseObjects(dumpDir string, membershipSubs []Subsystem) (objec
 			continue // folder unreadable: treat as absent (a referenced kind then warns below)
 		}
 		presentKinds[ru] = true // folder present (even if it yields no valid objects)
-		rootShaped := make(map[string]bool, len(objs))
-		for _, obj := range objs {
-			if obj.Type().IsRegular() {
-				rootShaped[obj.Name()] = true
-			}
-		}
-		for _, obj := range objs {
+		for i, obj := range objs {
 			if len(set) >= maxUniverseObjects {
 				break
 			}
-			if obj.IsDir() && rootShaped[obj.Name()+".xml"] {
-				continue // <Name>.xml beside it already yields this very name
+			if obj.IsDir() && i+1 < len(objs) && objs[i+1].Name() == obj.Name()+".xml" && objs[i+1].Type().IsRegular() {
+				continue // the very next entry, a regular <Name>.xml, yields this same name
 			}
 			name, ok := appliedObjectName(root, d.Name(), obj)
 			if !ok {

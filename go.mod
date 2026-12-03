@@ -1,6 +1,6 @@
 module github.com/feenlace/mcp-1c
 
-go 1.25.0
+go 1.26.1
 
 require (
 	github.com/blevesearch/bleve/v2 v2.5.7
