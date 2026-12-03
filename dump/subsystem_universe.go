@@ -89,9 +89,12 @@ func EnumerateUniverseObjects(dumpDir string, membershipSubs []Subsystem) (objec
 			continue // folder unreadable: treat as absent (a referenced kind then warns below)
 		}
 		presentKinds[ru] = true // folder present (even if it yields no valid objects)
-		for _, obj := range objs {
+		for i, obj := range objs {
 			if len(set) >= maxUniverseObjects {
 				break
+			}
+			if obj.IsDir() && i+1 < len(objs) && objs[i+1].Name() == obj.Name()+".xml" && objs[i+1].Type().IsRegular() {
+				continue // the very next entry, a regular <Name>.xml, yields this same name
 			}
 			name, ok := appliedObjectName(root, d.Name(), obj)
 			if !ok {
@@ -136,11 +139,15 @@ func universeCoverageWarnings(membershipSubs []Subsystem, presentKinds map[strin
 
 // appliedObjectName resolves one entry of an applied-kind folder to its object
 // name, covering both on-disk shapes and confirming the object's XML actually
-// exists (so a stray dir/file is not counted). Every candidate path is resolved
+// exists (so a stray dir/file is not counted). The Ext-shape path is resolved
 // through the dump's os.Root, so an escaping symlink at ANY component (including an
 // intermediate object-dir or Ext symlink) is refused instead of being followed to
 // probe out-of-dump existence or metadata; root.Lstat does not follow the final
-// component, so a symlinked object .xml is not counted either.
+// component, so a symlinked object .xml is not counted either. The root-shape file
+// is judged by the unfollowed type its directory listing already reports (a
+// symlink, a junction or another non-regular reparse point is not counted), without
+// a second lookup per object: on Windows that lookup re-opens the folder and the
+// file and dominated the walk of a large dump.
 func appliedObjectName(root *os.Root, folder string, entry os.DirEntry) (string, bool) {
 	entryName := entry.Name()
 	if entry.IsDir() {
@@ -159,8 +166,7 @@ func appliedObjectName(root *os.Root, folder string, entry os.DirEntry) (string,
 	if objName == "" {
 		return "", false
 	}
-	rel := filepath.Join(folder, entryName)
-	if info, serr := root.Lstat(rel); serr == nil && info.Mode().IsRegular() {
+	if entry.Type().IsRegular() {
 		return objName, true
 	}
 	return "", false

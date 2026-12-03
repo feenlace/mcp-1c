@@ -85,9 +85,10 @@ func TypeMismatch(err error) (field, wantJSONType, gotJSONType string, ok bool) 
 // condition is checkable: a dot appears in this path only for an embedded
 // struct, since a genuinely nested JSON object would have to be a named struct
 // field, and no tool input type in this module has one (the only composite is a
-// map, and a map's values contribute no path at all, which is measured in
-// TestTypeMismatch). TestEveryDotComesFromEmbedding pins that condition, so if
-// somebody adds a nested input this stops being silently wrong.
+// map: up to Go 1.26 its values contribute no path, from Go 1.27 the path is the
+// map key, measured in TestTypeMismatchUnderMapValue).
+// TestEveryDotComesFromEmbedding pins that condition, so if somebody adds a
+// nested input this stops being silently wrong.
 func callerFieldName(path string) string {
 	if i := strings.LastIndexByte(path, '.'); i >= 0 {
 		return path[i+1:]

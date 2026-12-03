@@ -2,8 +2,10 @@ package dump
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -147,6 +149,116 @@ func TestEnumerateAppliedObjects_SymlinkFileEscapeSkipped(t *testing.T) {
 	}
 }
 
+// Performance guard: a root-shape <Name>.xml is judged by its directory listing,
+// with no second lookup per object (on Windows that lookup dominated the walk of a
+// large dump). The root is closed before the call, so any lookup through it would
+// fail and drop the object.
+func TestEnumerateAppliedObjects_RootShapeJudgedByListing(t *testing.T) {
+	dir := t.TempDir()
+	secWrite(t, filepath.Join(dir, "Catalogs", "Real.xml"), objBody("Real"))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := readDirInRoot(root, "Catalogs")
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("readDirInRoot = %v, %v; want one entry", entries, err)
+	}
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if name, ok := appliedObjectName(root, "Catalogs", entries[0]); !ok || name != "Real" {
+		t.Errorf("appliedObjectName = %q, %v; want \"Real\", true from the listing alone", name, ok)
+	}
+}
+
+// Only a regular <Name>.xml is a root-shape object: a directory named <Name>.xml, a
+// symlink (inside the dump or dangling) and, on Windows, a junction are neither
+// counted nor followed.
+func TestEnumerateAppliedObjects_NonRegularRootShapeNotCounted(t *testing.T) {
+	newDump := func(t *testing.T) (dir, cat string) {
+		dir = t.TempDir()
+		cat = filepath.Join(dir, "Catalogs")
+		secWrite(t, filepath.Join(cat, "Real.xml"), objBody("Real"))
+		return dir, cat
+	}
+	want := []string{"Справочник.Real"}
+
+	t.Run("dir-named-xml", func(t *testing.T) {
+		dir, cat := newDump(t)
+		secWrite(t, filepath.Join(cat, "Folder.xml", "Ext", "Folder.xml"), objBody("Folder"))
+		if got := EnumerateAppliedObjects(dir); !reflect.DeepEqual(got, want) {
+			t.Errorf("EnumerateAppliedObjects = %v, want %v (a directory named .xml is not an object)", got, want)
+		}
+	})
+
+	t.Run("symlink", func(t *testing.T) {
+		dir, cat := newDump(t)
+		if err := os.Symlink("Real.xml", filepath.Join(cat, "Link.xml")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		if err := os.Symlink("Missing.xml", filepath.Join(cat, "Dangling.xml")); err != nil {
+			t.Fatal(err)
+		}
+		if got := EnumerateAppliedObjects(dir); !reflect.DeepEqual(got, want) {
+			t.Errorf("EnumerateAppliedObjects = %v, want %v (a symlinked .xml is not an object)", got, want)
+		}
+	})
+
+	t.Run("junction", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("junctions are a Windows reparse point")
+		}
+		dir, _ := newDump(t)
+		secWrite(t, filepath.Join(dir, "outside", "Ext", "Junction.xml"), objBody("Junction"))
+		for _, name := range []string{"Junction", "Junction.xml"} {
+			mklinkJunction(t, dir, `Catalogs\`+name, "outside")
+		}
+		if got := EnumerateAppliedObjects(dir); !reflect.DeepEqual(got, want) {
+			t.Errorf("EnumerateAppliedObjects = %v, want %v (a junction is neither counted nor followed)", got, want)
+		}
+	})
+}
+
+// An object directory is skipped only beside a REGULAR <Name>.xml: when the
+// root-shape file is a link, the Ext shape still counts the object.
+func TestEnumerateAppliedObjects_ExtShapeBesideNonRegularRootFile(t *testing.T) {
+	dir := t.TempDir()
+	cat := filepath.Join(dir, "Catalogs")
+	secWrite(t, filepath.Join(cat, "Both.xml"), objBody("Both"))
+	secWrite(t, filepath.Join(cat, "Both", "Ext", "ObjectModule.bsl"), "")
+	secWrite(t, filepath.Join(cat, "Linked", "Ext", "Linked.xml"), objBody("Linked"))
+	outside := filepath.Join(dir, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(cat, "Linked.xml")); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		mklinkJunction(t, dir, `Catalogs\Linked.xml`, "outside")
+	}
+
+	got := EnumerateAppliedObjects(dir)
+	want := []string{"Справочник.Both", "Справочник.Linked"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("EnumerateAppliedObjects = %v, want %v", got, want)
+	}
+}
+
+// mklinkJunction creates a Windows junction (a mount-point reparse point, which
+// needs no symlink privilege) at link pointing to the directory target. Both are
+// fixed names relative to dir, which becomes the working directory, so a temp path
+// holding a cmd metacharacter such as & never reaches the cmd command line.
+func mklinkJunction(t *testing.T, dir, link, target string) {
+	t.Helper()
+	cmd := exec.Command("cmd", "/c", "mklink", "/J", link, target)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v: %s", err, out)
+	}
+}
+
 func TestEnumerateAppliedObjects_CapBounded(t *testing.T) {
 	old := maxUniverseObjects
 	maxUniverseObjects = 3
@@ -159,5 +271,25 @@ func TestEnumerateAppliedObjects_CapBounded(t *testing.T) {
 	}
 	if got := EnumerateAppliedObjects(dir); len(got) > maxUniverseObjects {
 		t.Errorf("cap not enforced: got %d objects, cap %d", len(got), maxUniverseObjects)
+	}
+}
+
+// Skipping an object directory beside its <Name>.xml must not change which objects
+// fit under the cap: with A/, A!.xml and A.xml sorted in that order, A is still the
+// object taken at cap 1, as when every directory was looked up.
+func TestEnumerateAppliedObjects_CapKeepsPairOrder(t *testing.T) {
+	old := maxUniverseObjects
+	maxUniverseObjects = 1
+	defer func() { maxUniverseObjects = old }()
+
+	dir := t.TempDir()
+	cat := filepath.Join(dir, "Catalogs")
+	secWrite(t, filepath.Join(cat, "A", "Ext", "A.xml"), objBody("A"))
+	secWrite(t, filepath.Join(cat, "A!.xml"), objBody("A!"))
+	secWrite(t, filepath.Join(cat, "A.xml"), objBody("A"))
+
+	want := []string{"Справочник.A"}
+	if got := EnumerateAppliedObjects(dir); !reflect.DeepEqual(got, want) {
+		t.Errorf("EnumerateAppliedObjects = %v, want %v", got, want)
 	}
 }

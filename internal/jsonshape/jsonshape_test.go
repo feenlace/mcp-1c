@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -52,17 +53,6 @@ func TestTypeMismatch(t *testing.T) {
 			var m map[string][]string
 			return json.Unmarshal([]byte(`["a"]`), &m)
 		}, true, "", kindObject, kindArray},
-		{
-			// MEASURED, not assumed: the decoder leaves Field EMPTY here. It
-			// populates Field from struct field names, and a map key is not one,
-			// so the mismatch under a map value is reported with no path at all.
-			// The first version of this case expected "k" and went red, which is
-			// why the field-less branch in both callers is not decoration.
-			"object where a slice was expected", func() error {
-				var m map[string][]string
-				return json.Unmarshal([]byte(`{"k":{"a":1}}`), &m)
-			}, true, "", kindArray, kindObject,
-		},
 		{"syntax error is not a type mismatch", func() error {
 			var a args
 			return json.Unmarshal([]byte(`not json`), &a)
@@ -88,6 +78,27 @@ func TestTypeMismatch(t *testing.T) {
 					field, want, got, c.wantField, c.wantWant, c.wantGot, err)
 			}
 		})
+	}
+}
+
+// TestTypeMismatchUnderMapValue: the field under a map value depends on the Go
+// release. Up to Go 1.26 the decoder leaves Field EMPTY there (it took Field from
+// struct field names only, and a map key is not one), which is why the
+// field-less branch in both callers is not decoration; Go 1.27 reports the map
+// key. Both are what the caller wrote, so both are accepted.
+func TestTypeMismatchUnderMapValue(t *testing.T) {
+	var m map[string][]string
+	err := json.Unmarshal([]byte(`{"k":{"a":1}}`), &m)
+	if err == nil {
+		t.Fatal("the fixture decoded cleanly, so this case measures nothing")
+	}
+	field, want, got, ok := TypeMismatch(err)
+	if !ok {
+		t.Fatalf("not recognised as a type mismatch: %v", err)
+	}
+	if (field != "" && field != "k") || want != kindArray || got != kindObject {
+		t.Errorf("got (field=%q want=%q got=%q), expected (field=\"\" or \"k\" want=%q got=%q); err = %v",
+			field, want, got, kindArray, kindObject, err)
 	}
 }
 
@@ -160,13 +171,18 @@ func TestCallerFieldNameStripsTheEmbeddedGoType(t *testing.T) {
 	if !errors.As(err, &ute) {
 		t.Fatalf("not a type mismatch: %v", err)
 	}
+	if !strings.Contains(ute.Field, "embedded") {
+		// Go 1.27 no longer puts the embedded Go type in the path, so there is
+		// nothing to strip; the caller must still see its own key.
+		if field, _, _, _ := TypeMismatch(err); field != "query" {
+			t.Errorf("field = %q, want %q", field, "query")
+		}
+		t.Skipf("the decoder's path %q carries no embedded Go type name on %s, so the "+
+			"defect under repair is not reproduced here", ute.Field, runtime.Version())
+	}
 	if !strings.Contains(ute.Field, ".") {
 		t.Fatalf("the decoder produced no dotted path (%q), so this test measures nothing "+
 			"about stripping one", ute.Field)
-	}
-	if !strings.Contains(ute.Field, "embedded") {
-		t.Fatalf("the decoder's path %q does not carry the embedded Go type name, so the "+
-			"defect under repair is not reproduced here", ute.Field)
 	}
 
 	field, _, _, ok := TypeMismatch(err)
