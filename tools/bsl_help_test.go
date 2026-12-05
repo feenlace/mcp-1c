@@ -62,6 +62,34 @@ func TestHandleBSLHelp_EnglishQuery(t *testing.T) {
 	}
 }
 
+// TestHandleBSLHelp_QueryAsWritten: a name with spaces or a line break around
+// it, decomposed, or with a call's parentheses finds the same function as the
+// bare name; an empty query is refused instead of listing the whole reference.
+func TestHandleBSLHelp_QueryAsWritten(t *testing.T) {
+	text := func(query string) string {
+		t.Helper()
+		result, _, err := HandleBSLHelp(context.Background(), nil, BSLHelpInput{Query: query})
+		if err != nil || result == nil || len(result.Content) == 0 {
+			t.Fatalf("query %q: %v %v", query, result, err)
+		}
+		return result.Content[0].(*mcp.TextContent).Text
+	}
+	want := text("СтрНайти")
+	if !strings.HasPrefix(want, "## СтрНайти / StrFind") {
+		t.Fatalf("bare name: %s", want)
+	}
+	for _, query := range []string{" СтрНайти ", "СтрНайти\n", "СтрНаи\u0306ти", "СтрНайти(", "СтрНайти()", "StrFind(Строка, Подстрока)"} {
+		if got := text(query); got != want {
+			t.Errorf("query %q: %s", query, got)
+		}
+	}
+	for _, query := range []string{"", "   ", "()"} {
+		if got := text(query); strings.Contains(got, "## ") {
+			t.Errorf("query %q listed functions: %.80s", query, got)
+		}
+	}
+}
+
 func TestBSLHelpTool(t *testing.T) {
 	tool := BSLHelpTool()
 	if tool.Name != "bsl_syntax_help" {

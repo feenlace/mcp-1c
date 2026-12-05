@@ -550,6 +550,8 @@ var textAnchors = []struct{ clause, owner string }{
 		"server: TestInstructionsEventLogPeriodParametersExist"},
 	{"поиск идёт подстрокой по имени функции",
 		"tools: TestInstructionsBSLNumbersAreDerived"},
+	{"инструмент отвечает подсказкой",
+		"server: TestInstructionsEmptyBSLQueryMatchesTheTool"},
 	{"Знаешь имя целиком, передавай его целиком",
 		"NO RUNTIME GUARD: advice, and for the names that are substrings of other names it is partial"},
 	{"сервер запущен без флага --dump",
