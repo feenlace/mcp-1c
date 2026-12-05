@@ -65,8 +65,8 @@ var categoryNames map[string]struct{}
 // dumpDirNames maps plural English dump directory name to Russian display
 // name (e.g. "Catalogs" -> "Справочник"). Derived from metadataTypes.
 //
-// CommonModules is added separately because it has no singular form used in
-// tool input (there is no "CommonModule" object type).
+// CommonModules is added separately because it has no singular form in
+// objectTypeToDumpDir (no form tool takes a "CommonModule" object type).
 var dumpDirNames map[string]string
 
 func init() {
@@ -83,7 +83,7 @@ func init() {
 	dumpDirNames["CommonModules"] = "ОбщийМодуль"
 
 	// CommonForms / CommonCommands are Common-typed metadata: like
-	// CommonModules they have no singular object type used in tool input, so
+	// CommonModules they have no singular object type in objectTypeToDumpDir, so
 	// they are added to dumpDirNames directly. Without them the indexer emitted
 	// raw-English-prefix keys (e.g. "CommonForms.X.МодульФормы") that no
 	// resolver ever queries. On-disk these subtrees never contain a plural
@@ -108,9 +108,9 @@ func init() {
 	// subsystem_kinds.go, keyed by the English SINGULAR (the dump directory is
 	// plural). They are added here rather than to metadataTypes because that
 	// slice also feeds objectTypeToDumpDir, the tool-input type -> form-directory
-	// map used by formparser and by the metadata summary, and none of them is
-	// added there. Two of them, SettingsStorages and FilterCriteria, do carry
-	// object forms, as DocumentJournals above does: FindFormFiles reaches those
+	// map used by formparser, and none of them is added there. Two of them,
+	// SettingsStorages and FilterCriteria, do carry object forms, as
+	// DocumentJournals above does: FindFormFiles reaches those
 	// three through serviceFormDumpDirs in formparser.go, not through this table.
 	//
 	// One line each, so any single kind can be dropped if a future dump shape
@@ -260,6 +260,27 @@ func init() {
 	categoryRuPluralToRu = make(map[string]string, len(categoryRuPlurals))
 	for ru, plural := range categoryRuPlurals {
 		categoryRuPluralToRu[strings.ToLower(plural)] = ru
+	}
+
+	// The kinds an object summary is read for, for summaryKindOf: every kind
+	// dumpDirNames holds, keyed by its lowercase Russian singular, with the name
+	// of its element in the dump XML. That name is the English singular, found
+	// as categoryEnToRu above finds it: in metadataTypes or serviceKindEnToRu,
+	// and for a kind neither names, the directory without the final "s".
+	element := make(map[string]string, len(metadataTypes)+len(serviceKindEnToRu))
+	for _, mt := range metadataTypes {
+		element[mt.RussianName] = mt.SingularEng
+	}
+	for en, ru := range serviceKindEnToRu {
+		element[ru] = en
+	}
+	summaryKinds = make(map[string]summaryKind, len(dumpDirNames))
+	for dir, ru := range dumpDirNames {
+		en, ok := element[ru]
+		if !ok {
+			en = strings.TrimSuffix(dir, "s")
+		}
+		summaryKinds[strings.ToLower(ru)] = summaryKind{en, dir}
 	}
 }
 

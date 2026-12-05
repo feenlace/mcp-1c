@@ -281,6 +281,30 @@ func uniqueSummary(v []string) []string {
 	return out
 }
 
+// summaryKind is one metadata kind an object summary is read for: the name of
+// its element in the dump XML, which is the name Configuration.xml lists its
+// objects under (a key of object_counts), and its dump directory.
+type summaryKind struct {
+	element string
+	folder  string
+}
+
+// summaryKinds maps the lowercase Russian singular of a kind, the name
+// categoryKind resolves every spelling of it to, to that kind. It holds every
+// kind dumpDirNames knows and is populated at the end of init in
+// metadata_types.go.
+var summaryKinds map[string]summaryKind
+
+// summaryKindOf returns the kind objectType names, in any spelling categoryKind
+// recognises, and the Russian singular in any case too, as the object_type of
+// analyze_subsystems takes it. A search_code category keeps that one spelling
+// case-sensitive for its literal fallback; a summary has none.
+func summaryKindOf(objectType string) (summaryKind, bool) {
+	ru, _ := categoryKind(objectType)
+	kind, ok := summaryKinds[strings.ToLower(ru)]
+	return kind, ok
+}
+
 // ReadMetadataSummary reads only declared XML through a confined root; no index or live client is used.
 func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection) (MetadataSummary, error) {
 	result := MetadataSummary{Selection: sel, Sources: []MetadataSource{}}
@@ -341,18 +365,16 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		}
 		return result, nil
 	}
-	kind := sel.ObjectType
+	kind, folder := sel.ObjectType, ""
 	if sel.Kind == "subsystem" {
 		kind = "Subsystem"
 	} else if sel.Kind != "object" {
 		return result, errors.New("summary kind must be configuration, object or subsystem")
+	} else if found, ok := summaryKindOf(sel.ObjectType); ok {
+		kind, folder = found.element, found.folder
 	}
 	if kind == "Subsystem" {
 		return readSubsystemSummary(ctx, root, dir, prefix, sel, result)
-	}
-	folder := objectTypeToDumpDir[kind]
-	if kind == "Subsystem" {
-		folder = "Subsystems"
 	}
 	if folder == "" || !summaryIdentifier(sel.Name) {
 		return result, errors.New("select a supported metadata kind and identifier")
