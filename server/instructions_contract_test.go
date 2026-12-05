@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/feenlace/mcp-1c/bsl"
 	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/internal/instructions"
 	"github.com/feenlace/mcp-1c/onec"
@@ -517,6 +518,44 @@ func compositeCarriesInstructions(arg ast.Expr) bool {
 		}
 	}
 	return false
+}
+
+// TestInstructionsEmptyBSLQueryMatchesTheTool: what the instructions say about an
+// empty bsl_syntax_help query is what the tool answers in the same session. The
+// corpus-level guard in tools reads bsl.Search(""), which still returns every entry,
+// so it cannot see the handler refuse that query.
+func TestInstructionsEmptyBSLQueryMatchesTheTool(t *testing.T) {
+	session, _ := instructionsSession(t)
+	text := session.InitializeResult().Instructions
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "bsl_syntax_help",
+		Arguments: map[string]any{"query": ""},
+	})
+	if err != nil {
+		t.Fatalf("bsl_syntax_help with an empty query: %v", err)
+	}
+	var answer strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			answer.WriteString(tc.Text)
+		}
+	}
+	// The whole reference is an answer naming every entry of the corpus.
+	named := 0
+	for _, f := range bsl.BuiltinFunctions {
+		if strings.Contains(answer.String(), f.Name) {
+			named++
+		}
+	}
+	whole := named == len(bsl.BuiltinFunctions)
+	claimsWhole := strings.Contains(text, "пустой query возвращает весь справочник")
+	claimsHint := strings.Contains(text, "Пустой query не возвращает весь справочник") &&
+		strings.Contains(text, "инструмент отвечает подсказкой")
+	if whole != claimsWhole || whole == claimsHint {
+		t.Errorf("the instructions and the tool disagree on an empty query: the tool named %d of %d "+
+			"entries (whole reference: %v), the text claims the whole reference: %v, a hint: %v\nanswer: %q",
+			named, len(bsl.BuiltinFunctions), whole, claimsWhole, claimsHint, truncateForMessage(answer.String()))
+	}
 }
 
 // TestInstructionsAreWiredExactlyOnce is two failures in one walk.
