@@ -126,8 +126,8 @@ func decodeEventLogInput(data []byte, out *onec.EventLogRequest) error {
 	}
 	input := struct {
 		*onec.EventLogRequest
-		Limit jsonInteger `json:"limit"`
-	}{EventLogRequest: out, Limit: jsonInteger(out.Limit)}
+		Limit JSONInteger `json:"limit"`
+	}{EventLogRequest: out, Limit: JSONInteger(out.Limit)}
 	err := json.Unmarshal(data, &input)
 	out.Limit = int(input.Limit)
 	return err

@@ -577,8 +577,8 @@ func (idx *Index) FinishServeOpen(cacheDir string, gen *ServeGeneration, prepErr
 		if !attached {
 			gen.Release()
 		}
-		if r := recover(); r != nil {
-			idx.setBuildErr(fmt.Errorf("serve open: panic finishing generation %q: %v", gensig, r))
+		if recover() != nil {
+			idx.setBuildErr(errors.New("serve open: internal error while opening the index"))
 		}
 	}()
 

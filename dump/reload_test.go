@@ -390,9 +390,8 @@ func TestReload_BuildPanicKeepsOldIndexServing(t *testing.T) {
 	if err == nil {
 		t.Fatal("Reload reported success despite a panicking build")
 	}
-	if !strings.Contains(err.Error(), panicText) {
-		t.Errorf("the error does not carry what the build panicked with, so the operator "+
-			"cannot tell why the reload failed: %v", err)
+	if got := err.Error(); got != "dump: building the new index generation: internal error while rebuilding the index" {
+		t.Errorf("rebuild returned an unexpected diagnostic: %v", err)
 	}
 	if rep.Changed {
 		t.Fatal("a panicking reload reported Changed=true")

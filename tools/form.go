@@ -143,7 +143,11 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		endpoint := fmt.Sprintf("/form/%s/%s", dump.CanonicalKind(input.ObjectType), dump.NFC(input.ObjectName))
 		var httpErr error
 		if !dumpOnlyKind {
-			httpErr = client.Get(ctx, endpoint, &form)
+			if client == nil {
+				httpErr = errors.New("transport_unavailable")
+			} else {
+				httpErr = client.Get(ctx, endpoint, &form)
+			}
 		}
 
 		// If --dump is wired up, parse the matching Form.xml: that file is
@@ -204,7 +208,7 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 				namedFormWithoutStructure = input.FormName != "" && !suppliesStructure(dumpForm, dumpLists)
 				dynamicLists = mergeDumpIntoForm(&form, dumpForm, dumpLists)
 				dumpRead = readOutcome
-				serviceCallFailed = httpErr != nil
+				serviceCallFailed = client != nil && httpErr != nil
 			case errors.Is(dumpErr, errFormNotInDump):
 				// The named-form failure keeps its own message, which lists the
 				// object's real form names and is the whole reason it is fatal.

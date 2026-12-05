@@ -25,13 +25,13 @@ type objectInput struct {
 // queryLimitInput is the common input for tools that accept a query string with an optional limit.
 type queryLimitInput struct {
 	Query string      `json:"query"`
-	Limit jsonInteger `json:"limit"`
+	Limit JSONInteger `json:"limit"`
 }
 
 // searchCodeInput is the input for the search_code tool.
 type searchCodeInput struct {
 	Query     string      `json:"query"`
-	Limit     jsonInteger `json:"limit"`
+	Limit     JSONInteger `json:"limit"`
 	Namespace string      `json:"namespace"`
 	Category  string      `json:"category"`
 	Module    string      `json:"module"`

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/blevesearch/bleve/v2"
 )
 
 // mustPrepareServeGeneration runs the real serve prepare and returns the CLAIMED
@@ -210,6 +212,37 @@ func TestServePlaceholder_FinishFailurePrepErr(t *testing.T) {
 	}
 	if _, _, err := ph.Search(SearchParams{Query: "x", Mode: SearchModeSmart, Limit: 1}); err == nil {
 		t.Fatal("Search after a failed finish must return the build error, not empty results")
+	}
+	assertCloseReturns(t, ph, 10*time.Second)
+}
+
+type panickingServeAlias struct {
+	bleve.IndexAlias
+}
+
+func (panickingServeAlias) Add(...bleve.Index) {
+	panic("private serve-open marker")
+}
+
+func TestServePlaceholder_FinishPanicKeepsErrorPrivate(t *testing.T) {
+	dir := fixtureDump(t)
+	cacheDir := t.TempDir()
+	gen := mustPrepareServeGeneration(t, dir, cacheDir)
+	ph := NewServePlaceholder(dir)
+	ph.alias = panickingServeAlias{ph.alias}
+
+	ph.FinishServeOpen(cacheDir, gen, nil)
+
+	if ph.Ready() || !chanClosed(ph.Done()) {
+		t.Fatal("failed open must settle without becoming ready")
+	}
+	if err := ph.BuildError(); err == nil || err.Error() != "serve open: internal error while opening the index" {
+		t.Errorf("unexpected build diagnostic: %v", err)
+	}
+	if _, _, err := ph.Search(SearchParams{Query: "x", Mode: SearchModeSmart, Limit: 1}); err == nil ||
+		!strings.Contains(err.Error(), "internal error while opening the index") ||
+		strings.Contains(err.Error(), "private serve-open marker") || strings.Contains(err.Error(), gen.Gensig()) {
+		t.Errorf("unexpected search diagnostic: %v", err)
 	}
 	assertCloseReturns(t, ph, 10*time.Second)
 }

@@ -239,8 +239,8 @@ func (idx *Index) Reload() (ReloadReport, error) {
 	var reg *readerRegistration
 	func() {
 		defer func() {
-			if r := recover(); r != nil {
-				buildErr = fmt.Errorf("panic during the reload build of %s: %v", idx.dir, r)
+			if recover() != nil {
+				buildErr = errors.New("internal error while rebuilding the index")
 			}
 		}()
 		reg, buildErr = reloadBuildGeneration(idx.options, idx.dir, cpath, input)

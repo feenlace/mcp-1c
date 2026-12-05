@@ -349,6 +349,40 @@ func TestNewFormStructureHandler_DumpOnly(t *testing.T) {
 	}
 }
 
+func TestNewFormStructureHandler_NativeOnly(t *testing.T) {
+	const objectName = "РеализацияТоваровУслуг"
+	const formName = "ФормаДокумента"
+	dumpDir := t.TempDir()
+	writeDumpForm(t, dumpDir, "Documents", objectName, formName, sampleFormXML())
+
+	call := func() (*mcp.CallToolResult, error) {
+		t.Helper()
+		return NewFormStructureHandler(nil, dumpDir)(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "get_form_structure", Arguments: json.RawMessage(
+				`{"object_type":"Document","object_name":"` + objectName + `","form_name":"` + formName + `"}`)},
+		})
+	}
+	result, err := call()
+	if err != nil || result == nil || result.IsError {
+		t.Fatalf("native-only form failed: %v / %v", err, result)
+	}
+	if text := resultText(t, result); !strings.Contains(text, "Контрагент") || strings.Contains(text, oneCNotReachedMarker) {
+		t.Fatalf("unexpected native-only form: %s", text)
+	}
+
+	path := filepath.Join(dumpDir, "Documents", objectName, "Forms", formName, "Ext", "Form.xml")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("this user can read a file with mode 000")
+	}
+	result, err = call()
+	if text := failureText(t, result, err); !strings.Contains(text, "transport_unavailable") || strings.Contains(text, dumpDir) {
+		t.Fatalf("unexpected native-only failure: %s", text)
+	}
+}
+
 // TestNewFormStructureHandler_FormNameWithoutDumpIsExplained pins the response
 // BODY, not a log line: form_name only ever reaches formFromDump, so without
 // --dump it is dropped and the caller gets some other form with no hint that

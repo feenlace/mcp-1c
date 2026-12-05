@@ -6,23 +6,23 @@ import (
 	"strings"
 )
 
-// jsonInteger accepts JSON Schema integers without rounding a decimal through float64.
-type jsonInteger int
-type jsonSpacing jsonInteger
+// JSONInteger accepts JSON Schema integers without rounding a decimal through float64.
+type JSONInteger int
+type jsonSpacing JSONInteger
 
-func (i *jsonInteger) UnmarshalJSON(data []byte) error {
+func (i *JSONInteger) UnmarshalJSON(data []byte) error {
 	return i.unmarshalJSON(data, "limit")
 }
 
 func (i *jsonSpacing) UnmarshalJSON(data []byte) error {
-	return (*jsonInteger)(i).unmarshalJSON(data, "spacing")
+	return (*JSONInteger)(i).unmarshalJSON(data, "spacing")
 }
 
-func (i *jsonInteger) unmarshalJSON(data []byte, field string) error {
+func (i *JSONInteger) unmarshalJSON(data []byte, field string) error {
 	value := int(*i)
 	decodeErr := json.Unmarshal(data, &value)
 	if decodeErr == nil {
-		*i = jsonInteger(value)
+		*i = JSONInteger(value)
 		return nil
 	}
 	if typeErr, ok := decodeErr.(*json.UnmarshalTypeError); ok {
@@ -72,6 +72,6 @@ func (i *jsonInteger) unmarshalJSON(data []byte, field string) error {
 	if parseErr != nil {
 		return decodeErr
 	}
-	*i = jsonInteger(n)
+	*i = JSONInteger(n)
 	return nil
 }
