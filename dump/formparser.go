@@ -216,13 +216,23 @@ func appliedKind(objectType string) (string, bool) {
 	return "", false
 }
 
+// serviceTableKinds are the kinds the 1C service's table of kinds holds besides
+// the applied ones, as it spells them.
+var serviceTableKinds = []string{"DefinedType", "Subsystem"}
+
 // CanonicalKind returns objectType as the 1C service expects it in a request:
-// an applied kind spelled as objectTypeToDumpDir spells it, since the
-// service's table of kinds compares them case-sensitively, and any other name
-// composed (NFC), as object names are sent.
+// a kind of the service's table spelled as the table spells it, since it
+// compares kinds case-sensitively, and any other name composed (NFC), as object
+// names are sent. The table holds the applied kinds of objectTypeToDumpDir but
+// Constant, spelled as that map spells them, and serviceTableKinds.
 func CanonicalKind(objectType string) string {
 	if kind, ok := appliedKind(objectType); ok {
 		return kind
+	}
+	for _, kind := range serviceTableKinds {
+		if strings.EqualFold(kind, objectType) {
+			return kind
+		}
 	}
 	return NFC(objectType)
 }

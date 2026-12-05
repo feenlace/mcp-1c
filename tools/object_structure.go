@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -51,7 +52,7 @@ func NewObjectStructureHandler(client *onec.Client) mcp.ToolHandler {
 // NewObjectStructureHandlerWithSource returns a ToolHandler that can serve some
 // object types from an offline source and the rest from the live 1C extension.
 //
-// When sub is non-nil it is consulted first with the requested (objectType,
+// When sub is non-nil it is consulted first with the canonical (objectType,
 // objectName): if it reports handled==true, its result is used verbatim (offline
 // path, no HTTP; a source error is surfaced verbatim), which lets a single type
 // (e.g. Subsystem) be served from an offline dump; if it reports handled==false,
@@ -68,8 +69,13 @@ func NewObjectStructureHandlerWithSource(client *onec.Client, sub onec.Subsystem
 			return nil, fmt.Errorf("object_type and object_name are required")
 		}
 
+		// The kind goes as the service's case-sensitive table of kinds spells it
+		// and the name composed, the spelling 1C names its metadata in, as
+		// get_form_structure sends them.
+		objectType, objectName := dump.CanonicalKind(input.ObjectType), dump.NFC(input.ObjectName)
+
 		if sub != nil {
-			obj, handled, err := sub(ctx, input.ObjectType, input.ObjectName)
+			obj, handled, err := sub(ctx, objectType, objectName)
 			if handled {
 				// A RECOVERED PANIC IS A FAULT INSIDE THIS SERVER, not something
 				// the caller can act on, and it leaves by the same return as an
@@ -86,7 +92,7 @@ func NewObjectStructureHandlerWithSource(client *onec.Client, sub onec.Subsystem
 			}
 		}
 
-		endpoint := fmt.Sprintf("/object/%s/%s", input.ObjectType, input.ObjectName)
+		endpoint := fmt.Sprintf("/object/%s/%s", objectType, objectName)
 		var obj onec.ObjectStructure
 		if err := client.Get(ctx, endpoint, &obj); err != nil {
 			return nil, fmt.Errorf("fetching object structure from 1C: %w", err)
