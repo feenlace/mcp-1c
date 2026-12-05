@@ -226,7 +226,7 @@ func TestIndex_SearchLineByLineOnCRLF(t *testing.T) {
 	mkBSLFile(t, dir, "Catalogs/Тест/Ext/ObjectModule.bsl",
 		"Процедура Тест()\r\n\tА = 1;\r\n\tБ = 2;\r\nКонецПроцедуры\r\n")
 
-	idx, err := NewIndex(dir, "", false)
+	idx, err := NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}
