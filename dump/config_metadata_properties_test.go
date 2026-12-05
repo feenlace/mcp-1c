@@ -91,6 +91,27 @@ func TestUniverseServiceKindCollectionsAreRealMetadataProperties(t *testing.T) {
 	}
 }
 
+// TestCategoryRuPluralsAreRealMetadataProperties: every Russian plural of
+// categoryRuPlurals names a live Метаданные[...] collection, and for a kind of
+// universeServiceKinds it is that kind's bslCollection, so the two tables cannot
+// drift apart.
+func TestCategoryRuPluralsAreRealMetadataProperties(t *testing.T) {
+	snapshot := loadMetadataPropertySnapshot(t)
+	for singular, plural := range categoryRuPlurals {
+		if !snapshot[plural] {
+			t.Errorf("categoryRuPlurals[%s] = %q, which is NOT a property of ОбъектМетаданныхКонфигурация in %s",
+				singular, plural, snapshotFile)
+		}
+	}
+	for _, k := range universeServiceKinds {
+		ru := CategoryNameRu(k.singularEn)
+		if got := categoryRuPlurals[ru]; got != k.bslCollection {
+			t.Errorf("categoryRuPlurals[%s] = %q, universeServiceKinds[%s].bslCollection = %q",
+				ru, got, k.singularEn, k.bslCollection)
+		}
+	}
+}
+
 // TestMetadataPropertySnapshotIsWellFormed proves the snapshot is a usable oracle: it
 // is non-empty, sorted, duplicate-free, and holds exactly the number of properties its
 // origin file records. A truncated or hand-appended snapshot would otherwise weaken

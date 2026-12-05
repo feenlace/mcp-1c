@@ -6,8 +6,9 @@ import (
 )
 
 // TestCategoryNameRu pins how a kind name typed by a caller reaches the Russian
-// category the index stores: English singular and plural dump directory in any
-// case, a Russian name exactly as given, anything unknown untouched.
+// category the index stores: English singular and plural dump directory and the
+// Russian plural in any case, a Russian singular exactly as given, anything
+// unknown untouched.
 func TestCategoryNameRu(t *testing.T) {
 	for _, tt := range []struct{ in, want string }{
 		{"Document", "Документ"},
@@ -20,6 +21,9 @@ func TestCategoryNameRu(t *testing.T) {
 		{"IntegrationServices", "СервисИнтеграции"},
 		{"Документ", "Документ"},
 		{"документ", "документ"},
+		{"Документы", "Документ"},
+		{"ДОКУМЕНТЫ", "Документ"},
+		{"ОбщиеМодули", "ОбщийМодуль"},
 		{"Конфигурация", "Конфигурация"},
 		{"IntegrationService", "СервисИнтеграции"},
 		{"bot", "Бот"},
@@ -31,6 +35,30 @@ func TestCategoryNameRu(t *testing.T) {
 	} {
 		if got := CategoryNameRu(tt.in); got != tt.want {
 			t.Errorf("CategoryNameRu(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestCategoryNameRuKnowsRussianPluralOfEveryKind: the Russian plural names the
+// metadata collection (Метаданные.Документы) and the manager in code
+// (Документы.ЗаказКлиента); every kind of dumpDirNames resolves by it, in any
+// case, and categoryRuPlurals holds no kind dumpDirNames does not know.
+func TestCategoryNameRuKnowsRussianPluralOfEveryKind(t *testing.T) {
+	for _, ru := range dumpDirNames {
+		plural, ok := categoryRuPlurals[ru]
+		if !ok {
+			t.Errorf("%s has no Russian plural in categoryRuPlurals", ru)
+			continue
+		}
+		for _, spelling := range []string{plural, strings.ToUpper(plural), strings.ToLower(plural)} {
+			if got := CategoryNameRu(spelling); got != ru {
+				t.Errorf("CategoryNameRu(%q) = %q, want %q", spelling, got, ru)
+			}
+		}
+	}
+	for singular := range categoryRuPlurals {
+		if _, ok := categoryNames[singular]; !ok {
+			t.Errorf("categoryRuPlurals holds %q, which is no kind of dumpDirNames", singular)
 		}
 	}
 }

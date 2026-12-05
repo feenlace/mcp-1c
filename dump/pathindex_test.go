@@ -273,7 +273,7 @@ func TestPathIndexFiltersMatchEverySpellingOfAKind(t *testing.T) {
 	documents := []string{names[0], names[2], names[3], names[4]}
 	pi := NewPathIndex(names)
 
-	for _, category := range []string{"Документ", "Document", "documents"} {
+	for _, category := range []string{"Документ", "Document", "documents", "Документы", "документы"} {
 		for _, module := range []string{"МодульОбъекта", "ObjectModule", "objectmodule"} {
 			if got := pi.FilterDocIDs(category, module); !slices.Equal(got, documents) {
 				t.Errorf("FilterDocIDs(%q, %q) = %v, want %v", category, module, got, documents)
@@ -319,6 +319,20 @@ func TestPathIndexFiltersMatchEverySpellingOfAKind(t *testing.T) {
 // МодульОбъекта is found by that name as entered only. Spaces are ignored around
 // a name the filter recognises and nowhere else, and a decomposed filter is
 // composed, a name it does not recognise included.
+// TestPathIndexRussianPluralTopDirectoryIsAKind: a top-level directory named by
+// the Russian plural of a kind (sources of external data processors kept in
+// Обработки) is that kind to a filter, as Documents is; its key is unchanged.
+func TestPathIndexRussianPluralTopDirectoryIsAKind(t *testing.T) {
+	path := "Обработки/Внешняя/Ext/ObjectModule.bsl"
+	key := bslPathToModuleName(path)
+	pi := NewPathIndexWithFiles([]string{key}, map[string]string{key: "/dump/" + path})
+	for _, category := range []string{"Обработка", "DataProcessor", "Обработки"} {
+		if got := pi.FilterDocIDs(category, ""); !slices.Equal(got, []string{key}) {
+			t.Errorf("FilterDocIDs(%q) = %v, want [%s]", category, got, key)
+		}
+	}
+}
+
 func TestPathIndexFiltersSelectByWhatAnEntryIs(t *testing.T) {
 	files := map[string]string{}
 	key := func(path string) string {

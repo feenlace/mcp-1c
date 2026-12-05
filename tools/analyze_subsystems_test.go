@@ -604,6 +604,7 @@ func TestAnalyzeSubsystemsHandler_KindSpellingsOnAnEnglishBase(t *testing.T) {
 
 	for _, object := range []string{
 		"Catalog.Partners", "Catalogs.Partners", "catalogs.partners", "CATALOG.PARTNERS", "Справочник.Partners",
+		"Справочники.Partners", "СПРАВОЧНИКИ.partners",
 	} {
 		out := containing(object, "")
 		mustContain(t, out, "(1)", "## Catalog.Partners", "- Sales (корень: Sales)")
@@ -623,7 +624,7 @@ func TestAnalyzeSubsystemsHandler_KindSpellingsOnAnEnglishBase(t *testing.T) {
 	for _, object := range []string{"Catalog.Сво\u0438\u0306ства", "Сво\u0438\u0306ства"} {
 		mustContain(t, containing(object, ""), "(1)", "## Catalog.Свойства", "- Settings (корень: Settings)")
 	}
-	for _, objectType := range []string{"Catalog", "Catalogs", "catalogs", "Справочник"} {
+	for _, objectType := range []string{"Catalog", "Catalogs", "catalogs", "Справочник", "Справочники", "справочники"} {
 		out := containing("Partners", objectType)
 		mustContain(t, out, "(1)", "## Catalog.Partners")
 		mustNotContain(t, out, "CommonModule.Partners")
