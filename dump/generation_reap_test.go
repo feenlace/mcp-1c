@@ -662,8 +662,10 @@ func TestReap_ReloadNeverPublishesAGenerationThatIsNotOnDisk(t *testing.T) {
 		// reaps everything that is not ITS current generation the instant it
 		// appears — precisely the window the reader claim used to be published after.
 		stop := make(chan struct{})
+		done := make(chan struct{})
 		reaped := make(chan []string, 64)
 		go func() {
+			defer close(done)
 			for {
 				select {
 				case <-stop:
@@ -684,6 +686,10 @@ func TestReap_ReloadNeverPublishesAGenerationThatIsNotOnDisk(t *testing.T) {
 
 		rep, reloadErr := idx.Reload()
 		close(stop)
+		// The reaper may be inside a GC pass. Wait for it: what that pass reaps belongs
+		// to this round, and a pass still running after the last round works in the
+		// cache directory while the cleanup is removing it.
+		<-done
 
 		var allReaped []string
 		for drained := false; !drained; {
