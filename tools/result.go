@@ -24,18 +24,18 @@ type objectInput struct {
 
 // queryLimitInput is the common input for tools that accept a query string with an optional limit.
 type queryLimitInput struct {
-	Query string `json:"query"`
-	Limit int    `json:"limit"`
+	Query string      `json:"query"`
+	Limit jsonInteger `json:"limit"`
 }
 
 // searchCodeInput is the input for the search_code tool.
 type searchCodeInput struct {
-	Query     string `json:"query"`
-	Limit     int    `json:"limit"`
-	Namespace string `json:"namespace"`
-	Category  string `json:"category"`
-	Module    string `json:"module"`
-	Mode      string `json:"mode"`
+	Query     string      `json:"query"`
+	Limit     jsonInteger `json:"limit"`
+	Namespace string      `json:"namespace"`
+	Category  string      `json:"category"`
+	Module    string      `json:"module"`
+	Mode      string      `json:"mode"`
 }
 
 // clampLimit normalises a user-supplied limit to [defaultVal, maxVal].
@@ -68,6 +68,9 @@ func clampLimit(value, defaultVal, maxVal int) int {
 func argumentDecodeError(err error) error {
 	field, want, got, ok := jsonshape.TypeMismatch(err)
 	switch {
+	case ok && field != "" && want == "целое число" && got == "число":
+		max := int(^uint(0) >> 1)
+		return fmt.Errorf("аргумент %q должен быть: целое число в диапазоне от %d до %d, а получено: число", field, -max-1, max)
 	case ok && field != "":
 		return fmt.Errorf("аргумент %q должен быть: %s, а получено: %s", field, want, got)
 	case ok:

@@ -36,14 +36,14 @@ import (
 	"reflect"
 )
 
-// Kind names a JSON type in the words JSON uses for it. The set is exactly the
-// seven of RFC 8259 as a decoder can distinguish them, collapsed to the six a
-// Go decode can be waiting for.
+// Kind names a JSON type in the words JSON uses for it, with integer targets
+// distinguished from numbers that may contain a fractional part.
 //
 // Customer-facing RU: no тире.
 const (
 	kindString  = "строка"
 	kindNumber  = "число"
+	kindInteger = "целое число"
 	kindBool    = "логическое значение"
 	kindArray   = "массив"
 	kindObject  = "объект"
@@ -106,7 +106,7 @@ func hasWordPrefix(s, word string) bool {
 //
 // The mapping is deliberately many to one: several Go types share a JSON type,
 // and that is exactly the direction the caller needs. A struct and a map are
-// both an object; every numeric width is a number.
+// both an object. Integer targets require an integer value.
 func jsonKindOf(t reflect.Type) string {
 	if t == nil {
 		return kindUnknown
@@ -120,8 +120,9 @@ func jsonKindOf(t reflect.Type) string {
 	case reflect.Bool:
 		return kindBool
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-		reflect.Float32, reflect.Float64:
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return kindInteger
+	case reflect.Float32, reflect.Float64:
 		return kindNumber
 	case reflect.Slice, reflect.Array:
 		return kindArray

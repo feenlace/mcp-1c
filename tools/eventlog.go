@@ -124,7 +124,13 @@ func decodeEventLogInput(data []byte, out *onec.EventLogRequest) error {
 			return fmt.Errorf("event log property %q must not be null", name)
 		}
 	}
-	return json.Unmarshal(data, out)
+	input := struct {
+		*onec.EventLogRequest
+		Limit jsonInteger `json:"limit"`
+	}{EventLogRequest: out, Limit: jsonInteger(out.Limit)}
+	err := json.Unmarshal(data, &input)
+	out.Limit = int(input.Limit)
+	return err
 }
 
 // NewEventLogHandler returns a ToolHandler that reads the 1C event log.

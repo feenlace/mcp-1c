@@ -26,8 +26,8 @@ type queryInput struct {
 // QueryTool returns the MCP tool definition for execute_query.
 func QueryTool() *mcp.Tool {
 	return &mcp.Tool{
-		Name:  "execute_query",
-		Title: "Выполнить запрос к данным",
+		Name:        "execute_query",
+		Title:       "Выполнить запрос к данным",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Выполнить запрос на языке 1С (ВЫБРАТЬ/SELECT) и получить данные из базы: " +
 			"список элементов справочника, документы за период, остатки, обороты, сведения из регистров. " +
@@ -96,11 +96,11 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 			return nil, errors.New(queryNotSelectMsg)
 		}
 
-		input.Limit = clampLimit(input.Limit, defaultQueryLimit, maxQueryLimit)
+		limit := clampLimit(int(input.Limit), defaultQueryLimit, maxQueryLimit)
 
 		body := onec.QueryRequest{
 			Query:      queryText,
-			Limit:      input.Limit,
+			Limit:      limit,
 			Parameters: input.Parameters,
 		}
 		var result onec.QueryResult

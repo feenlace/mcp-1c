@@ -36,7 +36,7 @@ func TestTypeMismatch(t *testing.T) {
 		{"string into int field", func() error {
 			var a args
 			return json.Unmarshal([]byte(`{"limit":"пятьдесят"}`), &a)
-		}, true, "limit", kindNumber, kindString},
+		}, true, "limit", kindInteger, kindString},
 		{"array into struct field", func() error {
 			var a args
 			return json.Unmarshal([]byte(`{"query":[1]}`), &a)

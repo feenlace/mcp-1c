@@ -109,7 +109,7 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 			return nil, fmt.Errorf("query is required")
 		}
 
-		limit := clampLimit(input.Limit, defaultSearchLimit, maxSearchLimit)
+		limit := clampLimit(int(input.Limit), defaultSearchLimit, maxSearchLimit)
 		var mode dump.SearchMode
 		switch input.Mode {
 		case "regex":
