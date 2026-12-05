@@ -556,6 +556,12 @@ func TestInstructionsEmptyBSLQueryMatchesTheTool(t *testing.T) {
 			"entries (whole reference: %v), the text claims the whole reference: %v, a hint: %v\nanswer: %q",
 			named, len(bsl.BuiltinFunctions), whole, claimsWhole, claimsHint, truncateForMessage(answer.String()))
 	}
+	// A hint is a successful answer asking for a name in query, not any answer
+	// short of the whole reference: an error or «not found» is not one.
+	if claimsHint && (res.IsError || !strings.Contains(answer.String(), "в query название функции")) {
+		t.Errorf("the instructions promise a hint for an empty query, but the tool answered isError=%v: %q",
+			res.IsError, truncateForMessage(answer.String()))
+	}
 }
 
 // TestInstructionsAreWiredExactlyOnce is two failures in one walk.
