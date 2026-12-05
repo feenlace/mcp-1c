@@ -218,9 +218,9 @@ func countNoun(unit dump.SearchUnit, mode dump.SearchMode) string {
 //
 // Customer-facing RU: no тире.
 const smartOneLinePerModuleNote = "> Режим smart ранжирует модули и показывает по одной строке " +
-	"из каждого, поэтому число в заголовке считает модули, а не строки. Чтобы получить все " +
-	"строки, повторите запрос в режиме exact или regex, при необходимости сузив его фильтрами " +
-	"category и module.\n"
+	"из каждого, поэтому число в заголовке считает модули, а не строки. Для построчного поиска " +
+	"используйте exact отдельно для каждого нужного слова или написания либо regex с выражением, " +
+	"перечисляющим нужные варианты. При необходимости сузьте поиск фильтрами category и module.\n"
 
 // FormatSearchResultWithStats formats search matches into markdown text and
 // keeps the answer consistent with its own count.

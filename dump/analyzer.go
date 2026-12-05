@@ -151,6 +151,20 @@ func buildSynonymMap() map[string]string {
 	return m
 }
 
+// searchSynonyms adds built-in pairs omitted from the persisted index analyzer.
+func searchSynonyms(indexed map[string]string) map[string][]string {
+	missing := make(map[string][]string)
+	for _, fn := range bsl.BuiltinFunctions {
+		ru, en := strings.ToLower(fn.Name), strings.ToLower(fn.NameEn)
+		if ru == "" || en == "" || ru == en || indexed[ru] == en && indexed[en] == ru {
+			continue
+		}
+		missing[ru] = append(missing[ru], en)
+		missing[en] = append(missing[en], ru)
+	}
+	return missing
+}
+
 // buildBSLMapping creates the Bleve index mapping for BSL module documents.
 // Fields: name (keyword), namespace (keyword), category (keyword), module (keyword),
 // content (full-text with bsl analyzer).

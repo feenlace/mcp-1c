@@ -134,8 +134,12 @@ func TestSmartHitSaysHowManyLinesOfTheModuleMatched(t *testing.T) {
 	if !strings.Contains(heading, "строк с совпадениями в модуле: 42") {
 		t.Errorf("the heading does not say how many lines of this module carry the query: %q", heading)
 	}
-	if !strings.Contains(text, "exact") || !strings.Contains(text, "regex") {
-		t.Errorf("nothing names the modes that DO return every line:\n%s", text)
+	if !strings.Contains(text, "exact отдельно для каждого нужного слова или написания") ||
+		!strings.Contains(text, "regex с выражением, перечисляющим нужные варианты") {
+		t.Errorf("the note must explain how to search each spelling with exact or regex:\n%s", text)
+	}
+	if strings.Contains(text, "Чтобы получить все строки") {
+		t.Errorf("the note must not promise all lines from repeating the smart query:\n%s", text)
 	}
 
 	// A module whose only matching line is the one shown has nothing further to

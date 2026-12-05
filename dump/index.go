@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/analysis/token/lowercase"
+	"github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
 	"github.com/blevesearch/bleve/v2/search"
 	"github.com/blevesearch/bleve/v2/search/query"
 )
@@ -352,9 +354,8 @@ type Match struct {
 	// It is counted by the scan that already runs to choose Line, so it costs
 	// nothing extra, and it counts by the SAME rule that scan uses: a line carries
 	// the query when it holds at least one token of it, or, on the synonym
-	// fallback path, at least one expanded token. For a one-word query, which is
-	// the shape the report came from, that is exactly the number of occurrences by
-	// line.
+	// fallback path, at least one expanded token. Queries expanded for a synonym
+	// collision count both forms together, using the index tokenizer.
 	LinesMatched int
 }
 
@@ -381,6 +382,7 @@ func extractContext(lines []string, idx, window int) string {
 var (
 	synonymMapOnce   sync.Once
 	cachedSynonymMap map[string]string
+	missingSynonyms  map[string][]string
 )
 
 // moduleNameSuffixes maps BSL file names to their module type suffix.
@@ -3112,10 +3114,45 @@ func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query
 // answer silently is what turns a moved dump into "N совпадений" over an empty
 // body.
 func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error) {
-	mq := bleve.NewMatchQuery(params.Query)
+	synonymMapOnce.Do(func() {
+		cachedSynonymMap = buildSynonymMap()
+		missingSynonyms = searchSynonyms(cachedSynonymMap)
+	})
+	queryTokens := lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(params.Query)))
+	expanded := false
+	for _, token := range queryTokens {
+		if len(missingSynonyms[string(token.Term)]) > 0 {
+			expanded = true
+			break
+		}
+	}
+	queryText := params.Query
+	var lineTerms [][]string
+	if expanded {
+		// One ordered query gives both spellings the same BM25 scoring on old indexes.
+		var queryTerms []string
+		for _, token := range queryTokens {
+			term := string(token.Term)
+			choices := append([]string{term}, missingSynonyms[term]...)
+			slices.Sort(choices)
+			queryTerms = append(queryTerms, choices...)
+			group := []string{term}
+			if indexed, ok := cachedSynonymMap[term]; ok {
+				group = append(group, indexed)
+			}
+			for _, synonym := range missingSynonyms[term] {
+				group = append(group, synonym)
+				if indexed, ok := cachedSynonymMap[synonym]; ok {
+					group = append(group, indexed)
+				}
+			}
+			lineTerms = append(lineTerms, group)
+		}
+		queryText = strings.Join(queryTerms, " ")
+	}
+	mq := bleve.NewMatchQuery(queryText)
 	mq.SetField("content")
 	mq.Analyzer = analyzerBSL
-
 	req := bleve.NewSearchRequestOptions(mq, params.Limit, 0, false)
 
 	// THE TIE-BREAK IS ASKED FOR, not left to the engine's internal numbering.
@@ -3184,7 +3221,6 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 
 	// Pre-build synonym-expanded token set for fallback when Bleve matched
 	// via synonym expansion but original tokens do not appear in the source.
-	synonymMapOnce.Do(func() { cachedSynonymMap = buildSynonymMap() })
 	synMap := cachedSynonymMap
 	expandedTokens := make([]string, 0, len(tokens)*2)
 	for _, tok := range tokens {
@@ -3193,7 +3229,6 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 			expandedTokens = append(expandedTokens, syn)
 		}
 	}
-
 	var matches []Match
 	unreadable := 0
 	for _, hit := range result.Hits {
@@ -3219,11 +3254,24 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 		bestScore := 0
 		linesMatched := 0
 		for i, line := range lines {
-			ll := strings.ToLower(line)
 			score := 0
-			for _, tok := range tokens {
-				if strings.Contains(ll, tok) {
-					score++
+			if expanded {
+				// Use the index tokenizer for both forms, including punctuation and dotted names.
+				lineTokens := lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(line)))
+				for _, group := range lineTerms {
+					for _, token := range lineTokens {
+						if slices.Contains(group, string(token.Term)) {
+							score++
+							break
+						}
+					}
+				}
+			} else {
+				ll := strings.ToLower(line)
+				for _, tok := range tokens {
+					if strings.Contains(ll, tok) {
+						score++
+					}
 				}
 			}
 			if score > 0 {
@@ -3238,7 +3286,7 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 		// Synonym fallback: if no original token matched any line, try expanded tokens.
 		// The count follows the same fallback, because a count taken under one rule
 		// beside a line chosen under another would describe two different searches.
-		if lineNum == 0 && len(expandedTokens) > len(tokens) {
+		if !expanded && lineNum == 0 && len(expandedTokens) > len(tokens) {
 			for i, line := range lines {
 				ll := strings.ToLower(line)
 				hit := false
