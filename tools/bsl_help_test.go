@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,6 +88,38 @@ func TestHandleBSLHelp_QueryAsWritten(t *testing.T) {
 	for _, query := range []string{"", "   ", "()"} {
 		if got := text(query); strings.Contains(got, "## ") {
 			t.Errorf("query %q listed functions: %.80s", query, got)
+		}
+	}
+}
+
+// TestHandleBSLHelp_NamedFunctionFirst: the article of the function the query
+// names in full opens the answer, also when the name of an earlier function
+// contains that name (Окр in СокрЛП), and every other article follows it in
+// the order of the reference.
+func TestHandleBSLHelp_NamedFunctionFirst(t *testing.T) {
+	heading := regexp.MustCompile(`(?m)^## ([^/
+]+) / `)
+	for _, tc := range []struct {
+		query    string
+		articles []string
+	}{
+		{"Окр", []string{"Окр", "СокрЛП", "СокрЛ", "СокрП"}},
+		{"СокрЛ", []string{"СокрЛ", "СокрЛП"}},
+		{"Число", []string{"Число", "СтрЧислоВхождений", "СтрЧислоСтрок"}},
+		{"Дата", []string{"Дата", "ТекущаяДата", "ТекущаяУниверсальнаяДата"}},
+		{"date", []string{"Дата", "ТекущаяДата", "ТекущаяУниверсальнаяДата"}},
+		{"Тип(Значение)", []string{"Тип", "ТипЗнч", "ОписаниеТипов", "Справочники.НайтиПоНаименованию", "Справочники.НайтиПоКоду", "Документы.НайтиПоНомеру", "ТипУзлаXML"}},
+	} {
+		result, _, err := HandleBSLHelp(context.Background(), nil, BSLHelpInput{Query: tc.query})
+		if err != nil || result == nil || len(result.Content) == 0 {
+			t.Fatalf("query %q: %v %v", tc.query, result, err)
+		}
+		var got []string
+		for _, m := range heading.FindAllStringSubmatch(result.Content[0].(*mcp.TextContent).Text, -1) {
+			got = append(got, m[1])
+		}
+		if !slices.Equal(got, tc.articles) {
+			t.Errorf("query %q: the articles are %q, want %q", tc.query, got, tc.articles)
 		}
 	}
 }
