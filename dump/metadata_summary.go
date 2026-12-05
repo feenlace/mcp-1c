@@ -38,6 +38,10 @@ type MetadataTablePart struct {
 	Name       string              `json:"name"`
 	Attributes []MetadataAttribute `json:"attributes"`
 }
+type MetadataEnumValue struct {
+	Name    string `json:"name"`
+	Synonym string `json:"synonym"`
+}
 type MetadataSummary struct {
 	Selection    MetadataSelection   `json:"selection"`
 	Name         string              `json:"name"`
@@ -46,6 +50,10 @@ type MetadataSummary struct {
 	ObjectCounts map[string]int      `json:"object_counts,omitempty"`
 	Properties   []MetadataProperty  `json:"properties,omitempty"`
 	Attributes   []MetadataAttribute `json:"attributes,omitempty"`
+	Dimensions   []MetadataAttribute `json:"dimensions,omitempty"`
+	Resources    []MetadataAttribute `json:"resources,omitempty"`
+	Values       []MetadataEnumValue `json:"values,omitempty"`
+	Types        []string            `json:"types,omitempty"`
 	TableParts   []MetadataTablePart `json:"table_parts,omitempty"`
 	Content      []string            `json:"content,omitempty"`
 	Children     []string            `json:"children,omitempty"`
@@ -381,6 +389,13 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			result.Properties = append(result.Properties, MetadataProperty{p.name, strings.TrimSpace(p.text)})
 			continue
 		}
+		if kind == "Constant" && p.name == "Type" {
+			result.Types = summaryTypes(p)
+			if len(result.Types) == 0 {
+				result.Warnings = append(result.Warnings, "unsupported complex property: "+p.name)
+			}
+			continue
+		}
 		if p.name == "Synonym" {
 			for _, item := range p.children {
 				if item.name == "item" {
@@ -406,6 +421,20 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			switch c.name {
 			case "Attribute":
 				result.Attributes = append(result.Attributes, summaryAttribute(c))
+			case "Dimension":
+				result.Dimensions = append(result.Dimensions, summaryAttribute(c))
+			case "Resource":
+				result.Resources = append(result.Resources, summaryAttribute(c))
+			case "EnumValue":
+				var synonym xmlLocalizedString
+				if s := c.child("Properties").child("Synonym"); s != nil {
+					for _, item := range s.children {
+						if item.name == "item" {
+							synonym.Items = append(synonym.Items, xmlLocalizedItem{Lang: item.value("lang"), Content: item.value("content")})
+						}
+					}
+				}
+				result.Values = append(result.Values, MetadataEnumValue{Name: name, Synonym: synonym.pick()})
 			case "TabularSection":
 				part := MetadataTablePart{Name: name, Attributes: []MetadataAttribute{}}
 				if cs := c.child("ChildObjects"); cs != nil {
@@ -427,15 +456,18 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 }
 func summaryAttribute(n *summaryXML) MetadataAttribute {
 	p := n.child("Properties")
-	a := MetadataAttribute{Name: p.value("Name"), Types: []string{}}
-	if typ := p.child("Type"); typ != nil {
+	return MetadataAttribute{Name: p.value("Name"), Types: summaryTypes(p.child("Type"))}
+}
+func summaryTypes(typ *summaryXML) []string {
+	types := []string{}
+	if typ != nil {
 		for _, v := range typ.children {
-			if v.name == "Type" {
-				a.Types = append(a.Types, strings.TrimSpace(v.text))
+			if v.name == "Type" || v.name == "TypeSet" {
+				types = append(types, strings.TrimSpace(v.text))
 			}
 		}
 	}
-	return a
+	return types
 }
 
 func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string, sel MetadataSelection, result MetadataSummary) (MetadataSummary, error) {
