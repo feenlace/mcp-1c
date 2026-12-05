@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,6 +89,27 @@ func TestUniverseServiceKindCollectionsAreRealMetadataProperties(t *testing.T) {
 			"ОбъектМетаданныхКонфигурация in %s. Either the literal is wrong (the live path loses that "+
 			"whole collection) or the snapshot is stale, see %s.",
 			k.singularEn, k.bslCollection, snapshotFile, snapshotOriginFile)
+	}
+}
+
+// TestCategoryRuPluralsAreRealMetadataProperties: every Russian plural of
+// categoryRuPlurals names a live Метаданные[...] collection, and for a kind of
+// universeServiceKinds it is that kind's bslCollection, so the two tables cannot
+// drift apart.
+func TestCategoryRuPluralsAreRealMetadataProperties(t *testing.T) {
+	snapshot := loadMetadataPropertySnapshot(t)
+	for singular, plural := range categoryRuPlurals {
+		if !snapshot[plural] {
+			t.Errorf("categoryRuPlurals[%s] = %q, which is NOT a property of ОбъектМетаданныхКонфигурация in %s",
+				singular, plural, snapshotFile)
+		}
+	}
+	for _, k := range universeServiceKinds {
+		ru := CategoryNameRu(k.singularEn)
+		if got := categoryRuPlurals[ru]; got != k.bslCollection {
+			t.Errorf("categoryRuPlurals[%s] = %q, universeServiceKinds[%s].bslCollection = %q",
+				ru, got, k.singularEn, k.bslCollection)
+		}
 	}
 }
 
@@ -199,7 +221,37 @@ func readSnapshotLines(t *testing.T) []string {
 	if err != nil {
 		t.Fatalf("reading %s: %v", snapshotFile, err)
 	}
-	return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	return snapshotLines(string(raw))
+}
+
+// snapshotLines splits snapshot text into lines. CRLF counts as a line break, so a
+// checkout with core.autocrlf=true reads the same names as an LF one; blank lines and
+// spaces inside a line stay as they are for the well-formedness test to see.
+func snapshotLines(text string) []string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+}
+
+// TestSnapshotLinesReadLFAndCRLF: the snapshot reads the same with LF and with CRLF
+// line breaks, as core.autocrlf=true checks it out, and a blank line or spaces around a
+// name survive the split for TestMetadataPropertySnapshotIsWellFormed to report.
+func TestSnapshotLinesReadLFAndCRLF(t *testing.T) {
+	raw, err := os.ReadFile(repoPath(t, "dump", "testdata", snapshotFile))
+	if err != nil {
+		t.Fatalf("reading %s: %v", snapshotFile, err)
+	}
+	lf := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	crlf := strings.ReplaceAll(lf, "\n", "\r\n")
+	want := snapshotLines(lf)
+	if got := snapshotLines(crlf); !slices.Equal(got, want) {
+		t.Errorf("%s with CRLF gives %d lines, with LF %d; first CRLF line %q",
+			snapshotFile, len(got), len(want), got[0])
+	}
+	for _, text := range []string{"Документы\n\n Справочники \n", "Документы\r\n\r\n Справочники \r\n"} {
+		if got := snapshotLines(text); !slices.Equal(got, []string{"Документы", "", " Справочники "}) {
+			t.Errorf("snapshotLines(%q) = %q", text, got)
+		}
+	}
 }
 
 // loadSnapshotOrigin parses the provenance file's key=value lines ('#' starts a comment).
@@ -210,7 +262,7 @@ func loadSnapshotOrigin(t *testing.T) map[string]string {
 		t.Fatalf("reading %s: %v", snapshotOriginFile, err)
 	}
 	out := map[string]string{}
-	for _, line := range strings.Split(string(raw), "\n") {
+	for _, line := range snapshotLines(string(raw)) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

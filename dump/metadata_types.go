@@ -251,6 +251,75 @@ func init() {
 	// is not a kind and has no dump directory; its English name is the metadata
 	// class the root of Configuration.xml is named after.
 	categoryEnToRu["configuration"] = configModulePrefix
+
+	// The Russian plural of a kind is the name of its metadata collection
+	// (Метаданные.Документы) and of its manager in code (Документы.ЗаказКлиента),
+	// so a caller writes it as readily as the singular. Kept apart from
+	// categoryEnToRu: TestCategoryNameRuKnowsBothNumbersOfEveryKind reads that
+	// map for the English spellings alone.
+	categoryRuPluralToRu = make(map[string]string, len(categoryRuPlurals))
+	for ru, plural := range categoryRuPlurals {
+		categoryRuPluralToRu[strings.ToLower(plural)] = ru
+	}
+}
+
+// categoryRuPluralToRu maps a lowercase Russian plural ("документы") to the
+// Russian singular, from categoryRuPlurals. Populated in init above.
+var categoryRuPluralToRu map[string]string
+
+// categoryRuPlurals maps the Russian singular of every kind dumpDirNames knows
+// to its Russian plural, the name of the platform's metadata collection.
+// TestCategoryNameRuKnowsRussianPluralOfEveryKind fails for a kind added to
+// dumpDirNames without one, TestCategoryRuPluralsAreRealMetadataProperties for
+// a plural the platform does not have.
+var categoryRuPlurals = map[string]string{
+	"Справочник":                  "Справочники",
+	"Документ":                    "Документы",
+	"Обработка":                   "Обработки",
+	"Отчет":                       "Отчеты",
+	"РегистрСведений":             "РегистрыСведений",
+	"РегистрНакопления":           "РегистрыНакопления",
+	"РегистрБухгалтерии":          "РегистрыБухгалтерии",
+	"РегистрРасчета":              "РегистрыРасчета",
+	"ПланСчетов":                  "ПланыСчетов",
+	"ПланВидовХарактеристик":      "ПланыВидовХарактеристик",
+	"ПланВидовРасчета":            "ПланыВидовРасчета",
+	"ПланОбмена":                  "ПланыОбмена",
+	"БизнесПроцесс":               "БизнесПроцессы",
+	"Задача":                      "Задачи",
+	"Перечисление":                "Перечисления",
+	"Константа":                   "Константы",
+	"ОбщийМодуль":                 "ОбщиеМодули",
+	"ОбщаяФорма":                  "ОбщиеФормы",
+	"ОбщаяКоманда":                "ОбщиеКоманды",
+	"ЖурналДокументов":            "ЖурналыДокументов",
+	"HTTPСервис":                  "HTTPСервисы",
+	"WebСервис":                   "WebСервисы",
+	"ХранилищеНастроек":           "ХранилищаНастроек",
+	"КритерийОтбора":              "КритерииОтбора",
+	"Последовательность":          "Последовательности",
+	"ГруппаКоманд":                "ГруппыКоманд",
+	"ОбщийРеквизит":               "ОбщиеРеквизиты",
+	"ОбщаяКартинка":               "ОбщиеКартинки",
+	"ОбщийМакет":                  "ОбщиеМакеты",
+	"ОпределяемыйТип":             "ОпределяемыеТипы",
+	"НумераторДокументов":         "НумераторыДокументов",
+	"ПодпискаНаСобытие":           "ПодпискиНаСобытия",
+	"ФункциональнаяОпция":         "ФункциональныеОпции",
+	"ПараметрФункциональныхОпций": "ПараметрыФункциональныхОпций",
+	"Роль":                  "Роли",
+	"РегламентноеЗадание":   "РегламентныеЗадания",
+	"ПараметрСеанса":        "ПараметрыСеанса",
+	"ЭлементСтиля":          "ЭлементыСтиля",
+	"Язык":                  "Языки",
+	"Стиль":                 "Стили",
+	"Подсистема":            "Подсистемы",
+	"WSСсылка":              "WSСсылки",
+	"ПакетXDTO":             "ПакетыXDTO",
+	"Бот":                   "Боты",
+	"СервисИнтеграции":      "СервисыИнтеграции",
+	"WebSocketКлиент":       "WebSocketКлиенты",
+	"ВнешнийИсточникДанных": "ВнешниеИсточникиДанных",
 }
 
 // categoryEnToRu maps a lowercase English kind name, singular ("document") or
@@ -264,18 +333,23 @@ var categoryEnToRu map[string]string
 // recognises a kind through it (categoryKind), analyze_subsystems compares kind
 // prefixes and object_type through it.
 //
-// A Russian kind name is returned unchanged, and only an exact spelling is
-// recognised as one. An English kind name, singular ("Document", "CommonModule")
-// or plural dump directory ("Documents", "Catalogs"), is mapped
-// case-insensitively to its Russian singular ("Документ", "ОбщийМодуль",
-// "Справочник"), and "Configuration" to the category of the configuration's own
-// modules. Anything else is returned unchanged, so an unknown value still
-// selects nothing but its own exact spelling.
+// A Russian singular, the name the index stores, is returned unchanged, and only
+// an exact spelling is recognised as one. The other spellings of a kind are
+// mapped case-insensitively to its Russian singular: English, singular
+// ("Document", "CommonModule") or plural dump directory ("Documents",
+// "Catalogs"), and the Russian plural ("Документы", "ОбщиеМодули");
+// "Configuration" maps to the category of the configuration's own modules.
+// Anything else is returned unchanged, so an unknown value still selects nothing
+// but its own exact spelling.
 func CategoryNameRu(category string) string {
 	if _, ok := categoryNames[category]; ok {
 		return category
 	}
-	if ru, ok := categoryEnToRu[strings.ToLower(category)]; ok {
+	lower := strings.ToLower(category)
+	if ru, ok := categoryEnToRu[lower]; ok {
+		return ru
+	}
+	if ru, ok := categoryRuPluralToRu[lower]; ok {
 		return ru
 	}
 	return category
