@@ -411,7 +411,7 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			result.Properties = append(result.Properties, MetadataProperty{p.name, strings.TrimSpace(p.text)})
 			continue
 		}
-		if kind == "Constant" && p.name == "Type" {
+		if p.name == "Type" {
 			result.Types = summaryTypes(p)
 			if len(result.Types) == 0 {
 				result.Warnings = append(result.Warnings, "unsupported complex property: "+p.name)
