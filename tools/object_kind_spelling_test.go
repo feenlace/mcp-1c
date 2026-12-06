@@ -37,6 +37,8 @@ func kindSpellings(t *testing.T) []kindSpelling {
 	var spellings []kindSpelling
 	for _, kind := range [][2]string{
 		{"Catalog", "Catalog"}, {"catalog", "Catalog"}, {"CATALOG", "Catalog"},
+		{"Catalogs", "Catalog"}, {"Справочник", "Catalog"}, {"Справочники", "Catalog"},
+		{"InformationRegisters", "InformationRegister"}, {"РегистрСведений", "InformationRegister"}, {"РегистрыСведений", "InformationRegister"},
 		{"DefinedType", "DefinedType"}, {"definedtype", "DefinedType"}, {"DEFINEDTYPE", "DefinedType"},
 	} {
 		for _, name := range []string{kindSpellingName, kindSpellingDecomposed} {
@@ -96,12 +98,13 @@ func TestObjectStructureHandler_KindAndNameAsWritten(t *testing.T) {
 	}
 
 	asked := len(paths)
-	for _, kind := range []string{"Subsystem", "subsystem", "SUBSYSTEM"} {
+	kinds := []string{"Subsystem", "subsystem", "SUBSYSTEM", "Subsystems", "Подсистема", "Подсистемы"}
+	for _, kind := range kinds {
 		for _, name := range []string{kindSpellingName, kindSpellingDecomposed} {
 			call(kind, name)
 		}
 	}
-	if want := slices.Repeat([]string{kindSpellingName}, 6); !slices.Equal(offline, want) || len(paths) != asked {
+	if want := slices.Repeat([]string{kindSpellingName}, 2*len(kinds)); !slices.Equal(offline, want) || len(paths) != asked {
 		t.Errorf("a subsystem was read from the dump under the names %+q, want %+q, and the service was asked for %+q", offline, want, paths[asked:])
 	}
 }
@@ -111,8 +114,9 @@ func TestObjectStructureHandler_KindAndNameAsWritten(t *testing.T) {
 // however the caller wrote them.
 func TestStorageStructureHandler_KindAndNameAsWritten(t *testing.T) {
 	fullNames := map[string]string{
-		"/storage/Catalog/" + kindSpellingName:     "Справочник." + kindSpellingName,
-		"/storage/DefinedType/" + kindSpellingName: "ОпределяемыйТип." + kindSpellingName,
+		"/storage/Catalog/" + kindSpellingName:             "Справочник." + kindSpellingName,
+		"/storage/DefinedType/" + kindSpellingName:         "ОпределяемыйТип." + kindSpellingName,
+		"/storage/InformationRegister/" + kindSpellingName: "РегистрСведений." + kindSpellingName,
 	}
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

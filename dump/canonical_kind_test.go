@@ -39,9 +39,23 @@ func TestCanonicalKindCoversTheServiceTable(t *testing.T) {
 				t.Errorf("CanonicalKind(%q) = %q, the service's table spells the kind %q", spelling, got, kind)
 			}
 		}
-		for _, near := range []string{kind + "s", kind[:len(kind)-1]} {
+		for _, near := range []string{"X" + kind, kind[:len(kind)-1]} {
 			if got := CanonicalKind(near); got != near {
 				t.Errorf("CanonicalKind(%q) = %q: the service's table holds no such kind", near, got)
+			}
+		}
+	}
+	for kind, aliases := range map[string][]string{
+		"Catalog":             {"Catalogs", "Справочник", "Справочники"},
+		"InformationRegister": {"InformationRegisters", "РегистрСведений", "РегистрыСведений"},
+		"DefinedType":         {"DefinedTypes", "ОпределяемыйТип", "ОпределяемыеТипы"},
+		"Subsystem":           {"Subsystems", "Подсистема", "Подсистемы"},
+	} {
+		for _, alias := range aliases {
+			for _, spelling := range []string{alias, strings.ToLower(alias), strings.ToUpper(alias)} {
+				if got := CanonicalKind(spelling); got != kind {
+					t.Errorf("CanonicalKind(%q) = %q, want %q", spelling, got, kind)
+				}
 			}
 		}
 	}

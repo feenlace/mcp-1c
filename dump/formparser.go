@@ -200,17 +200,12 @@ type FormHandlerInfo struct {
 // for the English singular.
 var serviceFormDumpDirs = []string{"DocumentJournals", "SettingsStorages", "FilterCriteria"}
 
-// appliedKind returns the key of objectTypeToDumpDir that objectType names,
-// compared without regard to case, as 1C compares names: catalog is Catalog.
-// Only the English singular is a key, so a Russian or a plural name is not an
-// applied kind here.
+// appliedKind resolves an English or Russian kind name to its dump lookup key.
 func appliedKind(objectType string) (string, bool) {
-	if _, ok := objectTypeToDumpDir[objectType]; ok {
-		return objectType, true
-	}
-	for kind := range objectTypeToDumpDir {
-		if strings.EqualFold(kind, objectType) {
-			return kind, true
+	ru := CategoryNameRu(NFC(objectType))
+	for _, kind := range metadataTypes {
+		if strings.EqualFold(kind.SingularEng, objectType) || strings.EqualFold(kind.RussianName, ru) {
+			return kind.SingularEng, true
 		}
 	}
 	return "", false
@@ -220,17 +215,16 @@ func appliedKind(objectType string) (string, bool) {
 // the applied ones, as it spells them.
 var serviceTableKinds = []string{"DefinedType", "Subsystem"}
 
-// CanonicalKind returns objectType as the 1C service expects it in a request:
-// a kind of the service's table spelled as the table spells it, since it
-// compares kinds case-sensitively, and any other name composed (NFC), as object
-// names are sent. The table holds the applied kinds of objectTypeToDumpDir but
-// Constant, spelled as that map spells them, and serviceTableKinds.
+// CanonicalKind resolves English and Russian aliases to the exact English key
+// used by the 1C service. It also retains the applied dump kind Constant for
+// compatibility. Other names are returned in NFC.
 func CanonicalKind(objectType string) string {
 	if kind, ok := appliedKind(objectType); ok {
 		return kind
 	}
+	ru := CategoryNameRu(NFC(objectType))
 	for _, kind := range serviceTableKinds {
-		if strings.EqualFold(kind, objectType) {
+		if strings.EqualFold(kind, objectType) || strings.EqualFold(serviceKindEnToRu[kind], ru) {
 			return kind
 		}
 	}
@@ -249,24 +243,13 @@ func serviceFormDumpDir(objectType string) (string, bool) {
 }
 
 // kindOfDumpDir reports whether objectType names the kind of the dump directory
-// dir, for the kinds only the dump reads forms of: those of serviceFormDumpDirs
-// and the common form. Both names of the kind are accepted, the English
-// singular the schema advertises (read through ServiceKindNameRu, which ignores
-// case) and the Russian name dumpDirNames gives the directory, compared by
-// SameName. No table of the 1C service decides the case of these kinds: it
-// reads none of their forms.
+// dir, for service forms and the common form that the dump reader supports.
 func kindOfDumpDir(objectType, dir string) bool {
-	name := objectType
-	if ru, ok := ServiceKindNameRu(objectType); ok {
-		name = ru
-	}
-	return SameName(name, dumpDirNames[dir])
+	return SameName(CategoryNameRu(NFC(objectType)), dumpDirNames[dir])
 }
 
-// FormKindNames returns the names kindOfDumpDir accepts, as the tables spell
-// them: for each kind of serviceFormDumpDirs and for the common form, the
-// English singular and then the Russian name. The unknown_type reason of
-// get_form_structure lists them from here, so it names what the check accepts.
+// FormKindNames returns English and Russian singular examples for each kind of
+// serviceFormDumpDirs and for the common form, for the unknown_type message.
 func FormKindNames() []string {
 	dirs := append(slices.Clone(serviceFormDumpDirs), commonFormsDumpDir)
 	names := make([]string, 0, 2*len(dirs))
@@ -283,7 +266,7 @@ func FormKindNames() []string {
 }
 
 // IsServiceFormKind reports whether objectType is one of the kinds
-// serviceFormDumpDirs adds to FindFormFiles, under either of its names.
+// serviceFormDumpDirs adds to FindFormFiles, including aliases.
 func IsServiceFormKind(objectType string) bool {
 	_, ok := serviceFormDumpDir(objectType)
 	return ok

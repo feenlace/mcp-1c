@@ -33,13 +33,13 @@ func commonFormRoot(t *testing.T, name string) string {
 	return dir
 }
 
-// TestFindFormFiles_CommonFormIsFoundUnderBothSpellings covers the lookup itself.
+// TestFindFormFiles_CommonFormIsFoundUnderSupportedSpellings covers the lookup itself.
 // The tool input carries whichever spelling the caller used, and both name the
 // same metadata kind, so both have to resolve.
-func TestFindFormFiles_CommonFormIsFoundUnderBothSpellings(t *testing.T) {
+func TestFindFormFiles_CommonFormIsFoundUnderSupportedSpellings(t *testing.T) {
 	const name = "ФайлыВТоме"
 
-	for _, objectType := range []string{"CommonForm", "ОбщаяФорма"} {
+	for _, objectType := range []string{"CommonForm", "CommonForms", "ОбщаяФорма", "ОбщиеФормы"} {
 		t.Run(objectType, func(t *testing.T) {
 			dir := commonFormRoot(t, name)
 

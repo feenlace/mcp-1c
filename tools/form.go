@@ -34,7 +34,7 @@ func FormStructureTool() *mcp.Tool {
 			"properties": {
 				"object_type": {
 					"type": "string",
-					"description": "Тип объекта: Document, Catalog, DataProcessor, Report и т.д. Соответствие категориям из get_metadata_tree (мн. число рус. -> ед. число англ.): Справочники->Catalog, Документы->Document, Перечисления->Enum, Обработки->DataProcessor, Отчеты->Report, РегистрыСведений->InformationRegister, РегистрыНакопления->AccumulationRegister, РегистрыБухгалтерии->AccountingRegister, РегистрыРасчета->CalculationRegister, ПланыСчетов->ChartOfAccounts, ПланыВидовХарактеристик->ChartOfCharacteristicTypes, ПланыВидовРасчета->ChartOfCalculationTypes, ПланыОбмена->ExchangePlan, БизнесПроцессы->BusinessProcess, Задачи->Task. Журнал документов, хранилище настроек и критерий отбора: DocumentJournal, SettingsStorage, FilterCriterion (или ЖурналДокументов, ХранилищеНастроек, КритерийОтбора), читаются только из выгрузки. Общая форма: ОбщаяФорма или CommonForm, читается только из выгрузки, имя формы совпадает с именем объекта."
+					"description": "Тип объекта: Document, Catalog, DataProcessor, Report и т.д. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники. число рус. -> ед. число англ.): Справочники->Catalog, Документы->Document, Перечисления->Enum, Обработки->DataProcessor, Отчеты->Report, РегистрыСведений->InformationRegister, РегистрыНакопления->AccumulationRegister, РегистрыБухгалтерии->AccountingRegister, РегистрыРасчета->CalculationRegister, ПланыСчетов->ChartOfAccounts, ПланыВидовХарактеристик->ChartOfCharacteristicTypes, ПланыВидовРасчета->ChartOfCalculationTypes, ПланыОбмена->ExchangePlan, БизнесПроцессы->BusinessProcess, Задачи->Task. Журнал документов, хранилище настроек и критерий отбора: DocumentJournal, SettingsStorage, FilterCriterion (или ЖурналДокументов, ХранилищеНастроек, КритерийОтбора), читаются только из выгрузки. Общая форма: ОбщаяФорма или CommonForm, читается только из выгрузки, имя формы совпадает с именем объекта."
 				},
 				"object_name": {
 					"type": "string",
@@ -783,7 +783,7 @@ var dumpLegReasonText = map[dumpLegReason]string{
 	dumpReasonUnknownType: "вид объекта из выгрузки не читается. Проверьте значение object_type: " +
 		"формы читаются для прикладных видов (Document, Catalog и другие), а также для журнала " +
 		"документов, хранилища настроек, критерия отбора и общей формы под именами " +
-		strings.Join(dump.FormKindNames(), ", ") + ". Имя вида пишется в единственном числе, регистр букв значения не имеет.",
+		strings.Join(dump.FormKindNames(), ", ") + ". Подходят английские и русские названия в единственном и множественном числе, регистр букв значения не имеет.",
 	dumpReasonNotFound: "формы этого объекта в выгрузке нет. Проверьте имя объекта и полноту " +
 		"выгрузки конфигурации, указанной в `--dump`.",
 	dumpReasonNotRegular: "файл формы в выгрузке не является обычным файлом и прочитан не был. " +

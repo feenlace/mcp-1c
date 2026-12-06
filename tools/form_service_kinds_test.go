@@ -257,6 +257,8 @@ func TestNewFormStructureHandler_ServiceKindsUnderTheirRussianNames(t *testing.T
 
 	for _, tc := range []struct{ kind, dir string }{
 		{"ЖурналДокументов", "DocumentJournals"},
+		{"ЖурналыДокументов", "DocumentJournals"},
+		{"DocumentJournals", "DocumentJournals"},
 		{"ХранилищеНастроек", "SettingsStorages"},
 		{"КритерийОтбора", "FilterCriteria"},
 	} {

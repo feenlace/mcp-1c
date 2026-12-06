@@ -27,7 +27,7 @@ func StorageStructureTool() *mcp.Tool {
 			"properties": {
 				"object_type": {
 					"type": "string",
-					"description": "Тип объекта метаданных, как у get_object_structure: Catalog, Document, InformationRegister, AccumulationRegister, AccountingRegister, CalculationRegister, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, Enum. У обработок, отчётов, определяемых типов и подсистем таблиц хранения нет."
+					"description": "Тип объекта метаданных, как у get_object_structure: Catalog, Document, InformationRegister, AccumulationRegister, AccountingRegister, CalculationRegister, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, Enum. У обработок, отчётов, определяемых типов и подсистем таблиц хранения нет. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники."
 				},
 				"object_name": {
 					"type": "string",

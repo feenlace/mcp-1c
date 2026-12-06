@@ -236,7 +236,8 @@ func TestNewFormStructureHandler_AppliedKindInAnyCase(t *testing.T) {
 	writeDumpForm(t, dumpDir, "Catalogs", "Валюты", "ФормаЭлемента", formXMLWithTitle("", "Поле"))
 
 	answers := map[string]string{}
-	for _, kind := range []string{"Catalog", "catalog", "CATALOG"} {
+	kinds := []string{"Catalog", "catalog", "CATALOG", "Catalogs", "Справочник", "Справочники"}
+	for _, kind := range kinds {
 		result, err := callFormHandler(t, srv.URL, dumpDir, kind, "Валюты", "")
 		if err != nil {
 			t.Fatal(err)
@@ -246,7 +247,7 @@ func TestNewFormStructureHandler_AppliedKindInAnyCase(t *testing.T) {
 	if !strings.Contains(answers["Catalog"], "Заголовок от сервиса") || !strings.Contains(answers["Catalog"], "Поле") {
 		t.Fatalf("control failed: Catalog did not get the service's title and the dump's element:\n%s", answers["Catalog"])
 	}
-	for _, kind := range []string{"catalog", "CATALOG"} {
+	for _, kind := range kinds[1:] {
 		if answers[kind] != answers["Catalog"] {
 			t.Errorf("kind %q answered differently from Catalog:\n%s", kind, answers[kind])
 		}
