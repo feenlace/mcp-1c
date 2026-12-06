@@ -1751,13 +1751,22 @@ func init() {
 	}
 }
 
-// Search finds functions by name (Russian or English), case-insensitive.
+// Search finds functions by name (Russian or English), case-insensitive: every
+// function whose name contains the query, in the order of BuiltinFunctions,
+// with the function the query names in full ahead of the others.
 func Search(query string) []Function {
 	queryLower := strings.ToLower(query)
 	var results []Function
+	named := 0
 	for _, e := range searchIndex {
 		if strings.Contains(e.nameLo, queryLower) || strings.Contains(e.nameEnLo, queryLower) {
 			results = append(results, BuiltinFunctions[e.idx])
+			if e.nameLo == queryLower || e.nameEnLo == queryLower {
+				// Ahead of the functions found before it, behind the named ones.
+				copy(results[named+1:], results[named:len(results)-1])
+				results[named] = BuiltinFunctions[e.idx]
+				named++
+			}
 		}
 	}
 	return results

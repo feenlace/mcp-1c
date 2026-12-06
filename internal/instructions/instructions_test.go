@@ -553,7 +553,7 @@ var textAnchors = []struct{ clause, owner string }{
 	{"инструмент отвечает подсказкой",
 		"server: TestInstructionsEmptyBSLQueryMatchesTheTool"},
 	{"Знаешь имя целиком, передавай его целиком",
-		"NO RUNTIME GUARD: advice, and for the names that are substrings of other names it is partial"},
+		"tools: TestHandleBSLHelp_NamedFunctionFirst"},
 	{"сервер запущен без флага --dump",
 		"server: TestInstructionsDumpParagraphMatchesTheRegistry"},
 	{"О самой конфигурации это не говорит ничего",
@@ -836,16 +836,16 @@ func TestTextAnchorOwnersNameRealTests(t *testing.T) {
 	// form is how a sentence quietly loses its guard while every assertion above stays
 	// green, and it is exactly the cheapest repair for a red from the loop above.
 	//
-	// ELEVEN AND NOT TWELVE, AND COUNTED DISTINCT. The owner column holds twelve
-	// references and they name eleven functions: the event-log truncation guard is
+	// THIRTEEN AND NOT FOURTEEN, AND COUNTED DISTINCT. The owner column holds
+	// fourteen references and they name thirteen functions: the event-log truncation guard is
 	// claimed by two sentences, so an occurrence count double-counts it. That is also
 	// what made the occurrence count paddable. Deleting a guard, demoting its sentence
 	// to the noRuntimeGuard form and adding a name a SIBLING CELL ALREADY CARRIES put
-	// the total back to twelve and left the package green, while the second mention
+	// the total back to fourteen and left the package green, while the second mention
 	// resolves to the same function and therefore protects nothing. Counted distinct,
 	// the padding adds nothing and the deletion is what the number reports.
-	if len(resolved) < 11 {
-		t.Errorf("the owner column resolves %d distinct tests and resolved 11 when this guard was "+
+	if len(resolved) < 13 {
+		t.Errorf("the owner column resolves %d distinct tests and resolved 13 when this guard was "+
 			"written.\n"+
 			"An owner demoted to %q is a sentence that lost its guard, and that has to be a decision "+
 			"somebody writes down here rather than the way a red gets silenced.\n"+
