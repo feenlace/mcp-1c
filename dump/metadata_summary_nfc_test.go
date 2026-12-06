@@ -12,8 +12,8 @@ import (
 // composed name the dump spells them with.
 func TestMetadataSummarySelectsANameTypedDecomposed(t *testing.T) {
 	const (
-		composed   = "ВидыОплатОрганизаций" // ВидыОплатОрганизаций
-		decomposed = "ВидыОплатОрганизаций"
+		composed   = "\u0412\u0438\u0434\u044b\u041e\u043f\u043b\u0430\u0442\u041e\u0440\u0433\u0430\u043d\u0438\u0437\u0430\u0446\u0438\u0439" // ВидыОплатОрганизаций
+		decomposed = "\u0412\u0438\u0434\u044b\u041e\u043f\u043b\u0430\u0442\u041e\u0440\u0433\u0430\u043d\u0438\u0437\u0430\u0446\u0438\u0438\u0306"
 	)
 	if composed == decomposed {
 		t.Fatal("the two forms of the name are the same string")
@@ -37,14 +37,15 @@ func TestMetadataSummarySelectsANameTypedDecomposed(t *testing.T) {
 	for _, sel := range []MetadataSelection{
 		{Kind: "object", ObjectType: "Catalog", Name: decomposed},
 		{Kind: "subsystem", Name: decomposed},
+		{Kind: "subsystem", Name: "Подсистема." + decomposed},
 	} {
 		got, err := ReadMetadataSummary(ctx, root, sel)
 		if err != nil {
-			t.Errorf("%s: the name typed decomposed is refused: %v", sel.Kind, err)
+			t.Errorf("%s %+q: the name typed decomposed is refused: %v", sel.Kind, sel.Name, err)
 			continue
 		}
 		if got.Name != composed {
-			t.Errorf("%s: read %q, want %q", sel.Kind, got.Name, composed)
+			t.Errorf("%s %+q: read %q, want %q", sel.Kind, sel.Name, got.Name, composed)
 		}
 	}
 }

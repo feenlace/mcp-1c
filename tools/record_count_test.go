@@ -75,8 +75,8 @@ func TestRecordCountNotFoundKeepsDomainDiagnostic(t *testing.T) {
 // request used to be refused before it was sent.
 func TestRecordCountHandlerSendsMetadataNamesComposed(t *testing.T) {
 	const (
-		composed   = "ВидыОплатОрганизаций" // ВидыОплатОрганизаций
-		decomposed = "ВидыОплатОрганизаций"
+		composed   = "\u0412\u0438\u0434\u044b\u041e\u043f\u043b\u0430\u0442\u041e\u0440\u0433\u0430\u043d\u0438\u0437\u0430\u0446\u0438\u0439" // ВидыОплатОрганизаций
+		decomposed = "\u0412\u0438\u0434\u044b\u041e\u043f\u043b\u0430\u0442\u041e\u0440\u0433\u0430\u043d\u0438\u0437\u0430\u0446\u0438\u0438\u0306"
 	)
 	if composed == decomposed {
 		t.Fatal("the two forms of the name are the same string")
