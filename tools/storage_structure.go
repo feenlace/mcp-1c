@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -51,7 +52,8 @@ func NewStorageStructureHandler(client *onec.Client) mcp.ToolHandler {
 		if input.ObjectType == "" || input.ObjectName == "" {
 			return nil, fmt.Errorf("object_type and object_name are required")
 		}
-		st, err := client.GetStorageStructure(ctx, input.ObjectType, input.ObjectName)
+		// The kind and the name go as get_object_structure sends them.
+		st, err := client.GetStorageStructure(ctx, dump.CanonicalKind(input.ObjectType), dump.NFC(input.ObjectName))
 		if err != nil {
 			return nil, fmt.Errorf("fetching storage structure from 1C: %w", err)
 		}
