@@ -307,6 +307,9 @@ func summaryKindOf(objectType string) (summaryKind, bool) {
 
 // ReadMetadataSummary reads only declared XML through a confined root; no index or live client is used.
 func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection) (MetadataSummary, error) {
+	// The dump spells names composed; a name typed with a decomposed «й» is not an
+	// identifier to summaryIdentifier and names no file.
+	sel.Name = NFC(sel.Name)
 	result := MetadataSummary{Selection: sel, Sources: []MetadataSource{}}
 	if err := ctx.Err(); err != nil {
 		return result, err
