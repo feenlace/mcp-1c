@@ -161,8 +161,18 @@ func TestServeOpen_ReaperAtTheWindowMustNotTakeTheFreshGeneration(t *testing.T) 
 				default:
 				}
 				if dump.GenerationReady(dumpDir, cacheDir, target) {
-					gcPassesAtTheWindow.Add(1)
-					_, _ = dump.GCGenerations(dumpDir, cacheDir, serveReapForeignGensig)
+					// The serve open may have returned while READY was being looked
+					// for: a pass that starts after the stop signal is outside the
+					// window and proves nothing. A pass started before it counts,
+					// however late it ends.
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					if _, gcErr := dump.GCGenerations(dumpDir, cacheDir, serveReapForeignGensig); gcErr == nil {
+						gcPassesAtTheWindow.Add(1)
+					}
 				}
 			}
 		}()
