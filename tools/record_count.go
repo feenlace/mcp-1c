@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -17,6 +18,16 @@ func NewRecordCountHandler(client *onec.Client) mcp.ToolHandler {
 		var input onec.RecordCountRequest
 		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
 			return nil, InvalidParams(argumentDecodeError(err))
+		}
+		// Metadata names go to 1C composed, as the other tools send them: a name
+		// typed with a decomposed «й» is not an identifier to the check before /count.
+		input.ObjectName = dump.NFC(input.ObjectName)
+		if input.Period != nil {
+			input.Period.Field = dump.NFC(input.Period.Field)
+		}
+		if input.Organization != nil {
+			input.Organization.Field = dump.NFC(input.Organization.Field)
+			input.Organization.Reference.CatalogName = dump.NFC(input.Organization.Reference.CatalogName)
 		}
 		result, err := client.CountRecords(ctx, input)
 		if err != nil {
