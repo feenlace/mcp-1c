@@ -219,8 +219,8 @@ func TestServeOpen_ReaperAtTheWindowMustNotTakeTheFreshGeneration(t *testing.T) 
 //
 // It is a REAPER, not a server: a second OS process that shares the cache arena
 // and whose idea of the current generation (serveReapForeignGensig) matches
-// nothing in it. It waits for the gensig named in the target file to become
-// READY and runs a real GC pass the instant it does — the window the parent's
+// nothing in it. It waits for each round's target generation to become READY
+// and runs a real GC pass the instant it does — the window the parent's
 // serve open used to publish its generation into unclaimed.
 func TestServeReapHelperProcess(t *testing.T) {
 	if os.Getenv("MCP_1C_SERVEREAP_HELPER") != "1" {
@@ -228,16 +228,20 @@ func TestServeReapHelperProcess(t *testing.T) {
 	}
 	dumpDir := os.Getenv("MCP_1C_SERVEREAP_DUMP")
 	cacheDir := os.Getenv("MCP_1C_SERVEREAP_CACHE")
-	targetFile := os.Getenv("MCP_1C_SERVEREAP_TARGET")
-	stopFile := os.Getenv("MCP_1C_SERVEREAP_STOP")
+	signalDir := os.Getenv("MCP_1C_SERVEREAP_SIGNALS")
+	stopFile := filepath.Join(signalDir, "stop")
 
 	var passes, removals int
 	var removed []string
-	for {
+	for round := 0; ; {
 		if _, err := os.Stat(stopFile); err == nil {
 			break
 		}
-		b, err := os.ReadFile(targetFile)
+		if _, err := os.Stat(filepath.Join(signalDir, fmt.Sprintf("retired-%d", round))); err == nil {
+			round++
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(signalDir, fmt.Sprintf("target-%d", round)))
 		if err != nil {
 			continue
 		}
@@ -281,19 +285,12 @@ func TestServeOpen_ForeignProcessReaperMustNotTakeTheFreshGeneration(t *testing.
 		serveReapWriteModule(t, dumpDir, i)
 	}
 
-	targetFile := filepath.Join(signalDir, "target")
-	stopFile := filepath.Join(signalDir, "stop")
-	if err := os.WriteFile(targetFile, nil, 0o644); err != nil {
-		t.Fatalf("creating the target file: %v", err)
-	}
-
 	cmd := exec.Command(os.Args[0], "-test.run=^TestServeReapHelperProcess$", "-test.timeout=600s")
 	cmd.Env = append(os.Environ(),
 		"MCP_1C_SERVEREAP_HELPER=1",
 		"MCP_1C_SERVEREAP_DUMP="+dumpDir,
 		"MCP_1C_SERVEREAP_CACHE="+cacheDir,
-		"MCP_1C_SERVEREAP_TARGET="+targetFile,
-		"MCP_1C_SERVEREAP_STOP="+stopFile,
+		"MCP_1C_SERVEREAP_SIGNALS="+signalDir,
 	)
 	var out strings.Builder
 	cmd.Stdout = &out
@@ -301,25 +298,35 @@ func TestServeOpen_ForeignProcessReaperMustNotTakeTheFreshGeneration(t *testing.
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("starting the reaper child: %v", err)
 	}
-	childDone := make(chan error, 1)
-	go func() { childDone <- cmd.Wait() }()
+	childDone := make(chan struct{})
+	var childErr error
+	go func() {
+		childErr = cmd.Wait()
+		close(childDone)
+	}()
 	stopChild := func() {
-		if err := os.WriteFile(stopFile, []byte("stop\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(signalDir, "stop"), nil, 0o644); err != nil {
 			t.Logf("writing the stop file: %v", err)
 		}
 	}
 	t.Cleanup(func() {
+		select {
+		case <-childDone:
+			return
+		default:
+		}
 		stopChild()
 		select {
 		case <-childDone:
 		case <-time.After(30 * time.Second):
 			_ = cmd.Process.Kill()
+			<-childDone
 		}
 	})
 
-	// setTarget publishes the round's gensig to the child atomically, so the child
-	// never reads a half-written name.
-	setTarget := func(sig string) {
+	// Each round publishes a fresh name so the child never holds the rename destination.
+	setTarget := func(round int, sig string) {
+		targetFile := filepath.Join(signalDir, fmt.Sprintf("target-%d", round))
 		tmp := targetFile + ".tmp"
 		if err := os.WriteFile(tmp, []byte(sig+"\n"), 0o644); err != nil {
 			t.Fatalf("writing the target file: %v", err)
@@ -343,10 +350,15 @@ func TestServeOpen_ForeignProcessReaperMustNotTakeTheFreshGeneration(t *testing.
 			t.Fatalf("round %d: fixture: generation %s already exists, so this round would not build one",
 				round, target)
 		}
-		setTarget(target)
+		setTarget(round, target)
 
 		idx, openErr := serveReapOpenAndWait(t, dumpDir, cacheDir)
-		setTarget("")
+		if err := os.WriteFile(filepath.Join(signalDir, fmt.Sprintf("retired-%d", round)), nil, 0o644); err != nil {
+			if idx != nil {
+				_ = idx.Close()
+			}
+			t.Fatalf("retiring the round: %v", err)
+		}
 
 		if openErr != nil {
 			refused++
@@ -370,12 +382,13 @@ func TestServeOpen_ForeignProcessReaperMustNotTakeTheFreshGeneration(t *testing.
 
 	stopChild()
 	select {
-	case err := <-childDone:
-		if err != nil {
-			t.Fatalf("the reaper child failed: %v\n--- child output ---\n%s", err, out.String())
+	case <-childDone:
+		if childErr != nil {
+			t.Fatalf("the reaper child failed: %v\n--- child output ---\n%s", childErr, out.String())
 		}
 	case <-time.After(120 * time.Second):
 		_ = cmd.Process.Kill()
+		<-childDone
 		t.Fatalf("the reaper child did not exit\n--- child output ---\n%s", out.String())
 	}
 

@@ -33,7 +33,7 @@ func readWorkflow(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatalf("read workflow %s: %v", path, err)
 	}
-	return string(raw)
+	return strings.ReplaceAll(string(raw), "\r\n", "\n")
 }
 
 // ghCallRe matches an invocation of the gh CLI: the word gh at the start of a

@@ -131,6 +131,25 @@ func reapCrippleRegistry(t *testing.T, dumpDir, cacheDir, gensig string, mode os
 		t.Fatalf("chmod of the reader registry: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(readersDir, 0o755) })
+	_, listErr := os.ReadDir(readersDir)
+	if mode&0o400 == 0 {
+		requirePermissionDenied(t, "reader registry listing", listErr)
+		f, err := os.CreateTemp(readersDir, ".control-")
+		if err != nil {
+			t.Fatalf("the unreadable registry must still allow file creation: %v", err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(f.Name()); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if listErr != nil {
+			t.Fatalf("the unwritable registry must still allow directory listing: %v", listErr)
+		}
+		requireDirWriteDenied(t, readersDir)
+	}
 	return genDir
 }
 
@@ -212,9 +231,6 @@ func reapSearchWorks(t *testing.T, idx *Index) error {
 // one in the same pass. That is what keeps the serve above from being the original
 // defect, and it is asserted with a positive control that the reaper really ran.
 func TestReap_UnwritableRegistryServesAndSaysSo(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: chmod cannot make a directory unwritable")
-	}
 	dumpDir := t.TempDir()
 	cacheDir := t.TempDir()
 	reapWriteModules(t, dumpDir, 3)
@@ -260,9 +276,6 @@ func TestReap_UnwritableRegistryServesAndSaysSo(t *testing.T) {
 // to call the serve protected — and it is exactly the state the user must be told
 // about, because from inside the process everything looks fine.
 func TestReap_UnreadableRegistryServesAndSaysSo(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: chmod cannot make a directory unreadable")
-	}
 	dumpDir := t.TempDir()
 	cacheDir := t.TempDir()
 	reapWriteModules(t, dumpDir, 3)
@@ -287,9 +300,6 @@ func TestReap_UnreadableRegistryServesAndSaysSo(t *testing.T) {
 // readers/ is unwritable that inference is invalid, and a reaper that draws it
 // anyway is what deleted a generation a co-located process was serving.
 func TestReap_GCMustNotReapAnUntrustworthyRegistry(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: chmod cannot make a directory unwritable")
-	}
 	dumpDir := t.TempDir()
 	cacheDir := t.TempDir()
 	reapWriteModules(t, dumpDir, 3)
@@ -383,9 +393,6 @@ func TestReapServeHelperProcess(t *testing.T) {
 // from inside. An in-process reproduction cannot show any of that: both halves
 // would share one address space, one page cache and one set of descriptors.
 func TestReap_ForeignReaperMustNotReapWhatAnotherProcessServes(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: chmod cannot make a directory unwritable")
-	}
 	if testing.Short() {
 		t.Skip("spawns a second OS process")
 	}
@@ -498,9 +505,6 @@ waitLoop:
 // serve — is reported rather than traded for silence about a stale index. The
 // index's own state says so afterwards, which is what reaches the tool response.
 func TestReap_ReloadSwapsInAGenerationItCannotClaimAndSaysSo(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: chmod cannot make a directory unwritable")
-	}
 	dumpDir := t.TempDir()
 	cacheDir := t.TempDir()
 	reapWriteModules(t, dumpDir, 5)

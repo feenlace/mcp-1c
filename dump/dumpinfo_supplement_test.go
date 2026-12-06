@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -25,6 +28,16 @@ func readSupplementDoc(t *testing.T, path string) map[string]json.RawMessage {
 		t.Fatal(err)
 	}
 	return doc
+}
+
+func requireFixtureSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skip("Windows account lacks permission to create symbolic links")
+		}
+		t.Fatal(err)
+	}
 }
 
 func TestDumpInfoSupplementPreserveExisting(t *testing.T) {
@@ -183,10 +196,18 @@ func TestDumpInfoSupplementDelayedUpdateAndReaders(t *testing.T) {
 	path := filepath.Join(cpath, "dump.json")
 	// Startup scans are outside Core locks and finish after a later Reload.
 	scanned, release, updated := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	go func() {
+	var delayed sync.WaitGroup
+	delayed.Go(func() {
 		close(scanned)
 		<-release
 		updated <- m.Update(DumpInfoField{"legacy_cache_dir", json.RawMessage(`"delayed"`)})
+	})
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+		delayed.Wait()
 	}()
 	<-scanned
 	mkBSLFile(t, dir, "CommonModules/Newer/Ext/Module.bsl", "Процедура Newer()\nКонецПроцедуры\n")
@@ -196,6 +217,7 @@ func TestDumpInfoSupplementDelayedUpdateAndReaders(t *testing.T) {
 		t.Fatal("consumer version missing")
 	}
 	close(release)
+	released = true
 	if err := <-updated; err != nil {
 		t.Fatal(err)
 	}
@@ -206,9 +228,14 @@ func TestDumpInfoSupplementDelayedUpdateAndReaders(t *testing.T) {
 		}
 	}
 	done := make(chan error, 1)
-	go func() {
+	firstOpenRefusals := 0
+	var reader sync.WaitGroup
+	reader.Go(func() {
 		for i := 0; i < 500; i++ {
-			raw, err := os.ReadFile(path)
+			raw, refused, err := readCompetingDumpInfo(path)
+			if refused {
+				firstOpenRefusals++
+			}
 			if err != nil {
 				done <- err
 				return
@@ -224,7 +251,8 @@ func TestDumpInfoSupplementDelayedUpdateAndReaders(t *testing.T) {
 			}
 		}
 		done <- nil
-	}()
+	})
+	defer reader.Wait()
 	for i := 0; i < 30; i++ {
 		if err := m.Update(DumpInfoField{"legacy_cache_bytes", json.RawMessage(fmt.Sprint(i))}); err != nil {
 			t.Fatal(err)
@@ -235,6 +263,10 @@ func TestDumpInfoSupplementDelayedUpdateAndReaders(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	t.Logf("%d external first-open refusals, 500 complete samples", firstOpenRefusals)
+	if last := string(readSupplementDoc(t, path)["legacy_cache_bytes"]); last != "29" {
+		t.Fatalf("final supplemental value = %s, want 29", last)
 	}
 }
 
@@ -283,6 +315,10 @@ func TestDumpInfoSupplementValidationAndFailure(t *testing.T) {
 		if !bytes.Equal(bad, after) {
 			t.Fatal("malformed prior bytes replaced by Update")
 		}
+		writeDumpInfo(cpath, dir, 2, time.Second)
+		if string(readSupplementDoc(t, path)["modules"]) != "2" {
+			t.Fatal("standard publication did not repair malformed metadata")
+		}
 	}
 	if err := os.WriteFile(path, prior, 0644); err != nil {
 		t.Fatal(err)
@@ -320,22 +356,12 @@ func TestDumpInfoSupplementValidationAndFailure(t *testing.T) {
 
 func TestDumpInfoSupplementAliasesIndependenceAndRetention(t *testing.T) {
 	dir, cache, other := t.TempDir(), t.TempDir(), t.TempDir()
-	alias := filepath.Join(t.TempDir(), "cache-alias")
-	if err := os.Symlink(cache, alias); err != nil {
-		t.Fatal(err)
-	}
 	m, err := OpenDumpInfoMetadata(dir, cache)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer m.Close()
 	key := m.state.path
-	second, err := OpenDumpInfoMetadata(dir, alias)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.state != second.state {
-		t.Fatal("alias uses different state")
-	}
 	separate, err := OpenDumpInfoMetadata(dir, other)
 	if err != nil {
 		t.Fatal(err)
@@ -345,7 +371,9 @@ func TestDumpInfoSupplementAliasesIndependenceAndRetention(t *testing.T) {
 		t.Fatal("different base shares state")
 	}
 	cpath, _ := cachePath(dir, cache)
-	os.MkdirAll(cpath, 0755)
+	if err := os.MkdirAll(cpath, 0755); err != nil {
+		t.Fatal(err)
+	}
 	writeDumpInfo(cpath, dir, 1, time.Second)
 	// A locked path must not hold the registry lock or impede a different base.
 	m.state.mu.Lock()
@@ -361,26 +389,39 @@ func TestDumpInfoSupplementAliasesIndependenceAndRetention(t *testing.T) {
 	}()
 	select {
 	case err := <-complete:
+		m.state.mu.Unlock()
 		if err != nil {
 			t.Fatal(err)
 		}
 	case <-time.After(5 * time.Second):
 		m.state.mu.Unlock()
+		<-complete
 		t.Fatal("different cache blocked")
 	}
-	m.state.mu.Unlock()
-	if err := second.Update(DumpInfoField{"alias", json.RawMessage("true")}); err != nil {
-		t.Fatal(err)
-	}
-	if string(readSupplementDoc(t, filepath.Join(cpath, "dump.json"))["alias"]) != "true" {
-		t.Fatal("alias update lost")
-	}
+	t.Run("symlink", func(t *testing.T) {
+		alias := filepath.Join(t.TempDir(), "cache-alias")
+		requireFixtureSymlink(t, cache, alias)
+		second, err := OpenDumpInfoMetadata(dir, alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer second.Close()
+		if m.state != second.state {
+			t.Fatal("alias uses different state")
+		}
+		if err := second.Update(DumpInfoField{"alias", json.RawMessage("true")}); err != nil {
+			t.Fatal(err)
+		}
+		if string(readSupplementDoc(t, filepath.Join(cpath, "dump.json"))["alias"]) != "true" {
+			t.Fatal("alias update lost")
+		}
+		second.Close()
+		second.Close()
+		if err := second.Update(DumpInfoField{"closed", json.RawMessage("true")}); err == nil {
+			t.Fatal("closed handle accepted update")
+		}
+	})
 	m.Close()
-	second.Close()
-	second.Close()
-	if err := second.Update(DumpInfoField{"closed", json.RawMessage("true")}); err == nil {
-		t.Fatal("closed handle accepted update")
-	}
 	dumpInfoRegistry.Lock()
 	_, retained := dumpInfoRegistry.paths[key]
 	dumpInfoRegistry.Unlock()
@@ -578,23 +619,36 @@ func TestDumpInfoSupplementCaseAliasesBeforeHashExists(t *testing.T) {
 		t.Fatal("same physical cache has different retained states")
 	}
 	done := make(chan error, 2)
+	var writers sync.WaitGroup
+	defer writers.Wait()
 	for _, handle := range []*DumpInfoMetadata{one, two} {
-		go func(m *DumpInfoMetadata) {
+		writers.Go(func() {
 			for i := 0; i < 40; i++ {
-				if err := m.Update(DumpInfoField{"transient", json.RawMessage("true")}); err != nil {
+				if err := handle.Update(DumpInfoField{"transient", json.RawMessage("true")}); err != nil {
 					done <- err
 					return
 				}
-				if err := m.Remove("transient"); err != nil {
+				if err := handle.Remove("transient"); err != nil {
 					done <- err
 					return
 				}
 			}
 			done <- nil
-		}(handle)
+		})
 	}
+	firstOpenRefusals := 0
 	for i := 0; i < 300; i++ {
-		doc := readSupplementDoc(t, path)
+		data, refused, err := readCompetingDumpInfo(path)
+		if refused {
+			firstOpenRefusals++
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
 		if string(doc["schema"]) != "1" || string(doc["modules"]) != "1" || string(doc["unrelated"]) != "2" {
 			t.Fatalf("incomplete concurrent alias doc: %s", doc)
 		}
@@ -607,6 +661,7 @@ func TestDumpInfoSupplementCaseAliasesBeforeHashExists(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Logf("%d external first-open refusals, 300 complete samples", firstOpenRefusals)
 	if err := one.Update(DumpInfoField{"after_concurrency", json.RawMessage("true")}); err != nil {
 		t.Fatal(err)
 	}
@@ -808,10 +863,6 @@ func TestDumpInfoSupplementCaseSensitiveBaseIndependence(t *testing.T) {
 
 func TestDumpInfoSupplementOwnerAliasAndConflict(t *testing.T) {
 	dir, cache, foreign := t.TempDir(), t.TempDir(), t.TempDir()
-	alias := filepath.Join(t.TempDir(), "dump-alias")
-	if err := os.Symlink(dir, alias); err != nil {
-		t.Fatal(err)
-	}
 	cpath, _ := cachePath(dir, cache)
 	if err := os.Mkdir(cpath, 0755); err != nil {
 		t.Fatal(err)
@@ -821,21 +872,26 @@ func TestDumpInfoSupplementOwnerAliasAndConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	aliasHandle, err := openDumpInfoMetadata(cpath, alias)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer aliasHandle.Close()
-	if m.state != aliasHandle.state {
-		t.Fatal("same physical dump owner conflicted")
-	}
-	writeDumpInfo(cpath, alias, 1, time.Second)
-	if err := m.Update(DumpInfoField{"legit_alias", json.RawMessage("true")}); err != nil {
-		t.Fatal(err)
-	}
-	if string(readSupplementDoc(t, filepath.Join(cpath, "dump.json"))["legit_alias"]) != "true" {
-		t.Fatal("legitimate owner alias rejected")
-	}
+	writeDumpInfo(cpath, dir, 1, time.Second)
+	t.Run("symlink", func(t *testing.T) {
+		alias := filepath.Join(t.TempDir(), "dump-alias")
+		requireFixtureSymlink(t, dir, alias)
+		aliasHandle, err := openDumpInfoMetadata(cpath, alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer aliasHandle.Close()
+		if m.state != aliasHandle.state {
+			t.Fatal("same physical dump owner conflicted")
+		}
+		writeDumpInfo(cpath, alias, 1, time.Second)
+		if err := m.Update(DumpInfoField{"legit_alias", json.RawMessage("true")}); err != nil {
+			t.Fatal(err)
+		}
+		if string(readSupplementDoc(t, filepath.Join(cpath, "dump.json"))["legit_alias"]) != "true" {
+			t.Fatal("legitimate owner alias rejected")
+		}
+	})
 	if conflict, err := openDumpInfoMetadata(cpath, foreign); err == nil {
 		conflict.Close()
 		t.Fatal("shared cache accepted conflicting dump owner")

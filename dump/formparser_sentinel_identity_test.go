@@ -104,10 +104,9 @@ func assertFormSentinel(t *testing.T, err error, wantName string) {
 // three swappable sentinels green.
 func TestFormRefusalsCarryTheirOwnSentinel(t *testing.T) {
 	cases := []struct {
-		name     string
-		want     string
-		produce  func(t *testing.T) error
-		skipRoot bool
+		name    string
+		want    string
+		produce func(t *testing.T) error
 	}{
 		{
 			name: "an object kind this package serves no forms for",
@@ -148,9 +147,9 @@ func TestFormRefusalsCarryTheirOwnSentinel(t *testing.T) {
 			},
 		},
 		{
-			name:     "a Forms directory that cannot be read",
-			want:     "ErrFormsDirUnreadable",
-			skipRoot: true,
+			name: "a Forms directory that cannot be read",
+			want: "ErrFormsDirUnreadable",
+
 			produce: func(t *testing.T) error {
 				dumpDir := t.TempDir()
 				forms := filepath.Join(dumpDir, "Catalogs", "Валюты", "Forms")
@@ -161,9 +160,8 @@ func TestFormRefusalsCarryTheirOwnSentinel(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = os.Chmod(forms, 0o755) })
-				if _, err := os.ReadDir(forms); err == nil {
-					t.Skip("this filesystem or user ignores mode 000, so the directory is readable")
-				}
+				_, listErr := os.ReadDir(forms)
+				requirePermissionDenied(t, "Forms directory listing", listErr)
 				_, err := FindFormFiles(dumpDir, "Catalog", "Валюты")
 				return err
 			},
@@ -177,22 +175,25 @@ func TestFormRefusalsCarryTheirOwnSentinel(t *testing.T) {
 			// a nil error - the same shape as "this object has no forms" - which
 			// is the live instance of the class the NUL-byte guard was written
 			// against: an unreadable entry reported as an absent one.
-			name:     "a form entry whose Ext directory cannot be read, Forms/ itself readable",
-			want:     "ErrFormsDirUnreadable",
-			skipRoot: true,
+			name: "a form entry whose Ext directory cannot be read, Forms/ itself readable",
+			want: "ErrFormsDirUnreadable",
+
 			produce: func(t *testing.T) error {
 				dumpDir := t.TempDir()
 				ext := filepath.Join(dumpDir, "Catalogs", "Валюты", "Forms", "ФормаСписка", "Ext")
 				if err := os.MkdirAll(ext, 0o755); err != nil {
 					t.Fatal(err)
 				}
+				nested := filepath.Join(ext, "Form.xml")
+				if err := os.WriteFile(nested, []byte("<Form/>"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Chmod(ext, 0o000); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = os.Chmod(ext, 0o755) })
-				if _, err := os.Stat(filepath.Join(ext, "Form.xml")); err == nil {
-					t.Skip("this filesystem or user ignores mode 000, so the entry is readable")
-				}
+				_, statErr := os.Stat(nested)
+				requirePermissionDenied(t, "lookup of the nested form", statErr)
 				_, err := FindFormFiles(dumpDir, "Catalog", "Валюты")
 				return err
 			},
@@ -218,17 +219,16 @@ func TestFormRefusalsCarryTheirOwnSentinel(t *testing.T) {
 			},
 		},
 		{
-			name:     "a form file that cannot be opened",
-			want:     "ErrFormXMLUnreadable",
-			skipRoot: true,
+			name: "a form file that cannot be opened",
+			want: "ErrFormXMLUnreadable",
+
 			produce: func(t *testing.T) error {
 				path := filepath.Join(t.TempDir(), "Form.xml")
 				if err := os.WriteFile(path, []byte("<Form/>"), 0o000); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := os.ReadFile(path); err == nil {
-					t.Skip("this filesystem or user ignores mode 000, so the file is readable")
-				}
+				_, readErr := os.ReadFile(path)
+				requirePermissionDenied(t, "form file read", readErr)
 				_, err := ParseFormXML(path)
 				return err
 			},
@@ -274,9 +274,6 @@ func TestFormRefusalsCarryTheirOwnSentinel(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.skipRoot && os.Geteuid() == 0 {
-				t.Skip("running as root, so a mode 000 path is still reachable")
-			}
 			assertFormSentinel(t, tc.produce(t), tc.want)
 		})
 	}

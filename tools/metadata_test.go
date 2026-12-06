@@ -335,7 +335,7 @@ func TestMetadataCategoryKeysAreRealMetadataProperties(t *testing.T) {
 		t.Fatalf("reading %s: %v", snapshotPath, err)
 	}
 	valid := map[string]bool{}
-	for _, name := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+	for _, name := range strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n"), "\n") {
 		valid[name] = true
 	}
 	if len(valid) < 100 {

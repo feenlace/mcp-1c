@@ -26,6 +26,7 @@ package main
 //     on, so the DevNull path below openLogFile stays untested — as it was before.
 
 import (
+	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -53,6 +54,11 @@ func logTestHome(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, ".cache"))
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	t.Setenv("TMP", temp)
+	t.Setenv("TEMP", temp)
 	return home
 }
 
@@ -95,13 +101,22 @@ func freezeTree(t *testing.T, dir string) {
 			t.Fatalf("clearing write bits on %s: %v", modes[i].path, err)
 		}
 	}
-	// POSITIVE CONTROL: the freeze took. Without it a chmod that did nothing would
-	// let every assertion below pass while exercising the ordinary path.
-	if f, err := os.CreateTemp(dir, ".control-"); err == nil {
-		name := f.Name()
-		_ = f.Close()
-		_ = os.Remove(name)
-		t.Fatalf("the control failed: %s is still writable after clearing its write bits", dir)
+}
+
+func requireCacheDirWriteDenied(t *testing.T, dir string) {
+	t.Helper()
+	f, err := os.CreateTemp(dir, ".control-")
+	if err == nil {
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(f.Name()); err != nil {
+			t.Fatal(err)
+		}
+		t.Skip("the fixture directory still allows file creation after chmod")
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("probing fixture directory creation: %v", err)
 	}
 }
 
@@ -125,6 +140,16 @@ func TestLogFile_UnwritableCacheDirDoesNotSilenceTheLog(t *testing.T) {
 	}
 
 	freezeTree(t, cacheDir)
+	log, err := os.OpenFile(filepath.Join(cacheDir, "stderr.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err == nil {
+		if err := log.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Skip("the existing fixture log still allows appending after chmod")
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("probing append access to the fixture log: %v", err)
+	}
 
 	got, err := openLogFile("mcp-1c", cacheDir, "stderr.log")
 	if err != nil {
@@ -154,7 +179,9 @@ func TestLogFile_FallsBackPastAnUnwritablePlatformCacheDirToo(t *testing.T) {
 	home := logTestHome(t)
 	cacheDir := t.TempDir()
 	freezeTree(t, cacheDir)
+	requireCacheDirWriteDenied(t, cacheDir)
 	freezeTree(t, home) // so os.UserCacheDir()'s tree cannot be created either
+	requireCacheDirWriteDenied(t, home)
 
 	got, err := openLogFile("mcp-1c", cacheDir, "stderr.log")
 	if err != nil {
@@ -238,39 +265,42 @@ func TestLogFile_RollsOnceItIsPastTheCap(t *testing.T) {
 
 func TestLogFile_FallbackIsReportedIntoTheFileThatWasOpened(t *testing.T) {
 	logTestHome(t)
-	cacheDir := t.TempDir()
-	freezeTree(t, cacheDir)
-
-	target, err := openLogFile("mcp-1c", cacheDir, "stderr.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer target.file.Close()
-
-	prev := installTestLogger(t, target.file)
-	reportLogFallback(target)
-	prev()
-
-	body, err := os.ReadFile(target.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"level=ERROR", cacheDir, target.path, "MCP_1C_CACHE_DIR"} {
-		if !strings.Contains(string(body), want) {
-			t.Errorf("the fallback note does not contain %q; the log holds:\n%s", want, body)
+	t.Run("writable", func(t *testing.T) {
+		quiet, err := openLogFile("mcp-1c", t.TempDir(), "stderr.log")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		defer quiet.file.Close()
+		restore := installTestLogger(t, quiet.file)
+		reportLogFallback(quiet)
+		restore()
+		if body, err := os.ReadFile(quiet.path); err != nil || len(body) != 0 {
+			t.Errorf("an ordinary run wrote a fallback note (%v): %q", err, body)
+		}
+	})
+	t.Run("fallback", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		freezeTree(t, cacheDir)
+		requireCacheDirWriteDenied(t, cacheDir)
 
-	// And it says nothing at all when there was nothing to say.
-	quiet, err := openLogFile("mcp-1c", t.TempDir(), "stderr.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer quiet.file.Close()
-	restore := installTestLogger(t, quiet.file)
-	reportLogFallback(quiet)
-	restore()
-	if body, err := os.ReadFile(quiet.path); err != nil || len(body) != 0 {
-		t.Errorf("an ordinary run wrote a fallback note (%v): %q", err, body)
-	}
+		target, err := openLogFile("mcp-1c", cacheDir, "stderr.log")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer target.file.Close()
+
+		prev := installTestLogger(t, target.file)
+		reportLogFallback(target)
+		prev()
+
+		body, err := os.ReadFile(target.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"level=ERROR", cacheDir, target.path, "MCP_1C_CACHE_DIR"} {
+			if !strings.Contains(string(body), want) {
+				t.Errorf("the fallback note does not contain %q; the log holds:\n%s", want, body)
+			}
+		}
+	})
 }

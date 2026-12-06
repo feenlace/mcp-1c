@@ -52,6 +52,10 @@ func TestRegisterSchemaProvenanceAndUpdate(t *testing.T) {
 	if err := os.Chmod(filepath.Join(root, input.ManifestPath), 0640); err != nil {
 		t.Fatal(err)
 	}
+	priorMode, err := os.Stat(filepath.Join(root, input.ManifestPath))
+	if err != nil {
+		t.Fatal(err)
+	}
 	input.Version = "declared-2"
 	input.SourceURL = "javascript:opaque-provenance-only"
 	r, err = RegisterSchema(context.Background(), root, input)
@@ -74,8 +78,11 @@ func TestRegisterSchemaProvenanceAndUpdate(t *testing.T) {
 	if len(records) != 2 || records["own.xsd"].Version != "declared-2" || records["other.xsd"].Version != "declared-1" {
 		t.Fatalf("records lost: %+v", manifest)
 	}
-	st, _ := os.Stat(filepath.Join(root, input.ManifestPath))
-	if st.Mode().Perm() != 0640 {
+	st, err := os.Stat(filepath.Join(root, input.ManifestPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != priorMode.Mode().Perm() {
 		t.Fatal("manifest permissions changed")
 	}
 	xsd, _ := os.ReadFile(filepath.Join(root, input.XSDPath))

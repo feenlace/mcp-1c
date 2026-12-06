@@ -582,24 +582,19 @@ func TestASymlinkedManifestIsRefusedRatherThanFollowed(t *testing.T) {
 	if err := os.WriteFile(target, []byte(classicExtensionManifest("ЧужоеИмя", true)), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		requireFixtureSymlink(t, target, filepath.Join(dir, extManifestClassic))
+		if got, ok := extensionNameOf(dir); ok {
+			t.Errorf("a symlinked manifest was followed out of the root and named the dump %q", got)
+		}
+		l := detectExtensionLayout(dir)
+		if len(l.doubts) != 1 || l.doubts[0].reason != doubtManifestNotRegular {
+			t.Errorf("doubts = %v, want one non-regular-file doubt", l.doubts)
+		}
+	})
+	// The same bytes must be read as an ordinary file even if links are unavailable.
 	dir := t.TempDir()
-	if err := os.Symlink(target, filepath.Join(dir, extManifestClassic)); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := extensionNameOf(dir); ok {
-		t.Errorf("a symlinked manifest was followed out of the root and named the dump %q", got)
-	}
-	l := detectExtensionLayout(dir)
-	if len(l.doubts) != 1 || l.doubts[0].reason != doubtManifestNotRegular {
-		t.Errorf("doubts = %v, want one non-regular-file doubt: refusing quietly is how "+
-			"the read came to have no containment in the first place", l.doubts)
-	}
-
-	// POSITIVE CONTROL: THE SAME BYTES, as a real file in the same place, are read.
-	// Without this the assertion above would also pass if the reader were broken.
-	if err := os.Remove(filepath.Join(dir, extManifestClassic)); err != nil {
-		t.Fatal(err)
-	}
 	body, err := os.ReadFile(target)
 	if err != nil {
 		t.Fatal(err)

@@ -124,7 +124,7 @@ func TestClientTransportNativeSourceBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := string(data)
+	s := strings.ReplaceAll(string(data), "\r\n", "\n")
 	start := strings.Index(s, "Функция CallBridge(")
 	end := strings.Index(s[start:], "КонецФункции") + start
 	bridge := s[start:end]

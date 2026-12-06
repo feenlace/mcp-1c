@@ -177,6 +177,7 @@ func TestStartupRefusalSurvivesAnUnusableLogDirectory(t *testing.T) {
 		t.Fatalf("preparing the read-only directory: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
+	requireCacheDirWriteDenied(t, ro)
 
 	cmd := exec.Command(os.Args[0], "-test.run=^TestStartupRefusalHelperProcess$", "-test.timeout=120s")
 	cmd.Env = append(os.Environ(),
@@ -187,6 +188,9 @@ func TestStartupRefusalSurvivesAnUnusableLogDirectory(t *testing.T) {
 		"HOME="+filepath.Join(ro, "nohome"),
 		"TMPDIR="+filepath.Join(ro, "notmp"),
 		"XDG_CACHE_HOME="+filepath.Join(ro, "nocache"),
+		"LOCALAPPDATA="+filepath.Join(ro, "nocache"),
+		"TMP="+filepath.Join(ro, "notmp"),
+		"TEMP="+filepath.Join(ro, "notmp"),
 	)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out

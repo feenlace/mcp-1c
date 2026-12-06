@@ -317,7 +317,7 @@ func TestBotsRussianNameIsCitedNotDerived(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open %s: %v", snapshot, err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(data), "\r\n", "\n")), "\n")
 	if !slices.Contains(lines, "Боты") {
 		t.Errorf("%s no longer lists «Боты»", snapshot)
 	}

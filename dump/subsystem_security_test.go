@@ -238,9 +238,6 @@ func TestWalk_NodeCap_Bounded(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestWalk_UnreadableSubsystemsDir_PathFree(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root bypasses chmod perms")
-	}
 	dir := t.TempDir()
 	subDir := filepath.Join(dir, "Subsystems")
 	secWrite(t, filepath.Join(subDir, "X.xml"), secSubBody("X"))
@@ -248,6 +245,8 @@ func TestWalk_UnreadableSubsystemsDir_PathFree(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.Chmod(subDir, 0o755) }()
+	_, listErr := os.ReadDir(subDir)
+	requirePermissionDenied(t, "Subsystems directory listing", listErr)
 
 	_, _, err := ParseAllSubsystemsCtx(context.Background(), dir)
 	if err == nil {
@@ -287,9 +286,6 @@ func TestWalk_MalformedSubsystem_Named(t *testing.T) {
 // denied) is a non-ENOENT failure and must be NAMED, not silently dropped. A
 // genuinely missing Ext/Subsystem.xml (ENOENT) stays silent (a normal non-subsystem dir).
 func TestWalkExt_UnreadableFile_Named(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root bypasses chmod perms")
-	}
 	dir := t.TempDir()
 	secWrite(t, filepath.Join(dir, "Subsystems", "Good", "Ext", "Subsystem.xml"), secSubBody("Good"))
 	badFile := filepath.Join(dir, "Subsystems", "Bad", "Ext", "Subsystem.xml")
@@ -298,6 +294,8 @@ func TestWalkExt_UnreadableFile_Named(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.Chmod(badFile, 0o644) }()
+	_, readErr := os.ReadFile(badFile)
+	requirePermissionDenied(t, "subsystem file read", readErr)
 
 	subs, warnings, err := ParseAllSubsystemsCtx(context.Background(), dir)
 	if err != nil {

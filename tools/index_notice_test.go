@@ -121,11 +121,18 @@ func noticeFreeze(t *testing.T, root string) {
 			t.Fatalf("clearing write bits on %s: %v", modes[i].path, err)
 		}
 	}
-	if f, err := os.CreateTemp(root, ".control-"); err == nil {
-		name := f.Name()
-		_ = f.Close()
-		_ = os.Remove(name)
-		t.Fatalf("the control failed: %s is still writable after clearing its write bits", root)
+	f, err := os.CreateTemp(root, ".control-")
+	if err == nil {
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(f.Name()); err != nil {
+			t.Fatal(err)
+		}
+		t.Skip("the fixture directory still allows file creation after chmod")
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("probing fixture directory creation: %v", err)
 	}
 }
 

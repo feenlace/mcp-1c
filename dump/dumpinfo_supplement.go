@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -27,6 +30,17 @@ type DumpInfoField struct {
 // ErrDumpInfoUnavailable means no valid standard mapping exists yet. Update
 // never creates an extra-only document; wait for the index's Done/Ready first.
 var ErrDumpInfoUnavailable = errors.New("dump: valid standard dump.json is unavailable")
+
+var errInvalidDumpInfo = errors.New("dump: invalid mapping")
+
+const (
+	dumpInfoImport          = "import"
+	dumpInfoReplace         = "replace"
+	dumpInfoRetryWaits      = 4
+	dumpInfoRetryDelay      = 25 * time.Millisecond
+	windowsAccessDenied     = syscall.Errno(5)
+	windowsSharingViolation = syscall.Errno(32)
+)
 
 // DumpInfoMetadata coordinates supplemental metadata for one stable cache path.
 // Keep it open while supplemental values should survive a removed dump.json.
@@ -122,6 +136,21 @@ func sameDumpInfoOwner(a, b string) bool {
 }
 
 func openDumpInfoMetadata(cpath, dumpDir string) (*DumpInfoMetadata, error) {
+	m, err := registerDumpInfoMetadata(cpath, dumpDir)
+	if err != nil {
+		return nil, err
+	}
+	state := m.state
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	// Registration is advisory: its caller may open before the first publication.
+	if extras, err := importDumpInfoExtras(state); err == nil {
+		state.extras = extras
+	}
+	return m, nil
+}
+
+func registerDumpInfoMetadata(cpath, dumpDir string) (*DumpInfoMetadata, error) {
 	expected, err := filepath.Abs(dumpDir)
 	if err != nil {
 		return nil, err
@@ -155,15 +184,6 @@ func openDumpInfoMetadata(cpath, dumpDir string) (*DumpInfoMetadata, error) {
 	}
 	state.refs++
 	dumpInfoRegistry.Unlock()
-	state.mu.Lock()
-	// Import only valid bounded metadata. Retained fields take precedence over
-	// disk fields, so deletion or an unrelated writer cannot erase known extras.
-	if fields, err := readDumpInfoFields(state.path, state.dumpPath); err == nil {
-		if merged, err := mergeDumpInfoExtras(extraDumpInfoFields(fields), state.extras); err == nil {
-			state.extras = merged
-		}
-	}
-	state.mu.Unlock()
 	return &DumpInfoMetadata{state: state}, nil
 }
 
@@ -224,13 +244,19 @@ func (m *DumpInfoMetadata) changeExtras(updates, removed []DumpInfoField) error 
 	state := m.state
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	return retryDumpInfo(state.path, func() (string, error) {
+		return changeDumpInfoExtras(state, updates, removed)
+	})
+}
+
+func changeDumpInfoExtras(state *dumpInfoState, updates, removed []DumpInfoField) (string, error) {
 	current, err := readDumpInfoFields(state.path, state.dumpPath)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrDumpInfoUnavailable, err)
+		return dumpInfoImport, fmt.Errorf("%w: %w", ErrDumpInfoUnavailable, err)
 	}
 	extras, err := mergeDumpInfoExtras(extraDumpInfoFields(current), state.extras)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(removed) != 0 {
 		names := make(map[string]bool, len(removed))
@@ -247,7 +273,7 @@ func (m *DumpInfoMetadata) changeExtras(updates, removed []DumpInfoField) error 
 	}
 	extras, err = mergeDumpInfoExtras(extras, updates)
 	if err != nil {
-		return err
+		return "", err
 	}
 	standard := make([]DumpInfoField, 0, 7)
 	for _, field := range current {
@@ -257,13 +283,13 @@ func (m *DumpInfoMetadata) changeExtras(updates, removed []DumpInfoField) error 
 	}
 	data, err := encodeDumpInfoFields(append(standard, extras...))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := replaceDumpInfo(state.path, filepath.Join(state.path, "dump.json"), data); err != nil {
-		return err
+		return dumpInfoReplace, err
 	}
 	state.extras = extras
-	return nil
+	return "", nil
 }
 
 func reservedDumpInfoName(name string) bool {
@@ -335,7 +361,7 @@ func readDumpInfoFields(cpath, expectedDump string) ([]DumpInfoField, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxDumpInfoBytes {
-		return nil, errors.New("dump: mapping is not a bounded regular file")
+		return nil, fmt.Errorf("%w: mapping is not a bounded regular file", errInvalidDumpInfo)
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -347,15 +373,23 @@ func readDumpInfoFields(cpath, expectedDump string) ([]DumpInfoField, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxDumpInfoBytes {
-		return nil, errors.New("dump: mapping is not a bounded regular file")
+		return nil, fmt.Errorf("%w: mapping is not a bounded regular file", errInvalidDumpInfo)
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxDumpInfoBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > maxDumpInfoBytes {
-		return nil, errors.New("dump: mapping exceeds 1 MiB")
+		return nil, fmt.Errorf("%w: mapping exceeds 1 MiB", errInvalidDumpInfo)
 	}
+	fields, err := validateDumpInfoDocument(data, expectedDump)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errInvalidDumpInfo, err)
+	}
+	return fields, nil
+}
+
+func validateDumpInfoDocument(data []byte, expectedDump string) ([]DumpInfoField, error) {
 	fields, err := decodeDumpInfoFields(data)
 	if err != nil {
 		return nil, err
@@ -452,8 +486,22 @@ func encodeDumpInfoFields(fields []DumpInfoField) ([]byte, error) {
 	return formatted.Bytes(), nil
 }
 
+func importDumpInfoExtras(state *dumpInfoState) ([]DumpInfoField, error) {
+	fields, err := readDumpInfoFields(state.path, state.dumpPath)
+	if err != nil {
+		return nil, err
+	}
+	// Retained values take precedence over disk values.
+	return mergeDumpInfoExtras(extraDumpInfoFields(fields), state.extras)
+}
+
 func publishDumpInfo(cpath string, standard dumpInfo) error {
-	m, err := openDumpInfoMetadata(cpath, standard.DumpPath)
+	open := openDumpInfoMetadata
+	if runtime.GOOS == "windows" {
+		// The first import and every retry belong to the same locked operation.
+		open = registerDumpInfoMetadata
+	}
+	m, err := open(cpath, standard.DumpPath)
 	if err != nil {
 		return err
 	}
@@ -461,17 +509,77 @@ func publishDumpInfo(cpath string, standard dumpInfo) error {
 	state := m.state
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	data, err := json.Marshal(standard)
-	if err != nil {
-		return err
+	extras := state.extras
+	// The last valid disk import was already committed by its writer. Retain it
+	// even if our replacement fails, without giving it precedence on retries.
+	defer func() { state.extras = extras }()
+	return retryDumpInfo(state.path, func() (string, error) {
+		if runtime.GOOS == "windows" {
+			current, err := importDumpInfoExtras(state)
+			switch {
+			case err == nil:
+				extras = current
+			case errors.Is(err, os.ErrNotExist), errors.Is(err, errInvalidDumpInfo):
+				// A missing or invalid document has no valid extras to import.
+			default:
+				return dumpInfoImport, err
+			}
+		}
+
+		data, err := json.Marshal(standard)
+		if err != nil {
+			return "", err
+		}
+		fields, err := decodeDumpInfoFields(data)
+		if err != nil {
+			return "", err
+		}
+		data, err = encodeDumpInfoFields(append(fields, extras...))
+		if err != nil {
+			return "", err
+		}
+		if err := replaceDumpInfo(state.path, filepath.Join(state.path, "dump.json"), data); err != nil {
+			return dumpInfoReplace, err
+		}
+		return "", nil
+	})
+}
+
+func retryDumpInfo(cpath string, attempt func() (string, error)) error {
+	for waits := 0; ; waits++ {
+		stage, err := attempt()
+		if err == nil || runtime.GOOS != "windows" || stage == "" {
+			return err
+		}
+		code := dumpInfoBusyCode(filepath.Join(cpath, "dump.json"), stage, err)
+		if code == 0 || waits == dumpInfoRetryWaits {
+			return fmt.Errorf("dump.json %s: %w", stage, err)
+		}
+		if waits == 0 {
+			slog.Info("dump: Windows dump.json is busy", "stage", stage, "errno", uint64(code))
+		}
+		time.Sleep(dumpInfoRetryDelay)
 	}
-	fields, err := decodeDumpInfoFields(data)
-	if err != nil {
-		return err
+}
+
+func dumpInfoBusyCode(path, stage string, err error) syscall.Errno {
+	var code syscall.Errno
+	if !errors.As(err, &code) {
+		return 0
 	}
-	data, err = encodeDumpInfoFields(append(fields, state.extras...))
-	if err != nil {
-		return err
+	if stage == dumpInfoImport && code == windowsSharingViolation {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && (pathErr.Op == "open" || pathErr.Op == "read") {
+			return code
+		}
 	}
-	return replaceDumpInfo(state.path, filepath.Join(state.path, "dump.json"), data)
+	if stage == dumpInfoReplace && (code == windowsSharingViolation || code == windowsAccessDenied) {
+		var renameErr *os.LinkError
+		if errors.As(err, &renameErr) && renameErr.Op == "rename" {
+			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+				return code
+			}
+		}
+	}
+	return 0
 }

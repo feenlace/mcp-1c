@@ -2,12 +2,14 @@ package dump
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -285,14 +287,39 @@ func TestWriteDumpInfo_VersionField(t *testing.T) {
 	}
 }
 
+// readCompetingDumpInfo uses the ordinary OS file reader, including its Windows share mode.
+func readCompetingDumpInfo(path string) (data []byte, firstOpenRefused bool, err error) {
+	for waits := 0; ; waits++ {
+		data, err = os.ReadFile(path)
+		var openErr *os.PathError
+		if runtime.GOOS != "windows" || !errors.Is(err, windowsSharingViolation) ||
+			!errors.As(err, &openErr) || openErr.Op != "open" {
+			return data, firstOpenRefused, err
+		}
+		firstOpenRefused = true
+		if waits == dumpInfoRetryWaits {
+			return data, firstOpenRefused, err
+		}
+		time.Sleep(dumpInfoRetryDelay)
+	}
+}
+
 func TestWriteDumpInfoConcurrentReadersSeeCompleteJSON(t *testing.T) {
 	cpath := t.TempDir()
 	path := filepath.Join(cpath, "dump.json")
 	writeDumpInfo(cpath, cpath, 1, time.Second)
+	published := make(chan struct{})
+	observed := make(chan struct{})
 	done := make(chan error, 1)
-	go func() {
+	firstOpenRefusals := 0
+	var reader sync.WaitGroup
+	reader.Go(func() {
+		<-published
 		for i := 0; i < 1000; i++ {
-			data, err := os.ReadFile(path)
+			data, refused, err := readCompetingDumpInfo(path)
+			if refused {
+				firstOpenRefusals++
+			}
 			if err != nil {
 				done <- err
 				return
@@ -306,14 +333,35 @@ func TestWriteDumpInfoConcurrentReadersSeeCompleteJSON(t *testing.T) {
 				done <- fmt.Errorf("incomplete metadata: %+v", info)
 				return
 			}
+			if i == 0 {
+				if info.Modules != 2 {
+					done <- fmt.Errorf("reader missed the first updated metadata, got modules=%d", info.Modules)
+					return
+				}
+				observed <- struct{}{}
+			}
 		}
 		done <- nil
-	}()
-	for i := 1; i <= 100; i++ {
+	})
+	defer reader.Wait()
+
+	writeDumpInfo(cpath, cpath, 1, time.Second)
+	writeDumpInfo(cpath, cpath, 2, time.Second)
+	close(published)
+	select {
+	case <-observed:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	for i := 3; i <= 100; i++ {
 		writeDumpInfo(cpath, cpath, i, time.Second)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	t.Logf("%d external first-open refusals, 1000 complete samples", firstOpenRefusals)
+	if modules := string(readSupplementDoc(t, path)["modules"]); modules != "100" {
+		t.Fatalf("final metadata has %s modules, want 100", modules)
 	}
 	leftovers, err := filepath.Glob(filepath.Join(cpath, ".dump-info-*"))
 	if err != nil || len(leftovers) != 0 {

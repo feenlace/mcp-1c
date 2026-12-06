@@ -53,6 +53,7 @@ package dump
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -132,11 +133,42 @@ func freezeTree(t *testing.T, root string) {
 // nothing about the frozen one.
 func serveFrozenClaimRefused(t *testing.T, genDir string) {
 	t.Helper()
+	readers := filepath.Join(genDir, readersDirName)
+	if _, err := os.Stat(readers); os.IsNotExist(err) {
+		readers = genDir
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	requireDirWriteDenied(t, readers)
 	if reg, err := registerReader(genDir); err == nil {
 		reg.Close()
 		t.Fatalf("the control failed: a reader claim on %s was written even though the arena was "+
 			"supposed to be frozen, so this test would prove nothing", genDir)
 	}
+}
+
+func requirePermissionDenied(t *testing.T, operation string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Skipf("the fixture still permits %s after chmod", operation)
+	}
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("probing %s: %v", operation, err)
+	}
+}
+
+func requireDirWriteDenied(t *testing.T, dir string) {
+	t.Helper()
+	f, err := os.CreateTemp(dir, ".control-")
+	if err == nil {
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(f.Name()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requirePermissionDenied(t, "file creation", err)
 }
 
 // serveFrozenPrepared builds a generation for dumpDir under cacheDir and RELEASES
@@ -695,16 +727,13 @@ func TestReadOnlyCache_ArenaProbeAnswersTheRealFilesystem(t *testing.T) {
 		t.Errorf("the write probe left %d entries behind in the arena: %v", len(entries), entries)
 	}
 
-	freezeTree(t, arena)
-	err = arenaWriteProbe(arena)
-	if err == nil {
-		t.Fatal("a frozen arena must refuse the probe")
-	}
-	// And that refusal is NOT a proof, which is the whole change: a frozen directory
-	// is unwritable for us and says nothing about anyone else.
-	if probeProvesReadOnlyFilesystem(err) {
-		t.Errorf("a chmod-frozen directory was taken as a read-only filesystem: %v", err)
-	}
+	t.Run("frozen", func(t *testing.T) {
+		freezeTree(t, arena)
+		requireDirWriteDenied(t, arena)
+		if err := arenaWriteProbe(arena); !errors.Is(err, os.ErrPermission) || probeProvesReadOnlyFilesystem(err) {
+			t.Errorf("a chmod-frozen directory must refuse the probe without proving a read-only filesystem: %v", err)
+		}
+	})
 }
 
 // TestReadOnlyCache_ClaimlessRegistrationRecordsNothing pins what the claim-less

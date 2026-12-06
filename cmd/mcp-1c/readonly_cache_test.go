@@ -70,12 +70,7 @@ func roCacheFreeze(t *testing.T, root string) {
 	}
 	// POSITIVE CONTROL: the freeze took, so what follows is a test of the frozen
 	// path and not of the ordinary one.
-	if f, err := os.CreateTemp(root, ".control-"); err == nil {
-		name := f.Name()
-		_ = f.Close()
-		_ = os.Remove(name)
-		t.Fatalf("the control failed: %s is still writable after clearing its write bits", root)
-	}
+	requireCacheDirWriteDenied(t, root)
 }
 
 // TestReadOnlyCache_ServeOpenKeepsServingAFrozenCache is the regression, end to

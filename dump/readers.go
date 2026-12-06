@@ -646,7 +646,12 @@ func generationHasLiveReader(genDir string) (bool, error) {
 	entries, err := os.ReadDir(readersDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return false, nil // no registry: nobody has ever claimed this generation
+			// Windows can report a regular file as an absent directory.
+			if _, statErr := os.Lstat(readersDir); os.IsNotExist(statErr) {
+				return false, nil // no registry: nobody has ever claimed this generation
+			} else if statErr != nil {
+				return false, fmt.Errorf("checking the reader registry %s: %w", readersDir, statErr)
+			}
 		}
 		return false, fmt.Errorf("reading the reader registry %s: %w", readersDir, err)
 	}

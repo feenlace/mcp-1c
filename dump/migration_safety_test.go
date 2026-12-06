@@ -146,6 +146,10 @@ func TestUnreadableFlatManifestReadsAsStale(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
+			if name == "unreadable file" {
+				_, readErr := os.ReadFile(manifestPath(cpath))
+				requirePermissionDenied(t, "flat manifest read", readErr)
+			}
 			// The manifest really is unusable: LoadManifest gives back nothing
 			// this binary could gate on.
 			m, lerr := LoadManifest(cpath)

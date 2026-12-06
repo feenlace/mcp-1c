@@ -278,9 +278,6 @@ func TestClaim_LostClaimRaisesAnAudibleAlarm(t *testing.T) {
 // os.IsPermission predates error wrapping and unwraps only *PathError,
 // *LinkError and *SyscallError.
 func TestGC_CrossUserGenerationStaysAtDebug(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: chmod cannot make a directory unwritable")
-	}
 	dumpDir := t.TempDir()
 	cacheDir := t.TempDir()
 	reapWriteModules(t, dumpDir, 2)
@@ -297,6 +294,7 @@ func TestGC_CrossUserGenerationStaysAtDebug(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(gensDir, 0o755) })
+	requireDirWriteDenied(t, gensDir)
 
 	rec := captureLogs(t)
 	removed, gcErr := GCGenerations(dumpDir, cacheDir, reapForeignGensig)
