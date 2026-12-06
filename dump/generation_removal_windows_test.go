@@ -28,3 +28,27 @@ func TestGenerationClaimBusyCode(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerationDirectoryFileID(t *testing.T) {
+	tests := []struct {
+		name string
+		file [16]byte
+		want bool
+	}{
+		{name: "unsupported"},
+		{
+			name: "nonunique",
+			file: [16]byte{
+				0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+				0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+			},
+		},
+		{name: "valid with zero upper bytes", file: [16]byte{1}, want: true},
+	}
+	for _, tt := range tests {
+		id := generationDirectoryID{volume: 1, file: tt.file}
+		if got := id.hasKnownFileID(); got != tt.want {
+			t.Errorf("%s: identity admitted = %t, want %t", tt.name, got, tt.want)
+		}
+	}
+}

@@ -25,6 +25,15 @@ type generationDirectoryID struct {
 	file   [16]byte
 }
 
+func (id generationDirectoryID) hasKnownFileID() bool {
+	// MS-FSCC reserves zero for unsupported IDs and all ones for nonunique IDs.
+	nonunique := [16]byte{
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	}
+	return id.file != [16]byte{} && id.file != nonunique
+}
+
 func renameGenerationForRemoval(source, destination string, retry bool) (bool, error) {
 	if !retry {
 		err := os.Rename(source, destination)
@@ -110,6 +119,9 @@ func generationDirectoryIdentity(handle windows.Handle) (generationDirectoryID, 
 	if err := windows.GetFileInformationByHandleEx(handle, windows.FileIdInfo,
 		(*byte)(unsafe.Pointer(&id)), uint32(unsafe.Sizeof(id))); err != nil {
 		return id, fmt.Errorf("reading generation directory identity: %w", err)
+	}
+	if !id.hasKnownFileID() {
+		return id, errors.New("generation directory file ID is unsupported or nonunique")
 	}
 	return id, nil
 }
