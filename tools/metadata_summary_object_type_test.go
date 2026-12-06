@@ -17,7 +17,7 @@ import (
 // TestMetadataSummaryObjectTypeDescriptionMatchesTheTool holds the tool to what
 // the description of object_type tells a model: a key of object_counts selects
 // an object of that kind, and so does every spelling the text gives as an
-// example.
+// example, except the kind the text names as one object_counts only counts.
 func TestMetadataSummaryObjectTypeDescriptionMatchesTheTool(t *testing.T) {
 	raw, ok := MetadataSummaryTool().InputSchema.(json.RawMessage)
 	if !ok {
@@ -46,6 +46,8 @@ func TestMetadataSummaryObjectTypeDescriptionMatchesTheTool(t *testing.T) {
 		"CommonModule": "CommonModules/Объект.xml",
 		"DefinedType":  "DefinedTypes/Объект.xml",
 	}
+	// The kind the text gives as counted and not opened.
+	const countedOnly = "Interface"
 	given := map[string]bool{}
 	for _, word := range regexp.MustCompile(`\b[A-Z][A-Za-z]+\b`).FindAllString(text, -1) {
 		given[word] = true
@@ -56,6 +58,10 @@ func TestMetadataSummaryObjectTypeDescriptionMatchesTheTool(t *testing.T) {
 		}
 	}
 	var examples []string
+	if !given[countedOnly] {
+		t.Errorf("the description no longer names %s as a key object_counts only counts", countedOnly)
+	}
+	delete(given, countedOnly)
 	for spelling := range given {
 		examples = append(examples, spelling)
 		if want[spelling] == "" {
@@ -78,8 +84,8 @@ func TestMetadataSummaryObjectTypeDescriptionMatchesTheTool(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("Configuration.xml", `<MetaDataObject><Configuration><Properties><Name>Fixture</Name></Properties><ChildObjects><Catalog>Объект</Catalog><CommonModule>Объект</CommonModule><DefinedType>Объект</DefinedType></ChildObjects></Configuration></MetaDataObject>`)
-	for dir, element := range map[string]string{"Catalogs": "Catalog", "CommonModules": "CommonModule", "DefinedTypes": "DefinedType"} {
+	write("Configuration.xml", `<MetaDataObject><Configuration><Properties><Name>Fixture</Name></Properties><ChildObjects><Catalog>Объект</Catalog><CommonModule>Объект</CommonModule><DefinedType>Объект</DefinedType><Interface>Объект</Interface></ChildObjects></Configuration></MetaDataObject>`)
+	for dir, element := range map[string]string{"Catalogs": "Catalog", "CommonModules": "CommonModule", "DefinedTypes": "DefinedType", "Interfaces": countedOnly} {
 		write(dir+"/Объект.xml", "<MetaDataObject><"+element+"><Properties><Name>Объект</Name></Properties><ChildObjects/></"+element+"></MetaDataObject>")
 	}
 	call := func(selection dump.MetadataSelection) (dump.MetadataSummary, string) {
@@ -108,10 +114,16 @@ func TestMetadataSummaryObjectTypeDescriptionMatchesTheTool(t *testing.T) {
 	}
 
 	conf, refusal := call(dump.MetadataSelection{Kind: "configuration"})
-	if refusal != "" || len(conf.ObjectCounts) != 3 {
-		t.Fatalf("object_counts = %v, the fixture declares three kinds: %s", conf.ObjectCounts, refusal)
+	if refusal != "" || len(conf.ObjectCounts) != 4 || conf.ObjectCounts[countedOnly] != 1 {
+		t.Fatalf("object_counts = %v, the fixture declares four kinds, %s among them: %s", conf.ObjectCounts, countedOnly, refusal)
 	}
 	for kind := range conf.ObjectCounts {
+		if kind == countedOnly {
+			if _, refusal := call(dump.MetadataSelection{Kind: "object", ObjectType: kind, Name: "Объект"}); refusal == "" {
+				t.Errorf("the key %q of object_counts selects an object, and the description says it only counts", kind)
+			}
+			continue
+		}
 		if got, refusal := call(dump.MetadataSelection{Kind: "object", ObjectType: kind, Name: "Объект"}); refusal != "" || got.Name != "Объект" {
 			t.Errorf("the key %q of object_counts does not select an object: %s", kind, refusal)
 		}
