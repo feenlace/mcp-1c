@@ -160,9 +160,9 @@ func TestStartupRefusalNegativeControl(t *testing.T) {
 		t.Errorf("a clean startup wrote %d bytes to fd 2, so a non-empty fd 2 no longer means a refusal: %q",
 			len(run.stderr), run.stderr)
 	}
-	if len(run.stdout) != 0 {
-		t.Errorf("a clean startup wrote %d bytes to fd 1: %q", len(run.stdout), run.stdout)
-	}
+	// This child reaches s.Run, so fd 1 may carry the list_changed notifications
+	// the server emits unprompted: valid frames, see assertStdoutIsProtocolOnly.
+	assertStdoutIsProtocolOnly(t, run.stdout)
 }
 
 // TestStartupRefusalSurvivesAnUnusableLogDirectory is the configuration where the
