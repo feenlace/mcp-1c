@@ -673,8 +673,20 @@ func TestReap_ReloadNeverPublishesAGenerationThatIsNotOnDisk(t *testing.T) {
 				default:
 				}
 				if GenerationReady(dumpDir, cacheDir, sigAfter) {
+					// The reload may have returned while READY was being looked for: a
+					// pass that starts after the stop signal is outside the window and
+					// proves nothing. A pass started before it counts, however late it ends.
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					removed, gcErr := GCGenerations(dumpDir, cacheDir, keep)
+					if gcErr != nil {
+						continue
+					}
 					gcPassesAtTheWindow.Add(1)
-					if removed, gcErr := GCGenerations(dumpDir, cacheDir, keep); gcErr == nil && len(removed) > 0 {
+					if len(removed) > 0 {
 						select {
 						case reaped <- removed:
 						default:
