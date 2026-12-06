@@ -845,7 +845,7 @@ func (opts IndexOptions) GCGenerations(dir, cacheDir, keepGensig string) ([]stri
 				"gen", name, "schema", cand.stamp.schema, "zap", cand.stamp.zap)
 			continue
 		}
-		gone, err := removeUnheldGeneration(gensDir, name)
+		gone, err := removeUnheldGeneration(gensDir, name, false)
 		if err != nil {
 			// errors.Is, NOT os.IsPermission. os.IsPermission predates error
 			// wrapping and unwraps only *PathError / *LinkError / *SyscallError, so
@@ -895,28 +895,20 @@ func (opts IndexOptions) GCGenerations(dir, cacheDir, keepGensig string) ([]stri
 // here is the generation itself being gone: the READY sentinel went with the
 // rename, and attachReadOnlyShards refuses a shardless generation that has lost it.
 // Neither branch ends with a deleted generation that something is serving.
-func removeUnheldGeneration(gensDir, name string) (bool, error) {
+func removeUnheldGeneration(gensDir, name string, retryClaim bool) (bool, error) {
 	genDir := filepath.Join(gensDir, name)
 
-	live, err := generationHasLiveReader(genDir)
-	if err != nil {
-		return false, err
-	}
-	if live {
-		return false, nil // a live reader still holds it — MUST NOT remove
-	}
-	// An empty registry only means "unheld" if it is one a peer could have written
-	// to. See registryTrustworthy.
-	if err := registryTrustworthy(genDir); err != nil {
+	allowed, err := canClaimGenerationForRemoval(genDir)
+	if err != nil || !allowed {
 		return false, err
 	}
 
-	claimed, err := claimGenerationForRemoval(gensDir, name)
-	if err != nil {
+	claimed, err := claimGenerationForRemoval(gensDir, name, retryClaim)
+	if err != nil || claimed == "" {
 		return false, err
 	}
 
-	live, err = generationHasLiveReader(claimed)
+	live, err := generationHasLiveReader(claimed)
 	if err != nil || live {
 		// Someone claimed it in the window between the first scan and the rename.
 		// Put it back where its holder expects it.
@@ -935,6 +927,16 @@ func removeUnheldGeneration(gensDir, name string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func canClaimGenerationForRemoval(genDir string) (bool, error) {
+	live, err := generationHasLiveReader(genDir)
+	if err != nil || live {
+		return false, err
+	}
+	// An empty registry only means "unheld" if a peer could have written to it.
+	err = registryTrustworthy(genDir)
+	return err == nil, err
 }
 
 // claimGenerationForRemoval atomically moves a generation OUT of the arena, under
@@ -959,11 +961,16 @@ func removeUnheldGeneration(gensDir, name string) (bool, error) {
 // from its unlinked inodes — which is safe, because unlinking cannot disturb an
 // open descriptor, and on Windows the removal simply fails again until the holder
 // exits.
-func claimGenerationForRemoval(gensDir, name string) (string, error) {
+func claimGenerationForRemoval(gensDir, name string, retryClaim bool) (string, error) {
+	genDir := filepath.Join(gensDir, name)
 	claimed := filepath.Join(gensDir, fmt.Sprintf("%sreaping-%s-%d-%d",
 		buildTmpPrefix, name, os.Getpid(), time.Now().UnixNano()))
-	if err := os.Rename(filepath.Join(gensDir, name), claimed); err != nil {
+	moved, err := renameGenerationForRemoval(genDir, claimed, retryClaim)
+	if err != nil {
 		return "", fmt.Errorf("claiming generation %s for removal: %w", name, err)
+	}
+	if !moved {
+		return "", nil
 	}
 	return claimed, nil
 }
@@ -1449,7 +1456,7 @@ func forceDropGeneration(genDir, gensig string) {
 	// Goes through the same claim-by-rename removal GCGenerations uses, so a
 	// --reindex can no more yank a generation a co-located process claimed
 	// mid-drop than a background GC can.
-	dropped, err := removeUnheldGeneration(filepath.Dir(genDir), filepath.Base(genDir))
+	dropped, err := removeUnheldGeneration(filepath.Dir(genDir), filepath.Base(genDir), true)
 	if err != nil {
 		slog.Error("reindex: refusing to drop the current generation before a rebuild; "+
 			"BuildGeneration will reuse it if it is still adoptable", "gen", gensig, "error", err)

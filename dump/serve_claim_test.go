@@ -126,6 +126,26 @@ func serveClaimGenDir(t *testing.T, dumpDir, cacheDir, gensig string) string {
 	return generationDir(cpath, gensig)
 }
 
+func checkServeClaimEntry(reg *readerRegistration, genDir string) error {
+	if reg == nil || reg.claimless || !reg.started.Load() {
+		return fmt.Errorf("generation has no live registration")
+	}
+	dir := filepath.Join(genDir, readersDirName)
+	name := filepath.Base(reg.path)
+	if filepath.Clean(filepath.Dir(reg.path)) != dir ||
+		!strings.HasPrefix(name, fmt.Sprintf("%d-", os.Getpid())) {
+		return fmt.Errorf("registration %q is not this process's entry in %q", reg.path, dir)
+	}
+	info, err := os.Lstat(reg.path)
+	if err != nil {
+		return fmt.Errorf("reading this process's registration: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("registration %q is not a regular file", reg.path)
+	}
+	return readerClaimVisible(dir, name)
+}
+
 // reaperRacers is how many ungated reapers race the producer.
 const reaperRacers = 4
 
@@ -491,6 +511,10 @@ func TestServeClaim_ReindexPublishesAnAlreadyClaimedGeneration(t *testing.T) {
 			t.Fatalf("round %d: reindex reported success for %s but its READY marker is gone from disk",
 				round, target)
 		}
+		if err := checkServeClaimEntry(gen.claim(), serveClaimGenDir(t, dumpDir, cacheDir, target)); err != nil {
+			gen.Release()
+			t.Fatalf("round %d: prepared reindex %s: %v", round, target, err)
+		}
 		rebuilt++
 		// Released BEFORE the next round so the next reindex's drop is not skipped
 		// by this round's own live claim.
@@ -639,6 +663,10 @@ func TestServeClaim_LegacyReindexPublishesAnAlreadyClaimedGeneration(t *testing.
 			_ = idx.Close()
 			t.Fatalf("round %d: the reindex reported success for %s but its READY marker is gone from disk",
 				round, target)
+		}
+		if err := checkServeClaimEntry(lostClaimCurrent(idx), serveClaimGenDir(t, dumpDir, cacheDir, target)); err != nil {
+			_ = idx.Close()
+			t.Fatalf("round %d: attached reindex %s: %v", round, target, err)
 		}
 		opened++
 		// Released before the next round so the next reindex's drop is not skipped
