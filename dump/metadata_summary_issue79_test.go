@@ -132,6 +132,36 @@ func TestMetadataSummaryIssue79OtherProperties(t *testing.T) {
 	}
 }
 
+func TestMetadataSummaryIssue79TypeQualifiers(t *testing.T) {
+	root := summaryFixture(t)
+	for _, tc := range []struct{ name, typ, qualifier string }{
+		{"number", "xs:decimal", `<v8:NumberQualifiers><v8:Digits>10</v8:Digits><v8:FractionDigits>0</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers>`},
+		{"string", "xs:string", `<v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers>`},
+		{"date", "xs:dateTime", `<v8:DateQualifiers><v8:DateFractions>DateTime</v8:DateFractions></v8:DateQualifiers>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			typ := `<v8:Type>` + tc.typ + `</v8:Type>` + tc.qualifier
+			properties := `<Type>` + typ + `</Type><CommandParameterType>` + typ + `</CommandParameterType>`
+			got, _ := issue79Object(t, root, "CommonCommand", "Qualified", properties, "")
+			if !reflect.DeepEqual(got.Types, []string{tc.typ}) || !reflect.DeepEqual(got.TypeProperties, map[string][]string{"CommandParameterType": {tc.typ}}) || len(got.Warnings) != 0 {
+				t.Errorf("qualified type: types %v, type properties %v, warnings %v", got.Types, got.TypeProperties, got.Warnings)
+			}
+		})
+	}
+	got, _ := issue79Object(t, root, "CommonCommand", "UnknownQualifier", `<CommandParameterType><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers><v8:FutureQualifier>unknown</v8:FutureQualifier></CommandParameterType>`, "")
+	if !reflect.DeepEqual(got.TypeProperties, map[string][]string{"CommandParameterType": {"xs:string"}}) || !reflect.DeepEqual(got.Warnings, []string{"unsupported complex property: CommandParameterType"}) {
+		t.Errorf("unknown qualifier: type properties %v, warnings %v", got.TypeProperties, got.Warnings)
+	}
+	got, _ = issue79Object(t, root, "CommonCommand", "UnknownQualifierField", `<CommandParameterType><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:FutureField>unknown</v8:FutureField></v8:StringQualifiers></CommandParameterType>`, "")
+	if !reflect.DeepEqual(got.TypeProperties, map[string][]string{"CommandParameterType": {"xs:string"}}) || !reflect.DeepEqual(got.Warnings, []string{"unsupported complex property: CommandParameterType"}) {
+		t.Errorf("unknown qualifier field: type properties %v, warnings %v", got.TypeProperties, got.Warnings)
+	}
+	got, _ = issue79Object(t, root, "CommonCommand", "MissingType", `<CommandParameterType><v8:NumberQualifiers><v8:Digits>10</v8:Digits></v8:NumberQualifiers></CommandParameterType>`, "")
+	if len(got.TypeProperties) != 0 || !reflect.DeepEqual(got.Warnings, []string{"unsupported complex property: CommandParameterType"}) {
+		t.Errorf("missing type: type properties %v, warnings %v", got.TypeProperties, got.Warnings)
+	}
+}
+
 func TestMetadataSummaryIssue79UnsupportedAndCompatibility(t *testing.T) {
 	root := summaryFixture(t)
 	got, raw := issue79Object(t, root, "Catalog", "Plain", `<BasedOn/><DataLockFields/><ObjectPresentation/><Type>Color</Type>`, "")

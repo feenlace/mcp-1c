@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -466,7 +467,7 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			continue
 		}
 		if kind == "EventSubscription" && p.name == "Source" || kind == "CommonCommand" && p.name == "CommandParameterType" {
-			values, unsupported := summaryList(p, "Type", "TypeSet")
+			values, unsupported := summaryList(p, "Type", "TypeSet", "NumberQualifiers", "StringQualifiers", "DateQualifiers")
 			if len(values) > 0 {
 				if result.TypeProperties == nil {
 					result.TypeProperties = map[string][]string{}
@@ -563,10 +564,16 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	}
 	return result, nil
 }
-func summaryList(n *summaryXML, itemName, otherItem string) ([]string, bool) {
+func summaryList(n *summaryXML, itemName, otherItem string, qualifiers ...string) ([]string, bool) {
 	var values []string
 	unsupported := strings.TrimSpace(n.text) != ""
 	for _, item := range n.children {
+		if slices.Contains(qualifiers, item.name) {
+			if !summaryQualifierKnown(item) {
+				unsupported = true
+			}
+			continue
+		}
 		value := strings.TrimSpace(item.text)
 		if (item.name == itemName || otherItem != "" && item.name == otherItem) && len(item.children) == 0 && value != "" {
 			values = append(values, value)
@@ -575,6 +582,28 @@ func summaryList(n *summaryXML, itemName, otherItem string) ([]string, bool) {
 		}
 	}
 	return values, unsupported
+}
+func summaryQualifierKnown(n *summaryXML) bool {
+	var fields []string
+	switch n.name {
+	case "NumberQualifiers":
+		fields = []string{"Digits", "FractionDigits", "AllowedSign"}
+	case "StringQualifiers":
+		fields = []string{"Length", "AllowedLength"}
+	case "DateQualifiers":
+		fields = []string{"DateFractions"}
+	default:
+		return false
+	}
+	if strings.TrimSpace(n.text) != "" {
+		return false
+	}
+	for _, field := range n.children {
+		if !slices.Contains(fields, field.name) || len(field.children) != 0 {
+			return false
+		}
+	}
+	return true
 }
 func summaryAttribute(n *summaryXML) MetadataAttribute {
 	p := n.child("Properties")
