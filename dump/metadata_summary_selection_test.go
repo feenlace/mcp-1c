@@ -123,6 +123,12 @@ func TestMetadataSummaryUsesPrimaryBesideAuxiliary(t *testing.T) {
 				}
 				writeSummarySelectionXML(t, root, legacy, tc.auxiliary)
 				assertPrimary()
+				writeSummarySelectionXML(t, root, primary, description+" ordinary text")
+				if _, err := ReadMetadataSummary(t.Context(), root, selection); err == nil {
+					t.Error("primary XML with trailing text was accepted beside the valid auxiliary")
+				}
+				writeSummarySelectionXML(t, root, primary, description)
+				assertPrimary()
 			}
 		})
 	}

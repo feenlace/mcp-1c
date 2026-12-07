@@ -589,6 +589,7 @@ func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folde
 		return nil, MetadataSource{}, errMetadataMatch
 	}
 	var selected *summaryXML
+	var selectedOutsideText bool
 	var source MetadataSource
 	for i, rel := range append(primary, legacy...) {
 		doc, current, err := summaryRead(ctx, root, rel)
@@ -598,23 +599,23 @@ func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folde
 		if i > 0 && len(primary) == 1 && doc.name != kind && SameName(filepath.Base(rel), doc.name+".xml") {
 			switch doc.name {
 			case "Help", "Rights", "Form":
-				if doc.outsideText {
+				if selectedOutsideText || doc.outsideText {
 					return nil, MetadataSource{}, errors.New("malformed metadata XML")
 				}
 				continue
 			}
 		}
-		doc, err = summaryObject(doc, kind)
+		object, err := summaryObject(doc, kind)
 		if err != nil {
 			return nil, MetadataSource{}, err
 		}
-		if !SameName(doc.child("Properties").value("Name"), name) {
+		if !SameName(object.child("Properties").value("Name"), name) {
 			return nil, MetadataSource{}, errors.New("selected metadata XML identity does not match its name")
 		}
 		if selected != nil {
 			return nil, MetadataSource{}, errMetadataMatch
 		}
-		selected, source = doc, current
+		selected, source, selectedOutsideText = object, current, doc.outsideText
 	}
 	if selected == nil {
 		return nil, MetadataSource{}, errMetadataMatch
