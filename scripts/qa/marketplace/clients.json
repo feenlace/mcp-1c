@@ -1,0 +1,68 @@
+{
+  "linux-amd64": {
+    "codex": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1",
+      "archive_member": "codex-x86_64-unknown-linux-musl"
+    },
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/linux-x64/claude",
+      "sha256": "56fe3da88458465fb27d7e9299dddb3fead55750fb9c2de795f233b5eea6dce1"
+    }
+  },
+  "linux-arm64": {
+    "codex": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f",
+      "archive_member": "codex-aarch64-unknown-linux-musl"
+    },
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/linux-arm64/claude",
+      "sha256": "dd27b36438a4fed1670cd29bad2fda6a73b628b6da55443e5c2f647fe6ed328f"
+    }
+  },
+  "darwin-amd64": {
+    "codex": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-x86_64-apple-darwin.tar.gz",
+      "sha256": "aa52912c59d71e6bfd61ec8af2b5da193a36a333fb54bb81cc2a51da45d5957c",
+      "archive_member": "codex-x86_64-apple-darwin"
+    },
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/darwin-x64/claude",
+      "sha256": "a9355cbb0d291ce948efcf61a6ef397401672f64fa5e5e67bca092fed6cd9088"
+    }
+  },
+  "darwin-arm64": {
+    "codex": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-aarch64-apple-darwin.tar.gz",
+      "sha256": "129aec211a2fcaffc7292fca4b7d9a413daa87b1cb562b83b31ed3058bb222d0",
+      "archive_member": "codex-aarch64-apple-darwin"
+    },
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/darwin-arm64/claude",
+      "sha256": "a922981f6f3b55a251ef9f9dbaa0621a5f99cbcb5ca67f8a797476ccfc83f626"
+    }
+  },
+  "windows-amd64": {
+    "codex": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-x86_64-pc-windows-msvc.exe.tar.gz",
+      "sha256": "be31880752bd4c4936beb41cd803794f664a608e4f6e0a20a696e5c75dbb7ebc",
+      "archive_member": "codex-x86_64-pc-windows-msvc.exe"
+    },
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/win32-x64/claude.exe",
+      "sha256": "39be063c2512b43347fe7b0ab18c46f1596141701c9c5fc895ddfca9a051067c"
+    }
+  },
+  "windows-arm64": {
+    "codex": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-aarch64-pc-windows-msvc.exe.tar.gz",
+      "sha256": "21698b13d7d478f9e37eee875c8e1a2089077909d5362f01407f1b69333318dc",
+      "archive_member": "codex-aarch64-pc-windows-msvc.exe"
+    },
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/win32-arm64/claude.exe",
+      "sha256": "103730182fe4dd36b8ff7791a408ac6144b2c40e35ab7b56b3561ce1d385ecbb"
+    }
+  }
+}

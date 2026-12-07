@@ -1,0 +1,53 @@
+name: Marketplace native candidate QA
+
+on:
+  push:
+    branches: [qa/marketplace-11183b6-r2]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, target: darwin-arm64}
+          - {runner: macos-15-intel, target: darwin-amd64}
+          - {runner: ubuntu-24.04, target: linux-amd64}
+          - {runner: ubuntu-24.04-arm, target: linux-arm64}
+          - {runner: windows-2025, target: windows-amd64}
+          - {runner: windows-11-arm, target: windows-arm64}
+    env:
+      CANDIDATE_C: 11183b61f03aaa68b203760f04f1c59e7daa0dc6
+      EXPECTED_Q: ${{ github.sha }}
+      TARGET: ${{ matrix.target }}
+      PYTHONUTF8: '1'
+    steps:
+      - name: Use native Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+          architecture: ${{ endsWith(matrix.target, '-arm64') && 'arm64' || 'x64' }}
+      - name: Check out QA harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: qa
+          persist-credentials: false
+      - name: Check out exact candidate C
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.CANDIDATE_C }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify native marketplace installations
+        shell: bash
+        run: |
+          test "$(git -C qa rev-parse HEAD)" = "$EXPECTED_Q"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_C"
+          printf 'Q=%s C=%s target=%s\n' "$EXPECTED_Q" "$CANDIDATE_C" "$TARGET"
+          python qa/scripts/qa/marketplace/probe.py --source candidate --expected "$CANDIDATE_C" --target "$TARGET"
