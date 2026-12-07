@@ -19,42 +19,34 @@ func TestDumpInfoWindowsSharing(t *testing.T) {
 	t.Run("ImportRefusal", func(t *testing.T) {
 		cpath, path, standard := dumpInfoSharingFixture(t)
 		saved := dumpInfoBytes(t, path)
-		name, err := windows.UTF16PtrFromString(path)
+		canonical, err := dumpInfoIdentity(cpath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		lock, err := windows.CreateFile(name, windows.GENERIC_READ, 0,
-			nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if lock != windows.InvalidHandle {
-				_ = windows.CloseHandle(lock)
-			}
-		})
-
-		probe, err := os.Open(path)
-		if err == nil {
-			_ = probe.Close()
-			t.Fatal("the exclusive fixture handle still permits opening the mapping for reading")
-		}
-		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-			t.Fatalf("want fixture open sharing violation (32): %v", err)
+		refusal := &os.PathError{
+			Op:   "open",
+			Path: filepath.Join(canonical, "dump.json"),
+			Err:  windows.ERROR_SHARING_VIOLATION,
 		}
 
 		standard.Modules = 2
-		err = publishDumpInfo(cpath, standard)
+		attempts := 0
+		err = publishDumpInfoWithImport(cpath, standard, func(state *dumpInfoState) ([]DumpInfoField, error) {
+			attempts++
+			if filepath.Join(state.path, "dump.json") != refusal.Path {
+				t.Fatal("publisher attempted to import a different mapping")
+			}
+			return nil, refusal
+		})
 		var openErr *os.PathError
 		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || !strings.Contains(err.Error(), "dump.json import:") ||
-			!errors.As(err, &openErr) || openErr.Op != "open" || filepath.Clean(openErr.Path) != filepath.Clean(path) {
-			t.Fatalf("want terminal import/open sharing violation (32) at the mapping: %v", err)
+			!errors.As(err, &openErr) || openErr != refusal {
+			t.Fatalf("want the original terminal import/open sharing violation (32) at the mapping: %v", err)
+		}
+		if attempts != 5 {
+			t.Fatalf("publisher made %d import attempts, want 5", attempts)
 		}
 
-		if err := windows.CloseHandle(lock); err != nil {
-			t.Fatal(err)
-		}
-		lock = windows.InvalidHandle
 		assertDumpInfoUnchanged(t, path, saved)
 		if err := publishDumpInfo(cpath, standard); err != nil {
 			t.Fatal(err)

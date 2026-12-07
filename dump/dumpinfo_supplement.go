@@ -496,6 +496,10 @@ func importDumpInfoExtras(state *dumpInfoState) ([]DumpInfoField, error) {
 }
 
 func publishDumpInfo(cpath string, standard dumpInfo) error {
+	return publishDumpInfoWithImport(cpath, standard, importDumpInfoExtras)
+}
+
+func publishDumpInfoWithImport(cpath string, standard dumpInfo, importExtras func(*dumpInfoState) ([]DumpInfoField, error)) error {
 	open := openDumpInfoMetadata
 	if runtime.GOOS == "windows" {
 		// The first import and every retry belong to the same locked operation.
@@ -515,7 +519,7 @@ func publishDumpInfo(cpath string, standard dumpInfo) error {
 	defer func() { state.extras = extras }()
 	return retryDumpInfo(state.path, func() (string, error) {
 		if runtime.GOOS == "windows" {
-			current, err := importDumpInfoExtras(state)
+			current, err := importExtras(state)
 			switch {
 			case err == nil:
 				extras = current
