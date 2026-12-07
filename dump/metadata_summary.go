@@ -61,7 +61,10 @@ type MetadataSummary struct {
 	Warnings     []string            `json:"warnings,omitempty"`
 }
 
-var errMetadataSource = errors.New("metadata XML source unavailable: select an existing declared source directory containing Configuration.xml")
+var (
+	errMetadataSource = errors.New("metadata XML source unavailable: select an existing declared source directory containing Configuration.xml")
+	errMetadataMatch  = errors.New("selected metadata XML is missing or ambiguous")
+)
 
 const summaryMaxXML = 8 << 20
 
@@ -70,6 +73,7 @@ type summaryXML struct {
 	text           string
 	children       []*summaryXML
 	singletonNames map[string]bool
+	outsideText    bool
 }
 
 func (n *summaryXML) child(name string) *summaryXML {
@@ -137,10 +141,11 @@ func summaryRead(ctx context.Context, root *os.Root, rel string) (*summaryXML, M
 	}
 	hash := sha256.Sum256(data)
 	source.SHA256 = hex.EncodeToString(hash[:])
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})))
 	base := &summaryXML{}
 	stack := []*summaryXML{base}
 	nodes := 0
+	outsideText := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, source, err
@@ -174,7 +179,11 @@ func summaryRead(ctx context.Context, root *os.Root, rel string) (*summaryXML, M
 		case xml.EndElement:
 			stack = stack[:len(stack)-1]
 		case xml.CharData:
-			stack[len(stack)-1].text += string(t)
+			if len(stack) == 1 {
+				outsideText = outsideText || strings.Trim(string(t), " \t\r\n") != ""
+			} else {
+				stack[len(stack)-1].text += string(t)
+			}
 		case xml.Directive:
 			return nil, source, errors.New("metadata XML directives are unsupported")
 		}
@@ -208,6 +217,7 @@ func summaryRead(ctx context.Context, root *os.Root, rel string) (*summaryXML, M
 	if err := checkChildren(base.children[0]); err != nil {
 		return nil, source, err
 	}
+	base.children[0].outsideText = outsideText
 	return base.children[0], source, nil
 }
 func summaryObject(n *summaryXML, kind string) (*summaryXML, error) {
@@ -382,30 +392,13 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if folder == "" || !summaryIdentifier(sel.Name) {
 		return result, errors.New("select a supported metadata kind and identifier")
 	}
-	candidates := []string{filepath.Join(prefix, folder, sel.Name+".xml"), filepath.Join(prefix, folder, sel.Name, "Ext", sel.Name+".xml"), filepath.Join(prefix, kind, sel.Name+".xml"), filepath.Join(prefix, kind, sel.Name, "Ext", sel.Name+".xml")}
-	var paths []string
-	for _, p := range candidates {
-		if _, e := root.Lstat(p); e == nil {
-			paths = append(paths, p)
-		}
-	}
-	if len(paths) != 1 {
-		return result, errors.New("selected metadata XML is missing or ambiguous")
-	}
-	obj, source, err := summaryRead(ctx, root, paths[0])
-	if err != nil {
-		return result, err
-	}
-	obj, err = summaryObject(obj, kind)
+	obj, source, err := readSummarySelectedObject(ctx, root, prefix, folder, kind, sel.Name)
 	if err != nil {
 		return result, err
 	}
 	result.Sources = append(result.Sources, source)
 	props := obj.child("Properties")
 	result.Name = props.value("Name")
-	if result.Name != sel.Name {
-		return result, errors.New("selected metadata XML identity does not match its name")
-	}
 	for _, p := range props.children {
 		if p.name == "Name" {
 			continue
@@ -495,27 +488,205 @@ func summaryTypes(typ *summaryXML) []string {
 	return types
 }
 
+// summaryFixedDir keeps the layout's existing lookup semantics and resolves any
+// case alias to the real directory entry for the source path.
+func summaryFixedDir(root *os.Root, parent, name string, entries []os.DirEntry) (string, error) {
+	path := filepath.Join(parent, name)
+	for _, entry := range entries {
+		if entry.Name() == name {
+			return path, nil
+		}
+	}
+	info, err := root.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil || !info.IsDir() {
+		return "", errMetadataSource
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && SameName(entry.Name(), name) {
+			actual := filepath.Join(parent, entry.Name())
+			if listed, err := root.Lstat(actual); err == nil && os.SameFile(info, listed) {
+				return actual, nil
+			}
+		}
+	}
+	return "", errMetadataSource
+}
+
+func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind, name string) (primary, legacy []string, err error) {
+	prefix = filepath.Join(prefix, ".")
+	layout, err := readDirInRoot(root, prefix)
+	if err != nil {
+		return nil, nil, errMetadataSource
+	}
+	folders := []string{folder}
+	if kind != folder {
+		folders = append(folders, kind)
+	}
+	filename := name + ".xml"
+	for _, folderName := range folders {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		parent, err := summaryFixedDir(root, prefix, folderName, layout)
+		if err != nil {
+			return nil, nil, err
+		}
+		if parent == "" {
+			continue
+		}
+		entries, err := readDirInRoot(root, parent)
+		if err != nil {
+			return nil, nil, errMetadataSource
+		}
+		for _, entry := range entries {
+			if SameName(entry.Name(), filename) {
+				primary = append(primary, filepath.Join(parent, entry.Name()))
+			}
+			if !SameName(entry.Name(), name) {
+				continue
+			}
+			if !entry.IsDir() {
+				if entry.Type().IsRegular() {
+					continue
+				}
+				return nil, nil, errMetadataSource
+			}
+			objectDir := filepath.Join(parent, entry.Name())
+			children, err := readDirInRoot(root, objectDir)
+			if err != nil {
+				return nil, nil, errMetadataSource
+			}
+			ext, err := summaryFixedDir(root, objectDir, "Ext", children)
+			if err != nil {
+				return nil, nil, err
+			}
+			if ext == "" {
+				continue
+			}
+			files, err := readDirInRoot(root, ext)
+			if err != nil {
+				return nil, nil, errMetadataSource
+			}
+			for _, file := range files {
+				if SameName(file.Name(), filename) {
+					legacy = append(legacy, filepath.Join(ext, file.Name()))
+				}
+			}
+		}
+	}
+	return primary, legacy, nil
+}
+
+func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folder, kind, name string) (*summaryXML, MetadataSource, error) {
+	primary, legacy, err := summaryObjectPaths(ctx, root, prefix, folder, kind, name)
+	if err != nil {
+		return nil, MetadataSource{}, err
+	}
+	if len(primary) > 1 {
+		return nil, MetadataSource{}, errMetadataMatch
+	}
+	var selected *summaryXML
+	var source MetadataSource
+	for i, rel := range append(primary, legacy...) {
+		doc, current, err := summaryRead(ctx, root, rel)
+		if err != nil {
+			return nil, MetadataSource{}, err
+		}
+		if i > 0 && len(primary) == 1 && doc.name != kind && SameName(filepath.Base(rel), doc.name+".xml") {
+			switch doc.name {
+			case "Help", "Rights", "Form":
+				if doc.outsideText {
+					return nil, MetadataSource{}, errors.New("malformed metadata XML")
+				}
+				continue
+			}
+		}
+		doc, err = summaryObject(doc, kind)
+		if err != nil {
+			return nil, MetadataSource{}, err
+		}
+		if !SameName(doc.child("Properties").value("Name"), name) {
+			return nil, MetadataSource{}, errors.New("selected metadata XML identity does not match its name")
+		}
+		if selected != nil {
+			return nil, MetadataSource{}, errMetadataMatch
+		}
+		selected, source = doc, current
+	}
+	if selected == nil {
+		return nil, MetadataSource{}, errMetadataMatch
+	}
+	return selected, source, nil
+}
+
 func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string, sel MetadataSelection, result MetadataSummary) (MetadataSummary, error) {
 	subs, warnings, err := ParseAllSubsystemsCtx(ctx, filepath.Join(dir, prefix))
 	if err != nil {
 		return result, err
 	}
 	result.Warnings = append(result.Warnings, warnings...)
-	var matches []Subsystem
-	var walk func([]Subsystem)
-	walk = func(nodes []Subsystem) {
+	type match struct {
+		node             Subsystem
+		validIdentifiers bool
+	}
+	var matches []match
+	var walk func([]Subsystem, bool)
+	walk = func(nodes []Subsystem, validAncestors bool) {
 		for _, s := range nodes {
+			valid := validAncestors && summaryIdentifier(s.Name)
 			if s.Name == sel.Name || s.Path == sel.Name {
-				matches = append(matches, s)
+				matches = append(matches, match{node: s, validIdentifiers: valid})
 			}
-			walk(s.Children)
+			walk(s.Children, valid)
 		}
 	}
-	walk(subs)
-	if len(matches) != 1 {
-		return result, errors.New("selected subsystem is missing or ambiguous; use its full canonical path")
+	short := summaryIdentifier(sel.Name)
+	walk(subs, short)
+	if len(matches) == 0 {
+		return result, errors.New("selected subsystem was not found")
 	}
-	selected := matches[0]
+	if len(matches) > 1 {
+		message := "selected subsystem is ambiguous"
+		if short {
+			counts := make(map[string]int, len(matches))
+			for _, m := range matches {
+				if m.validIdentifiers && strings.HasPrefix(m.node.Path, "Подсистема.") {
+					counts[m.node.Path] = 0
+				}
+			}
+			if len(counts) > 0 {
+				// Retrying a full path can match a node outside the initial short-name set.
+				var count func([]Subsystem)
+				count = func(nodes []Subsystem) {
+					for _, s := range nodes {
+						if n, ok := counts[s.Path]; ok {
+							counts[s.Path] = n + 1
+						}
+						if n, ok := counts[s.Name]; ok && s.Name != s.Path {
+							counts[s.Name] = n + 1
+						}
+						count(s.Children)
+					}
+				}
+				count(subs)
+				var paths []string
+				for path, n := range counts {
+					if n == 1 {
+						paths = append(paths, path)
+					}
+				}
+				if len(paths) > 0 {
+					sort.Strings(paths)
+					message += ". Choose one of " + strings.Join(paths, ", ")
+				}
+			}
+		}
+		return result, errors.New(message)
+	}
+	selected := matches[0].node
 	names := strings.Split(strings.TrimPrefix(selected.Path, "Подсистема."), ".")
 	for _, n := range names {
 		if !summaryIdentifier(n) {
