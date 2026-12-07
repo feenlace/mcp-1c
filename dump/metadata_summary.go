@@ -43,22 +43,27 @@ type MetadataEnumValue struct {
 	Synonym string `json:"synonym"`
 }
 type MetadataSummary struct {
-	Selection    MetadataSelection   `json:"selection"`
-	Name         string              `json:"name"`
-	Version      string              `json:"version,omitempty"`
-	Vendor       string              `json:"vendor,omitempty"`
-	ObjectCounts map[string]int      `json:"object_counts,omitempty"`
-	Properties   []MetadataProperty  `json:"properties,omitempty"`
-	Attributes   []MetadataAttribute `json:"attributes,omitempty"`
-	Dimensions   []MetadataAttribute `json:"dimensions,omitempty"`
-	Resources    []MetadataAttribute `json:"resources,omitempty"`
-	Values       []MetadataEnumValue `json:"values,omitempty"`
-	Types        []string            `json:"types,omitempty"`
-	TableParts   []MetadataTablePart `json:"table_parts,omitempty"`
-	Content      []string            `json:"content,omitempty"`
-	Children     []string            `json:"children,omitempty"`
-	Sources      []MetadataSource    `json:"sources"`
-	Warnings     []string            `json:"warnings,omitempty"`
+	Selection      MetadataSelection   `json:"selection"`
+	Name           string              `json:"name"`
+	Version        string              `json:"version,omitempty"`
+	Vendor         string              `json:"vendor,omitempty"`
+	ObjectCounts   map[string]int      `json:"object_counts,omitempty"`
+	Properties     []MetadataProperty  `json:"properties,omitempty"`
+	Attributes     []MetadataAttribute `json:"attributes,omitempty"`
+	Dimensions     []MetadataAttribute `json:"dimensions,omitempty"`
+	Resources      []MetadataAttribute `json:"resources,omitempty"`
+	Values         []MetadataEnumValue `json:"values,omitempty"`
+	Types          []string            `json:"types,omitempty"`
+	TableParts     []MetadataTablePart `json:"table_parts,omitempty"`
+	Forms          []string            `json:"forms,omitempty"`
+	Templates      []string            `json:"templates,omitempty"`
+	Commands       []string            `json:"commands,omitempty"`
+	ReferenceLists map[string][]string `json:"reference_lists,omitempty"`
+	TypeProperties map[string][]string `json:"type_properties,omitempty"`
+	Content        []string            `json:"content,omitempty"`
+	Children       []string            `json:"children,omitempty"`
+	Sources        []MetadataSource    `json:"sources"`
+	Warnings       []string            `json:"warnings,omitempty"`
 }
 
 var (
@@ -316,11 +321,25 @@ func summaryKindOf(objectType string) (summaryKind, bool) {
 }
 
 // ReadMetadataSummary reads only declared XML through a confined root; no index or live client is used.
-func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection) (MetadataSummary, error) {
+func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection) (result MetadataSummary, err error) {
 	// The dump spells names composed; a name typed with a decomposed «й» is not an
 	// identifier to summaryIdentifier and names no file.
 	sel.Name = NFC(sel.Name)
-	result := MetadataSummary{Selection: sel, Sources: []MetadataSource{}}
+	result = MetadataSummary{Selection: sel, Sources: []MetadataSource{}}
+	defer func() {
+		if len(result.Warnings) < 2 {
+			return
+		}
+		seen := make(map[string]bool, len(result.Warnings))
+		warnings := result.Warnings[:0]
+		for _, warning := range result.Warnings {
+			if !seen[warning] {
+				warnings = append(warnings, warning)
+				seen[warning] = true
+			}
+		}
+		result.Warnings = warnings
+	}()
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
@@ -422,6 +441,64 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			}
 			continue
 		}
+		itemName := ""
+		switch p.name {
+		case "RegisterRecords", "BasedOn", "Owners", "RegisteredDocuments", "Content":
+			itemName = "Item"
+		case "InputByString", "DataLockFields":
+			itemName = "Field"
+		}
+		if itemName != "" {
+			otherItem := ""
+			if p.name == "Content" {
+				otherItem = "Object"
+			}
+			values, unsupported := summaryList(p, itemName, otherItem)
+			if len(values) > 0 {
+				if result.ReferenceLists == nil {
+					result.ReferenceLists = map[string][]string{}
+				}
+				result.ReferenceLists[p.name] = values
+			}
+			if unsupported || len(values) == 0 {
+				result.Warnings = append(result.Warnings, "unsupported complex property: "+p.name)
+			}
+			continue
+		}
+		if kind == "EventSubscription" && p.name == "Source" || kind == "CommonCommand" && p.name == "CommandParameterType" {
+			values, unsupported := summaryList(p, "Type", "TypeSet")
+			if len(values) > 0 {
+				if result.TypeProperties == nil {
+					result.TypeProperties = map[string][]string{}
+				}
+				result.TypeProperties[p.name] = values
+			}
+			if unsupported || len(values) == 0 {
+				result.Warnings = append(result.Warnings, "unsupported complex property: "+p.name)
+			}
+			continue
+		}
+		if strings.HasSuffix(p.name, "Presentation") || p.name == "Explanation" || p.name == "ToolTip" {
+			found := false
+			unsupported := strings.TrimSpace(p.text) != ""
+			for _, item := range p.children {
+				if item.name != "item" || item.child("lang") == nil || item.child("content") == nil || len(item.child("lang").children) != 0 || len(item.child("content").children) != 0 {
+					unsupported = true
+					continue
+				}
+				for _, field := range item.children {
+					if (field.name != "lang" && field.name != "content") || len(field.children) != 0 {
+						unsupported = true
+					}
+				}
+				result.Properties = append(result.Properties, MetadataProperty{p.name + "." + item.value("lang"), item.value("content")})
+				found = true
+			}
+			if unsupported || !found {
+				result.Warnings = append(result.Warnings, "unsupported complex property: "+p.name)
+			}
+			continue
+		}
 		result.Warnings = append(result.Warnings, "unsupported complex property: "+p.name)
 	}
 	if children := obj.child("ChildObjects"); children != nil {
@@ -465,12 +542,39 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 				result.TableParts = append(result.TableParts, part)
 			case "Subsystem":
 				result.Children = append(result.Children, strings.TrimSpace(c.text))
+			case "Form", "Template":
+				if len(c.children) != 0 || name == "" {
+					result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
+				} else if c.name == "Form" {
+					result.Forms = append(result.Forms, name)
+				} else {
+					result.Templates = append(result.Templates, name)
+				}
+			case "Command":
+				if c.child("Properties").value("Name") == "" {
+					result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
+				} else {
+					result.Commands = append(result.Commands, name)
+				}
 			default:
 				result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
 			}
 		}
 	}
 	return result, nil
+}
+func summaryList(n *summaryXML, itemName, otherItem string) ([]string, bool) {
+	var values []string
+	unsupported := strings.TrimSpace(n.text) != ""
+	for _, item := range n.children {
+		value := strings.TrimSpace(item.text)
+		if (item.name == itemName || otherItem != "" && item.name == otherItem) && len(item.children) == 0 && value != "" {
+			values = append(values, value)
+		} else {
+			unsupported = true
+		}
+	}
+	return values, unsupported
 }
 func summaryAttribute(n *summaryXML) MetadataAttribute {
 	p := n.child("Properties")
