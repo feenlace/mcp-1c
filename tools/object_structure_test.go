@@ -335,7 +335,8 @@ func TestFormatObjectStructure_DefinedTypeNoDash(t *testing.T) {
 }
 
 // TestObjectStructureTool_DefinedTypeSchema proves the tool description advertises
-// DefinedType and its types field, and that object_type stays free-text (no enum).
+// DefinedType and its types field, says that a kind may be named in English or
+// Russian, singular or plural, and that object_type stays free-text (no enum).
 func TestObjectStructureTool_DefinedTypeSchema(t *testing.T) {
 	raw, ok := ObjectStructureTool().InputSchema.(json.RawMessage)
 	if !ok {
@@ -344,7 +345,7 @@ func TestObjectStructureTool_DefinedTypeSchema(t *testing.T) {
 	schema := string(raw)
 	for _, want := range []string{
 		"DefinedType",
-		"ОпределяемыеТипы->DefinedType",
+		"принимаются английские и русские названия в единственном и множественном числе",
 		"Для DefinedType возвращается поле types",
 	} {
 		if !strings.Contains(schema, want) {
