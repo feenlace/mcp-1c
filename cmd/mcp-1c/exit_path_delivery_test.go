@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 )
 
 // exit_path_delivery_test.go covers the two exits that were still writing to
@@ -68,18 +69,43 @@ func runChildWithStdin(t *testing.T, stdin []byte, args ...string) refusalRun {
 // would fail spuriously the day one of them is scheduled a little differently.
 // A test that fails for a correct reason is as expensive as one that passes for
 // a wrong one.
+//
+// Valid JSON is not enough either. Each line is decoded with the SDK's own
+// JSON-RPC decoder, so a JSON log line is rejected, and only those two
+// notifications are accepted: no child here receives a request, so any response
+// answers one it never got.
 func assertStdoutIsProtocolOnly(t *testing.T, stdout []byte) {
 	t.Helper()
 	for _, line := range bytes.Split(bytes.TrimRight(stdout, "\n"), []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		if !json.Valid(line) {
-			t.Errorf("fd 1 carries the JSON-RPC stream and received a line that is not a frame; "+
-				"a byte of prose in front of a frame breaks the transport for every client that "+
-				"reads it: %q", line)
+		msg, err := jsonrpc.DecodeMessage(line)
+		if err != nil {
+			t.Errorf("fd 1 carries the JSON-RPC stream and received a line that is not a JSON-RPC "+
+				"message (%v); such a line breaks the transport for every client that reads it: %q",
+				err, line)
+			continue
+		}
+		req, ok := msg.(*jsonrpc.Request)
+		switch {
+		case !ok:
+			t.Errorf("fd 1 received a response, and this child sent no request: %q", line)
+		case req.ID.IsValid():
+			t.Errorf("fd 1 received a request with an id; with no request on stdin only "+
+				"notifications may be here: %q", line)
+		case !unpromptedNotifications[req.Method]:
+			t.Errorf("fd 1 received a notification the server does not send unprompted: %q", line)
 		}
 	}
+}
+
+// unpromptedNotifications are the frames a server whose stdin carries no request
+// may still write: go-sdk sends list_changed for each feature kind registered
+// while a session is connected, and mcp-1c registers tools and prompts.
+var unpromptedNotifications = map[string]bool{
+	"notifications/tools/list_changed":   true,
+	"notifications/prompts/list_changed": true,
 }
 
 // malformedFrame is a byte sequence the JSON-RPC transport cannot decode. It is
@@ -89,20 +115,37 @@ var malformedFrame = []byte("this is not json\n")
 
 // TestAssertStdoutHelperFiresOnProse is the control for the guard above. Every
 // stdout assertion in this package routes through that helper, so if it could
-// not fail, none of them would be evidence of anything.
+// not fail, none of them would be evidence of anything. Valid JSON that is not
+// one of the unprompted notifications must fail it too: a JSON log line, and a
+// response, which answers a request these children never receive.
 func TestAssertStdoutHelperFiresOnProse(t *testing.T) {
-	fake := &testing.T{}
-	assertStdoutIsProtocolOnly(fake, []byte("mcp-1c error: boom\n"))
-	if !fake.Failed() {
-		t.Error("the stdout guard accepted a line of prose, so it cannot fail")
+	rejected := map[string]string{
+		"prose":              "mcp-1c error: boom\n",
+		"JSON log":           `{"time":"2026-12-07T10:00:00Z","level":"INFO","msg":"index ready"}` + "\n",
+		"error response":     `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}` + "\n",
+		"parse error":        `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}` + "\n",
+		"result response":    `{"jsonrpc":"2.0","id":1,"result":{}}` + "\n",
+		"call":               `{"jsonrpc":"2.0","id":1,"method":"notifications/tools/list_changed"}` + "\n",
+		"other notification": `{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}` + "\n",
+		"frame, then prose":  `{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}` + "\nmcp-1c error: boom\n",
 	}
-	// And it must NOT fire on a real frame, or it would reject correct output
-	// and the assertions would be failing for the wrong reason.
+	for name, out := range rejected {
+		fake := &testing.T{}
+		assertStdoutIsProtocolOnly(fake, []byte(out))
+		if !fake.Failed() {
+			t.Errorf("the stdout guard accepted %s, so it cannot fail on it: %q", name, out)
+		}
+	}
+	// And it must NOT fire on what the server really writes, or it would reject
+	// correct output and the assertions would be failing for the wrong reason.
+	// These are the bytes of a run that wrote both notifications.
 	clean := &testing.T{}
-	assertStdoutIsProtocolOnly(clean,
-		[]byte(`{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}`+"\n"))
+	assertStdoutIsProtocolOnly(clean, []byte(
+		`{"jsonrpc":"2.0","method":"notifications/prompts/list_changed","params":{}}`+"\n"+
+			`{"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{}}`+"\n"))
+	assertStdoutIsProtocolOnly(clean, nil)
 	if clean.Failed() {
-		t.Error("the stdout guard rejected a valid JSON-RPC frame")
+		t.Error("the stdout guard rejected the list_changed frames the server emits unprompted, or an empty fd 1")
 	}
 }
 
