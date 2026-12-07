@@ -23,7 +23,7 @@ func TestDumpInfoWindowsSharing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lock, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		lock, err := windows.CreateFile(name, windows.GENERIC_READ, 0,
 			nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -33,6 +33,15 @@ func TestDumpInfoWindowsSharing(t *testing.T) {
 				_ = windows.CloseHandle(lock)
 			}
 		})
+
+		probe, err := os.Open(path)
+		if err == nil {
+			_ = probe.Close()
+			t.Fatal("the exclusive fixture handle still permits opening the mapping for reading")
+		}
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			t.Fatalf("want fixture open sharing violation (32): %v", err)
+		}
 
 		standard.Modules = 2
 		err = publishDumpInfo(cpath, standard)
