@@ -41,13 +41,42 @@ MCP-1C не привязан к конкретной нейросети. Раб�
 
 > **Впервые слышите про MCP?** Читайте [пошаговую инструкцию](docs/getting-started.md) - там всё с нуля, включая объяснение что такое MCP.
 
-### 1. Скачать
+### 1. Установить MCP для Codex или Claude Code
 
-Бинарник для вашей ОС - в [Releases](../../releases). Или: `go build -o mcp-1c ./cmd/mcp-1c/`
+Подключите маркетплейс Feenlace в своём клиенте.
 
-Для подключения к открытой 1С через внешнюю обработку без установки расширения см. [инструкцию EPF](epf/README.md).
+**Codex**
+
+```bash
+codex plugin marketplace add https://github.com/feenlace/mcp-1c.git
+```
+
+**Claude Code**
+
+```bash
+claude plugin marketplace add https://github.com/feenlace/mcp-1c.git
+```
+
+Скопируйте команду для своего клиента, ОС и процессора.
+
+| ОС и процессор | Codex | Claude Code |
+| --- | --- | --- |
+| Windows x64 (Intel / AMD) | `codex plugin add mcp-1c-windows-amd64@feenlace` | `claude plugin install mcp-1c-windows-amd64@feenlace` |
+| Windows ARM64 | `codex plugin add mcp-1c-windows-arm64@feenlace` | `claude plugin install mcp-1c-windows-arm64@feenlace` |
+| macOS на Intel | `codex plugin add mcp-1c-darwin-amd64@feenlace` | `claude plugin install mcp-1c-darwin-amd64@feenlace` |
+| macOS на Apple Silicon | `codex plugin add mcp-1c-darwin-arm64@feenlace` | `claude plugin install mcp-1c-darwin-arm64@feenlace` |
+| Linux x64 (Intel / AMD) | `codex plugin add mcp-1c-linux-amd64@feenlace` | `claude plugin install mcp-1c-linux-amd64@feenlace` |
+| Linux ARM64 | `codex plugin add mcp-1c-linux-arm64@feenlace` | `claude plugin install mcp-1c-linux-arm64@feenlace` |
+
+При первом запуске плагин скачает файл для вашей платформы и проверит его контрольную сумму.
+
+Подготовьте базу по шагам 2 и 3. Если её HTTP-сервис уже опубликован, перейдите к [шагу 4](#4-подключиться-к-базе).
+
+Для других MCP-клиентов или установки расширения отдельной командой скачайте бинарник для своей ОС из [Releases](../../releases) или соберите его командой `go build -o mcp-1c ./cmd/mcp-1c/`. Для подключения к открытой 1С через внешнюю обработку см. [инструкцию EPF](epf/README.md).
 
 ### 2. Установить расширение в 1С
+
+Если расширение уже установлено, перейдите к шагу 3. Для автоматической установки используйте отдельный бинарник из шага 1 и укажите путь к нему. Расширение также можно [установить вручную через Конфигуратор](docs/1c-setup.md#установка-через-конфигуратор-для-rdp-и-серверов-без-cli-manual-install).
 
 ```bash
 # Windows
@@ -70,16 +99,30 @@ mcp-1c --install "srv-1c\buh_prod" --server --db-user Admin --db-password pass
 
 Опубликуйте HTTP-сервис 1С через Apache или IIS (Конфигуратор → Администрирование → Публикация на веб-сервере). Работает на Windows и Linux. Подробности в [пошаговой инструкции](docs/getting-started.md#шаг-3-запустить-http-сервис-1с).
 
-### 4. Настроить AI-клиент
+### 4. Подключиться к базе
 
-Конфигурация MCP-сервера:
+**После установки через маркетплейс.** Плагин уже зарегистрировал MCP-сервер. Задайте в терминале `MCP_1C_BASE_URL`, подставив адрес HTTP-сервиса вашей базы.
+
+```bash
+# macOS / Linux
+export MCP_1C_BASE_URL='https://1c.example.org/base/hs/mcp-1c'
+```
+
+```powershell
+# Windows PowerShell
+$env:MCP_1C_BASE_URL = 'https://1c.example.org/base/hs/mcp-1c'
+```
+
+Если сервис требует авторизацию, задайте в окружении также `MCP_1C_USER` и `MCP_1C_PASSWORD`. Запустите `codex` или `claude` из того же терминала. Попросите вызвать `environment_passport` и сверить имя и версию конфигурации.
+
+**При ручном подключении.** Укажите путь к отдельному бинарнику и адрес HTTP-сервиса в конфигурации MCP-клиента.
 
 ```json
 {
   "mcpServers": {
     "1c": {
       "command": "/path/to/mcp-1c",
-      "args": ["--base", "http://localhost:8080/hs/mcp-1c"]
+      "args": ["--base", "https://1c.example.org/base/hs/mcp-1c"]
     }
   }
 }

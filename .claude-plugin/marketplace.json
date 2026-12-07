@@ -1,0 +1,44 @@
+{
+  "name": "feenlace",
+  "owner": {
+    "name": "Feenlace"
+  },
+  "plugins": [
+    {
+      "name": "mcp-1c-darwin-amd64",
+      "version": "1.25.1",
+      "description": "MCP для 1С, Открытая редакция",
+      "source": "./plugins/mcp-1c-darwin-amd64"
+    },
+    {
+      "name": "mcp-1c-darwin-arm64",
+      "version": "1.25.1",
+      "description": "MCP для 1С, Открытая редакция",
+      "source": "./plugins/mcp-1c-darwin-arm64"
+    },
+    {
+      "name": "mcp-1c-linux-amd64",
+      "version": "1.25.1",
+      "description": "MCP для 1С, Открытая редакция",
+      "source": "./plugins/mcp-1c-linux-amd64"
+    },
+    {
+      "name": "mcp-1c-linux-arm64",
+      "version": "1.25.1",
+      "description": "MCP для 1С, Открытая редакция",
+      "source": "./plugins/mcp-1c-linux-arm64"
+    },
+    {
+      "name": "mcp-1c-windows-amd64",
+      "version": "1.25.1",
+      "description": "MCP для 1С, Открытая редакция",
+      "source": "./plugins/mcp-1c-windows-amd64"
+    },
+    {
+      "name": "mcp-1c-windows-arm64",
+      "version": "1.25.1",
+      "description": "MCP для 1С, Открытая редакция",
+      "source": "./plugins/mcp-1c-windows-arm64"
+    }
+  ]
+}

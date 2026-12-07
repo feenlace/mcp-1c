@@ -1,0 +1,29 @@
+{
+  "name": "mcp-1c-linux-arm64",
+  "version": "1.25.1",
+  "description": "MCP для 1С, Открытая редакция",
+  "mcpServers": {
+    "1c": {
+      "command": "/bin/sh",
+      "args": [
+        "bin/launch.sh"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "MCP_1C_BASE_URL",
+        "MCP_1C_USER",
+        "MCP_1C_PASSWORD",
+        "MCP_1C_REQUEST_TIMEOUT",
+        "MCP_1C_MAX_RESPONSE_SIZE",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "XDG_CACHE_HOME"
+      ],
+      "startup_timeout_sec": 120
+    }
+  }
+}

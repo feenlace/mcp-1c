@@ -1,0 +1,20 @@
+{
+  "name": "mcp-1c-windows-arm64",
+  "version": "1.25.1",
+  "description": "MCP для 1С, Открытая редакция",
+  "mcpServers": {
+    "1c": {
+      "command": "${SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "args": [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$ErrorActionPreference = 'Stop'; $start = New-Object System.Diagnostics.ProcessStartInfo; $start.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'cmd.exe'); $start.Arguments = '/d /c bin\\launch.cmd'; $start.WorkingDirectory = $env:FEENLACE_PLUGIN_ROOT; $start.UseShellExecute = $false; $process = [Diagnostics.Process]::Start($start); $process.WaitForExit(); exit $process.ExitCode"
+      ],
+      "env": {
+        "FEENLACE_PLUGIN_ROOT": "${CLAUDE_PLUGIN_ROOT}"
+      }
+    }
+  }
+}

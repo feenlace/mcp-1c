@@ -1,0 +1,2 @@
+plugins/**/bin/*.cmd text eol=crlf
+plugins/**/bin/*.sh text eol=lf

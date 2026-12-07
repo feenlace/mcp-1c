@@ -1,0 +1,29 @@
+{
+  "name": "mcp-1c-windows-amd64",
+  "version": "1.25.1",
+  "description": "MCP для 1С, Открытая редакция",
+  "mcpServers": {
+    "1c": {
+      "command": "cmd.exe",
+      "args": [
+        "/d",
+        "/c",
+        "bin\\launch.cmd"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "MCP_1C_BASE_URL",
+        "MCP_1C_USER",
+        "MCP_1C_PASSWORD",
+        "MCP_1C_REQUEST_TIMEOUT",
+        "MCP_1C_MAX_RESPONSE_SIZE",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "LOCALAPPDATA",
+        "SystemRoot"
+      ],
+      "startup_timeout_sec": 120
+    }
+  }
+}
