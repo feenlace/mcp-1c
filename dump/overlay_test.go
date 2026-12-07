@@ -203,7 +203,7 @@ func TestOverlay_RWPath_OverlayNeverCreated(t *testing.T) {
 	mkBSLFile(t, dir, "Catalogs/Раб/Ext/ObjectModule.bsl",
 		"Процедура Рабочая()\n\t// маркерРабочийБаза\nКонецПроцедуры\n")
 
-	idx, err := NewIndex(dir, "", false)
+	idx, err := NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}

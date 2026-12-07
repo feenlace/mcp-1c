@@ -230,7 +230,7 @@ func TestNewSearchCodeHandler(t *testing.T) {
 	mkBSL(t, dir, "Catalogs/Номенклатура/Ext/ObjectModule.bsl",
 		"Строка1\nСтрока2\nПроцедура ОбновитьЦены()\n    // обновление цен\nКонецПроцедуры\n")
 
-	index, err := dump.NewIndex(dir, "", false)
+	index, err := dump.NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}
@@ -285,7 +285,7 @@ func TestNewSearchCodeHandler_WithFilters(t *testing.T) {
 	mkBSL(t, dir, "Documents/Тест/Ext/ObjectModule.bsl",
 		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
 
-	index, err := dump.NewIndex(dir, "", false)
+	index, err := dump.NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}
@@ -332,7 +332,7 @@ func TestNewSearchCodeHandler_EnglishCategory(t *testing.T) {
 	mkBSL(t, dir, "CommonModules/Тест/Ext/Module.bsl",
 		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
 
-	index, err := dump.NewIndex(dir, "", false)
+	index, err := dump.NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}
@@ -381,7 +381,7 @@ func TestNewSearchCodeHandler_EnglishModule(t *testing.T) {
 	mkBSL(t, dir, "Catalogs/Тест/Ext/ManagerModule.bsl",
 		"Процедура ОбщаяЛогика()\nКонецПроцедуры\n")
 
-	index, err := dump.NewIndex(dir, "", false)
+	index, err := dump.NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}
@@ -604,7 +604,7 @@ func TestNewSearchCodeHandler_CategoryFilterKeepsContentRanking(t *testing.T) {
 	}
 	mkBSL(t, dir, "Document/Слабый/Ext/ObjectModule.bsl", weak)
 
-	index, err := dump.NewIndex(dir, "", false)
+	index, err := dump.NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}
@@ -745,7 +745,7 @@ func TestSearchCodeDescription_EnglishFilterNamesHold(t *testing.T) {
 	} {
 		mkBSL(t, dir, path, filterTestBody)
 	}
-	index, err := dump.NewIndex(dir, "", false)
+	index, err := dump.NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}

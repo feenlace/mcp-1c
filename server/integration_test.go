@@ -291,7 +291,7 @@ func setupIntegration(t *testing.T) (*mcp.ClientSession, func()) {
 	mkBSL(t, dumpDir, "Documents/ПоступлениеТоваровУслуг/Ext/ObjectModule.bsl",
 		"Процедура ОбработкаПроведения(Отказ)\n\t// Проведение поступления\nКонецПроцедуры\n")
 
-	dumpIndex, err := dump.NewIndex(dumpDir, "", false)
+	dumpIndex, err := dump.NewIndex(dumpDir, t.TempDir(), false)
 	if err != nil {
 		mock.Close()
 		t.Fatalf("NewIndex: %v", err)
@@ -389,7 +389,7 @@ func setupIntegrationSubsystemDump(t *testing.T) (*mcp.ClientSession, func()) {
 	// A common module so the dump index has a .bsl module to index.
 	mkBSL(t, dumpDir, "CommonModules/ОбщегоНазначения/Ext/Module.bsl", "Процедура Пример() Экспорт\nКонецПроцедуры\n")
 
-	dumpIndex, err := dump.NewIndex(dumpDir, "", false)
+	dumpIndex, err := dump.NewIndex(dumpDir, t.TempDir(), false)
 	if err != nil {
 		mock.Close()
 		t.Fatalf("NewIndex: %v", err)

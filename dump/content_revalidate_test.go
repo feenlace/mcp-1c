@@ -102,7 +102,7 @@ func TestGetContent_RevalidatesAfterOverwrite(t *testing.T) {
 			dir := t.TempDir()
 			full := writeBSLTB(t, dir, revalRelPath, tc.before)
 
-			idx, err := NewIndex(dir, "", false)
+			idx, err := NewIndex(dir, t.TempDir(), false)
 			if err != nil {
 				t.Fatalf("NewIndex: %v", err)
 			}
@@ -163,7 +163,7 @@ func TestGetContent_DeletedFileIsNotServedFromCache(t *testing.T) {
 	dir := t.TempDir()
 	full := writeBSLTB(t, dir, revalRelPath, "Процедура Старая()\nКонецПроцедуры\n")
 
-	idx, err := NewIndex(dir, "", false)
+	idx, err := NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestContentForScan_RevalidatesAfterOverwrite(t *testing.T) {
 	dir := t.TempDir()
 	full := writeBSLTB(t, dir, revalRelPath, "Процедура "+oldToken+"()\nКонецПроцедуры\n")
 
-	idx, err := NewIndex(dir, "", false)
+	idx, err := NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestSearchSmart_DoesNotReportLineItDidNotFind(t *testing.T) {
 	full := writeBSLTB(t, dir, revalRelPath,
 		"Процедура "+token+"()\n\tВозврат;\nКонецПроцедуры\n")
 
-	idx, err := NewIndex(dir, "", false)
+	idx, err := NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}
@@ -314,7 +314,7 @@ func TestSearchSmart_UnlocatableLineOnUnchangedFile(t *testing.T) {
 		"// шапка модуля\n// вторая строка\n// третья строка\n// четвёртая\n"+
 			"Процедура ПередЗаписью(Отказ)\n\tВозврат;\nКонецПроцедуры\n")
 
-	idx, err := NewIndex(dir, "", false)
+	idx, err := NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}

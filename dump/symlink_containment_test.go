@@ -59,7 +59,7 @@ func TestGetContent_SymlinkContainment(t *testing.T) {
 		t.Skipf("symlinks unsupported on this platform: %v", err)
 	}
 
-	idx, err := NewIndex(dumpRoot, "", false)
+	idx, err := NewIndex(dumpRoot, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}

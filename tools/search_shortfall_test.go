@@ -121,7 +121,7 @@ func runSearch(t *testing.T, index *dump.Index, query string, limit int) string 
 // openSearchIndex builds an index over dir and waits for it to be ready.
 func openSearchIndex(t *testing.T, dir string) *dump.Index {
 	t.Helper()
-	index, err := dump.NewIndex(dir, "", false)
+	index, err := dump.NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}

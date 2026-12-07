@@ -140,7 +140,7 @@ func openRealIndex(b *testing.B) *Index {
 		b.Skipf("dump directory %s does not exist, skipping benchmark", realDumpDir)
 	}
 
-	idx, err := NewIndex(realDumpDir, "", true)
+	idx, err := NewIndex(realDumpDir, b.TempDir(), true)
 	if err != nil {
 		b.Fatalf("NewIndex: %v", err)
 	}
@@ -215,7 +215,7 @@ func BenchmarkGetContent(b *testing.B) {
 	writeBSLTB(b, dir, "Catalogs/Номенклатура/Ext/ObjectModule.bsl",
 		strings.Repeat("Процедура ПередЗаписью(Отказ)\n\t// проверка\nКонецПроцедуры\n", 200))
 
-	idx, err := NewIndex(dir, "", true)
+	idx, err := NewIndex(dir, b.TempDir(), true)
 	if err != nil {
 		b.Fatalf("NewIndex: %v", err)
 	}

@@ -24,7 +24,7 @@ func mkStatsDump(t *testing.T, n int) string {
 
 func openStatsIndex(t *testing.T, dir string) *Index {
 	t.Helper()
-	idx, err := NewIndex(dir, "", false)
+	idx, err := NewIndex(dir, t.TempDir(), false)
 	if err != nil {
 		t.Fatalf("NewIndex: %v", err)
 	}
