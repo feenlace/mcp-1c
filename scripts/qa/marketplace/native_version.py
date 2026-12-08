@@ -71,21 +71,6 @@ def stop_owned_tree(child):
         native.stop(child)
 
 
-def terminal_children(parent, binary):
-    results = {}
-    cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe" if os.name == "nt" else None
-    try:
-        for pid in native.descendants(parent):
-            image = native.image(pid)
-            if cmd and image and image.resolve() == cmd.resolve():
-                results["cmd"] = pid
-            if image and image.resolve() == binary.resolve():
-                results["mcp"] = {"pid": pid, "sha256": native.digest(image), "architecture": native.native_arch(image)}
-    except (OSError, ValueError, subprocess.SubprocessError):
-        results["observation"] = "incomplete"
-    return results
-
-
 def claude_version(client, pin, architecture):
     status_name = f"plugin:{client.package}:1c"
     debug = client.base / "private-debug.log"
@@ -115,13 +100,17 @@ def claude_version(client, pin, architecture):
                     info = server.get("serverInfo", {})
                     if info.get("name") != "mcp-1c" or info.get("version", "").removeprefix("v") != native.VERSION:
                         raise RuntimeError("connected MCP did not return the expected initialize name and version")
-                    proof = native.running_binary(child.pid, client.path())
+                    if os.name == "nt" and architecture == "arm64":
+                        proof = native.matching_binary(windows_arm64_mcp_pids(child.pid), client.path())
+                    else:
+                        proof = native.running_binary(child.pid, client.path())
                     if not proof or proof["sha256"] != pin or proof["architecture"] != architecture:
                         raise RuntimeError("connected MCP did not have the expected live descendant image")
                     print("Claude Code installed MCP", native.VERSION, "parent", child.pid, "image", proof, flush=True)
                     child.stdin.close()
                     if child.wait(timeout=15) != 0:
                         raise RuntimeError("Claude Code session EOF returned nonzero")
+                    print("Claude Code session EOF exit 0", flush=True)
                     return
                 if state in ("failed", "disabled", "needs-auth"):
                     raise RuntimeError(f"Claude Code installed MCP {state}: {safe_mcp_error(server.get('error'))}")
@@ -135,14 +124,14 @@ def claude_version(client, pin, architecture):
                     cache = "pinned" if native.digest(binary) == pin else "invalid"
             except OSError:
                 cache = "unreadable"
-            print("cold binary cache at terminal status", cache, "children", terminal_children(child.pid, binary),
+            print("cold binary cache at terminal status", cache,
                   "elapsed-s", round(time.monotonic() - started, 3), flush=True)
             raise
         finally:
             stop_owned_tree(child)
 
 
-def codex_windows_mcp_pids(parent):
+def windows_arm64_mcp_pids(parent):
     # PowerShell 7 resolves Parent through the native process API.
     command = f"""
         foreach ($process in (Get-Process -Name 'mcp-1c-windows-arm64' -ErrorAction SilentlyContinue)) {{
@@ -157,12 +146,12 @@ def codex_windows_mcp_pids(parent):
         result = subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", command],
                                 capture_output=True, timeout=15, check=True)
     except subprocess.TimeoutExpired:
-        raise RuntimeError("Codex live MCP process lookup timed out") from None
+        raise RuntimeError("live MCP process lookup timed out") from None
     except subprocess.CalledProcessError as error:
-        raise RuntimeError(f"Codex live MCP process lookup exited with code {error.returncode}") from None
+        raise RuntimeError(f"live MCP process lookup exited with code {error.returncode}") from None
     pids = result.stdout.split()
     if not all(pid.isdigit() for pid in pids):
-        raise RuntimeError("Codex live MCP process lookup returned an invalid PID")
+        raise RuntimeError("live MCP process lookup returned an invalid PID")
     return [int(pid) for pid in pids]
 
 
@@ -174,7 +163,7 @@ def codex_version(client, pin, architecture):
             if not answer or answer.get("product_version") != native.VERSION:
                 raise RuntimeError("Codex installed MCP did not return the expected product_version")
             print("Codex environment_passport product_version", native.VERSION, flush=True)
-            proof = native.matching_binary(codex_windows_mcp_pids(child.pid), client.path())
+            proof = native.matching_binary(windows_arm64_mcp_pids(child.pid), client.path())
             if not proof or proof["sha256"] != pin or proof["architecture"] != architecture:
                 raise RuntimeError("Codex MCP did not have the expected live descendant image")
             print("Codex installed MCP", native.VERSION, "parent", child.pid, "image", proof, flush=True)
@@ -215,7 +204,11 @@ def main():
         print("installed public Git snapshot", args.expected_qa, flush=True)
         if client.path().exists():
             raise RuntimeError("native binary cache was already populated")
-        print("initial native binary cache empty; client MCP startup defaults", flush=True)
+        if args.host == "claude" and args.target == "windows-arm64":
+            client.env["MCP_TIMEOUT"] = "120000"
+            print("initial native binary cache empty; Claude Code MCP_TIMEOUT=120000 ms", flush=True)
+        else:
+            print("initial native binary cache empty; client MCP startup defaults", flush=True)
         check_version = claude_version if args.host == "claude" else codex_version
         check_version(client, pin, architecture)
 

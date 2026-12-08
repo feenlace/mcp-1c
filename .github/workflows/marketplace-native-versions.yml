@@ -1,4 +1,4 @@
-name: Codex Windows ARM64 marketplace version
+name: Claude Code Windows ARM64 cold MCP timeout control
 
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  codex-windows-arm64:
+  claude-windows-arm64:
     runs-on: windows-11-arm
     timeout-minutes: 10
     env:
@@ -16,7 +16,7 @@ jobs:
       EXPECTED_Q: ${{ github.sha }}
       QA_REF: qa/marketplace-02bd69f-native
       TARGET: windows-arm64
-      HOST: codex
+      HOST: claude
       PYTHONUTF8: '1'
     steps:
       - name: Use native Python
@@ -43,6 +43,6 @@ jobs:
           test "$(git -C qa rev-parse HEAD)" = "$EXPECTED_Q"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_E"
           printf 'Q=%s E=%s target=%s host=%s\n' "$EXPECTED_Q" "$CANDIDATE_E" "$TARGET" "$HOST"
-      - name: Install from public Git and confirm the live MCP version
+      - name: Check Claude Code cold MCP version with a 120-second startup budget
         shell: bash
         run: python qa/scripts/qa/marketplace/native_version.py --source candidate --ref "$QA_REF" --expected-qa "$EXPECTED_Q" --target "$TARGET" --host "$HOST"
