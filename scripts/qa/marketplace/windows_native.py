@@ -239,7 +239,11 @@ def descendants(pid):
 
 
 def running_binary(parent, expected):
-    for pid in descendants(parent):
+    return matching_binary(descendants(parent), expected)
+
+
+def matching_binary(pids, expected):
+    for pid in pids:
         executable = image(pid)
         if executable and executable.name == expected.name and executable.resolve() == expected.resolve():
             return {"pid": pid, "sha256": digest(executable), "architecture": native_arch(executable)}

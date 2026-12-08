@@ -142,6 +142,30 @@ def claude_version(client, pin, architecture):
             stop_owned_tree(child)
 
 
+def codex_windows_mcp_pids(parent):
+    # PowerShell 7 resolves Parent through the native process API.
+    command = f"""
+        foreach ($process in (Get-Process -Name 'mcp-1c-windows-arm64' -ErrorAction SilentlyContinue)) {{
+            $ancestor = $process.Parent
+            while ($ancestor -and $ancestor.Id -ne {parent}) {{
+                $ancestor = $ancestor.Parent
+            }}
+            if ($ancestor) {{ $process.Id }}
+        }}
+    """
+    try:
+        result = subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                                capture_output=True, timeout=15, check=True)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Codex live MCP process lookup timed out") from None
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"Codex live MCP process lookup exited with code {error.returncode}") from None
+    pids = result.stdout.split()
+    if not all(pid.isdigit() for pid in pids):
+        raise RuntimeError("Codex live MCP process lookup returned an invalid PID")
+    return [int(pid) for pid in pids]
+
+
 def codex_version(client, pin, architecture):
     started = time.monotonic()
     with client.start(["app-server"]) as child:
@@ -149,13 +173,15 @@ def codex_version(client, pin, architecture):
             answer, _, _ = native.session_result(client, child, None, "cold", started)
             if not answer or answer.get("product_version") != native.VERSION:
                 raise RuntimeError("Codex installed MCP did not return the expected product_version")
-            proof = native.running_binary(child.pid, client.path())
+            print("Codex environment_passport product_version", native.VERSION, flush=True)
+            proof = native.matching_binary(codex_windows_mcp_pids(child.pid), client.path())
             if not proof or proof["sha256"] != pin or proof["architecture"] != architecture:
                 raise RuntimeError("Codex MCP did not have the expected live descendant image")
             print("Codex installed MCP", native.VERSION, "parent", child.pid, "image", proof, flush=True)
             child.stdin.close()
             if child.wait(timeout=20) != 0:
                 raise RuntimeError("Codex app-server EOF returned nonzero")
+            print("Codex app-server EOF exit 0", flush=True)
         finally:
             stop_owned_tree(child)
 
