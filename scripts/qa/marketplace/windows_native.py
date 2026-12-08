@@ -174,6 +174,12 @@ def digest(path):
 def native_arch(path):
     with path.open("rb") as binary:
         header = binary.read(64)
+        if header.startswith(b"\xcf\xfa\xed\xfe"):
+            machine = struct.unpack_from("<I", header, 4)[0]
+            return {0x01000007: "amd64", 0x0100000C: "arm64"}.get(machine)
+        if header.startswith(b"\x7fELF\x02\x01"):
+            machine = struct.unpack_from("<H", header, 18)[0]
+            return {62: "amd64", 183: "arm64"}.get(machine)
         if not header.startswith(b"MZ") or len(header) != 64:
             return None
         binary.seek(struct.unpack_from("<I", header, 60)[0])
@@ -183,6 +189,16 @@ def native_arch(path):
 
 
 def image(pid):
+    if platform.system() == "Darwin":
+        buffer = ctypes.create_string_buffer(4096)
+        library = ctypes.CDLL("/usr/lib/libproc.dylib")
+        if library.proc_pidpath(pid, buffer, len(buffer)) > 0:
+            return Path(os.fsdecode(buffer.value))
+        return None
+    if os.name != "nt":
+        with contextlib.suppress(FileNotFoundError, PermissionError, ProcessLookupError):
+            return Path(os.readlink(f"/proc/{pid}/exe"))
+        return None
     from ctypes import wintypes
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -204,11 +220,14 @@ def image(pid):
 
 
 def descendants(pid):
-    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    rows = subprocess.check_output([powershell, "-NoProfile", "-NonInteractive", "-Command",
-                                    "Get-CimInstance Win32_Process | ForEach-Object { "
-                                    "'{0} {1}' -f $_.ProcessId,$_.ParentProcessId }"], text=True,
-                                   stderr=subprocess.PIPE, timeout=10)
+    if os.name == "nt":
+        powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        command = [powershell, "-NoProfile", "-NonInteractive", "-Command",
+                   "Get-CimInstance Win32_Process | ForEach-Object { "
+                   "'{0} {1}' -f $_.ProcessId,$_.ParentProcessId }"]
+    else:
+        command = ["ps", "-ax", "-o", "pid=,ppid="]
+    rows = subprocess.check_output(command, text=True, stderr=subprocess.PIPE, timeout=10)
     children = {}
     for child, parent in (map(int, row.split()) for row in rows.splitlines() if row.strip()):
         children.setdefault(parent, []).append(child)
@@ -239,7 +258,8 @@ def stop(process):
 
 
 def download(url, output, env, cwd):
-    return subprocess.run([Path(os.environ["SystemRoot"]) / "System32/curl.exe", "--disable", "--fail", "--silent",
+    curl = Path(os.environ["SystemRoot"]) / "System32/curl.exe" if os.name == "nt" else "curl"
+    return subprocess.run([curl, "--disable", "--fail", "--silent",
                     "--location", "--proto", "=https", "--proto-redir", "=https", "--max-time", "220",
                     "--output", output, url], env=env, cwd=cwd, capture_output=True, timeout=230).returncode
 
@@ -279,6 +299,7 @@ class Client:
         self.home = base / "Тест R&D"
         self.state = self.home / host
         self.localappdata = self.home / "AppData/Local"
+        self.xdg = self.home / "XDG Cache"
         self.tmp = base / "tmp"
         for directory in (self.project, self.home, self.state, self.localappdata, self.tmp):
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -286,7 +307,7 @@ class Client:
                     if name in os.environ}
         self.env.update({
             "HOME": str(self.home), "USERPROFILE": str(self.home), "LOCALAPPDATA": str(self.localappdata),
-            "APPDATA": str(self.home / "AppData/Roaming"),
+            "APPDATA": str(self.home / "AppData/Roaming"), "XDG_CACHE_HOME": str(self.xdg),
             "CODEX_HOME": str(self.state), "CLAUDE_CONFIG_DIR": str(self.state),
             "TMPDIR": str(self.tmp), "TEMP": str(self.tmp), "TMP": str(self.tmp),
             "GIT_CONFIG_GLOBAL": str(base / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
@@ -313,7 +334,9 @@ class Client:
                 self.env[key] = value
 
     def path(self):
-        return self.localappdata / "Feenlace" / "mcp-1c" / ("v" + VERSION) / (self.package + ".exe")
+        roots = {"Darwin": self.home / "Library/Caches", "Linux": self.xdg, "Windows": self.localappdata}
+        binary = self.package + (".exe" if os.name == "nt" else "")
+        return roots[platform.system()] / "Feenlace" / "mcp-1c" / ("v" + VERSION) / binary
 
     def start(self, args):
         self.labels += 1
@@ -336,8 +359,8 @@ class Client:
 
     def install(self, source, ref, expected_qa):
         if self.host == "codex":
-            self.run(["plugin", "marketplace", "add", "--sparse", ".claude-plugin", "--sparse", "plugins",
-                      "--ref", ref, PUBLIC])
+            sparse = ["--sparse", ".claude-plugin", "--sparse", "plugins"] if os.name == "nt" else []
+            self.run(["plugin", "marketplace", "add", *sparse, "--ref", ref, PUBLIC])
             action = "add"
             mirror = self.state / ".tmp/marketplaces/feenlace"
         else:
@@ -345,7 +368,7 @@ class Client:
             action = "install"
             mirror = self.state / "plugins/marketplaces/feenlace"
         self.run(["plugin", action, f"{self.package}@feenlace"])
-        launch = "launch.cmd"
+        launch = "launch.cmd" if os.name == "nt" else "launch.sh"
         git = shutil.which("git")
         receipt = subprocess.run([git, "-C", mirror, "rev-parse", "HEAD"], env=self.env,
                                  capture_output=True, timeout=20)
@@ -367,6 +390,8 @@ class Client:
         if len(installed) != 1 or not source_visible:
             raise ValueError(f"{self.host}: installed plugin cannot be bound to the exact candidate tree")
         self.installed = installed[0]
+        if os.name != "nt" and not os.access(self.installed / paths[-1], os.X_OK):
+            raise RuntimeError(f"{self.host}: installed launcher is not executable")
         if "Тест R&D" not in self.installed.resolve().parts:
             raise ValueError(f"{self.host}: installed plugin path is missing the control path component")
         print(self.host, "installed launcher digest", digest(self.installed / paths[-1]),
@@ -378,15 +403,15 @@ PACKAGE = "mcp-1c-windows-amd64"
 PIN = "f7fbe8cb77b61718ecd2e849c466f2a93ad2a6f256ce2de6743b9673f0477045"
 
 
-def resolve_client(temp, host, env, project):
-    info = json.loads(Path(__file__).with_name("clients.json").read_text())[host]
+def resolve_client(temp, host, env, project, target="windows-amd64"):
+    info = json.loads(Path(__file__).with_name("clients.json").read_text())[target][host]
     payload = temp / (host + ".download")
     code = download(info["url"], payload, env, project)
     if code != 0:
         raise RuntimeError(f"{host}: official CLI archive download exit {code}")
     if digest(payload) != info["sha256"]:
         raise RuntimeError(f"{host}: official CLI archive hash mismatch")
-    executable = temp / (host + ".exe")
+    executable = temp / (host + (".exe" if os.name == "nt" else ""))
     if "archive_member" in info:
         with tarfile.open(payload, "r:gz") as archive:
             entries = [item for item in archive.getmembers() if item.isfile() and
@@ -397,11 +422,12 @@ def resolve_client(temp, host, env, project):
                 shutil.copyfileobj(src, dst)
     else:
         payload.rename(executable)
+    executable.chmod(0o700)
     version = "0.174.0" if host == "codex" else "2.1.281"
     receipt = subprocess.run([executable, "--version"], env=env, cwd=project, capture_output=True, timeout=15)
-    if receipt.returncode or version.encode() not in receipt.stdout.split() or native_arch(executable) != "amd64":
+    if receipt.returncode or version.encode() not in receipt.stdout.split() or native_arch(executable) != target.split("-")[1]:
         raise RuntimeError(f"{host}: native CLI version or architecture mismatch")
-    print(host, "native CLI", version, "amd64 SHA-256", digest(executable), flush=True)
+    print(host, "native CLI", version, target, "SHA-256", digest(executable), flush=True)
     return executable
 
 

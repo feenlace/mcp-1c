@@ -1,4 +1,4 @@
-"""Read the actual MCP initialize version from the installed Claude Code plugin."""
+"""Confirm the installed marketplace package starts the released MCP in the native client."""
 
 import argparse
 import contextlib
@@ -13,6 +13,14 @@ import threading
 import time
 
 import windows_native as native
+
+
+RELEASE_SHA256 = {
+    "darwin-amd64": "01644db55cbf4512c431f447ba6aef864672419c4729b1d1bfa21c51bae69dc5",
+    "linux-amd64": "dc8ed21a0cdf5af42a6a878c4ee0db93e39758e2c90e857082458e6181861630",
+    "linux-arm64": "6d8f0b306b03e6291e3be3047a54f9c6d4ae1f690459ab005dba4e67221bb5e9",
+    "windows-arm64": "97beb17e01dd10fc7287d8c121d7b43492167cb499348575ae881c0a44ec9588",
+}
 
 
 def controls(child):
@@ -56,19 +64,20 @@ def safe_mcp_error(value):
 
 def stop_owned_tree(child):
     if child.poll() is None:
-        taskkill = Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"
-        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-            subprocess.run([taskkill, "/PID", str(child.pid), "/T", "/F"], capture_output=True, timeout=5)
+        if os.name == "nt":
+            taskkill = Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                subprocess.run([taskkill, "/PID", str(child.pid), "/T", "/F"], capture_output=True, timeout=5)
         native.stop(child)
 
 
 def terminal_children(parent, binary):
     results = {}
-    cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe"
+    cmd = Path(os.environ["SystemRoot"]) / "System32/cmd.exe" if os.name == "nt" else None
     try:
         for pid in native.descendants(parent):
             image = native.image(pid)
-            if image and image.resolve() == cmd.resolve():
+            if cmd and image and image.resolve() == cmd.resolve():
                 results["cmd"] = pid
             if image and image.resolve() == binary.resolve():
                 results["mcp"] = {"pid": pid, "sha256": native.digest(image), "architecture": native.native_arch(image)}
@@ -77,7 +86,7 @@ def terminal_children(parent, binary):
     return results
 
 
-def installed_version(client):
+def claude_version(client, pin, architecture):
     status_name = f"plugin:{client.package}:1c"
     debug = client.base / "private-debug.log"
     started = time.monotonic()
@@ -107,12 +116,9 @@ def installed_version(client):
                     if info.get("name") != "mcp-1c" or info.get("version", "").removeprefix("v") != native.VERSION:
                         raise RuntimeError("connected MCP did not return the expected initialize name and version")
                     proof = native.running_binary(child.pid, client.path())
-                    if not proof or proof["sha256"] != native.PIN or proof["architecture"] != "amd64":
+                    if not proof or proof["sha256"] != pin or proof["architecture"] != architecture:
                         raise RuntimeError("connected MCP did not have the expected live descendant image")
-                    if native.digest(client.path()) != native.PIN:
-                        raise RuntimeError("downloaded binary SHA mismatch")
-                    print("Claude Code installed MCP", native.VERSION, "parent", child.pid, "image", proof,
-                          "cache path", client.path().relative_to(client.home), flush=True)
+                    print("Claude Code installed MCP", native.VERSION, "parent", child.pid, "image", proof, flush=True)
                     child.stdin.close()
                     if child.wait(timeout=15) != 0:
                         raise RuntimeError("Claude Code session EOF returned nonzero")
@@ -126,7 +132,7 @@ def installed_version(client):
             cache = "absent"
             try:
                 if binary.is_file():
-                    cache = "pinned" if native.digest(binary) == native.PIN else "invalid"
+                    cache = "pinned" if native.digest(binary) == pin else "invalid"
             except OSError:
                 cache = "unreadable"
             print("cold binary cache at terminal status", cache, "children", terminal_children(child.pid, binary),
@@ -136,29 +142,56 @@ def installed_version(client):
             stop_owned_tree(child)
 
 
+def codex_version(client, pin, architecture):
+    started = time.monotonic()
+    with client.start(["app-server"]) as child:
+        try:
+            answer, _, _ = native.session_result(client, child, None, "cold", started)
+            if not answer or answer.get("product_version") != native.VERSION:
+                raise RuntimeError("Codex installed MCP did not return the expected product_version")
+            proof = native.running_binary(child.pid, client.path())
+            if not proof or proof["sha256"] != pin or proof["architecture"] != architecture:
+                raise RuntimeError("Codex MCP did not have the expected live descendant image")
+            print("Codex installed MCP", native.VERSION, "parent", child.pid, "image", proof, flush=True)
+            child.stdin.close()
+            if child.wait(timeout=20) != 0:
+                raise RuntimeError("Codex app-server EOF returned nonzero")
+        finally:
+            stop_owned_tree(child)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--ref", required=True)
     parser.add_argument("--expected-qa", required=True)
+    parser.add_argument("--target", choices=RELEASE_SHA256, required=True)
+    parser.add_argument("--host", choices=("claude", "codex"), required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"qa/marketplace-[0-9a-f]{7}-native", args.ref) or not re.fullmatch(r"[0-9a-f]{40}", args.expected_qa):
         parser.error("explicit native task branch and full QA SHA required")
-    if platform.system() != "Windows" or platform.machine().lower() not in ("amd64", "x86_64"):
-        raise RuntimeError("native Windows x64 runner required")
+    system, architecture = args.target.split("-")
+    runner_arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
+    if system != platform.system().lower() or architecture != runner_arch:
+        raise RuntimeError("native runner OS or architecture mismatch")
     source = args.source.resolve()
+    package = "mcp-1c-" + args.target
+    launcher = source / "plugins" / package / "bin" / ("launch.cmd" if system == "windows" else "launch.sh")
+    pin = RELEASE_SHA256[args.target]
+    if set(re.findall(r"\b[0-9a-f]{64}\b", launcher.read_text(encoding="utf-8"))) != {pin}:
+        raise RuntimeError("candidate launcher pin differs from the published release SHA-256")
     with tempfile.TemporaryDirectory(prefix="mp-", dir=os.environ.get("RUNNER_TEMP")) as name:
         temp = Path(name)
         closed = "http://127.0.0.1:1"
-        client = native.Client(temp, "claude", temp / "claude.exe", native.PACKAGE, "synthetic", "unused", closed, closed)
-        native.resolve_client(temp, "claude", client.env, client.project)
+        client = native.Client(temp, args.host, None, package, "synthetic", "unused", closed, closed)
+        client.command = native.resolve_client(temp, args.host, client.env, client.project, args.target)
         client.install(source, args.ref, args.expected_qa)
         print("installed public Git snapshot", args.expected_qa, flush=True)
         if client.path().exists():
             raise RuntimeError("native binary cache was already populated")
-        client.env["MCP_TIMEOUT"] = "120000"
-        print("initial native binary cache empty; Claude Code MCP_TIMEOUT=120000 ms", flush=True)
-        installed_version(client)
+        print("initial native binary cache empty; client MCP startup defaults", flush=True)
+        check_version = claude_version if args.host == "claude" else codex_version
+        check_version(client, pin, architecture)
 
 
 if __name__ == "__main__":
