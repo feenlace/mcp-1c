@@ -1,4 +1,4 @@
-name: Windows native Claude Code MCP version
+name: Windows native Claude Code warm MCP diagnostic
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
 jobs:
   windows-native:
     runs-on: windows-2025
-    timeout-minutes: 8
+    timeout-minutes: 11
     env:
       CANDIDATE_D: aabb883c7e058ec0bad7284771f22c85fa303c1f
       EXPECTED_Q: ${{ github.sha }}
@@ -41,6 +41,6 @@ jobs:
           test "$(git -C qa rev-parse HEAD)" = "$EXPECTED_Q"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_D"
           printf 'Q=%s D=%s target=windows-amd64\n' "$EXPECTED_Q" "$CANDIDATE_D"
-      - name: Verify Claude Code native MCP version
+      - name: Compare exact warm launchers and Claude Code MCP status
         shell: bash
         run: python qa/scripts/qa/marketplace/claude_version.py --source candidate --ref "$QA_REF" --expected-qa "$EXPECTED_Q"
