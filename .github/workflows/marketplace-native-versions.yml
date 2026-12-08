@@ -1,4 +1,4 @@
-name: Windows launcher pin refusal and recovery
+name: Prebundled Claude MCP version on Windows x64
 
 on:
   push:
@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 jobs:
-  launcher-windows-arm64:
-    runs-on: windows-11-arm
+  claude-windows-x64:
+    runs-on: windows-2025
     timeout-minutes: 10
     env:
       CANDIDATE_E: 02bd69fdb2d46a1e241cda32d33d12d2cbe6ea14
@@ -20,7 +20,7 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-          architecture: arm64
+          architecture: x64
       - name: Check out QA harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -39,7 +39,7 @@ jobs:
           set -e
           test "$(git -C qa rev-parse HEAD)" = "$EXPECTED_Q"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_E"
-          printf 'Q=%s E=%s target=windows-arm64\n' "$EXPECTED_Q" "$CANDIDATE_E"
-      - name: Refuse the wrong pin and recover with the exact launcher
+          printf 'Q=%s E=%s target=windows-amd64\n' "$EXPECTED_Q" "$CANDIDATE_E"
+      - name: Install extracted fixture and check the live MCP version
         shell: bash
-        run: python qa/scripts/qa/marketplace/launcher_pin.py --source candidate
+        run: python qa/scripts/qa/marketplace/bundled_windows.py --source candidate

@@ -71,10 +71,11 @@ def stop_owned_tree(child):
         native.stop(child)
 
 
-def claude_version(client, pin, architecture):
+def claude_version(client, pin, architecture, expected_binary=None):
     status_name = f"plugin:{client.package}:1c"
     debug = client.base / "private-debug.log"
     started = time.monotonic()
+    binary = expected_binary if expected_binary is not None else client.path()
     with client.start(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                        "--debug-file", str(debug)]) as child:
         try:
@@ -82,6 +83,7 @@ def claude_version(client, pin, architecture):
             request("initialize", 15, hooks={})
             print("Claude Code initialize control PASS; no prompt sent", flush=True)
             previous = None
+            pending_at = None
             deadline = started + native.STARTUP
             while time.monotonic() < deadline:
                 statuses = request("mcp_status", min(8, max(0.01, deadline - time.monotonic()))).get("mcpServers", [])
@@ -93,17 +95,23 @@ def claude_version(client, pin, architecture):
                 if state not in ("connected", "failed", "pending", "disabled", "needs-auth"):
                     state = "other" if state else "not-listed"
                 if state != previous:
+                    observed = time.monotonic()
+                    elapsed = round(observed - started, 3)
                     print("installed plugin MCP state", state, "error", safe_mcp_error(server.get("error")),
-                          "elapsed-s", round(time.monotonic() - started, 3), flush=True)
+                          "elapsed-s", elapsed, flush=True)
+                    if state == "pending":
+                        pending_at = observed
+                    if state == "connected" and pending_at is not None:
+                        print("installed plugin MCP pending-to-connected-s", round(observed - pending_at, 3), flush=True)
                     previous = state
                 if state == "connected":
                     info = server.get("serverInfo", {})
                     if info.get("name") != "mcp-1c" or info.get("version", "").removeprefix("v") != native.VERSION:
                         raise RuntimeError("connected MCP did not return the expected initialize name and version")
                     if os.name == "nt" and architecture == "arm64":
-                        proof = native.matching_binary(windows_arm64_mcp_pids(child.pid), client.path())
+                        proof = native.matching_binary(windows_arm64_mcp_pids(child.pid), binary)
                     else:
-                        proof = native.running_binary(child.pid, client.path())
+                        proof = native.running_binary(child.pid, binary)
                     if not proof or proof["sha256"] != pin or proof["architecture"] != architecture:
                         raise RuntimeError("connected MCP did not have the expected live descendant image")
                     print("Claude Code installed MCP", native.VERSION, "parent", child.pid, "image", proof, flush=True)
@@ -117,7 +125,6 @@ def claude_version(client, pin, architecture):
                 time.sleep(0.4)
             raise RuntimeError("Claude Code did not report a connected installed MCP before the deadline")
         except (RuntimeError, OSError, subprocess.SubprocessError):
-            binary = client.path()
             cache = "absent"
             try:
                 if binary.is_file():
