@@ -89,18 +89,35 @@ def windows_length(path):
     return len(str(path).encode("utf-16-le")) // 2
 
 
-def add_marketplace(executable, state, env, project, tracked_max, label):
+def add_marketplace(executable, state, env, project, tracked_max, label, extra_args=(), timeout=65):
     # Codex 0.174.0 creates a six-character random staging suffix.
     resolved_state = state.resolve()
     checkout = resolved_state / ".tmp/marketplaces/.staging/marketplace-windows-000000/checkout"
     print(f"{label}: CODEX_HOME length={windows_length(resolved_state)} "
-          f"estimated longest checkout path={windows_length(checkout) + 1 + tracked_max} UTF-16 units", flush=True)
-    run(label, [executable, "plugin", "marketplace", "add", "--ref", REF, URL],
-        {**env, "CODEX_HOME": str(state)}, project, 65)
+          f"estimated longest full checkout path={windows_length(checkout) + 1 + tracked_max} UTF-16 units", flush=True)
+    run(label, [executable, "plugin", "marketplace", "add", *extra_args, "--ref", REF, URL], env, project, timeout)
     print(f"{label} PASS", flush=True)
 
 
-def verify(source, temp):
+def verify_installed(executable, git, state, env, project, source, label, timeout):
+    marketplace = state / ".tmp/marketplaces/feenlace"
+    revision = run(f"{label} installed marketplace revision", [git, "-C", marketplace, "rev-parse", "HEAD"], env, project, 10)
+    if revision.strip() != SOURCE.encode("ascii"):
+        raise SystemExit(f"{label} installed marketplace revision: unexpected source revision")
+    run(f"{label} plugin add", [executable, "plugin", "add", PACKAGE + "@feenlace"], env, project, timeout)
+    root = state / "plugins/cache/feenlace" / PACKAGE / "1.25.1"
+    expected = source / "plugins" / PACKAGE
+    for relative in ("bin/launch.cmd", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
+        if not (root / relative).is_file() or normalized(root / relative) != normalized(expected / relative):
+            raise SystemExit(f"{label} installed package verification: C mismatch for {relative}")
+    catalog = Path(".claude-plugin/marketplace.json")
+    if not (marketplace / catalog).is_file() or normalized(marketplace / catalog) != normalized(source / catalog):
+        raise SystemExit(f"{label} installed package verification: C marketplace manifest does not match")
+    print(f"{label} plugin add PASS; Git source {SOURCE}; four installed files match C; "
+          f"launcher SHA-256 {digest(root / 'bin/launch.cmd')}", flush=True)
+
+
+def verify(source, temp, short_temp):
     if platform.system() != "Windows" or platform.machine().lower() not in ("amd64", "x86_64"):
         raise SystemExit("native Windows x64 runner required")
     profile = temp / "Тест R&D"
@@ -109,8 +126,8 @@ def verify(source, temp):
     project.mkdir()
     git_config = temp / "gitconfig"
     git_config.touch()
-    state = profile / "codex"
-    state.mkdir()
+    state = short_temp / profile.name / "codex"
+    state.mkdir(parents=True)
     (state / "config.toml").write_text(CONFIG, encoding="utf-8")
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT")
            if name in os.environ}
@@ -156,31 +173,26 @@ def verify(source, temp):
         raise SystemExit("expected Codex CLI 0.174.0")
     print("verified native Codex CLI 0.174.0", digest(executable), flush=True)
 
+    add_marketplace(executable, state, env, project, tracked_max, "Codex marketplace add")
+    verify_installed(executable, git, state, env, project, source, "Codex", 65)
+
+    deep_state = profile / state.name
+    deep_state.mkdir()
+    (deep_state / "config.toml").write_text(CONFIG, encoding="utf-8")
+    deep_env = {**env, "CODEX_HOME": str(deep_state)}
     try:
-        add_marketplace(executable, state, env, project, tracked_max, "Codex marketplace add")
+        add_marketplace(executable, deep_state, deep_env, project, tracked_max, "Codex sparse marketplace add",
+                        ("--sparse", ".claude-plugin", "--sparse", "plugins"), timeout=30)
+        verify_installed(executable, git, deep_state, deep_env, project, source, "Codex sparse", 30)
     except SystemExit as failure:
         print(failure, flush=True)
-        with tempfile.TemporaryDirectory(prefix="mp-", dir=temp.parent) as short:
-            short_state = Path(short) / profile.name / state.name
-            short_state.mkdir(parents=True)
-            (short_state / "config.toml").write_text(CONFIG, encoding="utf-8")
-            add_marketplace(executable, short_state, env, project, tracked_max, "Codex marketplace add short path control")
-        raise
-    run("Codex plugin add", [executable, "plugin", "add", PACKAGE + "@feenlace"], env, project, 65)
-    root = state / "plugins/cache/feenlace" / PACKAGE / "1.25.1"
-    expected = source / "plugins" / PACKAGE
-    for relative in ("bin/launch.cmd", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"):
-        if not (root / relative).is_file() or normalized(root / relative) != normalized(expected / relative):
-            raise SystemExit(f"installed package verification: C mismatch for {relative}")
-    catalog = normalized(source / ".claude-plugin/marketplace.json")
-    if not any(normalized(path) == catalog for path in state.rglob("marketplace.json")):
-        raise SystemExit("installed package verification: C marketplace manifest not found")
-    print("Codex plugin add PASS; four installed files match C; launcher SHA-256", digest(root / "bin/launch.cmd"), flush=True)
+        print("Optional sparse checkout did not pass", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     arguments = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="marketplace-windows-public-") as temp_dir:
-        verify(arguments.source.resolve(), Path(temp_dir))
+    with (tempfile.TemporaryDirectory(prefix="marketplace-windows-public-") as temp_dir,
+          tempfile.TemporaryDirectory(prefix="mp-", dir=Path(temp_dir).parent) as short_dir):
+        verify(arguments.source.resolve(), Path(temp_dir), Path(short_dir))
