@@ -17,16 +17,6 @@ VARIABLES = ["MCP_1C_BASE_URL", "MCP_1C_USER", "MCP_1C_PASSWORD",
 DESCRIPTION = "MCP для 1С, Открытая редакция"
 STABLE_VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 TEMPLATES = Path(__file__).resolve().with_name("marketplace")
-WINDOWS_WORKDIR = (
-    "$ErrorActionPreference = 'Stop'; "
-    "$start = New-Object System.Diagnostics.ProcessStartInfo; "
-    "$start.FileName = [IO.Path]::Combine([Environment]::SystemDirectory, 'cmd.exe'); "
-    "$start.Arguments = '/d /c bin\\launch.cmd'; "
-    "$start.WorkingDirectory = $env:FEENLACE_PLUGIN_ROOT; "
-    "$start.UseShellExecute = $false; "
-    "$process = [Diagnostics.Process]::Start($start); "
-    "$process.WaitForExit(); exit $process.ExitCode"
-)
 
 
 def release_checksums(path):
@@ -81,9 +71,11 @@ def plugin_servers(system):
     if windows:
         env_vars += ["LOCALAPPDATA", "SystemRoot"]
         codex = {"command": "cmd.exe", "args": ["/d", "/c", r"bin\launch.cmd"]}
+        # Expand the installed path after cmd has parsed operators, keeping its characters literal.
         claude = {
-            "command": r"${SystemRoot}\System32\WindowsPowerShell\v1.0\powershell.exe",
-            "args": ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_WORKDIR],
+            "command": r"${SystemRoot}\System32\cmd.exe",
+            "args": ["/d", "/e:on", "/v:on", "/s", "/c",
+                     r"if defined FEENLACE_PLUGIN_ROOT (cd /d !FEENLACE_PLUGIN_ROOT! && .\bin\launch.cmd) else exit /b 1"],
             "env": {"FEENLACE_PLUGIN_ROOT": "${CLAUDE_PLUGIN_ROOT}"},
         }
     else:
