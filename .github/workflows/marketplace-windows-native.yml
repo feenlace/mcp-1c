@@ -1,4 +1,4 @@
-name: Windows native Claude Code cold MCP version
+name: Windows native Claude Code warm MCP version
 
 on:
   push:
@@ -41,6 +41,6 @@ jobs:
           test "$(git -C qa rev-parse HEAD)" = "$EXPECTED_Q"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_E"
           printf 'Q=%s E=%s target=windows-amd64\n' "$EXPECTED_Q" "$CANDIDATE_E"
-      - name: Verify Claude Code native MCP version
+      - name: Check Claude Code warm MCP version
         shell: bash
         run: python qa/scripts/qa/marketplace/claude_version.py --source candidate --ref "$QA_REF" --expected-qa "$EXPECTED_Q"
