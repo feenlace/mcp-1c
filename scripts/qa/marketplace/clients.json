@@ -1,0 +1,11 @@
+{
+  "codex": {
+    "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-x86_64-pc-windows-msvc.exe.tar.gz",
+    "sha256": "be31880752bd4c4936beb41cd803794f664a608e4f6e0a20a696e5c75dbb7ebc",
+    "archive_member": "codex-x86_64-pc-windows-msvc.exe"
+  },
+  "claude": {
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/win32-x64/claude.exe",
+    "sha256": "39be063c2512b43347fe7b0ab18c46f1596141701c9c5fc895ddfca9a051067c"
+  }
+}
