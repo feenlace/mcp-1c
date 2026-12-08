@@ -1,4 +1,4 @@
-name: Claude Code Windows ARM64 cold MCP timeout control
+name: Windows launcher pin refusal and recovery
 
 on:
   push:
@@ -8,15 +8,12 @@ permissions:
   contents: read
 
 jobs:
-  claude-windows-arm64:
+  launcher-windows-arm64:
     runs-on: windows-11-arm
     timeout-minutes: 10
     env:
       CANDIDATE_E: 02bd69fdb2d46a1e241cda32d33d12d2cbe6ea14
       EXPECTED_Q: ${{ github.sha }}
-      QA_REF: qa/marketplace-02bd69f-native
-      TARGET: windows-arm64
-      HOST: claude
       PYTHONUTF8: '1'
     steps:
       - name: Use native Python
@@ -42,7 +39,7 @@ jobs:
           set -e
           test "$(git -C qa rev-parse HEAD)" = "$EXPECTED_Q"
           test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_E"
-          printf 'Q=%s E=%s target=%s host=%s\n' "$EXPECTED_Q" "$CANDIDATE_E" "$TARGET" "$HOST"
-      - name: Check Claude Code cold MCP version with a 120-second startup budget
+          printf 'Q=%s E=%s target=windows-arm64\n' "$EXPECTED_Q" "$CANDIDATE_E"
+      - name: Refuse the wrong pin and recover with the exact launcher
         shell: bash
-        run: python qa/scripts/qa/marketplace/native_version.py --source candidate --ref "$QA_REF" --expected-qa "$EXPECTED_Q" --target "$TARGET" --host "$HOST"
+        run: python qa/scripts/qa/marketplace/launcher_pin.py --source candidate
