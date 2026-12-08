@@ -361,14 +361,15 @@ class Client:
             raise RuntimeError(f"{self.host}: {' '.join(args[:3])} exit {process.returncode} [{failure}]")
         return stdout
 
-    def install(self, source, ref, expected_qa):
+    def install(self, source, ref, expected_revision):
         if self.host == "codex":
             sparse = ["--sparse", ".claude-plugin", "--sparse", "plugins"] if os.name == "nt" else []
-            self.run(["plugin", "marketplace", "add", *sparse, "--ref", ref, PUBLIC])
+            reference = ["--ref", ref] if ref else []
+            self.run(["plugin", "marketplace", "add", *sparse, *reference, PUBLIC])
             action = "add"
             mirror = self.state / ".tmp/marketplaces/feenlace"
         else:
-            self.run(["plugin", "marketplace", "add", PUBLIC + "#" + ref])
+            self.run(["plugin", "marketplace", "add", PUBLIC + "#" + ref if ref else PUBLIC])
             action = "install"
             mirror = self.state / "plugins/marketplaces/feenlace"
         self.run(["plugin", action, f"{self.package}@feenlace"])
@@ -376,8 +377,8 @@ class Client:
         git = shutil.which("git")
         receipt = subprocess.run([git, "-C", mirror, "rev-parse", "HEAD"], env=self.env,
                                  capture_output=True, timeout=20)
-        if receipt.returncode or receipt.stdout.decode("ascii", errors="replace").strip() != expected_qa:
-            raise RuntimeError(f"{self.host}: marketplace Git snapshot could not be tied to the exact QA commit")
+        if receipt.returncode or receipt.stdout.decode("ascii", errors="replace").strip() != expected_revision:
+            raise RuntimeError(f"{self.host}: marketplace Git snapshot differs from the expected revision")
         paths = (f".codex-plugin/plugin.json", f".claude-plugin/plugin.json", f"bin/{launch}")
         prefix = source / "plugins" / self.package
         installed = []

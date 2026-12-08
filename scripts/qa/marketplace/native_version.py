@@ -21,6 +21,10 @@ RELEASE_SHA256 = {
 }
 
 
+class ClaudeMCPStartupTimeout(RuntimeError):
+    """The installed MCP reported a connection timeout through mcp_status."""
+
+
 def controls(child):
     inbox = queue.Queue()
     threading.Thread(target=native.read_json_lines, args=(child.stdout, inbox), daemon=True).start()
@@ -114,7 +118,15 @@ def claude_version(client, pin, architecture, phase):
                     print(phase, "Claude Code session EOF exit 0", flush=True)
                     return
                 if state in ("failed", "disabled", "needs-auth"):
-                    raise RuntimeError(f"Claude Code installed MCP {state}: {safe_mcp_error(server.get('error'))}")
+                    error = server.get("error")
+                    if os.name == "nt" and state == "failed" and isinstance(error, str):
+                        # The SDK exposes these connection timeout messages without the internal error code.
+                        named_timeout = rf'MCP server "{re.escape(status_name)}" connection timed out after [0-9]+ms'
+                        if error == "MCP error -32001: Request timed out" or re.fullmatch(named_timeout, error):
+                            child.stdin.close()
+                            child.wait(timeout=15)
+                            raise ClaudeMCPStartupTimeout("Claude Code installed MCP connection timed out")
+                    raise RuntimeError(f"Claude Code installed MCP {state}: {safe_mcp_error(error)}")
                 time.sleep(0.4)
             raise RuntimeError("Claude Code did not report a connected installed MCP before the deadline")
         except (RuntimeError, OSError, subprocess.SubprocessError):
