@@ -20,23 +20,43 @@ PACKAGE = "mcp-1c-windows-amd64"
 ARCHIVE_MEMBER = "codex-x86_64-pc-windows-msvc.exe"
 ARCHIVE_URL = "https://github.com/openai/codex/releases/download/rust-v0.174.0/" + ARCHIVE_MEMBER + ".tar.gz"
 ARCHIVE_SHA256 = "be31880752bd4c4936beb41cd803794f664a608e4f6e0a20a696e5c75dbb7ebc"
+CONFIG = "[analytics]\nenabled = false\n"
 
 
 def first_error(stdout, stderr):
-    details = (stderr[:16384] + b"\n" + stdout[:16384]).lower()
+    details = (stderr + b"\n" + stdout).lower()
     known = (
-        (rb"(could not find git|git executable.{0,50}not found|'git' is not recognized)", "git-unavailable"),
+        (rb"(could not find git|git executable.{0,50}not found|'git' is not recognized|failed to run git [^\n]*program not found)",
+         "git-unavailable"),
+        (rb"(filename too long|file name too long|filename or extension is too long|os error 206\b)", "path-too-long"),
+        (rb"(invalid path '|unable to create file|unable to checkout working tree)", "git-working-tree"),
+        (rb"(did not match any file\(s\) known to git|reference is not a tree|invalid reference)", "git-reference"),
         (rb"detected dubious ownership", "git-unsafe-ownership"),
         (rb"(authentication failed|could not read username|terminal prompts disabled)", "git-authentication"),
         (rb"(permission denied|access is denied|access denied)", "permission-denied"),
         (rb"(failed to connect|couldn't connect|connection refused|connection timed out|could not resolve)", "git-network"),
         (rb"(repository not found|does not appear to be a git repository|not a git repository)", "git-repository"),
-        (rb"(invalid marketplace manifest|invalid marketplace source|marketplace\.json.{0,30}not found)",
+        (rb"(invalid marketplace (manifest|file|source)|marketplace\.json.{0,30}not found)",
          "marketplace-manifest"),
         (rb"(cannot find the path specified|no such file or directory|path not found)", "path-unavailable"),
         (rb"(failed to clone|failed to fetch|git clone failed)", "git-transfer"),
     )
     category = next((name for pattern, name in known if re.search(pattern, details)), "unclassified-cli-error")
+    phases = (
+        (rb"failed to run git (clone|checkout) ", "git-spawn"),
+        (rb"git clone [^\n]* failed with status ", "git-clone"),
+        (rb"git checkout [^\n]* failed with status ", "git-checkout"),
+        (rb"failed to create (temporary )?marketplace (install )?directory ", "codex-staging"),
+        (rb"(failed to install marketplace at|failed to resolve marketplace (install root|destination parent)) ",
+         "codex-install"),
+        (rb"(config\.toml:|failed to (read|parse) (user )?config )", "codex-config"),
+        (rb"(invalid marketplace file|marketplace manifest|marketplace file not found)", "codex-manifest"),
+    )
+    phase = next((name for pattern, name in phases if re.search(pattern, details)), "unknown")
+    category += f" phase={phase} stderr-bytes={len(stderr)}"
+    checkout = re.search(rb"git clone " + re.escape(URL.encode("ascii")) + rb" ([^\r\n]+?) failed with status ", stderr)
+    if checkout:
+        category += f" checkout-root-utf16={windows_length(checkout[1].decode('utf-8', 'replace'))}"
     codes = (("http", rb"(?:http (?:code |status )?|returned error: )([45][0-9]{2})\b"),
              ("curl", rb"\bcurl(?: exit)? ([1-9][0-9]?)\b"), ("os", rb"\bos error ([1-9][0-9]{0,4})\b"))
     for tag, pattern in codes:
@@ -65,6 +85,21 @@ def normalized(path):
     return path.read_bytes().replace(b"\r\n", b"\n")
 
 
+def windows_length(path):
+    return len(str(path).encode("utf-16-le")) // 2
+
+
+def add_marketplace(executable, state, env, project, tracked_max, label):
+    # Codex 0.174.0 creates a six-character random staging suffix.
+    resolved_state = state.resolve()
+    checkout = resolved_state / ".tmp/marketplaces/.staging/marketplace-windows-000000/checkout"
+    print(f"{label}: CODEX_HOME length={windows_length(resolved_state)} "
+          f"estimated longest checkout path={windows_length(checkout) + 1 + tracked_max} UTF-16 units", flush=True)
+    run(label, [executable, "plugin", "marketplace", "add", "--ref", REF, URL],
+        {**env, "CODEX_HOME": str(state)}, project, 65)
+    print(f"{label} PASS", flush=True)
+
+
 def verify(source, temp):
     if platform.system() != "Windows" or platform.machine().lower() not in ("amd64", "x86_64"):
         raise SystemExit("native Windows x64 runner required")
@@ -76,7 +111,7 @@ def verify(source, temp):
     git_config.touch()
     state = profile / "codex"
     state.mkdir()
-    (state / "config.toml").write_text("[analytics]\nenabled = false\n", encoding="utf-8")
+    (state / "config.toml").write_text(CONFIG, encoding="utf-8")
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT")
            if name in os.environ}
     env.update({"HOME": str(profile), "USERPROFILE": str(profile), "CODEX_HOME": str(state),
@@ -91,6 +126,10 @@ def verify(source, temp):
     if listing.decode("ascii").split() != [SOURCE, "refs/heads/" + REF]:
         raise SystemExit("anonymous Git preflight: unexpected source revision")
     print("anonymous Git source", SOURCE, flush=True)
+    paths = run("Read tracked candidate paths", [git, "ls-files", "-z"], env, source, 10).decode("utf-8").split("\0")
+    tracked_max = max(map(windows_length, paths))
+    print(f"Candidate longest tracked path={tracked_max} relative, "
+          f"{windows_length(source) + 1 + tracked_max} absolute UTF-16 units", flush=True)
 
     archive = temp / "codex.tar.gz"
     curl = Path(env["SystemRoot"]) / "System32/curl.exe"
@@ -117,8 +156,16 @@ def verify(source, temp):
         raise SystemExit("expected Codex CLI 0.174.0")
     print("verified native Codex CLI 0.174.0", digest(executable), flush=True)
 
-    run("Codex marketplace add", [executable, "plugin", "marketplace", "add", "--ref", REF, URL], env, project, 65)
-    print("Codex marketplace add PASS", flush=True)
+    try:
+        add_marketplace(executable, state, env, project, tracked_max, "Codex marketplace add")
+    except SystemExit as failure:
+        print(failure, flush=True)
+        with tempfile.TemporaryDirectory(prefix="mp-", dir=temp.parent) as short:
+            short_state = Path(short) / profile.name / state.name
+            short_state.mkdir(parents=True)
+            (short_state / "config.toml").write_text(CONFIG, encoding="utf-8")
+            add_marketplace(executable, short_state, env, project, tracked_max, "Codex marketplace add short path control")
+        raise
     run("Codex plugin add", [executable, "plugin", "add", PACKAGE + "@feenlace"], env, project, 65)
     root = state / "plugins/cache/feenlace" / PACKAGE / "1.25.1"
     expected = source / "plugins" / PACKAGE
