@@ -1,0 +1,42 @@
+{
+  "darwin-amd64": {
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/darwin-x64/claude",
+      "sha256": "a9355cbb0d291ce948efcf61a6ef397401672f64fa5e5e67bca092fed6cd9088"
+    }
+  },
+  "linux-amd64": {
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/linux-x64/claude",
+      "sha256": "56fe3da88458465fb27d7e9299dddb3fead55750fb9c2de795f233b5eea6dce1"
+    }
+  },
+  "linux-arm64": {
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/linux-arm64/claude",
+      "sha256": "dd27b36438a4fed1670cd29bad2fda6a73b628b6da55443e5c2f647fe6ed328f"
+    }
+  },
+  "windows-amd64": {
+    "codex": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-x86_64-pc-windows-msvc.exe.tar.gz",
+      "sha256": "be31880752bd4c4936beb41cd803794f664a608e4f6e0a20a696e5c75dbb7ebc",
+      "archive_member": "codex-x86_64-pc-windows-msvc.exe"
+    },
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/win32-x64/claude.exe",
+      "sha256": "39be063c2512b43347fe7b0ab18c46f1596141701c9c5fc895ddfca9a051067c"
+    }
+  },
+  "windows-arm64": {
+    "codex": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-aarch64-pc-windows-msvc.exe.tar.gz",
+      "sha256": "21698b13d7d478f9e37eee875c8e1a2089077909d5362f01407f1b69333318dc",
+      "archive_member": "codex-aarch64-pc-windows-msvc.exe"
+    },
+    "claude": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.281/win32-arm64/claude.exe",
+      "sha256": "103730182fe4dd36b8ff7791a408ac6144b2c40e35ab7b56b3561ce1d385ecbb"
+    }
+  }
+}
