@@ -118,49 +118,20 @@ def installed_version(client):
                         raise RuntimeError("Claude Code session EOF returned nonzero")
                     return
                 if state in ("failed", "disabled", "needs-auth"):
-                    binary = client.path()
-                    cache = "absent"
-                    if binary.is_file():
-                        cache = "pinned" if native.digest(binary) == native.PIN else "invalid"
-                    print("warm binary cache at terminal status", cache, "children",
-                          terminal_children(child.pid, binary), flush=True)
                     raise RuntimeError(f"Claude Code installed MCP {state}: {safe_mcp_error(server.get('error'))}")
                 time.sleep(0.4)
             raise RuntimeError("Claude Code did not report a connected installed MCP before the deadline")
-        finally:
-            stop_owned_tree(child)
-
-
-def cold_launcher_timing(client):
-    binary = client.path()
-    binary.unlink()
-    cmd = Path(client.env["SystemRoot"]) / "System32/cmd.exe"
-    request = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-               "params": {"protocolVersion": "2025-03-26", "capabilities": {},
-                          "clientInfo": {"name": "marketplace-qa", "version": "1"}}}
-    inbox = queue.Queue()
-    started = time.monotonic()
-    with (client.base / "direct-cold.stderr").open("wb") as stderr, subprocess.Popen(
-            [cmd, "/d", "/c", r"bin\launch.cmd"], cwd=client.installed, env=client.env, stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=stderr) as child:
-        threading.Thread(target=native.read_json_lines, args=(child.stdout, inbox), daemon=True).start()
-        try:
-            child.stdin.write(native.as_json(request) + b"\n")
-            child.stdin.flush()
-            message = inbox.get(timeout=125)
-            elapsed = round(time.monotonic() - started, 3)
-            info = message.get("result", {}).get("serverInfo", {})
-            valid = (message.get("id") == 1 and info.get("name") == "mcp-1c" and
-                     info.get("version", "").removeprefix("v") == native.VERSION)
-            proof = native.running_binary(child.pid, binary)
-            pinned = proof is not None and proof["sha256"] == native.PIN and proof["architecture"] == "amd64"
-            print("auxiliary direct cold", "verified" if valid and pinned else "incomplete",
-                  "elapsed-s", elapsed, "image", proof, flush=True)
-            child.stdin.close()
-            print("auxiliary direct cold EOF", child.wait(timeout=10), flush=True)
-        except (BrokenPipeError, queue.Empty, subprocess.TimeoutExpired) as error:
-            print("auxiliary direct cold", type(error).__name__, "elapsed-s",
-                  round(time.monotonic() - started, 3), flush=True)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            binary = client.path()
+            cache = "absent"
+            try:
+                if binary.is_file():
+                    cache = "pinned" if native.digest(binary) == native.PIN else "invalid"
+            except OSError:
+                cache = "unreadable"
+            print("cold binary cache at terminal status", cache, "children", terminal_children(child.pid, binary),
+                  "elapsed-s", round(time.monotonic() - started, 3), flush=True)
+            raise
         finally:
             stop_owned_tree(child)
 
@@ -183,18 +154,11 @@ def main():
         native.resolve_client(temp, "claude", client.env, client.project)
         client.install(source, args.ref, args.expected_qa)
         print("installed public Git snapshot", args.expected_qa, flush=True)
-        binary = client.path()
-        binary.parent.mkdir(parents=True)
-        url = f"https://github.com/feenlace/mcp-1c/releases/download/v{native.VERSION}/{native.PACKAGE}.exe"
-        code = native.download(url, binary, client.env, client.project)
-        if code or native.digest(binary) != native.PIN or native.native_arch(binary) != "amd64":
-            raise RuntimeError(f"diagnostic cache release verification failed (curl exit {code})")
-        print("diagnostic warm cache release", native.PIN, "amd64", flush=True)
+        if client.path().exists():
+            raise RuntimeError("native binary cache was already populated")
+        client.env["MCP_TIMEOUT"] = "120000"
+        print("initial native binary cache empty; Claude Code MCP_TIMEOUT=120000 ms", flush=True)
         installed_version(client)
-        try:
-            cold_launcher_timing(client)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            print("auxiliary direct cold incomplete", type(error).__name__, flush=True)
 
 
 if __name__ == "__main__":
