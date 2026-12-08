@@ -1,4 +1,4 @@
-"""Compare direct and wrapped stdio for the installed Windows Claude Code plugin."""
+"""Check warm Claude Code MCP status and diagnose failed Windows stdio startup."""
 
 import argparse
 import contextlib
@@ -14,6 +14,9 @@ import threading
 import time
 
 import windows_native as native
+
+
+LAUNCHER_WAIT = 40
 
 
 def controls(child):
@@ -78,6 +81,11 @@ def launcher_proof(parent, expected):
     return sorted(stages), proof
 
 
+def launcher_output(stream, inbox):
+    native.read_json_lines(stream, inbox)
+    inbox.put(None)
+
+
 def launcher_initialize(client, label, command, cwd, env):
     request = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
                "params": {"protocolVersion": "2025-03-26", "capabilities": {},
@@ -85,23 +93,26 @@ def launcher_initialize(client, label, command, cwd, env):
     inbox = queue.Queue()
     status = "deadline"
     proof = None
-    eof = "not-checked"
     with (client.base / (label + ".stderr")).open("wb") as stderr:
+        started = time.monotonic()
         try:
             child = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=stderr)
         except OSError as error:
             print(label, "spawn-failed", getattr(error, "winerror", None) or error.errno, flush=True)
-            return False
+            return
         with child:
-            threading.Thread(target=native.read_json_lines, args=(child.stdout, inbox), daemon=True).start()
+            threading.Thread(target=launcher_output, args=(child.stdout, inbox), daemon=True).start()
             try:
                 try:
                     child.stdin.write(native.as_json(request) + b"\n")
                     child.stdin.flush()
-                    deadline = time.monotonic() + 8
+                    deadline = started + LAUNCHER_WAIT
                     while time.monotonic() < deadline:
                         message = inbox.get(timeout=max(0.01, deadline - time.monotonic()))
+                        if message is None:
+                            status = "stdout-closed"
+                            break
                         if message.get("id") != 1:
                             continue
                         info = message.get("result", {}).get("serverInfo", {})
@@ -113,6 +124,7 @@ def launcher_initialize(client, label, command, cwd, env):
                         status = "exited-before-initialize"
                 except BrokenPipeError:
                     status = "stdin-closed"
+                elapsed = round(time.monotonic() - started, 3)
                 try:
                     stages, proof = launcher_proof(child.pid, client.path())
                 except (OSError, subprocess.SubprocessError, ValueError):
@@ -124,14 +136,12 @@ def launcher_initialize(client, label, command, cwd, env):
                 except subprocess.TimeoutExpired:
                     eof = "deadline"
                 print(label, "root-pid", child.pid, "stages", stages, "initialize", status,
-                      "image", proof, "eof", eof, flush=True)
+                      "elapsed-s", elapsed, "image", proof, "eof", eof, flush=True)
             finally:
                 stop_owned_tree(child)
-    return (status == "initialize-ok" and eof == 0 and proof is not None
-            and proof["sha256"] == native.PIN and proof["architecture"] == "amd64")
 
 
-def compare_launchers(client):
+def prepare_cache(client):
     binary = client.path()
     binary.parent.mkdir(parents=True, exist_ok=True)
     url = f"https://github.com/feenlace/mcp-1c/releases/download/v{native.VERSION}/{native.PACKAGE}.exe"
@@ -140,6 +150,8 @@ def compare_launchers(client):
         raise RuntimeError(f"diagnostic cache release verification failed (curl exit {code})")
     print("diagnostic warm cache release", native.PIN, "amd64", flush=True)
 
+
+def compare_launchers(client):
     win = Path(client.env["SystemRoot"])
     manifest = json.loads((client.installed / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
     server = manifest["mcpServers"]["1c"]
@@ -147,11 +159,9 @@ def compare_launchers(client):
     for name, value in server["env"].items():
         env[name] = re.sub(r"\$\{(\w+)\}", lambda match: env[match[1]], value)
     command = re.sub(r"\$\{(\w+)\}", lambda match: env[match[1]], server["command"])
-    direct = launcher_initialize(client, "direct-cmd", [win / "System32/cmd.exe", "/d", "/c", r"bin\launch.cmd"],
-                                 client.installed, client.env)
-    wrapped = launcher_initialize(client, "manifest-wrapper", [command, *server["args"]], client.project, env)
-    if not (direct and wrapped):
-        raise RuntimeError("warm stdio comparison incomplete")
+    launcher_initialize(client, "direct-cmd", [win / "System32/cmd.exe", "/d", "/c", r"bin\launch.cmd"],
+                        client.installed, client.env)
+    launcher_initialize(client, "manifest-wrapper", [command, *server["args"]], client.project, env)
 
 
 def installed_version(client):
@@ -176,7 +186,8 @@ def installed_version(client):
                 if state not in ("connected", "failed", "pending", "disabled", "needs-auth"):
                     state = "other" if state else "not-listed"
                 if state != previous:
-                    print("installed plugin MCP state", state, "error", safe_mcp_error(server.get("error")), flush=True)
+                    print("installed plugin MCP state", state, "error", safe_mcp_error(server.get("error")),
+                          "elapsed-s", round(time.monotonic() - started, 3), flush=True)
                     previous = state
                 if state == "connected":
                     info = server.get("serverInfo", {})
@@ -221,8 +232,12 @@ def main():
         print("installed public Git snapshot", args.expected_qa, flush=True)
         if client.path().exists():
             raise RuntimeError("native binary cache was already populated")
-        compare_launchers(client)
-        installed_version(client)
+        prepare_cache(client)
+        try:
+            installed_version(client)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            compare_launchers(client)
+            raise
 
 
 if __name__ == "__main__":
