@@ -45,7 +45,13 @@ MCP-1C не привязан к конкретной нейросети. Раб�
 
 Подключите маркетплейс Feenlace в своём клиенте.
 
-**Codex**
+**Codex на Windows**
+
+```powershell
+codex plugin marketplace add --sparse .claude-plugin --sparse plugins https://github.com/feenlace/mcp-1c.git
+```
+
+**Codex на macOS и Linux**
 
 ```bash
 codex plugin marketplace add https://github.com/feenlace/mcp-1c.git
