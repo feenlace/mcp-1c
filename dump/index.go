@@ -2476,36 +2476,23 @@ func (idx *Index) loadBSLFiles(dir string) error {
 // Populates idx.names, idx.pathByName, and idx.pathToDocID.
 // This is the fast startup path (~0.5s) used when cached shards exist.
 func (idx *Index) loadBSLPaths(dir string) error {
-	var paths []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err := idx.ctx.Err(); err != nil {
-			return err
-		}
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".bsl") {
-			return nil
-		}
-		// Refuse a .bsl leaf that is a symlink escaping the dump root: following it
-		// would index an outside host file (arbitrary-file exfiltration through
-		// search_code / GetContent). WalkDir does not descend into symlinked
-		// directories, so only a symlinked leaf can escape; an in-root symlink
-		// (target under root) is kept and served. Mirrors the depgraph / compat
-		// EvalSymlinks containment. The symlink-type gate keeps the fast startup
-		// path allocation-free for the ordinary regular-file case.
-		if !indexableBSLPath(dir, path, d) {
-			return nil
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return nil
-		}
-		paths = append(paths, filepath.ToSlash(rel))
-		return nil
-	})
+	bsl, err := walkBSLFiles(idx.ctx, dir)
 	if err != nil {
 		return err
+	}
+	var paths []string
+	for _, f := range bsl {
+		// Refuse a .bsl leaf that is a symlink escaping the dump root: following it
+		// would index an outside host file (arbitrary-file exfiltration through
+		// search_code / GetContent). walkBSLFiles, like filepath.WalkDir, does not
+		// descend into symlinked directories, so only a symlinked leaf can escape;
+		// an in-root symlink (target under root) is kept and served. Mirrors the
+		// depgraph / compat EvalSymlinks containment. The symlink-type gate keeps
+		// the fast startup path allocation-free for the ordinary regular-file case.
+		if !indexableBSLPath(dir, f.path, f.entry) {
+			continue
+		}
+		paths = append(paths, f.rel)
 	}
 	idx.installBSLPaths(dir, paths, assignBSLDocIDs(paths, idx.layout()))
 	return nil

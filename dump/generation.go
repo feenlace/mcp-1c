@@ -409,32 +409,19 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	var files []generationFile
-	regular := true
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".bsl") {
-			return nil
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		files = append(files, generationFile{filepath.ToSlash(rel), info.ModTime().UnixMilli(), info.Size()})
-		regular = regular && info.Mode().IsRegular()
-		return nil
-	})
+	bsl, err := walkBSLFiles(ctx, dir)
 	if err != nil {
 		return "", fmt.Errorf("computing dump signature: %w", err)
+	}
+	files := make([]generationFile, 0, len(bsl))
+	regular := true
+	for _, f := range bsl {
+		info, err := f.entry.Info()
+		if err != nil {
+			return "", fmt.Errorf("computing dump signature: %w", err)
+		}
+		files = append(files, generationFile{f.rel, info.ModTime().UnixMilli(), info.Size()})
+		regular = regular && info.Mode().IsRegular()
 	}
 
 	slices.SortFunc(files, func(a, b generationFile) int { return strings.Compare(a.rel, b.rel) })

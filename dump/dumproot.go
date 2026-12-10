@@ -101,7 +101,7 @@ type DumpRootInspection struct {
 	// IT IS NOT A DETAIL, IT IS THE DIFFERENCE BETWEEN A CORRECT PATH AND AN EMPTY
 	// INDEX. os.ReadDir follows the link, so everything else in this struct
 	// describes the TARGET and can report a perfectly good dump root; the indexer
-	// does not, because filepath.WalkDir lstats its root and a symlink is not a
+	// does not, because walkBSLFiles lstats its root and a symlink is not a
 	// directory, so the walk ends before it visits one file. Measured: a symlink to
 	// a two-module dump inspects as IsRoot and indexes 0 of 2 modules. Saying
 	// nothing about it is declaring a path correct that indexes nothing at all.
@@ -116,7 +116,8 @@ type DumpRootInspection struct {
 	//
 	// They are invisible to both sides and invisible in the same way: os.ReadDir
 	// reports a symlink as a non-directory, so a symlinked child that is a dump root
-	// is never listed in NestedRoots, and WalkDir does not descend into one either.
+	// is never listed in NestedRoots, and the indexer's walk does not descend into
+	// one either.
 	// The two agree, and both stay quiet, which is why the count is carried.
 	SymlinkedChildren int
 	// ReadDirs and Entries are what the inspection actually spent.

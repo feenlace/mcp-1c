@@ -1,0 +1,325 @@
+package dump
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// walkBSLFilesReference is the sequential walk walkBSLFiles replaces.
+func walkBSLFilesReference(root string) ([]string, error) {
+	var got []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".bsl") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		got = append(got, fmt.Sprintf("%s|%s|%s|%v", path, filepath.ToSlash(rel), d.Name(), d.Type()))
+		return nil
+	})
+	return got, err
+}
+
+func walkBSLFilesLines(t *testing.T, root string) ([]string, error) {
+	t.Helper()
+	files, err := walkBSLFiles(context.Background(), root)
+	var got []string
+	for _, f := range files {
+		got = append(got, fmt.Sprintf("%s|%s|%s|%v", f.path, f.rel, f.entry.Name(), f.entry.Type()))
+	}
+	return got, err
+}
+
+func writeWalkFile(t *testing.T, root, rel string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWalkBSLFilesMatchesWalkDir(t *testing.T) {
+	root := t.TempDir()
+	// Names where sorting whole paths would differ from the walk order
+	// ("a-b", "a.x" and "a b" sort below "a/"), Cyrillic, case, deep and empty
+	// directories, a directory named *.bsl, non-.bsl files and many sibling
+	// directories.
+	for _, f := range []string{
+		"a/b/Module.bsl", "a.x/c/Module.bsl", "a-b/Module.BSL", "a b/Module.bsl", "a/Module.bsl",
+		"Документы/Заказ/Ext/ObjectModule.bsl", "Документы/Заказ/Ext/Form.xml",
+		"Общие модули/Общий/Ext/Module.bsl", "deep/1/2/3/4/5/6/7/8/Module.bsl",
+		"root.bsl", "Configuration.xml", "dir.bsl/Module.bsl",
+	} {
+		writeWalkFile(t, root, f)
+	}
+	for i := range 300 {
+		writeWalkFile(t, root, fmt.Sprintf("wide/d%03d/Ext/Module.bsl", i))
+	}
+	if err := os.MkdirAll(filepath.Join(root, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A link to a directory is listed, not entered - also when its name ends in
+	// .bsl. Windows without the symlink privilege gets a junction instead.
+	for _, name := range []string{"link", "link.bsl"} {
+		if err := os.Symlink(filepath.Join(root, "a"), filepath.Join(root, name)); err != nil {
+			if runtime.GOOS != "windows" {
+				t.Fatal(err)
+			}
+			mklinkJunction(t, root, name, "a")
+		}
+	}
+
+	// The root as given and with a trailing separator ("--dump C:\dump\").
+	for _, start := range []string{root, root + string(filepath.Separator)} {
+		want, wantErr := walkBSLFilesReference(start)
+		got, err := walkBSLFilesLines(t, start)
+		if err != nil || wantErr != nil {
+			t.Fatalf("errors: %v, reference %v", err, wantErr)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("walkBSLFiles(%q) differs from filepath.WalkDir\n got: %q\nwant: %q", start, got, want)
+		}
+		if !slices.ContainsFunc(got, func(l string) bool { return strings.Contains(l, "|link.bsl|link.bsl|") }) {
+			t.Fatalf("the linked directory named link.bsl is missing: %q", got)
+		}
+	}
+}
+
+func TestWalkBSLFilesRootNotDirectory(t *testing.T) {
+	dir := t.TempDir()
+	writeWalkFile(t, dir, "Module.bsl")
+	writeWalkFile(t, dir, "Configuration.xml")
+	writeWalkFile(t, dir, "real/Ext/Module.bsl")
+	// A root that is a link to a directory is not entered (WalkDir Lstat's it).
+	if err := os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "linked")); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		mklinkJunction(t, dir, "linked", "real")
+	}
+	for _, root := range []string{
+		filepath.Join(dir, "Module.bsl"),
+		filepath.Join(dir, "Configuration.xml"),
+		filepath.Join(dir, "missing"),
+		filepath.Join(dir, "linked"),
+	} {
+		want, wantErr := walkBSLFilesReference(root)
+		got, err := walkBSLFilesLines(t, root)
+		if !slices.Equal(got, want) || (err == nil) != (wantErr == nil) {
+			t.Fatalf("root %s: got %q, %v; want %q, %v", root, got, err, want, wantErr)
+		}
+	}
+}
+
+// With several unreadable directories the error is the one filepath.WalkDir
+// meets first.
+func TestWalkBSLFilesReadError(t *testing.T) {
+	root := t.TempDir()
+	for _, f := range []string{"a/x.bsl", "b-c/y.bsl", "b/z/w.bsl", "c/v.bsl"} {
+		writeWalkFile(t, root, f)
+	}
+	failing := map[string]error{
+		filepath.Join(root, "c"):      errors.New("c"),
+		filepath.Join(root, "b-c"):    errors.New("b-c"),
+		filepath.Join(root, "b", "z"): errors.New("b/z"),
+	}
+	readDir := func(name string) ([]fs.DirEntry, error) {
+		entries, err := os.ReadDir(name)
+		if e, ok := failing[name]; ok {
+			return entries, e
+		}
+		return entries, err
+	}
+	// Walk order: a, b, b/z, b-c, c.
+	_, err := walkBSLFilesWith(context.Background(), root, readDir)
+	if !errors.Is(err, failing[filepath.Join(root, "b", "z")]) {
+		t.Fatalf("got %v, want the error of b/z", err)
+	}
+}
+
+func TestCompareWalkOrder(t *testing.T) {
+	// The order filepath.WalkDir visits these paths.
+	order := []string{"a", "a/b", "a/b/c", "a b", "a-b", "a.x", "a.x/c", "aa", "b", "Б"}
+	for i, a := range order {
+		for j, b := range order {
+			if got, want := compareWalkOrder(a, b), cmp.Compare(i, j); got != want {
+				t.Errorf("compareWalkOrder(%q, %q) = %d, want %d", a, b, got, want)
+			}
+		}
+	}
+}
+
+// The walk must read several directories at once: each read below waits until
+// bslWalkWorkers reads are in progress.
+func TestWalkBSLFilesReadsDirectoriesAtOnce(t *testing.T) {
+	if bslWalkWorkers < 2 {
+		t.Fatalf("bslWalkWorkers = %d: the walk is sequential", bslWalkWorkers)
+	}
+	root := t.TempDir()
+	for i := range bslWalkWorkers {
+		writeWalkFile(t, root, fmt.Sprintf("d%d/Module.bsl", i))
+	}
+	var (
+		mu      sync.Mutex
+		inside  int
+		overlap = make(chan struct{})
+		failed  atomic.Bool
+	)
+	readDir := func(name string) ([]fs.DirEntry, error) {
+		if name == root {
+			// Let the other readers fall asleep on the empty queue first.
+			time.Sleep(50 * time.Millisecond)
+		} else if !failed.Load() {
+			mu.Lock()
+			if inside++; inside == bslWalkWorkers {
+				close(overlap)
+			}
+			mu.Unlock()
+			select {
+			case <-overlap:
+			case <-time.After(5 * time.Second):
+				failed.Store(true)
+				return nil, errors.New("the directories were not read at once")
+			}
+		}
+		return os.ReadDir(name)
+	}
+	if _, err := walkBSLFilesWith(context.Background(), root, readDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The dump signature names cached generations: a change of the walk must not
+// change it, or every cache is rebuilt. The value was computed by the
+// filepath.WalkDir walk this one replaced.
+func TestGenSigKeptByTheParallelWalk(t *testing.T) {
+	root := t.TempDir()
+	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, f := range []string{
+		"a/b/Module.bsl", "a.x/c/Module.bsl", "a-b/Module.BSL", "a b/Module.bsl", "a/Module.bsl",
+		"Документы/Заказ/Ext/ObjectModule.bsl", "root.bsl", "Configuration.xml",
+	} {
+		writeWalkFile(t, root, f)
+		if err := os.Chtimes(filepath.Join(root, filepath.FromSlash(f)), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := genSig(root, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "56960f4367733669"; got != want {
+		t.Fatalf("genSig = %s, want %s", got, want)
+	}
+}
+
+// BenchmarkWalkBSLFiles compares the walk with filepath.WalkDir on realDumpDir.
+func BenchmarkWalkBSLFiles(b *testing.B) {
+	if _, err := os.Stat(realDumpDir); err != nil {
+		b.Skipf("dump directory %s is not available: %v", realDumpDir, err)
+	}
+	b.Run("WalkDir", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := walkBSLFilesReference(realDumpDir); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("walkBSLFiles", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := walkBSLFiles(context.Background(), realDumpDir); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+// A cancelled walk stops reading directories and reports the cancellation.
+func TestWalkBSLFilesStopsWhenCancelled(t *testing.T) {
+	root := t.TempDir()
+	for i := range 50 {
+		writeWalkFile(t, root, fmt.Sprintf("d%02d/Ext/Module.bsl", i))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var reads atomic.Int32
+	readDir := func(name string) ([]fs.DirEntry, error) {
+		if reads.Add(1) == 3 {
+			cancel()
+		}
+		return os.ReadDir(name)
+	}
+	files, err := walkBSLFilesWith(ctx, root, readDir)
+	if !errors.Is(err, context.Canceled) || files != nil {
+		t.Fatalf("got %d files, %v; want context.Canceled", len(files), err)
+	}
+	// 101 directories; each reader can be past its check when cancel lands.
+	if n := reads.Load(); n > 3+bslWalkWorkers {
+		t.Fatalf("%d directories read after the cancellation", n-3)
+	}
+	if _, err := walkBSLFiles(ctx, root); !errors.Is(err, context.Canceled) {
+		t.Fatalf("walk with a done context: %v", err)
+	}
+	writeWalkFile(t, root, "Module.bsl")
+	for _, r := range []string{filepath.Join(root, "Module.bsl"), filepath.Join(root, "missing")} {
+		if _, err := walkBSLFiles(ctx, r); !errors.Is(err, context.Canceled) {
+			t.Fatalf("walk of %s with a done context: %v", r, err)
+		}
+	}
+}
+
+// errCountingContext counts the Err calls made on it.
+type errCountingContext struct {
+	context.Context
+	calls atomic.Int32
+}
+
+func (c *errCountingContext) Err() error {
+	c.calls.Add(1)
+	return c.Context.Err()
+}
+
+// The signature and the module list pass their own context into the walk, which
+// checks it once per directory: a walk on context.Background() would not stop
+// a server shutdown or a background refresh check until the whole dump is read.
+func TestWalkBSLFilesGetsTheCallersContext(t *testing.T) {
+	root := t.TempDir()
+	const dirs = 40
+	for i := range dirs {
+		writeWalkFile(t, root, fmt.Sprintf("d%02d/Module.bsl", i))
+	}
+	ctx := &errCountingContext{Context: context.Background()}
+	if _, err := signGenerationContext(ctx, root, detectExtensionLayout(root), 1, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := ctx.calls.Load(); n <= dirs {
+		t.Fatalf("signGenerationContext: %d context checks for %d directories", n, dirs)
+	}
+	ctx.calls.Store(0)
+	idx := &Index{ctx: ctx, contentByName: map[string]cachedModule{}, pathByName: map[string]string{}}
+	if err := idx.loadBSLPaths(root); err != nil {
+		t.Fatal(err)
+	}
+	if n := ctx.calls.Load(); n <= dirs {
+		t.Fatalf("loadBSLPaths: %d context checks for %d directories", n, dirs)
+	}
+}
