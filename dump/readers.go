@@ -373,7 +373,7 @@ func claimOrServeUnprotected(genDir string) *readerRegistration {
 	// The log is NOT the whole answer. This same state is put in front of the user in
 	// the MCP tool response, because a log line under the cache directory is not
 	// where anyone running a search is looking. See (*Index).UnprotectedReason.
-	slog.Error("dump: index generation has no reader claim: the claim cannot be "+
+	slog.Error("dump: index generation is without a reader claim: the claim cannot be "+
 		"written and another process may remove the generation while it is in use. "+
 		"Updates also require a writable cache. "+
 		"Give this server its own cache directory (MCP_1C_CACHE_DIR / --cache-dir), or make the "+

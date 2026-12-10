@@ -153,14 +153,31 @@ func TestDeepExtensionBudgetLeavesShallowSourcesUsable(t *testing.T) {
 		}
 		return sig
 	}
+	deepRoot := filepath.Join(root, "a-wide", "branch-2", "candidate-23")
+	writeBSL(t, deepRoot, module, "// DeepOwnerRefreshMarker\n")
 	defaultSig, wideSig := mustGenSig(t, root), optionSig(wide)
 	if explicit := optionSig(explicitDefault); explicit != defaultSig || wideSig == defaultSig {
 		t.Fatalf("ownership signatures: default=%s explicit=%s wide=%s", defaultSig, explicit, wideSig)
 	}
-	deepRoot := filepath.Join(root, "a-wide", "branch-2", "candidate-23")
+	wideCache := t.TempDir()
+	gen, err := wide.PrepareServeGeneration(t.Context(), root, wideCache, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wideIndex := wide.NewServePlaceholder(root)
+	wideIndex.FinishServeOpen(wideCache, gen, nil)
+	t.Cleanup(func() { _ = wideIndex.Close() })
+	if !wideIndex.Ready() {
+		t.Fatal(wideIndex.BuildError())
+	}
 	mkExtensionDump(t, deepRoot, extManifestClassic, "WideRename")
 	if got := mustGenSig(t, root); got != defaultSig || optionSig(wide) == wideSig {
 		t.Fatal("the deep-only owner edit must affect only the wider discovery selection")
+	}
+	wideIndex.refreshOnce(t.Context(), wide.observeGenerationContext)
+	hits, _, err := wideIndex.Search(SearchParams{Query: "DeepOwnerRefreshMarker", Namespace: "ext"})
+	if err != nil || len(hits) != 1 || hits[0].Module != "ext.WideRename.Справочник.Items.МодульОбъекта" {
+		t.Fatalf("automatic refresh did not use the wider extension selection: %v, %v", hits, err)
 	}
 	idx, err := NewIndex(root, t.TempDir(), false)
 	if err != nil {

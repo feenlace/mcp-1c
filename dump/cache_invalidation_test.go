@@ -145,12 +145,15 @@ func TestSchemaBumpForcesAColdRebuildAndTheSameVersionReuses(t *testing.T) {
 func buildForeignGeneration(t *testing.T, dir, cache, sig string, schema int) error {
 	t.Helper()
 	cpath := migCachePath(t, dir, cache)
+	genDir := generationDir(cpath, sig)
 	opts := IndexOptions{}
-	_, err := opts.buildGeneration(dir, cpath, generationInput{sig: sig, layout: opts.detectExtensionLayout(dir)}, noClaim)
-	if err == nil {
-		migStampGeneration(t, dir, cache, sig, schema)
+	// Seed a previously published cache. The current producer correctly refuses
+	// to publish a generation using another version's signature.
+	if err := opts.buildGenerationInto(t.Context(), dir, genDir, opts.detectExtensionLayout(dir)); err != nil {
+		return err
 	}
-	return err
+	migStampGeneration(t, dir, cache, sig, schema)
+	return writeReadySentinel(genDir, sig)
 }
 
 func generationDirNames(t *testing.T, cacheDir, dumpDir string) []string {
