@@ -8,9 +8,11 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/feenlace/mcp-1c/dump"
@@ -299,12 +301,27 @@ func main() {
 		client.HTTPClient.Transport = bridge
 	}
 
-	// serveBuildCtx bounds any background generation build kicked off by
-	// openServeIndexLocal so a build still in flight when serving ends cannot wedge
-	// process exit. It is cancelled explicitly right after s.Run returns (and via the
-	// defer as a backstop) so the deferred dumpIndex.Close() does not block on it.
-	serveBuildCtx, serveBuildCancel := context.WithCancel(context.Background())
-	defer serveBuildCancel()
+	localOptions := localToolOptions(version, *dumpDir, *projectRoot, *baseURL != "" || os.Getenv("MCP_1C_BASE_URL") != "")
+	if len(connections) > 0 {
+		localOptions.Passport.Mode = tools.ModeLive
+		localOptions.Passport.Transport = "epf"
+	}
+	if *nativeCheckPlatform != "" || *nativeCheckFileDB != "" || *nativeCheckOutputRoot != "" {
+		if *nativeCheckPlatform == "" || *nativeCheckFileDB == "" || *nativeCheckOutputRoot == "" {
+			reportStartupFailure(realStderr, fmt.Errorf("native help check requires all three explicit options: --native-check-platform, --native-check-file-db, --native-check-output-root"))
+			return
+		}
+		localOptions.HelpCheck = &tools.HelpCheckConfig{PlatformExecutable: *nativeCheckPlatform, TargetFileDatabase: *nativeCheckFileDB, OutputRoot: *nativeCheckOutputRoot}
+	}
+	if *projectRoot != "" {
+		if err := dumpPathFault(*projectRoot); err != nil {
+			reportStartupFailure(realStderr, fmt.Errorf("--project-root requires an existing directory"))
+			return
+		}
+	}
+
+	serveCtx, stopServing := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopServing()
 
 	var dumpIndex *dump.Index
 	if *dumpDir != "" {
@@ -344,7 +361,7 @@ func main() {
 		reportDumpRootAndLayout(*dumpDir, indexOptions)
 
 		var err error
-		dumpIndex, err = openServeIndexLocal(serveBuildCtx, *dumpDir, *cacheDir, *reindex, indexOptions)
+		dumpIndex, err = openServeIndexLocal(serveCtx, *dumpDir, *cacheDir, *reindex, indexOptions)
 		if err != nil {
 			// UNREACHABLE TODAY, and kept anyway. openServeIndexLocal returns an
 			// error only by handing back dump.NewIndex's, and NewIndex has exactly
@@ -361,27 +378,7 @@ func main() {
 			reportStartupFailure(realStderr, fmt.Errorf("loading dump from %s: %w", *dumpDir, err))
 			os.Exit(1)
 		}
-		defer dumpIndex.Close()
 		// Index prepares in the background. ModuleCount is available after Ready().
-	}
-
-	localOptions := localToolOptions(version, *dumpDir, *projectRoot, *baseURL != "" || os.Getenv("MCP_1C_BASE_URL") != "")
-	if len(connections) > 0 {
-		localOptions.Passport.Mode = tools.ModeLive
-		localOptions.Passport.Transport = "epf"
-	}
-	if *nativeCheckPlatform != "" || *nativeCheckFileDB != "" || *nativeCheckOutputRoot != "" {
-		if *nativeCheckPlatform == "" || *nativeCheckFileDB == "" || *nativeCheckOutputRoot == "" {
-			reportStartupFailure(realStderr, fmt.Errorf("native help check requires all three explicit options: --native-check-platform, --native-check-file-db, --native-check-output-root"))
-			return
-		}
-		localOptions.HelpCheck = &tools.HelpCheckConfig{PlatformExecutable: *nativeCheckPlatform, TargetFileDatabase: *nativeCheckFileDB, OutputRoot: *nativeCheckOutputRoot}
-	}
-	if *projectRoot != "" {
-		if err := dumpPathFault(*projectRoot); err != nil {
-			reportStartupFailure(realStderr, fmt.Errorf("--project-root requires an existing directory"))
-			return
-		}
 	}
 
 	// The extension version probe runs CONCURRENTLY with serving and is SEQUENCED
@@ -415,10 +412,17 @@ func main() {
 
 	s := server.NewWithOptions(version, client, dumpIndex, localOptions)
 
-	runErr := s.Run(context.Background(), &mcp.StdioTransport{})
-	// Serving has ended: stop any background build now so it cannot wedge shutdown
-	// (the deferred dumpIndex.Close() waits on the index's Done()).
-	serveBuildCancel()
+	if dumpIndex != nil {
+		dumpIndex.StartRefresh(serveCtx, serveRefreshInterval)
+	}
+	runErr := s.Run(serveCtx, &mcp.StdioTransport{})
+	interrupted := serveCtx.Err() != nil && errors.Is(runErr, context.Canceled)
+	stopServing()
+	if dumpIndex != nil {
+		if err := dumpIndex.Close(); err != nil {
+			slog.Warn("dump: closing serving index", "error", err)
+		}
+	}
 
 	// Collect the probe's verdict before this process can end.
 	//
@@ -444,7 +448,7 @@ func main() {
 	}
 	versionCancel()
 
-	if runErr != nil {
+	if runErr != nil && !interrupted {
 		// Reached by any byte on stdin the JSON-RPC transport cannot decode, so
 		// this is an everyday exit, not an exotic one. Same delivery as the startup
 		// refusal and for the same reason: os.Stderr has been the log file since the

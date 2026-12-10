@@ -2,6 +2,7 @@ package dump
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 )
@@ -110,7 +111,7 @@ func PrepareServeGeneration(ctx context.Context, dumpDir, cacheDir string, reind
 
 // PrepareServeGeneration claims a generation from the selected cache directory.
 func (opts IndexOptions) PrepareServeGeneration(ctx context.Context, dumpDir, cacheDir string, reindex bool) (*ServeGeneration, error) {
-	input, err := opts.observeGeneration(dumpDir)
+	input, err := opts.observeGenerationContext(ctx, dumpDir)
 	if err != nil {
 		return nil, fmt.Errorf("computing dump signature for %s: %w", dumpDir, err)
 	}
@@ -146,6 +147,11 @@ func (opts IndexOptions) PrepareServeGeneration(ctx context.Context, dumpDir, ca
 	if !reindex {
 		g, reg, migrated, adoptErr := opts.migrateFlatToGeneration(dumpDir, cpath, input, withClaim)
 		switch {
+		case errors.Is(adoptErr, ErrGenerationSourceMoved):
+			return nil, adoptErr
+		case ctx.Err() != nil:
+			reg.Close()
+			return nil, ctx.Err()
 		case adoptErr != nil:
 			slog.Warn("serve index: flat->generation adopt failed; falling back to a full build",
 				"dump", dumpDir, "error", adoptErr)

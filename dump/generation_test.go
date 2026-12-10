@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -719,6 +720,11 @@ func TestMigrateFlatToGeneration_AdoptsExistingShardsWithoutRebuild(t *testing.T
 	cacheDir := t.TempDir()
 	mkBSLFile(t, dir, "Catalogs/Миграция/Ext/ObjectModule.bsl",
 		"Процедура Мигр()\n\t// маркерМиграция\nКонецПроцедуры\n")
+	opts := IndexOptions{}
+	earlier, err := opts.observeGeneration(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mkBSLFile(t, dir, "Documents/Перенос/Ext/ObjectModule.bsl",
 		"Процедура Пер()\nКонецПроцедуры\n")
 
@@ -739,6 +745,50 @@ func TestMigrateFlatToGeneration_AdoptsExistingShardsWithoutRebuild(t *testing.T
 		t.Fatal("a generation already existed before migration")
 	}
 	before := snapshotShardTree(t, flatShards)
+
+	manifestBefore, err := os.ReadFile(manifestPath(cpath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, release := holdGenerationSourceCheck(t, dir)
+	mismatch := make(chan error, 1)
+	go func() {
+		_, reg, migrated, err := opts.migrateFlatToGeneration(dir, cpath, earlier, withClaim)
+		if migrated || reg != nil {
+			reg.Close()
+			err = fmt.Errorf("migration returned a claim or reported success on a changed source")
+		}
+		mismatch <- err
+	}()
+	t.Cleanup(func() {
+		release()
+		if mismatch != nil {
+			waitRefreshTest(t, mismatch)
+		}
+	})
+	waitRefreshTest(t, held)
+	assertIntact := func() {
+		t.Helper()
+		manifest, err := os.ReadFile(manifestPath(cpath))
+		if err != nil || string(manifest) != string(manifestBefore) {
+			t.Fatalf("flat manifest changed before migration: %v", err)
+		}
+		if current := cacheShardDirs(cpath); !slices.Equal(current, flatShards) ||
+			!sameSnapshot(before, snapshotShardTree(t, current)) {
+			t.Fatal("flat shards moved or changed before admission of the observed source")
+		}
+	}
+	assertIntact()
+	release()
+	err = waitRefreshTest(t, mismatch)
+	mismatch = nil
+	if !errors.Is(err, ErrGenerationSourceMoved) {
+		t.Fatalf("wanted source movement from flat migration, got %v", err)
+	}
+	assertIntact()
+	if _, err := os.Stat(generationDir(cpath, earlier.sig)); !os.IsNotExist(err) {
+		t.Fatalf("superseded generation, READY or claim was published: %v", err)
+	}
 
 	g, _, migrated, err := migrateFlatToGeneration(dir, cacheDir, noClaim)
 	if err != nil {

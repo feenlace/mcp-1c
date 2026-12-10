@@ -319,17 +319,63 @@ func (opts IndexOptions) GenSig(dir string) (string, error) {
 	return input.sig, err
 }
 
+// ErrGenerationSourceMoved means a completed observation found a different dump.
+var ErrGenerationSourceMoved = errors.New("dump changed while preparing the index")
+
 // Keep the ownership observation with the signature through build and attach.
 type generationInput struct {
-	sig    string
-	layout extensionLayout
+	sig        string
+	layout     extensionLayout
+	ctx        context.Context
+	observedAt time.Time
+	verifiedAt *time.Time
+}
+
+func (input generationInput) context() context.Context {
+	if input.ctx == nil {
+		return context.Background()
+	}
+	return input.ctx
 }
 
 func (opts IndexOptions) observeGeneration(dir string) (generationInput, error) {
-	layout := opts.detectExtensionLayout(dir)
-	sig, err := signGeneration(dir, layout, dumpIndexSchemaVersion, zapSegmentVersion)
-	return generationInput{sig: sig, layout: layout}, err
+	return opts.observeGenerationContext(context.Background(), dir)
 }
+
+func (opts IndexOptions) observeGenerationContext(ctx context.Context, dir string) (generationInput, error) {
+	input := generationInput{ctx: ctx, observedAt: time.Now()}
+	if err := ctx.Err(); err != nil {
+		return input, err
+	}
+	input.layout = opts.detectExtensionLayout(dir)
+	sig, err := signGenerationContext(ctx, dir, input.layout, dumpIndexSchemaVersion, zapSegmentVersion)
+	input.sig = sig
+	return input, err
+}
+
+// beforeGenerationSourceCheck lets tests hold the final observation before publication.
+var beforeGenerationSourceCheck = func(string) {}
+
+func (opts IndexOptions) verifyGenerationSource(dir string, input generationInput) error {
+	beforeGenerationSourceCheck(dir)
+	current, err := opts.observeGenerationContext(input.context(), dir)
+	if err != nil {
+		return err
+	}
+	if current.sig != input.sig {
+		return ErrGenerationSourceMoved
+	}
+	if input.verifiedAt != nil {
+		*input.verifiedAt = current.observedAt
+	}
+	return nil
+}
+
+// generationSourceError distinguishes a source read failure from a cache write failure.
+type generationSourceError struct{ err error }
+
+func (e generationSourceError) Error() string { return e.err.Error() }
+func (e generationSourceError) Unwrap() error { return e.err }
 
 // genSig allows the schema and segment versions to vary in compatibility tests.
 func genSig(dir string, schemaVer, zapVer int) (string, error) {
@@ -337,6 +383,13 @@ func genSig(dir string, schemaVer, zapVer int) (string, error) {
 }
 
 func signGeneration(dir string, layout extensionLayout, schemaVer, zapVer int) (string, error) {
+	return signGenerationContext(context.Background(), dir, layout, schemaVer, zapVer)
+}
+
+func signGenerationContext(ctx context.Context, dir string, layout extensionLayout, schemaVer, zapVer int) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	type fileSig struct {
 		rel  string
 		mod  int64
@@ -344,6 +397,9 @@ func signGeneration(dir string, layout extensionLayout, schemaVer, zapVer int) (
 	}
 	var files []fileSig
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if walkErr != nil {
 			return walkErr
 		}
@@ -381,7 +437,7 @@ func signGeneration(dir string, layout extensionLayout, schemaVer, zapVer int) (
 	for _, f := range files {
 		fmt.Fprintf(h, "%s\x00%d\x00%d\n", f.rel, f.mod, f.size)
 	}
-	return hex.EncodeToString(h.Sum(nil))[:16], nil
+	return hex.EncodeToString(h.Sum(nil))[:16], ctx.Err()
 }
 
 // GenerationReady reports whether a READY (adoptable) generation for gensig
@@ -717,6 +773,7 @@ func (idx *Index) attachReadOnlyShards(genDir string, held *readerRegistration) 
 	// replaces it when it swaps a new generation in. A generation directory is
 	// named by its gensig, so the base name IS the signature.
 	idx.gensig = filepath.Base(genDir)
+	idx.attachmentNotice = &attachmentNotice{}
 	idx.alias.Add(shards...)
 	return nil
 }
@@ -1342,6 +1399,10 @@ const (
 // claim/READY barrier, which is fail-closed but, as registerReader documents,
 // still has an open window.
 func (opts IndexOptions) buildGeneration(dir, cpath string, input generationInput, claim buildClaim) (*readerRegistration, error) {
+	ctx := input.context()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	gensig := input.sig
 	genDir := generationDir(cpath, gensig)
 	if generationReadyDir(genDir) {
@@ -1367,8 +1428,17 @@ func (opts IndexOptions) buildGeneration(dir, cpath string, input generationInpu
 		}
 	}()
 
-	if err := opts.buildGenerationInto(dir, tmpDir, input.layout); err != nil {
+	if err := opts.buildGenerationInto(ctx, dir, tmpDir, input.layout); err != nil {
+		var sourceErr generationSourceError
+		if errors.As(err, &sourceErr) {
+			if verifyErr := opts.verifyGenerationSource(dir, input); errors.Is(verifyErr, ErrGenerationSourceMoved) {
+				return nil, fmt.Errorf("%w: %v", verifyErr, err)
+			}
+		}
 		return nil, fmt.Errorf("building generation %q: %w", gensig, err)
+	}
+	if err := opts.verifyGenerationSource(dir, input); err != nil {
+		return nil, fmt.Errorf("verifying generation %q before publication: %w", gensig, err)
 	}
 
 	// An empty-dump build writes no shards/manifest; ensure the dir exists so the
@@ -1395,6 +1465,10 @@ func (opts IndexOptions) buildGeneration(dir, cpath string, input generationInpu
 	// Adopt atomically. If another builder adopted the same gensig first, the
 	// rename fails (target non-empty); treat an existing READY generation as
 	// success and let the deferred cleanup drop our temp dir.
+	if err := ctx.Err(); err != nil {
+		reg.Close()
+		return nil, err
+	}
 	if err := os.Rename(tmpDir, genDir); err != nil {
 		// The claim never reached the arena. Close removes it from the temp dir it
 		// is still in, and does not block, because its heartbeat never started.
@@ -1527,8 +1601,8 @@ func (opts IndexOptions) forceRebuildGeneration(dir, cpath string, input generat
 // synchronously, then closes the freshly-built shards (releasing their exclusive
 // flock) so the directory can be renamed and later opened read-only. On build
 // failure buildShards removes targetDir; this returns the build error.
-func (opts IndexOptions) buildGenerationInto(dumpDir, targetDir string, layout extensionLayout) error {
-	ctx, cancel := context.WithCancel(context.Background())
+func (opts IndexOptions) buildGenerationInto(ctx context.Context, dumpDir, targetDir string, layout extensionLayout) error {
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	idx := &Index{
 		dir:           dumpDir,
@@ -1693,6 +1767,10 @@ func (opts IndexOptions) migrateFlatToGeneration(dir, cpath string, input genera
 
 	manifest, reason := flatCacheAdoptable(cpath, dir, input.layout)
 	if manifest != nil {
+		// Complete the source walk before moving any live flat cache entry.
+		if err := opts.verifyGenerationSource(dir, input); err != nil {
+			return gensig, nil, false, fmt.Errorf("verifying source before flat cache migration: %w", err)
+		}
 		reg, aErr := adoptFlatShards(cpath, gensig, shardDirs, manifest, claim)
 		if aErr != nil {
 			return gensig, nil, false, fmt.Errorf("adopting flat cache as generation %q: %w", gensig, aErr)

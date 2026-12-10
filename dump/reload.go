@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,11 +16,10 @@ import (
 //
 // PROBLEM. A serving index is opened once, at process start, from an immutable
 // generation named by the dump's content signature. Everything derived from that
-// generation is then frozen for the life of the process: the module name list
-// (idx.names / pathByName / pathToDocID), the PathIndex built from it, and the
-// bleve shards. Re-running DumpConfigToFiles therefore changes nothing a running
-// server can see. The three search modes fail differently, which is why a partial
-// fix is not a fix:
+// generation stays fixed until the next successful activation: the module name
+// list (idx.names / pathByName / pathToDocID), its PathIndex, and the bleve shards.
+// Between an export and activation the three search modes see different parts of
+// the changed source:
 //
 //   - a module ADDED after the open is invisible to ALL THREE modes, because
 //     regex/exact iterate idx.names and smart needs a bleve document;
@@ -128,15 +128,58 @@ var reloadBuildGeneration = func(opts IndexOptions, dir, cpath string, input gen
 // Reload is safe to call while searches run. It is serialised against itself and
 // against Close.
 func (idx *Index) Reload() (ReloadReport, error) {
+	return idx.ReloadContext(context.Background())
+}
+
+// ReloadContext allows the caller to stop waiting for a service-owned refresh.
+// An operation already admitted by the index is owned by the index lifetime.
+func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err error) {
 	start := time.Now()
 
-	// TryLock rather than Lock: a queued second reload would rebuild the same
-	// generation the first one just built, and the caller would wait twice for one
-	// result. Telling it a reload is running is both faster and truthful.
+	idx.reloadState.Lock()
+	joined := idx.automaticReload
+	if joined != nil {
+		if joined.joined {
+			idx.reloadState.Unlock()
+			return ReloadReport{Elapsed: time.Since(start)}, ErrReloadInProgress
+		}
+		joined.joined = true
+		idx.reloadState.Unlock()
+		select {
+		case <-ctx.Done():
+			idx.reloadState.Lock()
+			joined.joined = false
+			if joined.finished {
+				idx.automaticReload = nil
+			}
+			idx.reloadState.Unlock()
+			return ReloadReport{Elapsed: time.Since(start)}, ctx.Err()
+		case <-joined.done:
+			idx.reloadState.Lock()
+			idx.automaticReload = nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		idx.reloadState.Unlock()
+		return ReloadReport{Elapsed: time.Since(start)}, err
+	}
 	if !idx.reloadMu.TryLock() {
+		idx.reloadState.Unlock()
 		return ReloadReport{Elapsed: time.Since(start)}, ErrReloadInProgress
 	}
-	defer idx.reloadMu.Unlock()
+	idx.manualReload = true
+	idx.probeToken++
+	idx.reloadState.Unlock()
+
+	defer func() {
+		idx.reloadState.Lock()
+		idx.manualReload = false
+		if err == nil {
+			idx.lastManualReload = time.Now()
+		}
+		idx.reloadMu.Unlock()
+		idx.reloadState.Unlock()
+	}()
 
 	if idx.closed.Load() {
 		return ReloadReport{Elapsed: time.Since(start)}, ErrReloadClosed
@@ -149,65 +192,67 @@ func (idx *Index) Reload() (ReloadReport, error) {
 		return ReloadReport{Elapsed: time.Since(start)}, ErrReloadNotReady
 	}
 
-	// FORGET WHICH FILES COULD NOT BE OPENED, before anything decides whether there
-	// is work to do.
-	//
-	// A reload is the user saying «read the dump again», and an unopenable module is
-	// exactly what they are saying it about: antivirus released the handle,
-	// cloud-sync finished, the permission was fixed. None of those touches the
-	// file's modification time or its size, GenSig hashes exactly those two per
-	// .bsl, so the signature is UNCHANGED and this call returns at the "nothing on
-	// disk moved" check below without building or swapping anything. Clearing the
-	// set only in swapGeneration would therefore leave it intact across the one
-	// command that is supposed to clear it, and the recovered file would stay
-	// refused for the life of the process.
-	//
-	// It is cleared unconditionally, including on the paths that go on to fail. The
-	// set is an optimisation and nothing reads it for correctness, so dropping it
-	// can only cost one retry pause per key; keeping it can hide a file that is
-	// back. Failing open is the right direction here.
+	// Explicit reload also retries files previously skipped because they were unreadable.
 	idx.forgetUnreadable()
 
 	idx.mu.RLock()
-	sigBefore := idx.gensig
-	cacheDir := idx.cacheDir
-	before := len(idx.names)
+	sigBefore, cacheDir, before := idx.gensig, idx.cacheDir, len(idx.names)
+	notice := idx.attachmentNotice
 	idx.mu.RUnlock()
+	rep := ReloadReport{ModulesBefore: before, ModulesAfter: before, SigBefore: sigBefore}
 
-	rep := ReloadReport{
-		ModulesBefore: before,
-		ModulesAfter:  before,
-		SigBefore:     sigBefore,
+	// A recently verified common result belongs to both calls. A sample older
+	// than this request needs one reconciliation. Automatic-only refusals always
+	// fall through to the explicit registration policy.
+	shareResult := joined != nil && !errors.Is(joined.err, errAutomaticPromotion)
+	if shareResult && !joined.verifiedAt.Before(start) {
+		report := joined.report
+		report.Elapsed = time.Since(start)
+		return report, joined.err
 	}
-
-	// A generation identifies the BSL revisions and recognized ownership.
-	input, err := idx.options.observeGeneration(idx.dir)
+	input, err := idx.options.observeGenerationContext(idx.ctx, idx.dir)
 	if err != nil {
 		rep.Elapsed = time.Since(start)
-		// The directory is NOT interpolated here. GenSig wraps an *fs.PathError,
-		// which already carries the path it failed on, so naming it again printed
-		// the same absolute server path twice in one sentence the model reads:
-		// "dump: reading the dump directory <path>: computing dump signature:
-		// open <path>: permission denied". One occurrence is the diagnostic; the
-		// second is noise that reads as two different failures.
 		return rep, fmt.Errorf("dump: reading the dump directory: %w", err)
 	}
-	sigAfter := input.sig
-	rep.SigAfter = sigAfter
-
-	// Nothing on disk moved. Say so instead of rebuilding an identical generation
-	// and reporting it as work.
-	if sigBefore != "" && sigAfter == sigBefore {
-		rep.Elapsed = time.Since(start)
-		// A successful no-op also restores a removed mapping. The snapshot above
-		// is protected by mu, and reloadMu keeps this publication serial with swaps.
-		if cpath, err := idx.options.CacheDir(idx.dir, cacheDir); err == nil {
-			writeDumpInfo(cpath, idx.dir, before, rep.Elapsed)
-		} else {
-			slog.Warn("dump: could not resolve cache for dump.json", "error", err)
+	rep.SigAfter = input.sig
+	if shareResult && input.sig == joined.target {
+		report := joined.report
+		report.Elapsed = time.Since(start)
+		if joined.err == nil {
+			idx.writeReloadMapping(cacheDir, before, report.Elapsed)
 		}
+		return report, joined.err
+	}
+
+	if sigBefore != "" && input.sig == sigBefore {
+		rep.Elapsed = time.Since(start)
+		notice.status.Store(uint32(SearchCurrent))
+		idx.writeReloadMapping(cacheDir, before, rep.Elapsed)
 		return rep, nil
 	}
+	if notice != nil {
+		notice.status.Store(uint32(SearchRefreshing))
+		defer func() {
+			if err != nil {
+				notice.status.Store(uint32(SearchStale))
+			}
+		}()
+	}
+
+	return idx.activateGeneration(input, cacheDir, rep, start, false)
+}
+
+func (idx *Index) writeReloadMapping(cacheDir string, modules int, elapsed time.Duration) {
+	if cpath, err := idx.options.CacheDir(idx.dir, cacheDir); err == nil {
+		writeDumpInfo(cpath, idx.dir, modules, elapsed)
+	} else {
+		slog.Warn("dump: could not resolve cache for dump.json", "error", err)
+	}
+}
+
+func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep ReloadReport, start time.Time, automatic bool) (ReloadReport, error) {
+	sigBefore, sigAfter, before := rep.SigBefore, rep.SigAfter, rep.ModulesBefore
 
 	cpath, err := idx.options.CacheDir(idx.dir, cacheDir)
 	if err != nil {
@@ -264,6 +309,11 @@ func (idx *Index) Reload() (ReloadReport, error) {
 		rep.Elapsed = time.Since(start)
 		return rep, fmt.Errorf("dump: the new index generation %s was built without a reader claim", sigAfter)
 	}
+	if automatic && !protectedRegistration(reg) {
+		reg.Close()
+		rep.Elapsed = time.Since(start)
+		return rep, errAutomaticPromotion
+	}
 	if !generationReadyDir(genDir) {
 		reg.Close()
 		rep.Elapsed = time.Since(start)
@@ -312,8 +362,16 @@ func (idx *Index) Reload() (ReloadReport, error) {
 			"refusing to replace a working index with it", sigAfter, len(names))
 	}
 
-	oldShards, oldReg, activeCount := idx.swapGeneration(sigAfter, shards, reg,
+	oldShards, oldReg, activeCount, err := idx.swapGeneration(input.context(), automatic, sigAfter, shards, reg,
 		names, pathByName, pathToDocID, NewPathIndexWithFiles(names, pathByName), input.layout)
+	if err != nil {
+		for _, shard := range shards {
+			_ = shard.Close()
+		}
+		reg.Close()
+		rep.Elapsed = time.Since(start)
+		return rep, err
+	}
 
 	// Retire the old generation only AFTER the swap has published its replacement.
 	// alias.Swap took the alias write lock, so no search is inside these shards and
@@ -367,6 +425,8 @@ func (idx *Index) Reload() (ReloadReport, error) {
 // IndexDocWithMeta, which have no file behind them) are kept, because a reload
 // replaces the dump, not the documents a caller pushed in.
 func (idx *Index) swapGeneration(
+	ctx context.Context,
+	automatic bool,
 	gensig string,
 	shards []bleve.Index,
 	reg *readerRegistration,
@@ -374,8 +434,16 @@ func (idx *Index) swapGeneration(
 	pathByName, pathToDocID map[string]string,
 	pathIndex *PathIndex,
 	layout extensionLayout,
-) (oldShards []bleve.Index, oldReg *readerRegistration, activeCount int) {
+) (oldShards []bleve.Index, oldReg *readerRegistration, activeCount int, err error) {
 	idx.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		idx.mu.Unlock()
+		return nil, nil, 0, err
+	}
+	if automatic && (!protectedRegistration(idx.readerReg) || !protectedRegistration(reg)) {
+		idx.mu.Unlock()
+		return nil, nil, 0, errAutomaticPromotion
+	}
 	oldShards = idx.shards
 	oldReg = idx.readerReg
 
@@ -393,6 +461,10 @@ func (idx *Index) swapGeneration(
 	// here: noteClaimState re-checks under this same mutex that the registration
 	// reporting is still idx.readerReg, and after this line it is not.
 	idx.setUnprotected(reg.protectionState())
+	if idx.attachmentNotice != nil {
+		idx.attachmentNotice.status.Store(uint32(SearchRetired))
+	}
+	idx.attachmentNotice = &attachmentNotice{}
 	idx.gensig = gensig
 	idx.names = names
 	idx.pathByName = pathByName
@@ -440,7 +512,7 @@ func (idx *Index) swapGeneration(
 	idx.unreadable = nil
 	idx.contentMu.Unlock()
 
-	return oldShards, oldReg, activeCount
+	return oldShards, oldReg, activeCount, nil
 }
 
 // writeTarget snapshots, under mu, the two fields a runtime write needs: whether

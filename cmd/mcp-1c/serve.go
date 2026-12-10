@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/feenlace/mcp-1c/dump"
 )
+
+const serveRefreshInterval = time.Minute
 
 // openServeIndexLocal opens the --dump search index for SERVING without ever
 // blocking the MCP initialize handshake and — crucially — WITHOUT taking the
@@ -69,7 +73,7 @@ func openServeIndexLocal(ctx context.Context, dumpDir, cacheDir string, reindex 
 				prepErr = ctx.Err()
 				return
 			}
-			gen, prepErr = opts.PrepareServeGeneration(ctx, dumpDir, cacheDir, reindex)
+			gen, prepErr = prepareServingGeneration(ctx, dumpDir, cacheDir, reindex, opts, serveRefreshInterval)
 		}()
 
 		// Finish the open IN PLACE on the placeholder. FinishServeOpen opens the
@@ -78,7 +82,13 @@ func openServeIndexLocal(ctx context.Context, dumpDir, cacheDir string, reindex 
 		// particular — never block. It also TAKES OVER gen's reader claim on every
 		// one of those paths, either into the index it opened or by releasing it, so
 		// there is nothing left for this goroutine to clean up.
+		if prepErr == nil {
+			prepErr = ctx.Err()
+		}
 		placeholder.FinishServeOpen(cacheDir, gen, prepErr)
+		if ctx.Err() != nil {
+			return
+		}
 		if prepErr != nil {
 			slog.Error("serve index: background prepare failed; search_code / code_read "+
 				"report a build error for this dump until restart",
@@ -96,4 +106,20 @@ func openServeIndexLocal(ctx context.Context, dumpDir, cacheDir string, reindex 
 		}
 	}()
 	return placeholder, nil
+}
+
+func prepareServingGeneration(ctx context.Context, dumpDir, cacheDir string, reindex bool, opts dump.IndexOptions, interval time.Duration) (*dump.ServeGeneration, error) {
+	for {
+		gen, err := opts.PrepareServeGeneration(ctx, dumpDir, cacheDir, reindex)
+		if !errors.Is(err, dump.ErrGenerationSourceMoved) {
+			return gen, err
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }

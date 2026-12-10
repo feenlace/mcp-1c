@@ -1400,13 +1400,22 @@ type Index struct {
 	// reloadMu serialises Reload against itself and against Close, so two
 	// reloads never race to swap the shards and Close never frees shards a
 	// reload is publishing. It is NOT taken by any read path.
-	reloadMu  sync.Mutex
-	closed    atomic.Bool // set by Close; Reload refuses afterwards
-	ready     atomic.Bool
-	mu        sync.RWMutex
-	contentMu sync.RWMutex // protects lazy content loading
-	buildErr  atomic.Pointer[error]
-	options   IndexOptions
+	reloadMu         sync.Mutex
+	attachmentNotice *attachmentNotice // guarded by mu, selected with the shards or names
+	refreshDone      chan struct{}     // guarded by mu, installed before Community serves
+	// reloadState serializes admissions, including probe invalidation and joining.
+	// Keep it separate from the mutex held through a Bleve search.
+	reloadState      sync.Mutex
+	probeToken       uint64
+	manualReload     bool
+	automaticReload  *automaticReload
+	lastManualReload time.Time
+	closed           atomic.Bool // set by Close; Reload refuses afterwards
+	ready            atomic.Bool
+	mu               sync.RWMutex
+	contentMu        sync.RWMutex // protects lazy content loading
+	buildErr         atomic.Pointer[error]
+	options          IndexOptions
 	// extLayout is how this dump root relates to configuration extensions, read
 	// from the manifests ONCE and then reused for every key derived from it. See
 	// extlayout.go; the zero value is an ordinary dump and changes no key.
@@ -2008,7 +2017,7 @@ func (idx *Index) buildShards(cpath string, useCache bool) {
 	// same lexicographic order loadBSLFiles produced, which reproducible shard
 	// keys and stable regex/exact scan order depend on.
 	if err := idx.loadBSLPaths(idx.dir); err != nil {
-		idx.setBuildErr(fmt.Errorf("loading BSL paths: %w", err))
+		idx.setBuildErr(generationSourceError{fmt.Errorf("loading BSL paths: %w", err)})
 		return
 	}
 	idx.buildLoadedShards(cpath, useCache)
@@ -2055,7 +2064,14 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool) {
 	// shard goroutines needs no lock.
 	pathByName := idx.pathByName
 	getContent := func(name string) (string, error) {
-		return readModuleContentErr(pathByName[name])
+		if err := idx.ctx.Err(); err != nil {
+			return "", err
+		}
+		content, err := readModuleContentErr(pathByName[name])
+		if err != nil {
+			return "", generationSourceError{err}
+		}
+		return content, nil
 	}
 
 	// Tighten GC for the parallel build instead of disabling it. Previously the
@@ -2446,6 +2462,9 @@ func (idx *Index) loadBSLFiles(dir string) error {
 func (idx *Index) loadBSLPaths(dir string) error {
 	var paths []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err := idx.ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -2962,6 +2981,19 @@ func (idx *Index) Search(params SearchParams) ([]Match, int, error) {
 // LLM should use this one, because the count alone cannot be presented honestly
 // when part of the dump has moved out from under the index.
 func (idx *Index) SearchWithStats(params SearchParams) ([]Match, SearchStats, error) {
+	matches, stats, _, err := idx.SearchWithSelection(params)
+	return matches, stats, err
+}
+
+// SearchWithSelection preserves the attachment selected by the search for callers
+// that format results after a concurrent reload.
+func (idx *Index) SearchWithSelection(params SearchParams) ([]Match, SearchStats, SearchSelection, error) {
+	var selection SearchSelection
+	matches, stats, err := idx.searchWithSelection(params, &selection)
+	return matches, stats, selection, err
+}
+
+func (idx *Index) searchWithSelection(params SearchParams, selection *SearchSelection) ([]Match, SearchStats, error) {
 	if !idx.ready.Load() {
 		if errPtr := idx.buildErr.Load(); errPtr != nil {
 			return nil, SearchStats{}, fmt.Errorf("index build failed: %w", *errPtr)
@@ -2981,7 +3013,7 @@ func (idx *Index) SearchWithStats(params SearchParams) ([]Match, SearchStats, er
 
 	switch params.Mode {
 	case SearchModeSmart:
-		return idx.searchSmart(params)
+		return idx.searchSmart(params, selection)
 	case SearchModeRegex:
 		re, err := regexp.Compile(params.Query)
 		if err != nil {
@@ -2989,12 +3021,12 @@ func (idx *Index) SearchWithStats(params SearchParams) ([]Match, SearchStats, er
 		}
 		return idx.searchLineByLine(params, func(line, _ string) bool {
 			return re.MatchString(line)
-		}, params.Query, false)
+		}, params.Query, false, selection)
 	case SearchModeExact:
 		lower := strings.ToLower(params.Query)
 		return idx.searchLineByLine(params, func(line, _ string) bool {
 			return strings.Contains(line, lower)
-		}, lower, true)
+		}, lower, true, selection)
 	default:
 		return nil, SearchStats{}, fmt.Errorf("unknown search mode: %q", params.Mode)
 	}
@@ -3113,7 +3145,7 @@ func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query
 // but it makes the answer smaller than result.Total, and a count that outruns the
 // answer silently is what turns a moved dump into "N совпадений" over an empty
 // body.
-func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error) {
+func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) ([]Match, SearchStats, error) {
 	synonymMapOnce.Do(func() {
 		cachedSynonymMap = buildSynonymMap()
 		missingSynonyms = searchSynonyms(cachedSynonymMap)
@@ -3187,6 +3219,7 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 	result, err := func() (*bleve.SearchResult, error) {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
+		*selection = idx.searchSelectionLocked()
 		req.Query = idx.filteredQuery(mq, params)
 		beforeSmartSearch()
 		return idx.alias.Search(req)
@@ -3210,7 +3243,7 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 		// shards" state — the one Reload refuses to swap in and the one a generation
 		// reaped mid-open produces — and that must keep surfacing as the error it is
 		// rather than be dressed up as an empty configuration.
-		if errors.Is(err, bleve.ErrorAliasEmpty) && idx.ModuleCount() == 0 {
+		if errors.Is(err, bleve.ErrorAliasEmpty) && selection.Empty() {
 			return nil, SearchStats{}, nil
 		}
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
@@ -3360,12 +3393,8 @@ func (idx *Index) searchSmart(params SearchParams) ([]Match, SearchStats, error)
 // a different statement and the one that is true: the count and the body agree
 // with each other, and both are about a corpus this scan could not see all of.
 // See the doc on that field for why the two must not be merged.
-func (idx *Index) searchLineByLine(params SearchParams, match func(line, q string) bool, q string, preLower bool) ([]Match, SearchStats, error) {
-	candidates, err := idx.filterModules(params.Namespace, params.Category, params.Module)
-	if err != nil {
-		return nil, SearchStats{}, err
-	}
-	candidates = distinctNames(candidates)
+func (idx *Index) searchLineByLine(params SearchParams, match func(line, q string) bool, q string, preLower bool, selection *SearchSelection) ([]Match, SearchStats, error) {
+	candidates := distinctNames(idx.filterModulesForSearch(params.Namespace, params.Category, params.Module, selection))
 
 	var matches []Match
 	total := 0
@@ -3498,33 +3527,22 @@ func distinctNames(names []string) []string {
 // If no filters are set, returns a copy of all names. Uses PathIndex for fast in-memory filtering.
 // The returned slice is always a fresh copy safe for concurrent use.
 func (idx *Index) filterModules(namespace, category, moduleType string) ([]string, error) {
+	return idx.filterModulesForSearch(namespace, category, moduleType, &SearchSelection{}), nil
+}
+
+func (idx *Index) filterModulesForSearch(namespace, category, moduleType string, selection *SearchSelection) []string {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	*selection = idx.searchSelectionLocked()
 	if namespace == "" && category == "" && moduleType == "" {
-		idx.mu.RLock()
-		result := slices.Clone(idx.names)
-		idx.mu.RUnlock()
-		return result, nil
+		return slices.Clone(idx.names)
 	}
 
-	// Use PathIndex for fast in-memory filtering (no Bleve query needed). The nil
-	// check must happen UNDER the same lock as the call: Reload replaces the whole
-	// *PathIndex while readers run, so testing the field outside the lock and
-	// dereferencing it inside would be a torn read of a pointer another goroutine
-	// is writing.
-	idx.mu.RLock()
-	if pi := idx.pathIndex; pi != nil {
-		result := pi.FilterDocIDsIn(namespace, category, moduleType)
-		idx.mu.RUnlock()
-		return result, nil
+	pi := idx.pathIndex
+	if pi == nil {
+		pi = NewPathIndexWithFiles(idx.names, idx.pathByName)
 	}
-	idx.mu.RUnlock()
-
-	// Fallback if pathIndex is not yet built (should not happen since
-	// filterModules is only called after Ready() == true): a path index over the
-	// names, so the filters select by the same rule.
-	idx.mu.RLock()
-	pi := NewPathIndexWithFiles(idx.names, idx.pathByName)
-	idx.mu.RUnlock()
-	return pi.FilterDocIDsIn(namespace, category, moduleType), nil
+	return pi.FilterDocIDsIn(namespace, category, moduleType)
 }
 
 type flatUpdate struct {
@@ -4023,9 +4041,9 @@ func (idx *Index) saveManifest(cacheDir string) error {
 	}
 	idx.mu.RUnlock()
 
-	manifest, err := buildManifest(idx.dir, pathCopy)
+	manifest, err := buildManifest(idx.ctx, idx.dir, pathCopy)
 	if err != nil {
-		return fmt.Errorf("building index manifest: %w", err)
+		return generationSourceError{fmt.Errorf("building index manifest: %w", err)}
 	}
 	return manifest.Save(cacheDir)
 }
@@ -4040,6 +4058,12 @@ func (idx *Index) saveManifest(cacheDir string) error {
 func (idx *Index) Close() error {
 	idx.cancel()
 	<-idx.done
+	idx.mu.RLock()
+	refreshDone := idx.refreshDone
+	idx.mu.RUnlock()
+	if refreshDone != nil {
+		<-refreshDone
+	}
 	idx.reloadMu.Lock()
 	defer idx.reloadMu.Unlock()
 	idx.closed.Store(true)

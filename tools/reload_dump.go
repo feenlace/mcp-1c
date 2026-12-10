@@ -29,13 +29,11 @@ func ReloadDumpTool() *mcp.Tool {
 			DestructiveHint: boolPtr(false),
 		},
 		Description: "Перечитывает локальную выгрузку конфигурации (DumpConfigToFiles) " +
-			"без перезапуска сервера. Вызывай после повторной выгрузки конфигурации. " +
-			"Без этого search_code продолжает отвечать по тому состоянию выгрузки, которое " +
-			"было на момент запуска сервера: новые модули не находятся, а удалённые и " +
-			"изменённые в режиме smart остаются в результатах. " +
-			"Индекс строится заново полностью, поэтому вызов занимает столько же времени, " +
-			"сколько перезапуск сервера с перестроением индекса (порядка секунд на тысячу " +
-			"модулей). Всё это время поиск продолжает отвечать по прежнему состоянию, а " +
+			"без перезапуска сервера. Вызывай после повторной выгрузки для немедленного обновления поиска. " +
+			"Пока используется прежний индекс, новые модули могут отсутствовать в результатах, " +
+			"а smart может находить удалённые модули и прежний текст. " +
+			"При изменениях подключается готовый индекс из кэша или строится полный новый индекс. " +
+			"Во время перестроения поиск продолжает отвечать по прежнему индексу, а " +
 			"новое подключается атомарно в конце. Если файлы BSL и результат распознавания " +
 			"расширений не изменились, перестроение не выполняется. Аргументов нет.",
 		InputSchema: json.RawMessage(`{
@@ -58,7 +56,7 @@ func boolPtr(b bool) *bool { return &b }
 // leaves attached. See index_notice.go.
 func NewReloadDumpHandler(index *dump.Index) mcp.ToolHandler {
 	return withIndexProtectionNotice(index, WithToolErrors(headingReload, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		rep, err := index.Reload()
+		rep, err := index.ReloadContext(ctx)
 		if err != nil {
 			// The Russian prefix this used to carry is now the heading, so
 			// repeating it here would print the same sentence twice.

@@ -48,7 +48,7 @@ func TestASymlinkedRootIsNotDeclaredCorrect(t *testing.T) {
 	}
 
 	// The measurement that makes it matter: the indexer really does index none.
-	idx := &Index{dir: link, pathByName: map[string]string{}, pathToDocID: map[string]string{}}
+	idx := &Index{dir: link, ctx: t.Context(), pathByName: map[string]string{}, pathToDocID: map[string]string{}}
 	if err := idx.loadBSLPaths(link); err != nil {
 		t.Fatalf("loadBSLPaths: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestASymlinkedRootIsNotDeclaredCorrect(t *testing.T) {
 		t.Fatalf("premise moved: the walk now indexes %d modules through a symlinked root, "+
 			"so this test is guarding a disagreement that no longer exists", len(idx.names))
 	}
-	direct := &Index{dir: real, pathByName: map[string]string{}, pathToDocID: map[string]string{}}
+	direct := &Index{dir: real, ctx: t.Context(), pathByName: map[string]string{}, pathToDocID: map[string]string{}}
 	if err := direct.loadBSLPaths(real); err != nil {
 		t.Fatal(err)
 	}

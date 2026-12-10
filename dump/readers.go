@@ -373,10 +373,9 @@ func claimOrServeUnprotected(genDir string) *readerRegistration {
 	// The log is NOT the whole answer. This same state is put in front of the user in
 	// the MCP tool response, because a log line under the cache directory is not
 	// where anyone running a search is looking. See (*Index).UnprotectedReason.
-	slog.Error("dump: serving an index generation without a reader claim: the claim cannot be "+
-		"written and nothing establishes that the generation is safe from removal. The server is "+
-		"answering from this generation now, but another process may remove it while it is in use, "+
-		"and if the dump changes a cache that cannot be written cannot build the new generation. "+
+	slog.Error("dump: index generation has no reader claim: the claim cannot be "+
+		"written and another process may remove the generation while it is in use. "+
+		"Updates also require a writable cache. "+
 		"Give this server its own cache directory (MCP_1C_CACHE_DIR / --cache-dir), or make the "+
 		"cache directory writable.",
 		"gen", filepath.Base(genDir), "arena", gensDir, "claim_error", claimErr, "probe_error", probeErr)

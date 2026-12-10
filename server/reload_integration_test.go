@@ -39,7 +39,7 @@ var searchUnitNouns = map[string]string{"smart": "модулей", "regex": "с�
 
 // setupReloadDump wires a server over a dump the test owns and can rewrite, using
 // the generation serve path (build + open read-only) that a real `serve` uses.
-func setupReloadDump(t *testing.T) (*mcp.ClientSession, string, func()) {
+func setupReloadDump(t *testing.T) (*mcp.ClientSession, string, *dump.Index, func()) {
 	t.Helper()
 	mock := httptest.NewServer(mock1CHandler())
 	client := onec.NewClient(mock.URL, "", "")
@@ -77,7 +77,7 @@ func setupReloadDump(t *testing.T) (*mcp.ClientSession, string, func()) {
 
 	srv := New("test", client, dumpIndex)
 	session, cleanup := connectSession(t, srv, func() { dumpIndex.Close(); mock.Close() })
-	return session, dumpDir, cleanup
+	return session, dumpDir, dumpIndex, cleanup
 }
 
 func callText(t *testing.T, session *mcp.ClientSession, name string, args map[string]any) string {
@@ -128,7 +128,7 @@ func searchTotals(t *testing.T, session *mcp.ClientSession, query string) (smart
 // invisible to all three search modes, and one reload_dump call makes it visible
 // in all three.
 func TestIntegration_ReloadDump_MakesANewModuleSearchable(t *testing.T) {
-	session, dumpDir, cleanup := setupReloadDump(t)
+	session, dumpDir, _, cleanup := setupReloadDump(t)
 	defer cleanup()
 
 	const marker = "МаркерДобавленногоПослеСтарта"
@@ -161,7 +161,7 @@ func TestIntegration_ReloadDump_MakesANewModuleSearchable(t *testing.T) {
 // TestIntegration_ReloadDump_UnchangedDumpReportsNoWork checks the honest answer
 // path over the wire.
 func TestIntegration_ReloadDump_UnchangedDumpReportsNoWork(t *testing.T) {
-	session, _, cleanup := setupReloadDump(t)
+	session, _, _, cleanup := setupReloadDump(t)
 	defer cleanup()
 
 	out := callText(t, session, "reload_dump", nil)
@@ -176,7 +176,7 @@ func TestIntegration_ReloadDump_UnchangedDumpReportsNoWork(t *testing.T) {
 // TestIntegration_ReloadDump_DropsADeletedModule covers the deletion case end to
 // end: smart is the mode that keeps counting a deleted document until a reload.
 func TestIntegration_ReloadDump_DropsADeletedModule(t *testing.T) {
-	session, dumpDir, cleanup := setupReloadDump(t)
+	session, dumpDir, _, cleanup := setupReloadDump(t)
 	defer cleanup()
 
 	const marker = "МаркерУдаляемогоМодуля"
@@ -199,6 +199,45 @@ func TestIntegration_ReloadDump_DropsADeletedModule(t *testing.T) {
 	if s, r, e := searchTotals(t, session, marker); s != 0 || r != 0 || e != 0 {
 		t.Fatalf("deleted module still found after reload_dump: smart=%d regex=%d exact=%d", s, r, e)
 	}
+}
+
+func TestIntegration_RefreshSearchShowsKnownDriftAndRecovers(t *testing.T) {
+	session, dir, idx, cleanup := setupReloadDump(t)
+	defer cleanup()
+
+	const marker = "НовыйМаркерАвтообновления"
+	if err := os.RemoveAll(filepath.Join(dir, "CommonModules")); err != nil {
+		t.Fatal(err)
+	}
+	idx.StartRefresh(t.Context(), 15*time.Millisecond)
+	deadline := time.After(15 * time.Second)
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	waitForSearchText := func(want func(string) bool) {
+		t.Helper()
+		for {
+			out := callText(t, session, "search_code", map[string]any{"query": marker, "mode": "exact"})
+			if want(out) {
+				return
+			}
+			select {
+			case <-deadline:
+				t.Fatalf("required search state did not appear; last answer: %q", out)
+			case <-ticker.C:
+			}
+		}
+	}
+
+	waitForSearchText(func(text string) bool {
+		return strings.HasPrefix(text, "> Внимание: выгрузка изменилась") &&
+			strings.Contains(text, "строк с совпадениями: 0") && strings.Contains(text, "reload_dump")
+	})
+	mkBSL(t, dir, "CommonModules/Свежий/Ext/Module.bsl",
+		"Процедура "+marker+"() Экспорт\nКонецПроцедуры\n")
+	waitForSearchText(func(text string) bool {
+		return strings.HasPrefix(text, "## Результаты поиска") &&
+			strings.Contains(text, "строк с совпадениями: 1")
+	})
 }
 
 // TestIntegration_ReloadDump_AbsentWithoutADump checks the tool is not offered

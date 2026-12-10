@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -200,7 +201,7 @@ func (m *Manifest) sameRevision(prior *Manifest) bool {
 
 // buildManifest creates a new manifest from the current filesystem state.
 // pathToDocID maps relative paths (forward-slash) to their document IDs (module names).
-func buildManifest(dumpDir string, pathToDocID map[string]string) (*Manifest, error) {
+func buildManifest(ctx context.Context, dumpDir string, pathToDocID map[string]string) (*Manifest, error) {
 	m := &Manifest{
 		Version:       manifestVersion,
 		SchemaVersion: dumpIndexSchemaVersion,
@@ -209,6 +210,9 @@ func buildManifest(dumpDir string, pathToDocID map[string]string) (*Manifest, er
 	}
 
 	for relPath, docID := range pathToDocID {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		absPath := filepath.Join(dumpDir, filepath.FromSlash(relPath))
 		info, err := os.Stat(absPath)
 		if err != nil {

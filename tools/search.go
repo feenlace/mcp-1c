@@ -132,7 +132,7 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 			return nil, fmt.Errorf("unknown namespace: %q (allowed: %s)", input.Namespace, extNamespaceValue)
 		}
 
-		matches, stats, err := index.SearchWithStats(dump.SearchParams{
+		matches, stats, selection, err := index.SearchWithSelection(dump.SearchParams{
 			Query:     input.Query,
 			Namespace: input.Namespace,
 			Category:  input.Category,
@@ -144,12 +144,31 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 			return nil, fmt.Errorf("search: %w", err)
 		}
 
-		if stats.Total == 0 && index.ModuleCount() == 0 {
-			return textResult(emptyIndexMessage), nil
+		body := emptyIndexMessage
+		if stats.Total != 0 || !selection.Empty() {
+			body = FormatSearchResultWithStats(matches, stats, input.Query, mode, nil)
 		}
-
-		return textResult(FormatSearchResultWithStats(matches, stats, input.Query, mode, nil)), nil
+		result := textResult(body)
+		if notice := searchFreshnessNotice(selection.Freshness()); notice != "" {
+			result = prependNotice(result, notice)
+		}
+		return result, nil
 	}))
+}
+
+func searchFreshnessNotice(status dump.SearchFreshness) string {
+	switch status {
+	case dump.SearchRefreshing:
+		return "> Внимание: выгрузка изменилась. Поиск использует прежний индекс, пока готовится новый. Повторите поиск позже.\n"
+	case dump.SearchStale:
+		return "> Внимание: выгрузка изменилась, а индекс ещё не обновлён. После завершения выгрузки вызовите reload_dump. Если обновление не удаётся, проверьте доступ к выгрузке и возможность записи в каталог кэша.\n"
+	case dump.SearchRetired:
+		return "> Внимание: ответ получен по предыдущему индексу. Новый индекс уже подключён, повторите search_code.\n"
+	case dump.SearchUnsigned:
+		return "> Диагностика: для этого индекса автоматическая проверка выгрузки недоступна. После новой выгрузки вызовите reload_dump или перезапустите сервер с доступным для записи --cache-dir.\n"
+	default:
+		return ""
+	}
 }
 
 // MatchDisplay holds the display name and optional prefix for a search match.

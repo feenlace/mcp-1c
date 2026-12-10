@@ -286,3 +286,43 @@ func TestServeUnchangedReloadRestoresDumpInfo(t *testing.T) {
 	}
 	assertServeDumpInfo(t, dumpDir, cacheDir, 1)
 }
+
+func TestServeRefreshAttachesNewModuleWhileIdle(t *testing.T) {
+	useServeDumpInfoVersion(t)
+	dumpDir, cacheDir := writeServeDumpInfoFixture(t)
+	idx := openServeIndexReady(t, dumpDir, cacheDir)
+	t.Cleanup(func() { _ = idx.Close() })
+	cpath := assertServeDumpInfo(t, dumpDir, cacheDir, 1)
+
+	added := filepath.Join(dumpDir, "CommonModules", "Issue85", "Ext", "Module.bsl")
+	if err := os.MkdirAll(filepath.Dir(added), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(added, []byte("Процедура IdleRefreshMarker() Экспорт\nКонецПроцедуры\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Observe activation through the mapping before making any calls to the index.
+	idx.StartRefresh(t.Context(), 5*time.Millisecond)
+	deadline := time.After(serveDumpInfoTimeout)
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		data, err := os.ReadFile(filepath.Join(cpath, "dump.json"))
+		var mapping serveDumpInfoFixture
+		if err == nil && json.Unmarshal(data, &mapping) == nil && mapping.Modules == 2 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("the serving index did not attach the new module while idle")
+		case <-ticker.C:
+		}
+	}
+	for _, mode := range []dump.SearchMode{dump.SearchModeSmart, dump.SearchModeExact, dump.SearchModeRegex} {
+		_, total, err := idx.Search(dump.SearchParams{Query: "IdleRefreshMarker", Mode: mode})
+		if err != nil || total != 1 {
+			t.Errorf("first %s search: total=%d err=%v, want one hit", mode, total, err)
+		}
+	}
+}
