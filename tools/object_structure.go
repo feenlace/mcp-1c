@@ -218,7 +218,61 @@ func formatObjectStructure(obj *onec.ObjectStructure) string {
 		b.WriteByte('\n')
 	}
 
+	writeDCS(&b, obj)
+
 	return b.String()
+}
+
+// dcsQueryNotInSchema is what a dataset without a design-time query says. The
+// schema cannot tell why the text is missing: a non-query dataset (object or
+// union) has none, and a report module may assemble or replace the query at
+// runtime, which the HTTP service does not see. Customer-facing RU: no тире.
+const dcsQueryNotInSchema = "Текста запроса в схеме нет. Это набор данных другого вида, " +
+	"или запрос строится в модуле отчёта: найти его можно поиском по выгрузке (search_code).\n"
+
+// writeDCS renders the design-time data composition schema of a Report: one
+// subsection per dataset with its query, then the parameter names.
+//
+// Every datum here comes from the customer's configuration, so it is contained
+// the way the rest of this answer contains it: a dataset and parameter name is
+// an inline code span (a name cannot start a heading or a list item), and a
+// query is a fence whose length is computed from the query, so a query that
+// holds ``` cannot close the block it is printed in.
+func writeDCS(b *strings.Builder, obj *onec.ObjectStructure) {
+	if obj.DCS == nil && !obj.HasDesignTimeDCS {
+		return
+	}
+	// The sections above do not all end in a blank line (tabular parts do not),
+	// and a heading glued to a list item reads as part of the list.
+	if s := b.String(); s != "" && !strings.HasSuffix(s, "\n\n") {
+		b.WriteByte('\n')
+	}
+	b.WriteString("## Схема компоновки данных\n")
+	if obj.DCS == nil || len(obj.DCS.DataSets) == 0 {
+		b.WriteString("\nУ отчёта есть основная схема компоновки данных, но наборов данных 1С не передала.\n")
+	}
+	if obj.DCS != nil {
+		for _, ds := range obj.DCS.DataSets {
+			fmt.Fprintf(b, "\n### Набор данных %s\n", inlineCode(ds.Name))
+			if strings.TrimSpace(ds.Query) == "" {
+				b.WriteString(dcsQueryNotInSchema)
+				continue
+			}
+			b.WriteString(fencedAs(ds.Query, "sdbl"))
+			b.WriteByte('\n')
+		}
+		if len(obj.DCS.Parameters) > 0 {
+			b.WriteString("\n### Параметры\n")
+			for _, p := range obj.DCS.Parameters {
+				line := "- " + inlineCode(p.Name)
+				if title := strings.TrimSpace(p.Title); title != "" && title != p.Name {
+					line += " (" + inlineCode(title) + ")"
+				}
+				b.WriteString(line + "\n")
+			}
+		}
+	}
+	b.WriteByte('\n')
 }
 
 // writeObjectWarnings emits a short RU diagnostics line when the 1C subsystem

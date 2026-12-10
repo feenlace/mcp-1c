@@ -25,6 +25,37 @@ type ObjectStructure struct {
 	// view is visible to the caller instead of being silently trusted as complete.
 	// Mirrors SubsystemForest.Warnings.
 	Warnings []string `json:"warnings,omitempty"`
+	// DCS carries the design-time data composition schema of a Report
+	// (object_type=Report): the datasets of its main schema template with their
+	// query text, and the schema parameters. Nil when the extension did not send
+	// one: an extension without this field, or a report without a main schema.
+	DCS *DCSInfo `json:"dcs,omitempty"`
+	// HasDesignTimeDCS reports that the report has a main data composition schema
+	// template. The extension sends it for every Report; false and absent decode
+	// alike, so only a true value is rendered.
+	HasDesignTimeDCS bool `json:"hasDesignTimeDCS,omitempty"`
+}
+
+// DCSInfo is the design-time data composition schema of a Report: the datasets
+// of its main schema template and the schema parameters. A dataset query is
+// empty when the dataset is not a query one or when the query is assembled in
+// the report module at runtime, which the HTTP service cannot see.
+type DCSInfo struct {
+	DataSets   []DCSDataSet   `json:"dataSets"`
+	Parameters []DCSParameter `json:"parameters,omitempty"`
+}
+
+// DCSDataSet is one dataset of a data composition schema: its name and the
+// design-time query text (empty for a non-query dataset).
+type DCSDataSet struct {
+	Name  string `json:"name"`
+	Query string `json:"query"`
+}
+
+// DCSParameter is one parameter of a data composition schema: its name and title.
+type DCSParameter struct {
+	Name  string `json:"name"`
+	Title string `json:"title,omitempty"`
 }
 
 // SubsystemNode represents one subsystem in a subsystem tree: its member
