@@ -353,14 +353,13 @@ func (opts IndexOptions) observeGenerationContext(ctx context.Context, dir strin
 	return input, err
 }
 
-// beforeGenerationSourceCheck lets tests hold the final observation before publication.
-var beforeGenerationSourceCheck = func(string) {}
+// observeGenerationForVerification lets tests hold or fail the final source sample.
+var observeGenerationForVerification = IndexOptions.observeGenerationContext
 
 func (opts IndexOptions) verifyGenerationSource(dir string, input generationInput) error {
-	beforeGenerationSourceCheck(dir)
-	current, err := opts.observeGenerationContext(input.context(), dir)
+	current, err := observeGenerationForVerification(opts, input.context(), dir)
 	if err != nil {
-		return err
+		return opts.confirmFailedGenerationRead(dir, input, err)
 	}
 	if current.sig != input.sig {
 		return ErrGenerationSourceMoved
@@ -369,6 +368,19 @@ func (opts IndexOptions) verifyGenerationSource(dir string, input generationInpu
 		*input.verifiedAt = current.observedAt
 	}
 	return nil
+}
+
+// An export can remove a file between the directory listing and stat. A failed
+// read alone cannot establish drift or make a normal startup failure retryable.
+func (opts IndexOptions) confirmFailedGenerationRead(dir string, input generationInput, readErr error) error {
+	if err := input.context().Err(); err != nil {
+		return err
+	}
+	current, err := opts.observeGenerationContext(input.context(), dir)
+	if err == nil && current.sig != input.sig {
+		return fmt.Errorf("%w: %w", ErrGenerationSourceMoved, readErr)
+	}
+	return readErr
 }
 
 // generationSourceError distinguishes a source read failure from a cache write failure.
@@ -1431,9 +1443,7 @@ func (opts IndexOptions) buildGeneration(dir, cpath string, input generationInpu
 	if err := opts.buildGenerationInto(ctx, dir, tmpDir, input.layout); err != nil {
 		var sourceErr generationSourceError
 		if errors.As(err, &sourceErr) {
-			if verifyErr := opts.verifyGenerationSource(dir, input); errors.Is(verifyErr, ErrGenerationSourceMoved) {
-				return nil, fmt.Errorf("%w: %v", verifyErr, err)
-			}
+			err = opts.confirmFailedGenerationRead(dir, input, err)
 		}
 		return nil, fmt.Errorf("building generation %q: %w", gensig, err)
 	}

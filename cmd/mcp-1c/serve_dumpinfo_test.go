@@ -6,10 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/feenlace/mcp-1c/dump"
+	"github.com/feenlace/mcp-1c/tools"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const serveDumpInfoTimeout = 30 * time.Second
@@ -285,6 +289,64 @@ func TestServeUnchangedReloadRestoresDumpInfo(t *testing.T) {
 		t.Fatalf("unchanged Reload = %+v, %v", rep, err)
 	}
 	assertServeDumpInfo(t, dumpDir, cacheDir, 1)
+}
+
+func TestServeWithoutCacheExplainsWorkingRestart(t *testing.T) {
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("LOCALAPPDATA", "")
+	default:
+		t.Setenv("XDG_CACHE_HOME", "")
+		t.Setenv("HOME", "")
+	}
+	dumpDir, _ := writeServeDumpInfoFixture(t)
+	if _, err := (dump.IndexOptions{}).CacheDir(dumpDir, ""); err == nil {
+		t.Fatal("fixture still has a cache path")
+	}
+
+	idx := openServeIndexReady(t, dumpDir, "")
+	closeFirst := sync.OnceFunc(func() {
+		if err := idx.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(closeFirst)
+	idx.StartRefresh(t.Context(), 5*time.Millisecond)
+	added := filepath.Join(dumpDir, "CommonModules", "Issue85", "Ext", "Module.bsl")
+	if err := os.MkdirAll(filepath.Dir(added), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(added, []byte("Процедура CachelessMarker() Экспорт\nКонецПроцедуры\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(idx *dump.Index) string {
+		t.Helper()
+		res, err := tools.NewSearchCodeHandler(idx)(t.Context(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{
+				Name:      "search_code",
+				Arguments: json.RawMessage(`{"query":"CachelessMarker","mode":"smart"}`),
+			},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("search_code: %v, %v", res, err)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+	text := call(idx)
+	for _, want := range []string{"модулей с совпадениями: 0", "После повторной выгрузки перезапустите сервер.", "доступный для записи --cache-dir"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("cacheless search omitted %q: %s", want, text)
+		}
+	}
+	closeFirst()
+
+	restarted := openServeIndexReady(t, dumpDir, "")
+	t.Cleanup(func() { _ = restarted.Close() })
+	restarted.StartRefresh(t.Context(), 5*time.Millisecond)
+	if text := call(restarted); !strings.Contains(text, "модулей с совпадениями: 1") {
+		t.Fatalf("same settings restart did not pick up the exported module: %s", text)
+	}
 }
 
 func TestServeRefreshAttachesNewModuleWhileIdle(t *testing.T) {

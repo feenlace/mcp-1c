@@ -65,29 +65,30 @@ func protectedRegistration(reg *readerRegistration) bool {
 	return reg != nil && !reg.claimless && !reg.lost.Load()
 }
 
-// StartRefresh runs the Community serving index's periodic maintenance until its
-// service or index lifetime ends. Library construction alone starts no worker.
-func (idx *Index) StartRefresh(ctx context.Context, interval time.Duration) {
-	idx.startRefresh(ctx, interval, idx.options.observeGenerationContext)
+// StartRefresh runs Community serving maintenance. Its returned cancellation
+// stops only maintenance so the transport may still drain foreground calls.
+func (idx *Index) StartRefresh(ctx context.Context, interval time.Duration) context.CancelFunc {
+	// Signal cancellation must also unblock an admitted manual rebuild that the
+	// SDK is waiting to drain. The return value deliberately has narrower scope.
+	stopIndexCancellation := context.AfterFunc(ctx, idx.cancel)
+	context.AfterFunc(idx.ctx, func() { stopIndexCancellation() })
+	return idx.startRefresh(ctx, interval, idx.options.observeGenerationContext)
 }
 
-func (idx *Index) startRefresh(ctx context.Context, interval time.Duration, observe func(context.Context, string) (generationInput, error)) {
+func (idx *Index) startRefresh(ctx context.Context, interval time.Duration, observe func(context.Context, string) (generationInput, error)) context.CancelFunc {
+	ctx, cancel := context.WithCancel(ctx)
 	idx.mu.Lock()
 	if idx.refreshDone != nil || idx.ctx.Err() != nil {
 		idx.mu.Unlock()
-		return
+		cancel()
+		return cancel
 	}
 	done := make(chan struct{})
 	idx.refreshDone = done
 	idx.mu.Unlock()
 
-	// The MCP SDK drains in-flight commands on signal. Cancel the index lifetime
-	// at the same time so an admitted manual rebuild can cooperate with that drain.
-	stopService := context.AfterFunc(ctx, idx.cancel)
 	go func() {
 		defer close(done)
-		defer stopService()
-		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		stop := context.AfterFunc(idx.ctx, cancel)
 		defer stop()
@@ -121,6 +122,7 @@ func (idx *Index) startRefresh(ctx context.Context, interval time.Duration, obse
 			timer.Reset(interval)
 		}
 	}()
+	return cancel
 }
 
 func (idx *Index) refreshOnce(ctx context.Context, observe func(context.Context, string) (generationInput, error)) {

@@ -271,20 +271,21 @@ func TestRefreshManualUsesNormalPolicyAfterAutomaticClaimRefusal(t *testing.T) {
 func holdGenerationSourceCheck(t *testing.T, dir string) (held <-chan struct{}, release func()) {
 	t.Helper()
 	entered, proceed := make(chan struct{}), make(chan struct{})
-	original := beforeGenerationSourceCheck
+	original := observeGenerationForVerification
 	release = sync.OnceFunc(func() { close(proceed) })
 	var gate sync.Once
-	beforeGenerationSourceCheck = func(path string) {
+	observeGenerationForVerification = func(opts IndexOptions, ctx context.Context, path string) (generationInput, error) {
 		if path == dir {
 			gate.Do(func() {
 				close(entered)
 				<-proceed
 			})
 		}
+		return original(opts, ctx, path)
 	}
 	t.Cleanup(func() {
 		release()
-		beforeGenerationSourceCheck = original
+		observeGenerationForVerification = original
 	})
 	return entered, release
 }
@@ -418,4 +419,98 @@ func TestRefreshServiceCadenceIsIndependentOfSearchAndJoinsOnClose(t *testing.T)
 	default:
 		t.Fatal("closing the index left its worker running")
 	}
+}
+
+func TestColdGenerationConfirmsMovementAfterFinalSourceReadError(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		name := "unchanged source"
+		if changed {
+			name = "file disappeared during final traversal"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir, cacheDir := t.TempDir(), t.TempDir()
+			module := "CommonModules/Original/Ext/Module.bsl"
+			mkBSLFile(t, dir, module, "// original export\n")
+			originalSignature := mustGenSig(t, dir)
+
+			initialObserve := observeGenerationForVerification
+			t.Cleanup(func() { observeGenerationForVerification = initialObserve })
+			observeGenerationForVerification = func(_ IndexOptions, _ context.Context, path string) (generationInput, error) {
+				target := filepath.Join(path, module)
+				if changed {
+					if err := os.Remove(target); err != nil {
+						t.Fatal(err)
+					}
+					mkBSLFile(t, dir, "CommonModules/Replacement/Ext/Module.bsl",
+						"Процедура "+refreshMarker+"() Экспорт\nКонецПроцедуры\n")
+				}
+				err := fs.ErrPermission
+				if changed {
+					err = fs.ErrNotExist
+				}
+				return generationInput{}, &fs.PathError{Op: "lstat", Path: target, Err: err}
+			}
+			gen, err := PrepareServeGeneration(t.Context(), dir, cacheDir, false)
+			if gen != nil {
+				gen.Release()
+				t.Fatal("failed final source read published a generation")
+			}
+			if changed {
+				if !errors.Is(err, ErrGenerationSourceMoved) || !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("changed source did not return retryable movement: %v", err)
+				}
+			} else if !errors.Is(err, fs.ErrPermission) || errors.Is(err, ErrGenerationSourceMoved) {
+				t.Fatalf("ordinary source read failure was misclassified: %v", err)
+			}
+			if GenerationReady(dir, cacheDir, originalSignature) {
+				t.Fatal("generation became READY after the failed final read")
+			}
+			if changed {
+				observeGenerationForVerification = initialObserve
+				gen, err := PrepareServeGeneration(t.Context(), dir, cacheDir, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				idx := NewServePlaceholder(dir)
+				idx.FinishServeOpen(cacheDir, gen, nil)
+				t.Cleanup(func() { _ = idx.Close() })
+				refreshSearch(t, idx, SearchModeSmart, 1, SearchCurrent)
+			}
+		})
+	}
+}
+
+func TestRefreshStoppingMaintenanceCancelsBeforePublicationAndKeepsIndexOpen(t *testing.T) {
+	idx, dir, cacheDir := refreshFixture(t)
+	mkBSLFile(t, dir, "CommonModules/Added/Ext/Module.bsl", "Процедура "+refreshMarker+"() Экспорт\nКонецПроцедуры\n")
+	target := mustGenSig(t, dir)
+	held, release := holdGenerationSourceCheck(t, dir)
+	stopRefresh := idx.StartRefresh(t.Context(), 5*time.Millisecond)
+	t.Cleanup(func() {
+		stopRefresh()
+		release()
+		waitRefreshTest(t, idx.refreshDone)
+	})
+	waitRefreshTest(t, held)
+	refreshSearch(t, idx, SearchModeSmart, 0, SearchRefreshing)
+	stopRefresh()
+	release()
+	waitRefreshTest(t, idx.refreshDone)
+	if GenerationReady(dir, cacheDir, target) {
+		t.Fatal("cancellation published the pending generation")
+	}
+	cpath, err := idx.options.CacheDir(dir, cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range mustReadRefreshDir(t, generationsDir(cpath)) {
+		if strings.HasPrefix(entry.Name(), buildTmpPrefix) {
+			t.Fatal("the cancelled maintenance left its private build behind")
+		}
+	}
+	refreshSearch(t, idx, SearchModeSmart, 0, SearchStale)
+	if report, err := idx.Reload(); err != nil || !report.Changed {
+		t.Fatalf("maintenance cancellation stopped independent manual reload: %+v, %v", report, err)
+	}
+	refreshSearch(t, idx, SearchModeExact, 1, SearchCurrent)
 }

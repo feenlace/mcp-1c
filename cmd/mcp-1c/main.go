@@ -412,10 +412,15 @@ func main() {
 
 	s := server.NewWithOptions(version, client, dumpIndex, localOptions)
 
+	var transport mcp.Transport = &mcp.StdioTransport{}
 	if dumpIndex != nil {
-		dumpIndex.StartRefresh(serveCtx, serveRefreshInterval)
+		stopRefresh := dumpIndex.StartRefresh(serveCtx, serveRefreshInterval)
+		transport = &mcp.IOTransport{
+			Reader: serveInput{ReadCloser: os.Stdin, stopRefresh: stopRefresh},
+			Writer: serveOutput{Writer: os.Stdout},
+		}
 	}
-	runErr := s.Run(serveCtx, &mcp.StdioTransport{})
+	runErr := s.Run(serveCtx, transport)
 	interrupted := serveCtx.Err() != nil && errors.Is(runErr, context.Canceled)
 	stopServing()
 	if dumpIndex != nil {

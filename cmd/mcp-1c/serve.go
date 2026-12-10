@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"time"
 
@@ -11,6 +12,25 @@ import (
 )
 
 const serveRefreshInterval = time.Minute
+
+// Observe the raw input ending while leaving the SDK in charge of framing.
+type serveInput struct {
+	io.ReadCloser
+	stopRefresh context.CancelFunc
+}
+
+func (input serveInput) Read(buf []byte) (int, error) {
+	n, err := input.ReadCloser.Read(buf)
+	if err != nil {
+		input.stopRefresh()
+	}
+	return n, err
+}
+
+// The stock SDK stdio transport leaves stdout open on session close.
+type serveOutput struct{ io.Writer }
+
+func (serveOutput) Close() error { return nil }
 
 // openServeIndexLocal opens the --dump search index for SERVING without ever
 // blocking the MCP initialize handshake and — crucially — WITHOUT taking the
