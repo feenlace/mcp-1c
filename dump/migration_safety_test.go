@@ -2,7 +2,9 @@ package dump
 
 import (
 	"errors"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -519,5 +521,345 @@ func TestFlatAdoptionAndIncrementalMutationRequireAdmittedManifest(t *testing.T)
 				t.Fatalf("missing writer stamp did not stop before mutation: %v", err)
 			}
 		})
+	}
+}
+
+func TestFlatMigrationIncompleteRollbackStopsStartup(t *testing.T) {
+	dir, cache, peerCache := t.TempDir(), t.TempDir(), t.TempDir()
+	migWriteModule(t, dir, "CommonModules/Original/Ext/Module.bsl", "// FlatRollbackMarker\n")
+	if err := BuildCache(dir, cache, false); err != nil {
+		t.Fatal(err)
+	}
+	sig := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, peerCache, sig); err != nil {
+		t.Fatal(err)
+	}
+	cpath := migCachePath(t, dir, cache)
+	peerPath := generationDir(migCachePath(t, dir, peerCache), sig)
+	target := generationDir(cpath, sig)
+	flatShard := filepath.Join(cpath, "shard_0")
+	before := snapshotFlatMigrationTree(t, flatShard)
+	originalManifest, err := os.ReadFile(manifestPath(cpath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalMove, originalBuild := moveFlatCacheEntry, buildFullGeneration
+	defer func() { moveFlatCacheEntry, buildFullGeneration = originalMove, originalBuild }()
+	buildFullGeneration = func(IndexOptions, generationInput, string, string) (*generationCertificate, error) {
+		t.Fatal("terminal rollback must not reach the common producer")
+		return nil, nil
+	}
+	var staged string
+	moveFlatCacheEntry = func(source, dest string) error {
+		if dest == target {
+			staged = source
+			if err := os.Mkdir(flatShard, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(flatShard, "peer-entry"), []byte("occupied flat path"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(peerPath, target); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return originalMove(source, dest)
+	}
+	gen, err := PrepareServeGeneration(t.Context(), dir, cache, false)
+	if gen != nil {
+		gen.Release()
+	}
+	preserved, readErr := os.ReadFile(manifestPath(staged))
+	var rollbackErr flatMigrationRollbackError
+	if gen != nil || !errors.As(err, &rollbackErr) || staged == "" || readErr != nil || string(preserved) != string(originalManifest) {
+		t.Fatalf("incomplete rollback must fail startup and keep the original manifest: returned generation=%t, err=%v, retained manifest read=%v", gen != nil, err, readErr)
+	}
+	if filepath.Dir(staged) != filepath.Dir(cpath) {
+		t.Fatal("unstored flat entries are in a live cache cleanup scope")
+	}
+	if !strings.Contains(err.Error(), staged) || !maps.Equal(snapshotFlatMigrationTree(t, filepath.Join(staged, "shard_0")), before) {
+		t.Fatal("terminal error did not preserve the path and original shard bytes")
+	}
+	if _, err := os.Stat(manifestPath(cpath)); !os.IsNotExist(err) {
+		t.Fatalf("partial flat cache was given an admission manifest: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(flatShard, "peer-entry"))
+	if err != nil || string(data) != "occupied flat path" {
+		t.Fatalf("rollback overwrote the competing entry: %q, %v", data, err)
+	}
+	claims, err := os.ReadDir(filepath.Join(target, "readers"))
+	if err != nil && !os.IsNotExist(err) || len(claims) != 0 {
+		t.Fatalf("concurrent READY winner leaked a claim: %v, %v", claims, err)
+	}
+	privateClaims, err := os.ReadDir(filepath.Join(staged, "readers"))
+	if err != nil && !os.IsNotExist(err) || len(privateClaims) != 0 {
+		t.Fatalf("migration staging leaked a claim: %v, %v", privateClaims, err)
+	}
+}
+
+func snapshotFlatMigrationTree(t *testing.T, path string) map[string]string {
+	t.Helper()
+	digests := make(map[string]string)
+	err := filepath.WalkDir(path, func(file string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(path, file)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(file)
+		if err == nil {
+			digests[rel] = generationDigest(data)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digests
+}
+
+func TestFlatMigrationRestoredOrNotStartedFallsBackOnce(t *testing.T) {
+	for _, name := range []string{"staging refusal before moves", "failed publication with complete rollback"} {
+		t.Run(name, func(t *testing.T) {
+			dir, cache := t.TempDir(), t.TempDir()
+			migWriteModule(t, dir, "CommonModules/Original/Ext/Module.bsl", "// FlatSafeFallbackMarker\n")
+			if err := BuildCache(dir, cache, false); err != nil {
+				t.Fatal(err)
+			}
+			cpath := migCachePath(t, dir, cache)
+			target := generationDir(cpath, mustGenSig(t, dir))
+			flat := filepath.Join(cpath, "shard_0")
+			before := snapshotFlatMigrationTree(t, flat)
+			stamped, err := os.ReadFile(manifestPath(cpath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			move, moveEmpty, build := moveFlatCacheEntry, moveEmptyMigrationStage, buildFullGeneration
+			defer func() { moveFlatCacheEntry, moveEmptyMigrationStage, buildFullGeneration = move, moveEmpty, build }()
+			moves, builds := 0, 0
+			moveFlatCacheEntry = func(source, dest string) error {
+				moves++
+				if dest == target {
+					return &os.LinkError{Op: "rename", Old: source, New: dest, Err: os.ErrPermission}
+				}
+				return move(source, dest)
+			}
+			if name == "staging refusal before moves" {
+				moveEmptyMigrationStage = func(source, dest string) error {
+					if err := os.Mkdir(dest, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					defer os.Remove(dest)
+					err := moveEmpty(source, dest)
+					if err == nil {
+						t.Fatal("exclusive move unexpectedly replaced an occupied sibling")
+					}
+					return err
+				}
+			}
+			buildFullGeneration = func(opts IndexOptions, input generationInput, dump, targetDir string) (*generationCertificate, error) {
+				builds++
+				after, err := os.ReadFile(manifestPath(cpath))
+				if err != nil || string(after) != string(stamped) || !maps.Equal(snapshotFlatMigrationTree(t, flat), before) {
+					t.Fatalf("fallback started before flat originals were restored: %v", err)
+				}
+				return build(opts, input, dump, targetDir)
+			}
+			gen, err := PrepareServeGeneration(t.Context(), dir, cache, false)
+			if err != nil || gen == nil {
+				t.Fatalf("recoverable startup failed: %v", err)
+			}
+			gen.Release()
+			if builds != 1 || name == "staging refusal before moves" && moves != 0 ||
+				name == "failed publication with complete rollback" && moves != 3 {
+				t.Fatalf("unexpected owner counts: %d producer builds and %d moves", builds, moves)
+			}
+			if found, err := filepath.Glob(filepath.Join(cache, flatMigrationPrefix+"*")); err != nil || len(found) != 0 {
+				t.Fatalf("complete rollback unexpectedly retained a stage: %v, %v", found, err)
+			}
+		})
+	}
+}
+
+func TestFlatMigrationOccupiedManifestIsPreserved(t *testing.T) {
+	for _, entry := range []string{"serve", "legacy open", "exported adoption"} {
+		t.Run(entry, func(t *testing.T) {
+			dir, cache := t.TempDir(), t.TempDir()
+			migWriteModule(t, dir, "CommonModules/Original/Ext/Module.bsl", "// FlatOccupiedManifestMarker\n")
+			if err := BuildCache(dir, cache, false); err != nil {
+				t.Fatal(err)
+			}
+			cpath := migCachePath(t, dir, cache)
+			target := generationDir(cpath, mustGenSig(t, dir))
+			flat := filepath.Join(cpath, "shard_0")
+			before := snapshotFlatMigrationTree(t, flat)
+			stamped, err := os.ReadFile(manifestPath(cpath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			origMove, origBuild := moveFlatCacheEntry, buildFullGeneration
+			defer func() { moveFlatCacheEntry, buildFullGeneration = origMove, origBuild }()
+			buildFullGeneration = func(IndexOptions, generationInput, string, string) (*generationCertificate, error) {
+				t.Fatal("incomplete restoration reached the full builder")
+				return nil, nil
+			}
+			const competing = "replacement created by the other fixture writer"
+			moveFlatCacheEntry = func(src, dst string) error {
+				if dst == target {
+					if err := os.WriteFile(manifestPath(cpath), []byte(competing), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					return &os.LinkError{Op: "rename", Old: src, New: dst, Err: os.ErrPermission}
+				}
+				return origMove(src, dst)
+			}
+			switch entry {
+			case "serve":
+				gen, attemptErr := PrepareServeGeneration(t.Context(), dir, cache, false)
+				gen.Release()
+				err = attemptErr
+			case "legacy open":
+				idx, attemptErr := OpenForServe(dir, cache)
+				if idx != nil {
+					_ = idx.Close()
+				}
+				err = attemptErr
+			case "exported adoption":
+				_, _, err = AdoptFlatGeneration(dir, cache)
+			}
+			var rollbackErr flatMigrationRollbackError
+			if !errors.As(err, &rollbackErr) || !strings.Contains(err.Error(), rollbackErr.stage) ||
+				!errors.Is(rollbackErr.cause, os.ErrPermission) {
+				t.Fatalf("entry %q did not expose a typed rollback error: %v", entry, err)
+			}
+			ours, err := os.ReadFile(manifestPath(rollbackErr.stage))
+			if err != nil || string(ours) != string(stamped) {
+				t.Fatalf("unrestored original manifest changed: %v", err)
+			}
+			replacement, err := os.ReadFile(manifestPath(cpath))
+			if err != nil || string(replacement) != competing || !maps.Equal(snapshotFlatMigrationTree(t, flat), before) {
+				t.Fatalf("rollback changed the competing manifest or original shard: %v", err)
+			}
+			assertNoPrivateGeneration(t, cpath, filepath.Base(target))
+		})
+	}
+}
+
+func TestInterruptedFlatMigrationHelper(t *testing.T) {
+	if os.Getenv("MCP_1C_FLATMOVETEST_HELPER") != "1" {
+		return
+	}
+	dumpDir := os.Getenv("MCP_1C_FLATMOVETEST_DUMP")
+	cacheDir := os.Getenv("MCP_1C_FLATMOVETEST_CACHE")
+	statusFile := os.Getenv("MCP_1C_FLATMOVETEST_STATUS")
+	original := moveFlatCacheEntry
+	moveFlatCacheEntry = func(src, dst string) error {
+		if err := original(src, dst); err != nil {
+			return err
+		}
+		if filepath.Base(src) == "shard_0" {
+			if err := os.WriteFile(statusFile, []byte(filepath.Dir(dst)), 0o600); err != nil {
+				return err
+			}
+			// The parent terminates this task-owned process after the actual
+			// manifest and first shard move. No Go rollback defer will run.
+			for {
+				time.Sleep(time.Second)
+			}
+		}
+		return nil
+	}
+	gen, err := PrepareServeGeneration(t.Context(), dumpDir, cacheDir, false)
+	gen.Release()
+	t.Fatalf("child did not reach the crash checkpoint: %v", err)
+}
+
+func TestFlatMigrationInterruptionRetainsFilesAcrossCleanup(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	migWriteModule(t, dir, "CommonModules/Original/Ext/Module.bsl", "// FlatCrashRetainedMarker\n")
+	if err := BuildCache(dir, cache, false); err != nil {
+		t.Fatal(err)
+	}
+	cpath := migCachePath(t, dir, cache)
+	stamped, err := os.ReadFile(manifestPath(cpath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotFlatMigrationTree(t, filepath.Join(cpath, "shard_0"))
+	status := filepath.Join(t.TempDir(), "moved")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInterruptedFlatMigrationHelper$", "-test.timeout=30s")
+	cmd.Env = append(os.Environ(),
+		"MCP_1C_FLATMOVETEST_HELPER=1", "MCP_1C_FLATMOVETEST_DUMP="+dir,
+		"MCP_1C_FLATMOVETEST_CACHE="+cache, "MCP_1C_FLATMOVETEST_STATUS="+status,
+	)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	exited := false
+	defer func() {
+		if !exited {
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	}()
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	var moved string
+	for moved == "" {
+		if data, err := os.ReadFile(status); err == nil && len(data) > 0 {
+			moved = string(data)
+			break
+		}
+		select {
+		case err := <-done:
+			exited = true
+			t.Fatalf("child exited before moving any original shard: %v", err)
+		case <-deadline.C:
+			t.Fatal("timed out waiting for the first actual shard move")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	exited = true
+	if err == nil {
+		t.Fatal("child unexpectedly exited cleanly")
+	}
+	if filepath.Dir(moved) != filepath.Dir(cpath) || !strings.HasPrefix(filepath.Base(moved), flatMigrationPrefix) {
+		t.Fatalf("crashed migration left its originals in a cleanup scope: %q", moved)
+	}
+	retained, err := os.ReadFile(manifestPath(moved))
+	if err != nil || string(retained) != string(stamped) || !maps.Equal(snapshotFlatMigrationTree(t, filepath.Join(moved, "shard_0")), before) {
+		t.Fatalf("original staged files missing after abrupt stop: %v", err)
+	}
+
+	// Age only the isolated staging tree. Both legacy cleanup scopes would be
+	// reachable if the migration directory were placed below cpath.
+	stale := time.Now().Add(-2 * buildDirStaleAfter)
+	if err := filepath.WalkDir(moved, func(path string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Chtimes(path, stale, stale)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reapStaleBuildDirs(cpath); err != nil {
+		t.Fatal(err)
+	}
+	removeFlatCacheContents(cpath)
+	retained, err = os.ReadFile(manifestPath(moved))
+	if err != nil || string(retained) != string(stamped) || !maps.Equal(snapshotFlatMigrationTree(t, filepath.Join(moved, "shard_0")), before) {
+		t.Fatalf("real cache cleanup removed preserved files: %v", err)
+	}
+	separate := openReloadableIndex(t, dir, t.TempDir())
+	if s, r, e := countAllModes(t, separate, "FlatCrashRetainedMarker"); s != 1 || r != 1 || e != 1 {
+		t.Fatalf("the separate cache did not serve the source dump: %d/%d/%d", s, r, e)
 	}
 }

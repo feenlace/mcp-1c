@@ -1783,6 +1783,10 @@ func OpenForServe(dir, cacheDir string) (*Index, error) {
 		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout)
 	}
 	_, reg, migrated, mErr := opts.migrateFlatToGeneration(dir, cpath, input, withClaim)
+	var rollbackErr flatMigrationRollbackError
+	if errors.As(mErr, &rollbackErr) {
+		return nil, mErr
+	}
 	if mErr != nil {
 		slog.Warn("dump: flat→generation migration failed; using legacy flat cache",
 			"dir", dir, "error", mErr)
@@ -2025,44 +2029,133 @@ func flatCacheManifest(cpath string) (*Manifest, bool) {
 // READY-and-unclaimed. On the concurrent-adopter branch there is no such phase —
 // the generation being deferred to is someone else's, already published — so the
 // claim taken there is the ordinary post-adopt one.
-func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifest, claim buildClaim) (*readerRegistration, bool, error) {
+const flatMigrationPrefix = ".flat-migration-"
+
+type flatMigrationRollbackError struct {
+	stage          string
+	cause, restore error
+}
+
+func (e flatMigrationRollbackError) Error() string {
+	return fmt.Sprintf("legacy flat index migration stopped: %v. Restoring the original files failed: %v. "+
+		"Keep %q with the original cache. Use a separate writable --cache-dir to rebuild from the dump.",
+		e.cause, e.restore, e.stage)
+}
+
+func (e flatMigrationRollbackError) Unwrap() error { return e.restore }
+
+type flatCacheMove struct{ from, to string }
+
+var moveFlatCacheEntry = os.Rename
+var moveEmptyMigrationStage = renameWithoutReplace
+
+func createFlatMigrationStage(cpath, gensig string) (string, error) {
+	cpath, err := filepath.Abs(cpath)
+	if err != nil {
+		return "", err
+	}
 	gensDir := generationsDir(cpath)
 	if err := os.MkdirAll(gensDir, 0o755); err != nil {
-		return nil, false, fmt.Errorf("creating generations dir: %w", err)
+		return "", err
 	}
-	tmpDir, err := os.MkdirTemp(gensDir, buildTmpPrefix+gensig+"-")
+	tmp, err := os.MkdirTemp(gensDir, buildTmpPrefix+gensig+"-")
 	if err != nil {
-		return nil, false, fmt.Errorf("creating migration temp dir: %w", err)
+		return "", err
 	}
+	// The empty wrapper inherits access from the ordinary generation
+	// parent. Move it outside both stock cleanup scopes before it can
+	// contain the only copy of any flat cache file.
+	stage := filepath.Join(filepath.Dir(cpath),
+		flatMigrationPrefix+filepath.Base(cpath)+"-"+strings.TrimPrefix(filepath.Base(tmp), buildTmpPrefix))
+	if err := moveEmptyMigrationStage(tmp, stage); err != nil {
+		return "", errors.Join(err, os.Remove(tmp))
+	}
+	return stage, nil
+}
 
-	type move struct{ from, to string }
-	var moved []move
-	committed := false
+func restoreFlatCache(cpath string, shardDirs []string, originalShards []fs.FileInfo, moved []flatCacheMove) error {
+	if len(moved) == 0 {
+		return nil
+	}
+	var failure error
+	for i := len(moved) - 1; i >= 1; i-- {
+		entry := moved[i]
+		if err := renameWithoutReplace(entry.to, entry.from); err != nil {
+			failure = errors.Join(failure, fmt.Errorf("restoring %q: %w", entry.from, err))
+		}
+	}
+	// The admission manifest is restored only once the entire original shard
+	// set is back, including any shard the failed forward move never took.
+	if failure != nil {
+		return failure
+	}
+	if !slices.Equal(cacheShardDirs(cpath), shardDirs) {
+		return fmt.Errorf("the original flat shard set is no longer present")
+	}
+	for i, path := range shardDirs {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(info, originalShards[i]) {
+			return fmt.Errorf("flat shard %q has changed since admission", path)
+		}
+	}
+	manifest := moved[0]
+	if err := renameWithoutReplace(manifest.to, manifest.from); err != nil {
+		return fmt.Errorf("restoring %q: %w", manifest.from, err)
+	}
+	return nil
+}
+
+func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifest, claim buildClaim) (reg *readerRegistration, published bool, err error) {
+	originalShards := make([]fs.FileInfo, len(shardDirs))
+	for i, path := range shardDirs {
+		// File.Stat captures the identity now on Windows as well as Unix.
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, false, fmt.Errorf("opening admitted flat shard %q: %w", path, err)
+		}
+		info, statErr := file.Stat()
+		if err := errors.Join(statErr, file.Close()); err != nil {
+			return nil, false, fmt.Errorf("checking admitted flat shard %q: %w", path, err)
+		}
+		if !info.IsDir() {
+			return nil, false, fmt.Errorf("admitted flat shard %q is no longer a directory", path)
+		}
+		originalShards[i] = info
+	}
+	stage, err := createFlatMigrationStage(cpath, gensig)
+	if err != nil {
+		return nil, false, fmt.Errorf("creating protected migration staging: %w", err)
+	}
+	genDir := generationDir(cpath, gensig)
+	var moved []flatCacheMove
+	var publicationLost bool
 	defer func() {
-		if committed {
+		if published {
 			return
 		}
-		// Restore the flat layout (reverse order) so a failed migration leaves a
-		// working flat cache, then drop the temp dir.
-		for i := len(moved) - 1; i >= 0; i-- {
-			if rbErr := os.Rename(moved[i].to, moved[i].from); rbErr != nil {
-				slog.Warn("migration rollback: could not restore flat cache entry",
-					"from", moved[i].to, "to", moved[i].from, "error", rbErr)
-			}
+		if restoreErr := restoreFlatCache(cpath, shardDirs, originalShards, moved); restoreErr != nil {
+			err = flatMigrationRollbackError{stage: stage, cause: err, restore: restoreErr}
+			return
 		}
-		if rmErr := os.RemoveAll(tmpDir); rmErr != nil {
-			slog.Warn("migration: could not remove temp dir after rollback", "path", tmpDir, "error", rmErr)
+		if rmErr := os.RemoveAll(stage); rmErr != nil {
+			slog.Warn("migration: could not remove stage after restoring the flat cache", "path", stage, "error", rmErr)
+		}
+		if publicationLost && generationReadyDir(genDir) {
+			reg, err = claimBuiltGeneration(genDir, claim)
 		}
 	}()
 
 	// Move and verify the admitted stamp before taking any shard. A writer
 	// must remove that same stamp before it can change the shards.
-	src, dst := manifestPath(cpath), manifestPath(tmpDir)
-	if err := os.Rename(src, dst); err != nil {
+	src, dst := manifestPath(cpath), manifestPath(stage)
+	if err := moveFlatCacheEntry(src, dst); err != nil {
 		return nil, false, fmt.Errorf("moving admitted flat manifest: %w", err)
 	}
-	moved = append(moved, move{from: src, to: dst})
-	manifest, err := LoadManifest(tmpDir)
+	moved = append(moved, flatCacheMove{from: src, to: dst})
+	manifest, err := LoadManifest(stage)
 	if err != nil {
 		return nil, false, err
 	}
@@ -2070,49 +2163,30 @@ func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifes
 		return nil, false, fmt.Errorf("flat manifest changed after admission")
 	}
 
-	// Moving shard directories preserves the already-built index.
 	for _, sd := range shardDirs {
-		dst := filepath.Join(tmpDir, filepath.Base(sd))
-		if err := os.Rename(sd, dst); err != nil {
+		dst := filepath.Join(stage, filepath.Base(sd))
+		if err := moveFlatCacheEntry(sd, dst); err != nil {
 			return nil, false, fmt.Errorf("moving flat shard %s: %w", filepath.Base(sd), err)
 		}
-		moved = append(moved, move{from: sd, to: dst})
+		moved = append(moved, flatCacheMove{from: sd, to: dst})
 	}
 
-	// Write READY LAST, then adopt atomically (temp → g/<gensig>).
-	if err := writeReadySentinel(tmpDir, gensig); err != nil {
+	if err := writeReadySentinel(stage, gensig); err != nil {
 		return nil, false, fmt.Errorf("writing READY sentinel: %w", err)
 	}
-
-	// The claim goes in BEFORE the adopt, so the generation is already held the
-	// instant it becomes visible. See buildGeneration's doc comment.
-	var reg *readerRegistration
 	if claim {
-		if reg, err = claimReader(tmpDir, generationDir(cpath, gensig)); err != nil {
+		if reg, err = claimReader(stage, genDir); err != nil {
 			return nil, false, fmt.Errorf("claiming the generation %q this migration adopted: %w", gensig, err)
 		}
 	}
 
-	genDir := generationDir(cpath, gensig)
-	if err := os.Rename(tmpDir, genDir); err != nil {
-		// The claim never reached the arena. Close removes it from the temp dir it
-		// is still in, and does not block, because its heartbeat never started.
+	if err := moveFlatCacheEntry(stage, genDir); err != nil {
+		// The private claim has never acquired its published path. Release it
+		// before restoring files or acquiring a concurrent winner's claim.
 		reg.Close()
-		if generationReadyDir(genDir) {
-			// A concurrent migrator/builder adopted this gensig first. Leave
-			// committed=false so the deferred rollback restores our flat cache as a
-			// fallback; the winner's equivalent (same-gensig) generation is what
-			// callers open — and, being someone else's already-published generation,
-			// it can only be claimed post-adopt.
-			slog.Info("migration: a concurrent process adopted this generation first; "+
-				"keeping the flat cache as fallback", "gen", gensig)
-			reg, err := claimBuiltGeneration(genDir, claim)
-			return reg, false, err
-		}
+		publicationLost = generationReadyDir(genDir)
 		return nil, false, fmt.Errorf("adopting migrated generation %q: %w", gensig, err)
 	}
-	committed = true
-	// The entry moved with the directory; only now does reg.path name a real file.
 	reg.start()
 	return reg, true, nil
 }

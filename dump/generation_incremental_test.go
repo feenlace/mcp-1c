@@ -638,3 +638,98 @@ func TestGenerationDeltaConcurrentBuildersReportWinner(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerationDeltaPreservesObservedMovementDuringRead(t *testing.T) {
+	dir := t.TempDir()
+	const rel = "Module.bsl"
+	const stable = "// FirstSample\n"
+	const different = "// Export rewrote the module to a different size\n"
+	mkBSLFile(t, dir, rel, stable)
+	path := filepath.Join(dir, rel)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	mkBSLFile(t, dir, rel, different)
+	attempts := 0
+	_, err = retryModuleRead(path, func() (string, error) {
+		attempts++
+		digest, err := fingerprintModule(root, rel, info.Size(), make([]byte, 4096))
+		if attempts == 1 {
+			if !errors.Is(err, ErrGenerationSourceMoved) {
+				t.Fatalf("the real fingerprint did not observe a changed size: %v", err)
+			}
+			// A later export can restore the recorded revision before a retry.
+			mkBSLFile(t, dir, rel, stable)
+			if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return digest, err
+	})
+	if !errors.Is(err, ErrGenerationSourceMoved) || attempts != 1 {
+		t.Fatalf("observed movement was lost: error=%v read attempts=%d", err, attempts)
+	}
+
+	attempts = 0
+	value, err := retryModuleRead(path, func() (string, error) {
+		attempts++
+		if attempts == 1 {
+			return "", os.ErrPermission
+		}
+		return "read after transient access failure", nil
+	})
+	if err != nil || attempts != 2 || value == "" {
+		t.Fatalf("ordinary I/O retry was changed: error=%v read attempts=%d", err, attempts)
+	}
+}
+
+func TestGenerationDeltaObservedMovementSkipsPublicationAndFallback(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	writeGenerationDeltaFixture(t, dir, 20)
+	idx := openReloadableIndex(t, dir, cache)
+	seed := idx.gensig
+	const rel = "CommonModules/Added/Ext/Module.bsl"
+	mkBSLFile(t, dir, rel, "// InitiallySignedMarker\n")
+	input, err := idx.options.observeGenerationContext(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkBSLFile(t, dir, rel, "// ExportChangedAfterObservationMarker\n")
+	cpath, err := CacheDir(dir, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBuild, oldCopy := buildFullGeneration, copyGenerationShard
+	defer func() { buildFullGeneration, copyGenerationShard = oldBuild, oldCopy }()
+	buildFullGeneration = func(IndexOptions, generationInput, string, string) (*generationCertificate, error) {
+		t.Fatal("proved source movement reached full fallback")
+		return nil, nil
+	}
+	copyGenerationShard = func(bleve.Index, string) error {
+		t.Fatal("proved source movement reached private shard copy")
+		return nil
+	}
+	reg, kind, err := idx.options.produceGeneration(dir, cpath, input, seed, withClaim)
+	if reg != nil || kind != generationReused || !errors.Is(err, ErrGenerationSourceMoved) {
+		t.Fatalf("unexpected producer outcome after observed movement: registration=%v kind=%v error=%v", reg, kind, err)
+	}
+	assertNoPrivateGeneration(t, cpath, input.sig)
+	if idx.gensig != seed || idx.ModuleCount() != 20 {
+		t.Fatal("proved source movement displaced the previously attached generation")
+	}
+	buildFullGeneration, copyGenerationShard = oldBuild, oldCopy
+	report := mustReload(t, idx)
+	if !report.Incremental || report.SigAfter == input.sig {
+		t.Fatalf("stable retry did not publish the newest revision as a delta: %+v", report)
+	}
+	if s, r, e := countAllModes(t, idx, "ExportChangedAfterObservationMarker"); s != 1 || r != 1 || e != 1 {
+		t.Fatalf("stable retry did not expose the new source: %d/%d/%d", s, r, e)
+	}
+}

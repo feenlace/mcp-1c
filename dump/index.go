@@ -101,11 +101,14 @@ func readModuleContentErr(path string) (string, error) {
 
 func retryModuleRead[T any](path string, read func() (T, error)) (T, error) {
 	data, err := read()
-	if err != nil {
-		time.Sleep(readRetryDelay)
-		data, err = read()
+	// A temporary access error can clear. Confirmed movement invalidates
+	// the sampled revision even if the next read would succeed.
+	if err == nil || errors.Is(err, ErrGenerationSourceMoved) {
+		return data, err
 	}
-	if err != nil {
+	time.Sleep(readRetryDelay)
+	data, err = read()
+	if err != nil && !errors.Is(err, ErrGenerationSourceMoved) {
 		warnModuleReadErr(path, err)
 	}
 	return data, err

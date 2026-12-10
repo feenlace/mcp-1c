@@ -146,8 +146,9 @@ func (opts IndexOptions) PrepareServeGeneration(ctx context.Context, dumpDir, ca
 	if !reindex {
 		reg, adoption, adoptErr := opts.adoptFlatGeneration(dumpDir, cpath, input, withClaim)
 		var sourceErr generationSourceError
+		var rollbackErr flatMigrationRollbackError
 		switch {
-		case errors.As(adoptErr, &sourceErr):
+		case errors.As(adoptErr, &rollbackErr), errors.As(adoptErr, &sourceErr):
 			return nil, adoptErr
 		case ctx.Err() != nil:
 			reg.Close()
