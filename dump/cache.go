@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -56,7 +57,10 @@ func CacheDir(dumpDir, cacheDir string) (string, error) {
 	return cachePath(dumpDir, cacheDir)
 }
 
-// cacheShardDirs returns sorted paths of shard_* subdirectories in cacheDir.
+// cacheShardDirs returns paths of shard_* subdirectories in cacheDir, ordered by
+// shard number. The flat cache writes a document to idx.shards[shardForID(id, n)]
+// and builds it into shard_<that number>, so the list must keep shard_10 after
+// shard_9, not between shard_1 and shard_2 as a string sort would.
 // Returns nil if the directory does not exist or contains no shards.
 func cacheShardDirs(cacheDir string) []string {
 	entries, err := os.ReadDir(cacheDir)
@@ -69,8 +73,24 @@ func cacheShardDirs(cacheDir string) []string {
 			dirs = append(dirs, filepath.Join(cacheDir, e.Name()))
 		}
 	}
-	slices.Sort(dirs)
+	slices.SortFunc(dirs, compareShardDirs)
 	return dirs
+}
+
+// compareShardDirs orders shard_<n> directories by n; a name without a number
+// sorts after the numbered ones, by name.
+func compareShardDirs(a, b string) int {
+	na, errA := strconv.Atoi(strings.TrimPrefix(filepath.Base(a), "shard_"))
+	nb, errB := strconv.Atoi(strings.TrimPrefix(filepath.Base(b), "shard_"))
+	switch {
+	case errA == nil && errB != nil:
+		return -1
+	case errA != nil && errB == nil:
+		return 1
+	case errA == nil && na != nb:
+		return cmp.Compare(na, nb)
+	}
+	return strings.Compare(a, b)
 }
 
 // isFlatShardEntry reports whether a directory entry is one of the flat cache's
