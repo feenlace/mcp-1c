@@ -22,6 +22,8 @@ func ObjectStructureTool() *mcp.Tool {
 			"Покажет из чего состоит справочник, документ, регистр, перечисление: какие поля, колонки, свойства, значения. " +
 			"Используй когда спрашивают про реквизиты, состав или структуру конкретного объекта (например «какие реквизиты у справочника Валюты» или «какие значения у перечисления СтатусыЗаказов»). " +
 			"Результат содержит точные имена реквизитов, табличных частей и значений перечислений для запросов и кода. " +
+			"Для Report обновлённый HTTP-обработчик Открытой редакции возвращает наборы данных и параметры основной схемы компоновки данных, включая записанный в схеме текст запросов. Требуется право «Использование» на отчёт. " +
+			"Отчёт читается из живой базы и при подключённом --dump. Сведения о схеме недоступны в режиме только выгрузки и через EPF. " +
 			"Вызывай перед написанием запросов или кода, работающего с объектом.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		InputSchema: json.RawMessage(`{
@@ -218,7 +220,60 @@ func formatObjectStructure(obj *onec.ObjectStructure) string {
 		b.WriteByte('\n')
 	}
 
+	writeDCS(&b, obj)
 	return b.String()
+}
+
+func writeDCS(b *strings.Builder, obj *onec.ObjectStructure) {
+	if obj.DCS == nil && obj.DCSStatus != "unavailable" {
+		return
+	}
+	if !strings.HasSuffix(b.String(), "\n\n") {
+		b.WriteByte('\n')
+	}
+	b.WriteString("## Схема компоновки данных\n")
+	if obj.DCSStatus == "unavailable" {
+		b.WriteString("\nНе удалось прочитать основную схему компоновки данных.\n\n")
+		return
+	}
+	if len(obj.DCS.DataSets) == 0 {
+		b.WriteString("\nВ основной схеме компоновки данных нет наборов данных.\n")
+	}
+	writeDCSDataSets(b, obj.DCS.DataSets, "")
+	if len(obj.DCS.Parameters) > 0 {
+		b.WriteString("\n### Параметры\n")
+		for _, p := range obj.DCS.Parameters {
+			fmt.Fprintf(b, "- %s", inlineCode(p.Name))
+			if title := strings.TrimSpace(p.Title); title != "" && title != p.Name {
+				fmt.Fprintf(b, " (%s)", inlineCode(title))
+			}
+			b.WriteByte('\n')
+		}
+	}
+	b.WriteByte('\n')
+}
+
+func writeDCSDataSets(b *strings.Builder, dataSets []onec.DCSDataSet, parent string) {
+	for _, ds := range dataSets {
+		name := parent + inlineCode(ds.Name)
+		fmt.Fprintf(b, "\n### Набор данных %s\n", name)
+		switch ds.Kind {
+		case "query":
+			if strings.TrimSpace(ds.Query) == "" {
+				b.WriteString("Текст запроса в схеме отсутствует. Откройте модуль отчёта в Конфигураторе.\n")
+				continue
+			}
+			b.WriteString(fencedAs(ds.Query, "sdbl"))
+			b.WriteByte('\n')
+		case "union":
+			b.WriteString("Объединение наборов данных.\n")
+			writeDCSDataSets(b, ds.Children, name+" / ")
+		case "object":
+			b.WriteString("Набор данных типа «Объект». Текст запроса отсутствует. Чтобы продолжить разбор источника, откройте модуль отчёта в Конфигураторе.\n")
+		default:
+			b.WriteString("Этот вид набора данных обработчик не распознал.\n")
+		}
+	}
 }
 
 // writeObjectWarnings emits a short RU diagnostics line when the 1C subsystem

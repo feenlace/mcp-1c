@@ -25,6 +25,31 @@ type ObjectStructure struct {
 	// view is visible to the caller instead of being silently trusted as complete.
 	// Mirrors SubsystemForest.Warnings.
 	Warnings []string `json:"warnings,omitempty"`
+	// DCS is present after a complete read of a report's main schema.
+	DCS *DCSInfo `json:"dcs,omitempty"`
+	// DCSStatus distinguishes an absent schema from a read failure. An empty
+	// status with nil DCS carries no assertion, as on old HTTP and EPF.
+	DCSStatus string `json:"dcsStatus,omitempty"`
+}
+
+// DCSInfo contains the datasets and parameters of the main schema.
+type DCSInfo struct {
+	DataSets   []DCSDataSet   `json:"dataSets"`
+	Parameters []DCSParameter `json:"parameters,omitempty"`
+}
+
+// DCSDataSet describes a dataset, including the children of a union.
+type DCSDataSet struct {
+	Name     string       `json:"name"`
+	Kind     string       `json:"kind"`
+	Query    string       `json:"query,omitempty"`
+	Children []DCSDataSet `json:"children,omitempty"`
+}
+
+// DCSParameter contains a schema parameter's name and title.
+type DCSParameter struct {
+	Name  string `json:"name"`
+	Title string `json:"title,omitempty"`
 }
 
 // SubsystemNode represents one subsystem in a subsystem tree: its member

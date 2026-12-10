@@ -44,7 +44,7 @@ func TestVersionProbePrivacyBeforeLogging(t *testing.T) {
 		defer slog.SetDefault(old)
 		client := onec.NewClient("http://private-passport-host.invalid/passport-secret/root", "", "")
 		client.HTTPClient.Transport = privacyProbeTransport(func(*http.Request) (*http.Response, error) { return nil, errors.New(passportProbeSecret) })
-		checkExtensionVersion(context.Background(), client)
+		checkExtensionVersion(context.Background(), client, &out)
 		logged := out.String()
 		for _, s := range strings.Fields(passportProbeSecret) {
 			if strings.Contains(logged, s) {

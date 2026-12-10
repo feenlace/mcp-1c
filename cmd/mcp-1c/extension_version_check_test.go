@@ -27,14 +27,10 @@ import (
 // which edition's extension answered it. Anything the message says about
 // editions would be invented, and this file asserts it is not said.
 //
-// What the string does support is ORDER, and that is what the constant means:
-// expectedExtensionVersion is the LOWEST extension this binary can rely on,
-// because extension releases added endpoints the Go side calls (/subsystems
-// arrived in ext 0.4.3, commit 43fdfcf). Below it, endpoints may be missing and
-// the pairing is genuinely broken. At or above it, everything this binary calls
-// exists — which is why running the paid editions' newer extension against the
-// Community binary is a supported combination, and why reporting it as an error
-// was a false alarm on a healthy system.
+// Versions below minimumExtensionVersion may be missing existing endpoints.
+// expectedExtensionVersion is the newer bundled version. The version response
+// alone cannot confirm support for the optional Report schema fields.
+//
 //
 // Two defects are therefore pinned here at once: a supported pairing must stop
 // being reported as a fault, and a probe that never reached the extension must
@@ -93,7 +89,7 @@ func captureProbeLogAgainst(t *testing.T, baseURL string) string {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	checkExtensionVersion(context.Background(), onec.NewClient(baseURL, "", ""))
+	checkExtensionVersion(context.Background(), onec.NewClient(baseURL, "", ""), &out)
 	return out.String()
 }
 
@@ -193,7 +189,7 @@ func TestVersionProbe_TooOldIsStillReported(t *testing.T) {
 					"may not exist; that must still be reported.\ngot: %s",
 					older, expectedExtensionVersion, got)
 			}
-			if !strings.Contains(got, older) || !strings.Contains(got, expectedExtensionVersion) {
+			if !strings.Contains(got, older) || slogAttrValue(got, "required_at_least") != minimumExtensionVersion {
 				t.Errorf("the line must name both what was found and what is required.\ngot: %s", got)
 			}
 			// Here --install IS the remedy, and it must say what it installs.

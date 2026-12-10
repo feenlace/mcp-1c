@@ -284,7 +284,7 @@ func TestDocsMatchBaseURLBehaviour(t *testing.T) {
 			docGettingStarted, unparsable)
 	}
 
-	// Every file that states the required extension version must state THIS one.
+	// Every file that states the bundled extension version must state this one.
 	//
 	// THE LIST HAS TO CONTAIN THE CURRENT VERSION, and it used to be the one entry
 	// missing. The loop skips whichever entry equals expectedExtensionVersion, so
@@ -293,7 +293,7 @@ func TestDocsMatchBaseURLBehaviour(t *testing.T) {
 	// quoting {"version":"0.4.7"} unwatched, because that number is then stale and
 	// in no list. The assertion under the loop is what forces the list to be
 	// extended along with the constant instead of quietly losing a number.
-	staleVersions := []string{"0.4.3", "0.4.4", "0.4.5", "0.4.6", "0.4.7", "0.4.8", "0.4.9", "0.4.10"}
+	staleVersions := []string{"0.4.3", "0.4.4", "0.4.5", "0.4.6", "0.4.7", "0.4.8", "0.4.9", "0.4.10", "0.4.11"}
 	currentIsListed := false
 	for _, v := range staleVersions {
 		if v == expectedExtensionVersion {
@@ -302,7 +302,7 @@ func TestDocsMatchBaseURLBehaviour(t *testing.T) {
 		}
 	}
 	if !currentIsListed {
-		t.Errorf("the required extension version is %s and it is not in the list of numbers this "+
+		t.Errorf("the bundled extension version is %s and it is not in the list of numbers this "+
 			"guard watches (%v). The moment it is bumped, every transcript still quoting %s "+
 			"becomes stale and nothing here looks for it",
 			expectedExtensionVersion, staleVersions, expectedExtensionVersion)
@@ -316,7 +316,7 @@ func TestDocsMatchBaseURLBehaviour(t *testing.T) {
 				continue
 			}
 			if strings.Contains(src, `"version":"`+stale+`"`) {
-				t.Errorf("%s quotes /version answering %s while this build requires %s",
+				t.Errorf("%s quotes /version answering %s while this build bundles %s",
 					path, stale, expectedExtensionVersion)
 			}
 		}
@@ -325,7 +325,7 @@ func TestDocsMatchBaseURLBehaviour(t *testing.T) {
 	// must carry the number. A silent disappearance is the drift this catches.
 	for _, path := range []string{docGettingStarted, doc1CSetup, docReadme} {
 		if !strings.Contains(sources[path], expectedExtensionVersion) {
-			t.Errorf("%s does not mention the required extension version %s",
+			t.Errorf("%s does not mention the bundled extension version %s",
 				path, expectedExtensionVersion)
 		}
 	}
@@ -334,9 +334,15 @@ func TestDocsMatchBaseURLBehaviour(t *testing.T) {
 	// so by quoting the line. Quoting a line the binary does not emit would be
 	// the same defect one level down.
 	const olderLine = "Extension is OLDER than this build requires"
+	const optionalLine = "Report schema details require an updated HTTP handler"
 	for _, path := range []string{docGettingStarted, doc1CSetup, docReadme} {
-		if !strings.Contains(sources[path], olderLine) {
-			t.Errorf("%s no longer quotes %q, the line an operator searches for", path, olderLine)
+		for _, line := range []string{olderLine, optionalLine} {
+			if !strings.Contains(sources[path], line) {
+				t.Errorf("%s no longer quotes %q, the line an operator searches for", path, line)
+			}
+		}
+		if !strings.Contains(sources[path], minimumExtensionVersion) {
+			t.Errorf("%s does not mention the baseline extension version %s", path, minimumExtensionVersion)
 		}
 	}
 

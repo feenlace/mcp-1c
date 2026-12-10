@@ -46,6 +46,7 @@ var probeVerdictMarkers = []string{
 	"Extension version verified",
 	"Extension version NOT verified",
 	"Extension is OLDER than this build requires",
+	"Report schema details require an updated HTTP handler",
 }
 
 func hasVerdict(log string) bool {
@@ -140,6 +141,59 @@ func TestVersionProbe_VerdictControlOnAPromptAnswer(t *testing.T) {
 		t.Errorf("0.0.1 is below %s and was not reported as older:\n%s",
 			expectedExtensionVersion, run.stderr)
 	}
+}
+
+func TestVersionProbe_PublishedHTTPKeepsOrdinaryObjectStructure(t *testing.T) {
+	url, hits := slowVersionServer(t, 0, `{"version":"0.4.10"}`)
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	run := runChildWithStdin(t, nil, "--base", url, "--cache-dir", cacheDir)
+
+	logged, err := os.ReadFile(filepath.Join(cacheDir, "stderr.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.exit != 0 || hits.Load() != 1 {
+		t.Fatalf("ordinary pipe startup exited %d, /version requests %d", run.exit, hits.Load())
+	}
+	if len(run.stderr) != 0 {
+		t.Fatalf("optional notice leaked to the client's stderr: %s", run.stderr)
+	}
+	got := string(logged)
+	if strings.Count(got, "Report schema details require an updated HTTP handler") != 1 ||
+		!strings.Contains(got, "Ordinary object structure remains available") ||
+		!strings.Contains(got, "0.4.11") ||
+		strings.Contains(got, "level=ERROR") || strings.Contains(got, "some tools will fail") {
+		t.Fatalf("want one non-blocking HTTP upgrade notice in stderr.log:\n%s", got)
+	}
+}
+
+func TestVersionProbe_PublishedHTTPWithNoDebugLogKeepsStderrQuiet(t *testing.T) {
+	logTestHome(t)
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	platformCache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A regular file at each directory path denies all openDebugLog candidates
+	// independently of the test user's permissions.
+	for _, path := range []string{cacheDir, filepath.Join(platformCache, "mcp-1c"), filepath.Join(os.TempDir(), "mcp-1c")} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	url, hits := slowVersionServer(t, 0, `{"version":"0.4.10"}`)
+	run := runChildWithStdin(t, nil, "--base", url, "--cache-dir", cacheDir, "--debug")
+
+	if run.exit != 0 || hits.Load() != 1 {
+		t.Fatalf("debug pipe startup exited %d, /version requests %d", run.exit, hits.Load())
+	}
+	if len(run.stderr) != 0 {
+		t.Fatalf("an unavailable debug log leaked the notice to stderr: %s", run.stderr)
+	}
+	assertStdoutIsProtocolOnly(t, run.stdout)
 }
 
 // TestVersionProbe_SilenceInPipeModeMeansVerified states the contract in the

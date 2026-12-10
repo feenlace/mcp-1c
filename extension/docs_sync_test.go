@@ -547,3 +547,33 @@ func TestBSLHelpersCalledReadsCallsNotText(t *testing.T) {
 			"body would satisfy the note:\n%s", head)
 	}
 }
+
+// Both install paths must enter the schema reader with the same resolved Report
+// metadata, and the reader must require a successful Use decision before any
+// access to the schema property or template.
+func TestDocsBSLReportDCSRequiresUse(t *testing.T) {
+	mod, err := Source.ReadFile(embeddedModul)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := os.ReadFile(filepath.Join(docsBSLDir, "object.bsl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, src := range map[string][]byte{"embedded": mod, "manual": doc} {
+		t.Run(name, func(t *testing.T) {
+			routines := bslRoutines(string(src))
+			handler := strings.Join(routines["ОбъектGET"], "\n")
+			if !strings.Contains(handler, "Если ТипОбъекта = \"Report\" Тогда\n"+
+				"ДобавитьСхемуКомпоновкиОтчета(Результат, ОбъектМД);\nКонецЕсли;") {
+				t.Fatal("only a resolved Report may enter the schema reader")
+			}
+			reader := strings.Join(routines["ДобавитьСхемуКомпоновкиОтчета"], "\n")
+			guard := "Попытка\nЕсли ПравоДоступа(\"Использование\", ОбъектМД) <> Истина Тогда\n" +
+				"Возврат;\nКонецЕсли;\nИсключение\nВозврат;\nКонецПопытки;\n"
+			if !strings.HasPrefix(reader, guard) {
+				t.Fatal("Report Use must be confirmed before reading the schema")
+			}
+		})
+	}
+}

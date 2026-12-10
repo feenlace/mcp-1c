@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"os"
@@ -32,7 +33,10 @@ import (
 //	go build -ldflags "-X main.version=0.4.2-beta" ./cmd/mcp-1c
 var version = "dev"
 
-const expectedExtensionVersion = "0.4.10"
+const (
+	minimumExtensionVersion  = "0.4.10"
+	expectedExtensionVersion = "0.4.11"
+)
 
 func main() {
 	// realStderr is fd 2 as the process was launched with, captured before any
@@ -115,12 +119,19 @@ func main() {
 		effectiveTTY = false
 	}
 
+	// Only send the optional version notice to an enabled terminal or an opened log.
+	var versionNoticeOutput io.Writer = io.Discard
+	if effectiveTTY && !*debug {
+		versionNoticeOutput = realStderr
+	}
+
 	// When --debug is set, redirect logs to a file at INFO level.
 	// This avoids polluting stderr (which MCP clients show as errors)
 	// while still capturing useful diagnostic output.
 	if *debug {
 		if t, err := openDebugLog("mcp-1c", *cacheDir); err == nil {
 			log.SetOutput(t.file)
+			versionNoticeOutput = t.file
 			slog.SetDefault(slog.New(slog.NewTextHandler(t.file, &slog.HandlerOptions{Level: slog.LevelInfo})))
 			defer t.file.Close()
 			reportLogFallback(t)
@@ -195,6 +206,7 @@ func main() {
 			if t, err := openStderrLog("mcp-1c", *cacheDir); err == nil {
 				os.Stderr = t.file
 				log.SetOutput(t.file)
+				versionNoticeOutput = t.file
 				slog.SetDefault(slog.New(slog.NewTextHandler(t.file, &slog.HandlerOptions{Level: slog.LevelError})))
 				reportLogFallback(t)
 			} else {
@@ -407,7 +419,7 @@ func main() {
 	if localOptions.Passport.Mode == tools.ModeOffline || len(connections) > 0 {
 		close(versionDone)
 	} else {
-		go func() { defer close(versionDone); checkExtensionVersion(versionCtx, client) }()
+		go func() { defer close(versionDone); checkExtensionVersion(versionCtx, client, versionNoticeOutput) }()
 	}
 
 	s := server.NewWithOptions(version, client, dumpIndex, localOptions)
@@ -1007,7 +1019,7 @@ func compareExtensionVersions(a, b string) (int, bool) {
 //     therefore make the NEXT start discard the operator's whole history.
 //
 // The number is set against what a version actually is. The longest this
-// repository produces or names are the extension's own 0.4.10 and platform builds
+// repository produces or names are the bundled extension version and platform builds
 // like 8.3.27.2130, eleven bytes; a pre-release suffix such as 0.5.0-beta adds a
 // few more. 128 bytes is an order of magnitude above the longest of those and
 // still one line in a log. A value over it is not shortened into a version, it is
@@ -1101,7 +1113,7 @@ const versionProbeGrace = time.Second
 // ctx belongs to the caller and is cancelled when serving ends; the three second
 // deadline is this function's own and bounds a 1C that accepts the connection and
 // then says nothing.
-func checkExtensionVersion(ctx context.Context, client *onec.Client) {
+func checkExtensionVersion(ctx context.Context, client *onec.Client, noticeOutput io.Writer) {
 	sessionEnded := ctx.Done()
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -1119,7 +1131,7 @@ func checkExtensionVersion(ctx context.Context, client *onec.Client) {
 				"answered, so the check did not finish. This says nothing about the installed "+
 				"extension either way. It is ordinary for a very short session; if it repeats "+
 				"on sessions that do real work, 1C is answering slowly.",
-				"required_at_least", expectedExtensionVersion, "deadline", 3*time.Second)
+				"required_at_least", minimumExtensionVersion, "deadline", 3*time.Second)
 			return
 		default:
 		}
@@ -1131,7 +1143,7 @@ func checkExtensionVersion(ctx context.Context, client *onec.Client) {
 			"confirmation that the installed extension is the right one; the check did not "+
 			"run at all. Usual causes: the publication path is wrong, the credentials were "+
 			"refused, a web server answered instead of 1C, or 1C is not running.",
-			"required_at_least", expectedExtensionVersion, "status", versionProbeFailureStatus(err))
+			"required_at_least", minimumExtensionVersion, "status", versionProbeFailureStatus(err))
 		return
 	}
 
@@ -1148,66 +1160,40 @@ func checkExtensionVersion(ctx context.Context, client *onec.Client) {
 		slog.Error("Extension version NOT verified: /version answered without a version. "+
 			"Something is listening at that address, but it is not the MCP extension this "+
 			"binary talks to.",
-			"required_at_least", expectedExtensionVersion)
+			"required_at_least", minimumExtensionVersion)
 		return
 	}
 
-	order, ok := compareExtensionVersions(got, expectedExtensionVersion)
+	floorOrder, ok := compareExtensionVersions(got, minimumExtensionVersion)
 	if !ok {
 		slog.Error("Extension version NOT verified: /version answered with something that is "+
 			"not a version number, so it cannot be ranked against what this binary requires.",
-			"status", "invalid_version", "required_at_least", expectedExtensionVersion)
+			"status", "invalid_version", "required_at_least", minimumExtensionVersion)
 		return
 	}
 
-	if order < 0 {
-		// The one genuine fault. Extension releases ADD endpoints the Go side calls
-		// (/subsystems arrived in ext 0.4.3), so below the floor an endpoint this
-		// binary uses may simply not be there.
-		//
-		// This is also the only outcome where --install is the remedy, so it is the
-		// only one that mentions it, and it says which version it would install:
-		// the advice used to be given for every difference including a NEWER
-		// extension, where following it would overwrite a working install with an
-		// older one.
+	if floorOrder < 0 {
 		slog.Error("Extension is OLDER than this build requires, so endpoints it calls may be "+
 			"missing and some tools will fail.",
-			"got", shown, "required_at_least", expectedExtensionVersion,
+			"got", shown, "required_at_least", minimumExtensionVersion,
 			"hint", `reinstall the bundled extension `+expectedExtensionVersion+
 				`: mcp-1c --install "path\to\db"`)
 		return
 	}
 
-	// order >= 0: every endpoint this binary calls exists in the installed
-	// extension, so there is no fault to report.
-	//
-	// A HIGHER number is a supported deployment, not a problem: the paid editions
-	// ship a further-along extension and pairing it with this binary is guaranteed
-	// to work. Comparing for EQUALITY is what turned that healthy configuration
-	// into an ERROR line on every start, which is the exact habit that teaches an
-	// operator to stop reading the log.
-	//
-	// Nothing here names an edition, and it must not: ВерсияGET returns one key
-	// holding a bare version string, and onec.VersionInfo has one field to receive
-	// it, so which product built the installed extension is not observable from
-	// this side. Ordering is the only thing the answer supports.
-	//
-	// INFO, not ERROR, and that is what makes silence meaningful. In pipe mode the
-	// handler sits at LevelError, so this line is filtered and a quiet log means
-	// exactly one thing: the probe ran and was satisfied. Every other outcome above
-	// is ERROR and survives the filter. On a terminal or under --debug the levels
-	// are not filtered and the confirmation is visible directly.
-	//
-	// THAT SENTENCE IS ONLY TRUE BECAUSE MAIN WAITS. It was written while the probe
-	// was launched with a bare `go`, and then a quiet log also meant "the process
-	// ended before the round trip", which on a short session is what it usually
-	// meant: measured on the real binary, stdin at EOF gave a 12 ms lifetime, an
-	// empty log and zero requests on the wire. Silence discriminates only while
-	// every path out of main collects this goroutine first, which is asserted by
-	// TestVersionProbe_VerdictSurvivesASessionThatEndsFirst against the request
-	// count, not against the log.
+	order, _ := compareExtensionVersions(got, expectedExtensionVersion)
+	if order < 0 {
+		fmt.Fprintf(noticeOutput, "%s INFO Report schema details require an updated HTTP handler. "+
+			"Ordinary object structure remains available. If you need report schema details, "+
+			"use the bundled extension %s or update the manual BSL installation. Installed HTTP version: %s.\n",
+			time.Now().Format(time.RFC3339), expectedExtensionVersion, shown)
+		return
+	}
+
+	// /version only identifies the number. The Report response determines
+	// whether this particular HTTP handler provides a schema.
 	if order > 0 {
-		slog.Info("Extension version verified; it is newer than the one this build bundles, "+
+		slog.Info("Extension version verified. It is newer than the one this build bundles, "+
 			"which is a supported combination.",
 			"got", shown, "bundled", expectedExtensionVersion)
 		return
