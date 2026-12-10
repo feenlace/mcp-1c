@@ -31,6 +31,10 @@ import (
 //	                                       Folded into gensig, stamped as "zv".
 //	baselineSchemaVersion  generation.go   FROZEN history, for a manifest written
 //	baselineZapVersion     generation.go   before those two were stamped. Never bumped.
+//	generationSeedVersion  generation_incremental.go
+//	                                       Optional READY certification format.
+//	                                       A mismatch prevents use as a delta seed.
+//	                                       direct warm reuse and gensig stay valid.
 //	manifestVersion        manifest.go     the manifest FILE format ("v"). NOT part
 //	                                       of gensig; a mismatch makes LoadManifest
 //	                                       return nil and the caller re-walk.
@@ -268,6 +272,7 @@ func TestVersionConstantsAreExactlyTheseAndOnlyThese(t *testing.T) {
 		"baselineZapVersion",
 		"dumpIndexSchemaVersion",
 		"genSigVersion",
+		"generationSeedVersion",
 		"manifestVersion",
 		"zapSegmentVersion",
 	}
