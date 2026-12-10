@@ -484,7 +484,7 @@ func TestFlatAdoptionAndIncrementalMutationRequireAdmittedManifest(t *testing.T)
 					t.Fatal(err)
 				}
 			}
-			if _, err := adoptFlatShards(cpath, input.sig, dirs, admitted, noClaim); err == nil ||
+			if _, _, err := adoptFlatShards(cpath, input.sig, dirs, admitted, noClaim); err == nil ||
 				GenerationReady(root, cache, input.sig) || !sameSnapshot(snapshotShardTree(t, dirs), before) {
 				t.Fatalf("adoption touched shards after losing the admitted stamp: %v", err)
 			}

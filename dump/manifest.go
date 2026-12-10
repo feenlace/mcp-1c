@@ -19,6 +19,7 @@ type FileEntry struct {
 	ModTime int64  `json:"m"`
 	Size    int64  `json:"s"`
 	DocID   string `json:"d"`
+	SHA256  string `json:"sha256,omitempty"`
 }
 
 // Manifest tracks mtime+size per BSL file to detect changes for incremental indexing.
@@ -82,6 +83,10 @@ func LoadManifest(cacheDir string) (*Manifest, error) {
 		return nil, fmt.Errorf("reading manifest: %w", err)
 	}
 
+	return decodeManifest(data)
+}
+
+func decodeManifest(data []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("parsing manifest: %w", err)
@@ -102,6 +107,10 @@ func (m *Manifest) Save(cacheDir string) error {
 		return fmt.Errorf("marshaling manifest: %w", err)
 	}
 
+	return saveManifestBytes(cacheDir, data)
+}
+
+func saveManifestBytes(cacheDir string, data []byte) error {
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return fmt.Errorf("creating cache dir for manifest: %w", err)
 	}

@@ -92,16 +92,23 @@ func readModuleContent(path string) (string, bool) {
 // readModuleContentErr is readModuleContent with the failure kept, so a caller
 // that draws a CONCLUSION from the failure can see what the failure was.
 func readModuleContentErr(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := retryModuleRead(path, func() ([]byte, error) { return os.ReadFile(path) })
 	if err != nil {
-		time.Sleep(readRetryDelay)
-		data, err = os.ReadFile(path)
-	}
-	if err != nil {
-		warnModuleReadErr(path, err)
 		return "", err
 	}
 	return stripBOM(string(data)), nil
+}
+
+func retryModuleRead[T any](path string, read func() (T, error)) (T, error) {
+	data, err := read()
+	if err != nil {
+		time.Sleep(readRetryDelay)
+		data, err = read()
+	}
+	if err != nil {
+		warnModuleReadErr(path, err)
+	}
+	return data, err
 }
 
 // readFailureSaysSomethingAboutTheFile reports whether a failed module read is
@@ -1707,7 +1714,7 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, manifest *Mani
 		}
 		slog.Warn("Flat cache keys changed, building the current index in memory", "path", cpath)
 		idx.installBSLPaths(idx.dir, update.paths, update.ids)
-		idx.buildLoadedShards("", false)
+		idx.buildLoadedShards("", false, nil)
 		return idx.BuildError()
 	}
 
@@ -2020,10 +2027,10 @@ func (idx *Index) buildShards(cpath string, useCache bool) {
 		idx.setBuildErr(generationSourceError{fmt.Errorf("loading BSL paths: %w", err)})
 		return
 	}
-	idx.buildLoadedShards(cpath, useCache)
+	idx.buildLoadedShards(cpath, useCache, nil)
 }
 
-func (idx *Index) buildLoadedShards(cpath string, useCache bool) {
+func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *certifiedGenerationSource) {
 	slices.Sort(idx.names)
 	total := len(idx.names)
 	if total == 0 {
@@ -2067,7 +2074,13 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool) {
 		if err := idx.ctx.Err(); err != nil {
 			return "", err
 		}
-		content, err := readModuleContentErr(pathByName[name])
+		var content string
+		var err error
+		if source != nil {
+			content, err = source.read(name)
+		} else {
+			content, err = readModuleContentErr(pathByName[name])
+		}
 		if err != nil {
 			return "", generationSourceError{err}
 		}
@@ -2153,7 +2166,7 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool) {
 	if tickerActive {
 		close(stopProgress)
 	}
-	if firstErr == nil && basePath != "" {
+	if firstErr == nil && basePath != "" && source == nil {
 		firstErr = idx.saveManifest(basePath)
 	}
 	if firstErr != nil {

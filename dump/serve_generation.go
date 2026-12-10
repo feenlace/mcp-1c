@@ -141,23 +141,21 @@ func (opts IndexOptions) PrepareServeGeneration(ctx context.Context, dumpDir, ca
 		return opts.claimExistingGeneration(cpath, input)
 	}
 
-	// Adopt an existing legacy flat cache as a generation first (an O(shards) rename
-	// that re-indexes nothing and reclaims the flat cache); only a genuinely cache-less
-	// dump — or an explicit reindex — falls through to the full cold build.
+	// Genuine flat adoption has priority over construction. An ineligible
+	// flat cache leaves the common producer as the only construction owner.
 	if !reindex {
-		g, reg, migrated, adoptErr := opts.migrateFlatToGeneration(dumpDir, cpath, input, withClaim)
+		reg, adoption, adoptErr := opts.adoptFlatGeneration(dumpDir, cpath, input, withClaim)
+		var sourceErr generationSourceError
 		switch {
-		case errors.Is(adoptErr, ErrGenerationSourceMoved):
+		case errors.As(adoptErr, &sourceErr):
 			return nil, adoptErr
 		case ctx.Err() != nil:
 			reg.Close()
 			return nil, ctx.Err()
 		case adoptErr != nil:
-			slog.Warn("serve index: flat->generation adopt failed; falling back to a full build",
+			slog.Warn("serve index: flat->generation adopt failed; falling back to generation construction",
 				"dump", dumpDir, "error", adoptErr)
-		case migrated:
-			slog.Info("serve index: adopted existing cache as generation without reindex",
-				"dump", dumpDir, "gensig", g)
+		case adoption == flatGenerationMoved || adoption == flatGenerationReady:
 			return opts.heldGeneration(cpath, input, reg)
 		}
 	}
@@ -177,7 +175,11 @@ func (opts IndexOptions) PrepareServeGeneration(ctx context.Context, dumpDir, ca
 		}
 		return opts.heldGeneration(cpath, input, reg)
 	}
-	reg, err := opts.buildGeneration(dumpDir, cpath, input, withClaim)
+	var seed string
+	if input.regular && len(input.files) != 0 {
+		seed = latestGenerationSeed(cpath, gensig)
+	}
+	reg, _, err := opts.produceGeneration(dumpDir, cpath, input, seed, withClaim)
 	if err != nil {
 		return nil, fmt.Errorf("building dump generation for %s: %w", dumpDir, err)
 	}

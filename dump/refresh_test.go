@@ -120,10 +120,10 @@ func holdReloadBuild(t *testing.T, hold func(*readerRegistration, error)) {
 	t.Helper()
 	original := reloadBuildGeneration
 	t.Cleanup(func() { reloadBuildGeneration = original })
-	reloadBuildGeneration = func(opts IndexOptions, dir, cpath string, input generationInput) (*readerRegistration, error) {
-		reg, err := original(opts, dir, cpath, input)
+	reloadBuildGeneration = func(opts IndexOptions, dir, cpath string, input generationInput, seed string) (*readerRegistration, generationBuildKind, error) {
+		reg, kind, err := original(opts, dir, cpath, input, seed)
 		hold(reg, err)
-		return reg, err
+		return reg, kind, err
 	}
 }
 

@@ -418,13 +418,13 @@ func TestReload_RefusesABuildThatCameBackWithoutAClaim(t *testing.T) {
 	reapAddModule(t, dumpDir, 1)
 	orig := reloadBuildGeneration
 	var called bool
-	reloadBuildGeneration = func(opts IndexOptions, dir, cpath string, input generationInput) (*readerRegistration, error) {
+	reloadBuildGeneration = func(opts IndexOptions, dir, cpath string, input generationInput, seed string) (*readerRegistration, generationBuildKind, error) {
 		called = true
 		// Really build it, then throw the claim away: the generation is genuinely
 		// READY in the arena, and genuinely unclaimed by this process.
-		reg, buildErr := orig(opts, dir, cpath, input)
+		reg, kind, buildErr := orig(opts, dir, cpath, input, seed)
 		reg.Close()
-		return nil, buildErr
+		return nil, kind, buildErr
 	}
 	t.Cleanup(func() { reloadBuildGeneration = orig })
 

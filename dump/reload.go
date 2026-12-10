@@ -38,12 +38,8 @@ import (
 // nothing the live index serves has been touched yet, so a failed reload leaves
 // the previous index serving exactly as before.
 //
-// COST. The rebuild is a full cold build. A reload is therefore NOT faster than
-// restarting the process and rebuilding; it costs the same work. What it buys is
-// that the old index keeps answering throughout, and that a client does not have
-// to restart the server to see a new dump. The report the tool prints states the
-// elapsed time so the caller can judge that for itself rather than being told it
-// was fast.
+// A small change can build from a compatible generation held by a reader
+// claim. Search keeps using the old generation while either producer runs.
 //
 // CONCURRENCY. Searches running during a reload are safe by two independent
 // mechanisms, either of which suffices:
@@ -77,6 +73,8 @@ type ReloadReport struct {
 	// on disk (an earlier build, or another process's), so the reload only
 	// re-opened it.
 	Rebuilt bool
+	// Incremental reports a build that reused the previous generation’s shards.
+	Incremental bool
 	// ModulesBefore / ModulesAfter are ModuleCount() around the swap. They are
 	// equal when Changed is false.
 	ModulesBefore int
@@ -111,8 +109,8 @@ var ErrReloadClosed = errors.New("dump: index is closed")
 // Production always builds WITH a claim: a reload must come away already holding
 // the generation it is about to serve, because a generation that is merely READY
 // in the arena is a legal target for every reaper there (see buildGeneration).
-var reloadBuildGeneration = func(opts IndexOptions, dir, cpath string, input generationInput) (*readerRegistration, error) {
-	return opts.buildGeneration(dir, cpath, input, withClaim)
+var reloadBuildGeneration = func(opts IndexOptions, dir, cpath string, input generationInput, seed string) (*readerRegistration, generationBuildKind, error) {
+	return opts.produceGeneration(dir, cpath, input, seed, withClaim)
 }
 
 // Reload picks up on-disk changes to the dump WITHOUT restarting the process, so
@@ -262,11 +260,6 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 	}
 	genDir := generationDir(cpath, sigAfter)
 
-	// Decide "was it built" BEFORE building: BuildGeneration is content-addressed
-	// and silently no-ops on an already-READY signature, so asking afterwards
-	// could not tell a fresh build from a reuse.
-	rep.Rebuilt = !generationReadyDir(genDir)
-
 	// Recover a build panic into buildErr so it becomes an ordinary failed
 	// reload instead of killing the process. Same shape, and for the same
 	// reason, as the recover around the identical build call in
@@ -281,6 +274,7 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 	// idx.reloadMu.Unlock() would have run either way; recovering additionally
 	// keeps the caller, and the process, alive to use it.
 	var buildErr error
+	var kind generationBuildKind
 	var reg *readerRegistration
 	func() {
 		defer func() {
@@ -288,7 +282,7 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 				buildErr = errors.New("internal error while rebuilding the index")
 			}
 		}()
-		reg, buildErr = reloadBuildGeneration(idx.options, idx.dir, cpath, input)
+		reg, kind, buildErr = reloadBuildGeneration(idx.options, idx.dir, cpath, input, sigBefore)
 	}()
 	// From here on the reload HOLDS a claim on the new generation, so every early
 	// return has to release it — otherwise the generation would stay pinned for the
@@ -395,6 +389,8 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 	}
 
 	rep.Changed = true
+	rep.Rebuilt = kind != generationReused
+	rep.Incremental = kind == generationIncremental
 	rep.ModulesAfter = activeCount
 	rep.Elapsed = time.Since(start)
 	// names belongs to the successfully published generation. Do not read the
@@ -404,7 +400,7 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 	slog.Info("dump: reloaded index generation",
 		"from", sigBefore, "to", sigAfter,
 		"modules_before", rep.ModulesBefore, "modules_after", rep.ModulesAfter,
-		"rebuilt", rep.Rebuilt, "elapsed", rep.Elapsed)
+		"rebuilt", rep.Rebuilt, "incremental", rep.Incremental, "elapsed", rep.Elapsed)
 	return rep, nil
 }
 

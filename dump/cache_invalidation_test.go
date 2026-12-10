@@ -149,7 +149,8 @@ func buildForeignGeneration(t *testing.T, dir, cache, sig string, schema int) er
 	opts := IndexOptions{}
 	// Seed a previously published cache. The current producer correctly refuses
 	// to publish a generation using another version's signature.
-	if err := opts.buildGenerationInto(t.Context(), dir, genDir, opts.detectExtensionLayout(dir)); err != nil {
+	input := generationInput{ctx: t.Context(), layout: opts.detectExtensionLayout(dir)}
+	if _, err := opts.buildSampledGenerationInto(input, dir, genDir); err != nil {
 		return err
 	}
 	migStampGeneration(t, dir, cache, sig, schema)

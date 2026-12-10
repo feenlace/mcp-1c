@@ -325,6 +325,8 @@ var ErrGenerationSourceMoved = errors.New("dump changed while preparing the inde
 // Keep the ownership observation with the signature through build and attach.
 type generationInput struct {
 	sig        string
+	files      []generationFile
+	regular    bool
 	layout     extensionLayout
 	ctx        context.Context
 	observedAt time.Time
@@ -348,8 +350,8 @@ func (opts IndexOptions) observeGenerationContext(ctx context.Context, dir strin
 		return input, err
 	}
 	input.layout = opts.detectExtensionLayout(dir)
-	sig, err := signGenerationContext(ctx, dir, input.layout, dumpIndexSchemaVersion, zapSegmentVersion)
-	input.sig = sig
+	var err error
+	input.sig, err = signGenerationContext(ctx, dir, input.layout, dumpIndexSchemaVersion, zapSegmentVersion, &input)
 	return input, err
 }
 
@@ -361,7 +363,7 @@ func (opts IndexOptions) verifyGenerationSource(dir string, input generationInpu
 	if err != nil {
 		return opts.confirmFailedGenerationRead(dir, input, err)
 	}
-	if current.sig != input.sig {
+	if current.sig != input.sig || (input.regular && !current.regular) {
 		return ErrGenerationSourceMoved
 	}
 	if input.verifiedAt != nil {
@@ -377,7 +379,7 @@ func (opts IndexOptions) confirmFailedGenerationRead(dir string, input generatio
 		return err
 	}
 	current, err := opts.observeGenerationContext(input.context(), dir)
-	if err == nil && current.sig != input.sig {
+	if err == nil && (current.sig != input.sig || (input.regular && !current.regular)) {
 		return fmt.Errorf("%w: %w", ErrGenerationSourceMoved, readErr)
 	}
 	return readErr
@@ -395,19 +397,20 @@ func genSig(dir string, schemaVer, zapVer int) (string, error) {
 }
 
 func signGeneration(dir string, layout extensionLayout, schemaVer, zapVer int) (string, error) {
-	return signGenerationContext(context.Background(), dir, layout, schemaVer, zapVer)
+	return signGenerationContext(context.Background(), dir, layout, schemaVer, zapVer, nil)
 }
 
-func signGenerationContext(ctx context.Context, dir string, layout extensionLayout, schemaVer, zapVer int) (string, error) {
+type generationFile struct {
+	rel       string
+	mod, size int64
+}
+
+func signGenerationContext(ctx context.Context, dir string, layout extensionLayout, schemaVer, zapVer int, observed *generationInput) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	type fileSig struct {
-		rel  string
-		mod  int64
-		size int64
-	}
-	var files []fileSig
+	var files []generationFile
+	regular := true
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -426,14 +429,15 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 		if err != nil {
 			return err
 		}
-		files = append(files, fileSig{filepath.ToSlash(rel), info.ModTime().UnixMilli(), info.Size()})
+		files = append(files, generationFile{filepath.ToSlash(rel), info.ModTime().UnixMilli(), info.Size()})
+		regular = regular && info.Mode().IsRegular()
 		return nil
 	})
 	if err != nil {
 		return "", fmt.Errorf("computing dump signature: %w", err)
 	}
 
-	slices.SortFunc(files, func(a, b fileSig) int { return strings.Compare(a.rel, b.rel) })
+	slices.SortFunc(files, func(a, b generationFile) int { return strings.Compare(a.rel, b.rel) })
 
 	h := sha256.New()
 	// The version header folds the derivation, schema, and on-disk format versions
@@ -448,6 +452,9 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	}
 	for _, f := range files {
 		fmt.Fprintf(h, "%s\x00%d\x00%d\n", f.rel, f.mod, f.size)
+	}
+	if observed != nil {
+		observed.files, observed.regular = files, regular
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16], ctx.Err()
 }
@@ -1411,24 +1418,38 @@ const (
 // claim/READY barrier, which is fail-closed but, as registerReader documents,
 // still has an open window.
 func (opts IndexOptions) buildGeneration(dir, cpath string, input generationInput, claim buildClaim) (*readerRegistration, error) {
+	reg, _, err := opts.produceGeneration(dir, cpath, input, "", claim)
+	return reg, err
+}
+
+type generationBuildKind uint8
+
+const (
+	generationReused generationBuildKind = iota
+	generationFull
+	generationIncremental
+)
+
+func (opts IndexOptions) produceGeneration(dir, cpath string, input generationInput, seed string, claim buildClaim) (*readerRegistration, generationBuildKind, error) {
 	ctx := input.context()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, generationReused, err
 	}
 	gensig := input.sig
 	genDir := generationDir(cpath, gensig)
 	if generationReadyDir(genDir) {
-		return claimBuiltGeneration(genDir, claim) // already built and adopted
+		reg, err := claimBuiltGeneration(genDir, claim)
+		return reg, generationReused, err
 	}
 
 	gensDir := generationsDir(cpath)
 	if err := os.MkdirAll(gensDir, 0o755); err != nil {
-		return nil, fmt.Errorf("creating generations dir: %w", err)
+		return nil, generationReused, fmt.Errorf("creating generations dir: %w", err)
 	}
 
 	tmpDir, err := os.MkdirTemp(gensDir, buildTmpPrefix+gensig+"-")
 	if err != nil {
-		return nil, fmt.Errorf("creating generation temp dir: %w", err)
+		return nil, generationReused, fmt.Errorf("creating generation temp dir: %w", err)
 	}
 	committed := false
 	defer func() {
@@ -1440,35 +1461,71 @@ func (opts IndexOptions) buildGeneration(dir, cpath string, input generationInpu
 		}
 	}()
 
-	if err := opts.buildGenerationInto(ctx, dir, tmpDir, input.layout); err != nil {
-		var sourceErr generationSourceError
-		if errors.As(err, &sourceErr) {
-			err = opts.confirmFailedGenerationRead(dir, input, err)
+	kind := generationFull
+	var cert *generationCertificate
+	if seed != "" {
+		cert, err = buildIncrementalGeneration(input, dir, generationDir(cpath, seed), seed, tmpDir)
+		if err == nil {
+			kind = generationIncremental
+		} else {
+			var sourceErr generationSourceError
+			switch {
+			case ctx.Err() != nil:
+				return nil, generationReused, ctx.Err()
+			case errors.Is(err, ErrGenerationSourceMoved):
+				return nil, generationReused, err
+			case errors.As(err, &sourceErr):
+				return nil, generationReused, opts.confirmFailedGenerationRead(dir, input, err)
+			}
+			// Ineligibility is established before writing to staging.
+			if !errors.Is(err, errGenerationDeltaIneligible) {
+				slog.Warn("dump: could not build from the previous generation; doing a full build",
+					"gen", gensig, "error", err)
+				if err := os.RemoveAll(tmpDir); err != nil {
+					return nil, generationReused, fmt.Errorf("discarding incomplete generation: %w", err)
+				}
+				if err := os.Mkdir(tmpDir, 0o700); err != nil {
+					return nil, generationReused, fmt.Errorf("recreating private generation directory: %w", err)
+				}
+			}
 		}
-		return nil, fmt.Errorf("building generation %q: %w", gensig, err)
+	}
+
+	if kind == generationFull {
+		if err := ctx.Err(); err != nil {
+			return nil, generationReused, err
+		}
+		cert, err = buildFullGeneration(opts, input, dir, tmpDir)
+		if err != nil {
+			var sourceErr generationSourceError
+			if errors.As(err, &sourceErr) && !errors.Is(err, ErrGenerationSourceMoved) {
+				err = opts.confirmFailedGenerationRead(dir, input, err)
+			}
+			return nil, generationReused, fmt.Errorf("building generation %q: %w", gensig, err)
+		}
 	}
 	if err := opts.verifyGenerationSource(dir, input); err != nil {
-		return nil, fmt.Errorf("verifying generation %q before publication: %w", gensig, err)
+		return nil, generationReused, fmt.Errorf("verifying generation %q before publication: %w", gensig, err)
 	}
 
 	// An empty-dump build writes no shards/manifest; ensure the dir exists so the
 	// sentinel can be written and the (empty) generation is still adoptable.
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		return nil, fmt.Errorf("ensuring generation temp dir: %w", err)
+		return nil, generationReused, fmt.Errorf("ensuring generation temp dir: %w", err)
 	}
 
 	// Write the READY sentinel LAST, into the temp dir, BEFORE the atomic adopt.
 	// The final generation dir therefore appears (via rename) already containing
 	// READY and is never visible in a half-written, READY-less state.
-	if err := writeReadySentinel(tmpDir, gensig); err != nil {
-		return nil, fmt.Errorf("writing READY sentinel: %w", err)
+	if err := writeGenerationReady(tmpDir, gensig, cert); err != nil {
+		return nil, generationReused, fmt.Errorf("writing READY sentinel: %w", err)
 	}
 
 	// The claim goes in BEFORE the adopt. See the doc comment.
 	var reg *readerRegistration
 	if claim {
 		if reg, err = claimReader(tmpDir, genDir); err != nil {
-			return nil, fmt.Errorf("claiming the generation %q this build produced: %w", gensig, err)
+			return nil, generationReused, fmt.Errorf("claiming the generation %q this build produced: %w", gensig, err)
 		}
 	}
 
@@ -1477,22 +1534,23 @@ func (opts IndexOptions) buildGeneration(dir, cpath string, input generationInpu
 	// success and let the deferred cleanup drop our temp dir.
 	if err := ctx.Err(); err != nil {
 		reg.Close()
-		return nil, err
+		return nil, generationReused, err
 	}
 	if err := os.Rename(tmpDir, genDir); err != nil {
 		// The claim never reached the arena. Close removes it from the temp dir it
 		// is still in, and does not block, because its heartbeat never started.
 		reg.Close()
 		if generationReadyDir(genDir) {
-			return claimBuiltGeneration(genDir, claim)
+			reg, err := claimBuiltGeneration(genDir, claim)
+			return reg, generationReused, err
 		}
-		return nil, fmt.Errorf("adopting generation %q: %w", gensig, err)
+		return nil, generationReused, fmt.Errorf("adopting generation %q: %w", gensig, err)
 	}
 	committed = true
 	// The entry moved with the directory; only now does reg.path name a real file.
 	reg.start()
-	slog.Info("Built and adopted index generation", "gen", gensig, "dir", genDir)
-	return reg, nil
+	slog.Info("Built and adopted index generation", "gen", gensig, "dir", genDir, "incremental", kind == generationIncremental)
+	return reg, kind, nil
 }
 
 // claimBuiltGeneration takes an ordinary post-adopt claim on an already-published
@@ -1607,12 +1665,12 @@ func (opts IndexOptions) forceRebuildGeneration(dir, cpath string, input generat
 	return reg, nil
 }
 
-// buildGenerationInto builds the shards + manifest for dumpDir into targetDir
-// synchronously, then closes the freshly-built shards (releasing their exclusive
-// flock) so the directory can be renamed and later opened read-only. On build
-// failure buildShards removes targetDir; this returns the build error.
-func (opts IndexOptions) buildGenerationInto(ctx context.Context, dumpDir, targetDir string, layout extensionLayout) error {
-	ctx, cancel := context.WithCancel(ctx)
+var buildFullGeneration = IndexOptions.buildSampledGenerationInto
+
+// Build the shards and manifest synchronously, then release mutable shard
+// handles before the publisher renames the directory.
+func (opts IndexOptions) buildSampledGenerationInto(input generationInput, dumpDir, targetDir string) (*generationCertificate, error) {
+	ctx, cancel := context.WithCancel(input.context())
 	defer cancel()
 	idx := &Index{
 		dir:           dumpDir,
@@ -1626,13 +1684,31 @@ func (opts IndexOptions) buildGenerationInto(ctx context.Context, dumpDir, targe
 		done:          make(chan struct{}),
 	}
 
-	// buildShards loads BSL paths from idx.dir (the dump) and writes shards +
-	// manifest into targetDir. Run it synchronously (not in the NewIndex
-	// goroutine) — we only want the on-disk side effects.
-	idx.reloadLayout.Store(&layout)
-	idx.buildShards(targetDir, true)
+	idx.reloadLayout.Store(&input.layout)
+	var manifest *Manifest
+	var source *certifiedGenerationSource
+	if input.regular && len(input.files) != 0 {
+		root, err := os.OpenRoot(dumpDir)
+		if err != nil {
+			return nil, generationSourceError{err}
+		}
+		defer root.Close()
+		manifest = input.generationManifest()
+		source = &certifiedGenerationSource{root: root, modules: make(map[string]*certifiedModule, len(input.files))}
+		paths := make([]string, len(input.files))
+		ids := make(map[string]string, len(input.files))
+		for i, file := range input.files {
+			id := manifest.Files[file.rel].DocID
+			source.modules[id] = &certifiedModule{rel: file.rel, size: file.size}
+			paths[i], ids[file.rel] = file.rel, id
+		}
+		idx.installBSLPaths(dumpDir, paths, ids)
+		idx.buildLoadedShards(targetDir, true, source)
+	} else {
+		idx.buildShards(targetDir, true)
+	}
 	if err := idx.BuildError(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Close the freshly-built shards: buildShardOffline opens each shard mutable
@@ -1647,16 +1723,33 @@ func (opts IndexOptions) buildGenerationInto(ctx context.Context, dumpDir, targe
 			firstErr = err
 		}
 	}
-	return firstErr
+	if firstErr != nil || manifest == nil {
+		return nil, firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for rel, entry := range manifest.Files {
+		entry.SHA256 = source.modules[entry.DocID].digest
+		manifest.Files[rel] = entry
+	}
+	return saveCertifiedManifest(targetDir, manifest, 0)
 }
 
 // writeReadySentinel writes the READY sentinel into genDir. The file's PRESENCE
 // is the authority that a generation is complete and adoptable; its contents are
 // advisory (gensig + build timestamp + derivation version) for debugging.
 func writeReadySentinel(genDir, gensig string) error {
+	return writeGenerationReady(genDir, gensig, nil)
+}
+
+func writeGenerationReady(genDir, gensig string, cert *generationCertificate) error {
 	body := fmt.Sprintf("gensig=%s\ngensig_version=%d\nschema_version=%d\nzap_version=%d\nbuilt=%s\n",
 		gensig, genSigVersion, dumpIndexSchemaVersion, zapSegmentVersion,
 		time.Now().UTC().Format(time.RFC3339))
+	if cert != nil {
+		body += fmt.Sprintf("seed_version=%d\ndelta_depth=%d\nmanifest_sha256=%s\n", generationSeedVersion, cert.depth, cert.manifest)
+	}
 	return os.WriteFile(readySentinelPath(genDir), []byte(body), 0o644)
 }
 
@@ -1756,50 +1849,67 @@ func migrateFlatToGeneration(dir, cacheDir string, claim buildClaim) (string, *r
 	return opts.migrateFlatToGeneration(dir, cpath, input, claim)
 }
 
-func (opts IndexOptions) migrateFlatToGeneration(dir, cpath string, input generationInput, claim buildClaim) (string, *readerRegistration, bool, error) {
-	gensig := input.sig
-	genDir := generationDir(cpath, gensig)
+type flatGenerationAdoption uint8
 
-	// Already a READY generation for this signature — nothing to migrate, and
-	// nothing this call could have claimed early either.
+const (
+	flatGenerationAbsent flatGenerationAdoption = iota
+	flatGenerationIneligible
+	flatGenerationReady
+	flatGenerationMoved
+)
+
+func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generationInput, claim buildClaim) (*readerRegistration, flatGenerationAdoption, error) {
+	genDir := generationDir(cpath, input.sig)
 	if generationReadyDir(genDir) {
-		reg, cErr := claimBuiltGeneration(genDir, claim)
-		if cErr != nil {
-			return gensig, nil, false, cErr
-		}
-		return gensig, reg, true, nil
+		reg, err := claimBuiltGeneration(genDir, claim)
+		return reg, flatGenerationReady, err
 	}
-	// No legacy flat shards under the cache root — nothing to migrate.
 	shardDirs := cacheShardDirs(cpath)
 	if len(shardDirs) == 0 {
-		return gensig, nil, false, nil
+		return nil, flatGenerationAbsent, nil
 	}
 
 	manifest, reason := flatCacheAdoptable(cpath, dir, input.layout)
-	if manifest != nil {
-		// Complete the source walk before moving any live flat cache entry.
-		if err := opts.verifyGenerationSource(dir, input); err != nil {
-			return gensig, nil, false, fmt.Errorf("verifying source before flat cache migration: %w", err)
-		}
-		reg, aErr := adoptFlatShards(cpath, gensig, shardDirs, manifest, claim)
-		if aErr != nil {
-			return gensig, nil, false, fmt.Errorf("adopting flat cache as generation %q: %w", gensig, aErr)
-		}
-		slog.Info("Migrated legacy flat cache to a generation by adopting its shards (no rebuild)",
-			"gen", gensig, "shards", len(shardDirs))
-		return gensig, reg, generationReadyDir(genDir), nil
+	if manifest == nil {
+		slog.Info("Legacy flat cache not safely adoptable; leaving it in place", "gen", input.sig, "reason", reason)
+		return nil, flatGenerationIneligible, nil
 	}
-
-	// Adoption is unsafe — build a fresh generation ONCE instead. This never
-	// rewrites the flat cache in place; the flat shards are left intact as a
-	// backward-compatible fallback until a later (deferred) flat-cache GC.
-	slog.Info("Legacy flat cache not safely adoptable; building a fresh generation once",
-		"gen", gensig, "reason", reason)
-	reg, err := opts.buildGeneration(dir, cpath, input, claim)
+	if err := opts.verifyGenerationSource(dir, input); err != nil {
+		return nil, flatGenerationIneligible,
+			generationSourceError{fmt.Errorf("verifying source before flat cache migration: %w", err)}
+	}
+	reg, moved, err := adoptFlatShards(cpath, input.sig, shardDirs, manifest, claim)
 	if err != nil {
-		return gensig, nil, false, fmt.Errorf("building generation for migration: %w", err)
+		return nil, flatGenerationIneligible, fmt.Errorf("adopting flat cache as generation %q: %w", input.sig, err)
 	}
-	return gensig, reg, generationReadyDir(genDir), nil
+	if moved {
+		slog.Info("Migrated legacy flat cache to a generation by adopting its shards (no rebuild)",
+			"gen", input.sig, "shards", len(shardDirs))
+		return reg, flatGenerationMoved, nil
+	}
+	return reg, flatGenerationReady, nil
+}
+
+func (opts IndexOptions) migrateFlatToGeneration(dir, cpath string, input generationInput, claim buildClaim) (string, *readerRegistration, bool, error) {
+	reg, adoption, err := opts.adoptFlatGeneration(dir, cpath, input, claim)
+	if err != nil {
+		return input.sig, nil, false, err
+	}
+	if adoption != flatGenerationIneligible {
+		ready := adoption != flatGenerationAbsent && generationReadyDir(generationDir(cpath, input.sig))
+		if !ready {
+			reg.Close()
+			reg = nil
+		}
+		return input.sig, reg, ready, nil
+	}
+	// The migration API retains its full-build fallback. The normal serving
+	// entry point owns its one build attempt separately.
+	reg, err = opts.buildGeneration(dir, cpath, input, claim)
+	if err != nil {
+		return input.sig, nil, false, fmt.Errorf("building generation for migration: %w", err)
+	}
+	return input.sig, reg, generationReadyDir(generationDir(cpath, input.sig)), nil
 }
 
 // AdoptFlatGeneration is the exported entry point for the serve build-leader's
@@ -1915,14 +2025,14 @@ func flatCacheManifest(cpath string) (*Manifest, bool) {
 // READY-and-unclaimed. On the concurrent-adopter branch there is no such phase —
 // the generation being deferred to is someone else's, already published — so the
 // claim taken there is the ordinary post-adopt one.
-func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifest, claim buildClaim) (*readerRegistration, error) {
+func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifest, claim buildClaim) (*readerRegistration, bool, error) {
 	gensDir := generationsDir(cpath)
 	if err := os.MkdirAll(gensDir, 0o755); err != nil {
-		return nil, fmt.Errorf("creating generations dir: %w", err)
+		return nil, false, fmt.Errorf("creating generations dir: %w", err)
 	}
 	tmpDir, err := os.MkdirTemp(gensDir, buildTmpPrefix+gensig+"-")
 	if err != nil {
-		return nil, fmt.Errorf("creating migration temp dir: %w", err)
+		return nil, false, fmt.Errorf("creating migration temp dir: %w", err)
 	}
 
 	type move struct{ from, to string }
@@ -1949,29 +2059,29 @@ func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifes
 	// must remove that same stamp before it can change the shards.
 	src, dst := manifestPath(cpath), manifestPath(tmpDir)
 	if err := os.Rename(src, dst); err != nil {
-		return nil, fmt.Errorf("moving admitted flat manifest: %w", err)
+		return nil, false, fmt.Errorf("moving admitted flat manifest: %w", err)
 	}
 	moved = append(moved, move{from: src, to: dst})
 	manifest, err := LoadManifest(tmpDir)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if manifest == nil || !manifest.sameRevision(admitted) {
-		return nil, fmt.Errorf("flat manifest changed after admission")
+		return nil, false, fmt.Errorf("flat manifest changed after admission")
 	}
 
 	// Moving shard directories preserves the already-built index.
 	for _, sd := range shardDirs {
 		dst := filepath.Join(tmpDir, filepath.Base(sd))
 		if err := os.Rename(sd, dst); err != nil {
-			return nil, fmt.Errorf("moving flat shard %s: %w", filepath.Base(sd), err)
+			return nil, false, fmt.Errorf("moving flat shard %s: %w", filepath.Base(sd), err)
 		}
 		moved = append(moved, move{from: sd, to: dst})
 	}
 
 	// Write READY LAST, then adopt atomically (temp → g/<gensig>).
 	if err := writeReadySentinel(tmpDir, gensig); err != nil {
-		return nil, fmt.Errorf("writing READY sentinel: %w", err)
+		return nil, false, fmt.Errorf("writing READY sentinel: %w", err)
 	}
 
 	// The claim goes in BEFORE the adopt, so the generation is already held the
@@ -1979,7 +2089,7 @@ func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifes
 	var reg *readerRegistration
 	if claim {
 		if reg, err = claimReader(tmpDir, generationDir(cpath, gensig)); err != nil {
-			return nil, fmt.Errorf("claiming the generation %q this migration adopted: %w", gensig, err)
+			return nil, false, fmt.Errorf("claiming the generation %q this migration adopted: %w", gensig, err)
 		}
 	}
 
@@ -1996,14 +2106,15 @@ func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifes
 			// it can only be claimed post-adopt.
 			slog.Info("migration: a concurrent process adopted this generation first; "+
 				"keeping the flat cache as fallback", "gen", gensig)
-			return claimBuiltGeneration(genDir, claim)
+			reg, err := claimBuiltGeneration(genDir, claim)
+			return reg, false, err
 		}
-		return nil, fmt.Errorf("adopting migrated generation %q: %w", gensig, err)
+		return nil, false, fmt.Errorf("adopting migrated generation %q: %w", gensig, err)
 	}
 	committed = true
 	// The entry moved with the directory; only now does reg.path name a real file.
 	reg.start()
-	return reg, nil
+	return reg, true, nil
 }
 
 // fileExists reports whether path exists and is a regular file.

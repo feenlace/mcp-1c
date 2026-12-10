@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,46 @@ func TestReloadDumpTool_Shape(t *testing.T) {
 	}
 	if !strings.Contains(tool.Description, "search_code") {
 		t.Error("the description does not say which tool goes stale without a reload")
+	}
+}
+
+func TestReloadDumpReportsIncrementalBuild(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	path := filepath.Join(dir, "CommonModules", "Fixture", "Ext")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 12; i++ {
+		name := filepath.Join(path, fmt.Sprintf("Module%d.bsl", i))
+		if err := os.WriteFile(name, []byte("// InitialTerm"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sig, err := dump.GenSig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dump.BuildGeneration(dir, cache, sig); err != nil {
+		t.Fatal(err)
+	}
+	index, err := dump.OpenGenerationReadOnly(dir, cache, sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.Close()
+	<-index.Done()
+	if err := index.BuildError(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "Module0.bsl"), []byte("// NewlyChangedTerm"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report, err := index.Reload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := FormatReloadReport(report, dir); !strings.Contains(text, "Индекс обновлён инкрементально") {
+		t.Fatalf("small change did not use incremental generation: %s", text)
 	}
 }
 
