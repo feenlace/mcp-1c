@@ -660,7 +660,7 @@ func TestGenerationDeltaPreservesObservedMovementDuringRead(t *testing.T) {
 	attempts := 0
 	_, err = retryModuleRead(path, func() (string, error) {
 		attempts++
-		digest, err := fingerprintModule(root, rel, info.Size(), make([]byte, 4096))
+		digest, err := fingerprintModule(root, rel, stampOf(info), make([]byte, 4096))
 		if attempts == 1 {
 			if !errors.Is(err, ErrGenerationSourceMoved) {
 				t.Fatalf("the real fingerprint did not observe a changed size: %v", err)

@@ -314,7 +314,7 @@ func TestBuildManifest(t *testing.T) {
 		"CommonModules/Mod1/Ext/Module.bsl": "ОбщийМодуль.Mod1.Модуль",
 	}
 
-	m, err := buildManifest(t.Context(), dumpDir, pathToDocID)
+	m, err := buildManifest(t.Context(), dumpDir, pathToDocID, nil)
 	if err != nil {
 		t.Fatalf("buildManifest: %v", err)
 	}

@@ -208,9 +208,9 @@ func (m *Manifest) sameRevision(prior *Manifest) bool {
 		m.ZapVersion == prior.ZapVersion && maps.Equal(m.Files, prior.Files)
 }
 
-// buildManifest creates a new manifest from the current filesystem state.
-// pathToDocID maps relative paths (forward-slash) to their document IDs (module names).
-func buildManifest(ctx context.Context, dumpDir string, pathToDocID map[string]string) (*Manifest, error) {
+// buildManifest compares current file metadata with readStamps when provided.
+// pathToDocID maps relative paths (forward-slash) to their document IDs.
+func buildManifest(ctx context.Context, dumpDir string, pathToDocID map[string]string, readStamps map[string]*fileStamp) (*Manifest, error) {
 	m := &Manifest{
 		Version:       manifestVersion,
 		SchemaVersion: dumpIndexSchemaVersion,
@@ -225,13 +225,20 @@ func buildManifest(ctx context.Context, dumpDir string, pathToDocID map[string]s
 		absPath := filepath.Join(dumpDir, filepath.FromSlash(relPath))
 		info, err := os.Stat(absPath)
 		if err != nil {
+			if readStamps != nil && os.IsNotExist(err) {
+				return nil, fmt.Errorf("%w: stat %q: %w", ErrGenerationSourceMoved, relPath, err)
+			}
 			return nil, fmt.Errorf("stat %q: %w", relPath, err)
 		}
-		m.Files[relPath] = FileEntry{
-			ModTime: info.ModTime().UnixMilli(),
-			Size:    info.Size(),
-			DocID:   docID,
+		stamp := stampOf(info)
+		if readStamps != nil {
+			readStamp := readStamps[docID]
+			if readStamp == nil || *readStamp != stamp {
+				return nil, fmt.Errorf("%w: %q changed after indexing", ErrGenerationSourceMoved, relPath)
+			}
+			stamp = *readStamp
 		}
+		m.Files[relPath] = FileEntry{ModTime: stamp.modTime, Size: stamp.size, DocID: docID}
 	}
 
 	return m, nil

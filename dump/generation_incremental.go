@@ -64,7 +64,7 @@ func (input generationInput) generationManifest() *Manifest {
 // Every shard reads its own documents, so each digest has exactly one writer.
 type certifiedModule struct {
 	rel    string
-	size   int64
+	stamp  fileStamp
 	digest string
 }
 
@@ -76,15 +76,12 @@ type certifiedGenerationSource struct {
 func (s *certifiedGenerationSource) read(id string) (string, error) {
 	module := s.modules[id]
 	path := filepath.FromSlash(module.rel)
-	data, err := retryModuleRead(path, func() ([]byte, error) { return s.root.ReadFile(path) })
+	sampled, err := readStampedModule(path, s.root.Open, &module.stamp)
 	if err != nil {
 		return "", err
 	}
-	if int64(len(data)) != module.size {
-		return "", fmt.Errorf("%w: size of %q changed during indexing", ErrGenerationSourceMoved, module.rel)
-	}
-	module.digest = generationDigest(data)
-	return stripBOM(string(data)), nil
+	module.digest = generationDigest(sampled.data)
+	return stripBOM(string(sampled.data)), nil
 }
 
 func validGenerationHex(value string, length int) bool {
@@ -248,7 +245,7 @@ func planGenerationEdits(input generationInput, dumpDir string, old, target *Man
 		prior := old.Files[f.rel]
 		path := filepath.FromSlash(f.rel)
 		entry.SHA256, err = retryModuleRead(path, func() (string, error) {
-			return fingerprintModule(root, path, entry.Size, buf)
+			return fingerprintModule(root, path, fileStamp{modTime: entry.ModTime, size: entry.Size}, buf)
 		})
 		if err != nil {
 			return nil, generationSourceError{err}
@@ -275,19 +272,23 @@ func planGenerationEdits(input generationInput, dumpDir string, old, target *Man
 	return edits, nil
 }
 
-func fingerprintModule(root *os.Root, path string, size int64, buf []byte) (string, error) {
+func fingerprintModule(root *os.Root, path string, expected fileStamp, buf []byte) (string, error) {
 	file, err := root.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
+	stamp, err := moduleReadStamp(file, &expected)
+	if err != nil {
+		return "", err
+	}
 	digest := sha256.New()
-	n, err := io.CopyBuffer(digest, io.LimitReader(file, size), buf)
+	n, err := io.CopyBuffer(digest, io.LimitReader(file, stamp.size), buf)
 	if err != nil {
 		return "", err
 	}
 	var extra [1]byte
-	if count, err := file.Read(extra[:]); count != 0 || n != size {
+	if count, err := file.Read(extra[:]); count != 0 || n != stamp.size {
 		return "", fmt.Errorf("%w: size of %q changed during fingerprinting", ErrGenerationSourceMoved, path)
 	} else if err != io.EOF {
 		return "", err

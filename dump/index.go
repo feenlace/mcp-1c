@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -98,6 +100,52 @@ func readModuleContentErr(path string) (string, error) {
 		return "", err
 	}
 	return stripBOM(string(data)), nil
+}
+
+type sampledModule struct {
+	data  []byte
+	stamp fileStamp
+}
+
+// readStampedModule takes the manifest stamp from the same open file as its
+// bytes. Retrying an interrupted open/read samples the revision again.
+func readStampedModule(path string, open func(string) (*os.File, error), expected *fileStamp) (sampledModule, error) {
+	return retryModuleRead(path, func() (sampledModule, error) {
+		file, err := open(path)
+		if err != nil {
+			return sampledModule{}, err
+		}
+		defer file.Close()
+		stamp, err := moduleReadStamp(file, expected)
+		if err != nil {
+			return sampledModule{}, err
+		}
+		if stamp.size < 0 || stamp.size >= int64(math.MaxInt) {
+			return sampledModule{}, fmt.Errorf("invalid size %d for module %q", stamp.size, path)
+		}
+		// Read one extra byte to detect growth without retaining it.
+		data := make([]byte, int(stamp.size)+1)
+		n, err := io.ReadFull(file, data)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return sampledModule{}, err
+		}
+		if int64(n) != stamp.size {
+			return sampledModule{}, fmt.Errorf("%w: size of %q changed during indexing", ErrGenerationSourceMoved, path)
+		}
+		return sampledModule{data: data[:n], stamp: stamp}, nil
+	})
+}
+
+func moduleReadStamp(file *os.File, expected *fileStamp) (fileStamp, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return fileStamp{}, err
+	}
+	stamp := stampOf(info)
+	if expected != nil && stamp != *expected {
+		return fileStamp{}, fmt.Errorf("%w: revision of %q changed before reading", ErrGenerationSourceMoved, file.Name())
+	}
+	return stamp, nil
 }
 
 func retryModuleRead[T any](path string, read func() (T, error)) (T, error) {
@@ -2124,6 +2172,17 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *certifi
 	// Build the BSL mapping once and share across all shards.
 	bslMapping := buildBSLMapping()
 
+	// The map is immutable once shard builders start. Each document belongs to
+	// exactly one shard, which writes only its own stamp.
+	var readStamps map[string]*fileStamp
+	if basePath != "" && source == nil {
+		stamps := make([]fileStamp, total)
+		readStamps = make(map[string]*fileStamp, total)
+		for i, name := range idx.names {
+			readStamps[name] = &stamps[i]
+		}
+	}
+
 	// Content resolver: shard builders read each module's source from disk on
 	// demand (bounded memory) instead of from a fully-resident content map.
 	// pathByName is only read during the build, so concurrent access from the
@@ -2135,9 +2194,17 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *certifi
 		}
 		var content string
 		var err error
-		if source != nil {
+		switch {
+		case source != nil:
 			content, err = source.read(name)
-		} else {
+		case readStamps != nil:
+			var sampled sampledModule
+			sampled, err = readStampedModule(pathByName[name], os.Open, nil)
+			if err == nil {
+				*readStamps[name] = sampled.stamp
+				content = stripBOM(string(sampled.data))
+			}
+		default:
 			content, err = readModuleContentErr(pathByName[name])
 		}
 		if err != nil {
@@ -2234,7 +2301,7 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *certifi
 		close(stopProgress)
 	}
 	if firstErr == nil && basePath != "" && source == nil {
-		firstErr = idx.saveManifest(basePath)
+		firstErr = idx.saveManifest(basePath, readStamps)
 	}
 	if firstErr != nil {
 		for _, s := range shards {
@@ -3843,16 +3910,17 @@ func (idx *Index) prewarmGeneration(cpath string) error {
 }
 
 func (idx *Index) prewarmWithLayout(cpath string, layout extensionLayout) error {
-	gensig, err := signGeneration(idx.dir, layout, dumpIndexSchemaVersion, zapSegmentVersion)
+	input := generationInput{ctx: idx.ctx, layout: layout, observedAt: time.Now()}
+	var err error
+	input.sig, err = signGenerationContext(idx.ctx, idx.dir, layout, dumpIndexSchemaVersion, zapSegmentVersion, &input)
 	if err != nil {
 		return err
 	}
-	input := generationInput{sig: gensig, layout: layout}
 	reg, err := idx.options.buildGeneration(idx.dir, cpath, input, withClaim)
 	if err != nil {
 		return err
 	}
-	genDir := generationDir(cpath, gensig)
+	genDir := generationDir(cpath, input.sig)
 	idx.reloadLayout.Store(&layout)
 	if err := idx.attachReadOnlyShards(genDir, reg); err != nil {
 		return err
@@ -4059,7 +4127,7 @@ func (idx *Index) applyIncrementalUpdate(cacheDir string) error {
 	if manifest == nil {
 		// No manifest yet (first run with incremental support).
 		// Save one now so next start can diff.
-		return idx.saveManifest(cacheDir)
+		return idx.saveManifest(cacheDir, nil)
 	}
 
 	diff, err := manifest.Diff(idx.dir)
@@ -4157,11 +4225,11 @@ func (idx *Index) applyIncrementalUpdate(cacheDir string) error {
 	slog.Info("Incremental update", "added", len(diff.Added), "modified", len(diff.Modified), "deleted", len(diff.Deleted))
 
 	// Save updated manifest.
-	return idx.saveManifest(cacheDir)
+	return idx.saveManifest(cacheDir, nil)
 }
 
 // saveManifest builds and persists a manifest from current pathToDocID state.
-func (idx *Index) saveManifest(cacheDir string) error {
+func (idx *Index) saveManifest(cacheDir string, readStamps map[string]*fileStamp) error {
 	idx.mu.RLock()
 	pathCopy := make(map[string]string, len(idx.pathToDocID))
 	for k, v := range idx.pathToDocID {
@@ -4169,7 +4237,7 @@ func (idx *Index) saveManifest(cacheDir string) error {
 	}
 	idx.mu.RUnlock()
 
-	manifest, err := buildManifest(idx.ctx, idx.dir, pathCopy)
+	manifest, err := buildManifest(idx.ctx, idx.dir, pathCopy, readStamps)
 	if err != nil {
 		return generationSourceError{fmt.Errorf("building index manifest: %w", err)}
 	}

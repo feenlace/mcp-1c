@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -566,5 +567,73 @@ func TestXMLOnlyRenameRekeysWarmFlatAndReady(t *testing.T) {
 	}
 	if got := mustGenSig(t, root); got != noOwner || got == newSig {
 		t.Fatal("a nonregular manifest was treated as an extension owner")
+	}
+}
+
+func TestPrewarmRetainsCurrentObservationForDelta(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		name := "ownership update"
+		if stale {
+			name = "stale flat stamp"
+		}
+		t.Run(name, func(t *testing.T) {
+			root, cache := t.TempDir(), t.TempDir()
+			writeGenerationDeltaFixture(t, root, 20)
+			ext := mkExtensionDump(t, filepath.Join(root, "direct"), extManifestClassic, "Direct")
+			const body = "// PrewarmExtensionWitness\n"
+			mkBSLFile(t, ext, collisionObjectRel, body)
+			if err := BuildCache(root, cache, false); err != nil {
+				t.Fatal(err)
+			}
+			cpath := migCachePath(t, root, cache)
+			prefix := "ext.Next."
+			if stale {
+				m, err := LoadManifest(cpath)
+				if err != nil || m == nil {
+					t.Fatalf("reading test manifest: %v", err)
+				}
+				m.SchemaVersion = baselineSchemaVersion
+				if err := m.Save(cpath); err != nil {
+					t.Fatal(err)
+				}
+				prefix = "ext.Direct."
+			} else {
+				mkExtensionDump(t, ext, extManifestClassic, "Next")
+			}
+			dirs := cacheShardDirs(cpath)
+			snapshot := snapshotShardTree(t, dirs)
+			stamp := readFlatFixtureFile(t, manifestPath(cpath))
+
+			var passes atomic.Int64
+			originalRead := readDumpDir
+			probe := filepath.Join(root, "CommonModules", "Fixture00000", "Ext")
+			readDumpDir = func(path string) ([]os.DirEntry, error) {
+				if path == probe {
+					passes.Add(1)
+				}
+				return originalRead(path)
+			}
+			err := BuildCache(root, cache, false)
+			readDumpDir = originalRead
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := passes.Load(); n != 2 {
+				t.Errorf("prewarm must sample and recheck with two BSL passes, got %d", n)
+			}
+			requireIntactFlat(t, cpath, dirs, snapshot, stamp)
+			sig := mustGenSig(t, root)
+			idx, _ := openDeltaFixture(t, root, cache)
+			requireModuleHits(t, idx, "PrewarmExtensionWitness", "", "", map[string]string{prefix + collisionBaseKey: body})
+			checkDeltaDepth(t, root, cache, sig, 0)
+			const edited = "// IncrementalAfterPrewarmWitness\n"
+			mkBSLFile(t, root, "CommonModules/Fixture00000/Ext/Module.bsl", edited)
+			rep := mustReload(t, idx)
+			if !rep.Incremental {
+				t.Fatalf("prewarmed generation did not seed the next reload: %+v", rep)
+			}
+			checkDeltaDepth(t, root, cache, rep.SigAfter, 1)
+			requireModuleHits(t, idx, "IncrementalAfterPrewarmWitness", "", "", map[string]string{"ОбщийМодуль.Fixture00000.Модуль": edited})
+		})
 	}
 }

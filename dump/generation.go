@@ -1716,7 +1716,7 @@ func (opts IndexOptions) buildSampledGenerationInto(input generationInput, dumpD
 		ids := make(map[string]string, len(input.files))
 		for i, file := range input.files {
 			id := manifest.Files[file.rel].DocID
-			source.modules[id] = &certifiedModule{rel: file.rel, size: file.size}
+			source.modules[id] = &certifiedModule{rel: file.rel, stamp: fileStamp{modTime: file.mod, size: file.size}}
 			paths[i], ids[file.rel] = file.rel, id
 		}
 		idx.installBSLPaths(dumpDir, paths, ids)
