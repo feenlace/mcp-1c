@@ -1,14 +1,18 @@
 package dump
 
 import (
+	"context"
 	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -280,6 +284,72 @@ func TestReindexDiscardsTheFlatCacheItWasAskedToDiscard(t *testing.T) {
 	// not have taken the immutable generations with it.
 	if len(generationDirNames(t, cacheDir, dumpDir)) == 0 {
 		t.Error("the reindex left no generation behind at all")
+	}
+}
+
+func TestReindexClosePreservesFlatAndReadyCaches(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	migWriteModule(t, dir, "CommonModules/A/Ext/Module.bsl", "// existing module\n")
+	if err := BuildCache(dir, cache, false); err != nil {
+		t.Fatal(err)
+	}
+	oldSignature := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cache, oldSignature); err != nil {
+		t.Fatal(err)
+	}
+	path := migCachePath(t, dir, cache)
+	before := snapshotFlatMigrationTree(t, path)
+	migWriteModule(t, dir, "CommonModules/B/Ext/Module.bsl", "// new module\n")
+	newSignature := mustGenSig(t, dir)
+
+	synctest.Test(t, func(t *testing.T) {
+		original := readDumpDir
+		defer func() { readDumpDir = original }()
+		started, release, completed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var reads atomic.Int32
+		readDumpDir = func(name string) ([]fs.DirEntry, error) {
+			if reads.Add(1) == 1 {
+				close(started)
+				<-release
+				defer close(completed)
+			}
+			return original(name)
+		}
+		idx, err := NewIndex(dir, cache, true)
+		if err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		<-started
+		closed := make(chan error, 1)
+		go func() { closed <- idx.Close() }()
+		synctest.Wait()
+		select {
+		case err = <-closed:
+		default:
+			t.Error("Close waited for the held reindex read")
+			close(release)
+			<-completed
+			<-closed
+			synctest.Wait()
+			return
+		}
+		if err != nil || idx.Ready() || !errors.Is(idx.BuildError(), context.Canceled) {
+			t.Errorf("close error=%v, ready=%t, build error=%v", err, idx.Ready(), idx.BuildError())
+		}
+		if !maps.Equal(before, snapshotFlatMigrationTree(t, path)) {
+			t.Error("Close changed the flat cache or the existing READY generation")
+		}
+		close(release)
+		<-completed
+		synctest.Wait()
+		if got := reads.Load(); got != 1 {
+			t.Errorf("reindex read %d directories after admitting only the held read", got)
+		}
+	})
+	if !maps.Equal(before, snapshotFlatMigrationTree(t, path)) ||
+		!GenerationReady(dir, cache, oldSignature) || GenerationReady(dir, cache, newSignature) {
+		t.Fatal("the cancelled reindex changed an existing cache or published the new signature")
 	}
 }
 

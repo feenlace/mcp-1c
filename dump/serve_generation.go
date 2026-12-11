@@ -80,9 +80,9 @@ func (g *ServeGeneration) Release() {
 // Order: compute GenSig -> reap abandoned .building-* temp dirs (best-effort) -> if
 // a READY generation already exists (and no reindex) claim and use it -> else adopt
 // an existing legacy flat cache by rename (no rebuild), or when nothing is
-// adoptable — or reindex forces it — build a fresh generation. ctx is honoured
-// between steps so shutdown aborts before starting heavy work; GenSig and the build
-// are themselves synchronous and cannot be interrupted mid-flight.
+// adoptable — or reindex forces it — build a fresh generation. The source walk
+// and build check ctx during their work. An in-flight filesystem call must still
+// return on its own.
 //
 // EVERY BRANCH THAT PRODUCES THE GENERATION CLAIMS IT BEFORE PUBLISHING IT. The
 // build, the flat-cache adopt and the reindex rebuild all write their claim into

@@ -67,7 +67,9 @@ func slowVersionServer(t *testing.T, delay time.Duration, body string) (url stri
 	hits = &atomic.Int64{}
 	ln := loopbackListenerInRange(t)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
+		if r.Method == http.MethodGet && r.URL.Path == "/version" {
+			hits.Add(1)
+		}
 		if delay > 0 {
 			select {
 			case <-time.After(delay):

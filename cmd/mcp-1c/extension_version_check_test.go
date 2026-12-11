@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/feenlace/mcp-1c/onec"
@@ -98,7 +99,11 @@ func captureProbeLog(t *testing.T, status int, contentType, body string) string 
 	t.Helper()
 
 	ln := loopbackListenerInRange(t)
+	var hits atomic.Int64
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/version" {
+			hits.Add(1)
+		}
 		w.Header().Set("Content-Type", contentType)
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
@@ -108,7 +113,11 @@ func captureProbeLog(t *testing.T, status int, contentType, body string) string 
 	srv.Start()
 	defer srv.Close()
 
-	return captureProbeLogAgainst(t, srv.URL)
+	got := captureProbeLogAgainst(t, srv.URL)
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("canned responder received %d GET /version requests, want 1; probe result: %.500s", n, got)
+	}
+	return got
 }
 
 // versionAnswer is the ordinary success shape: HTTP 200 with a JSON version.

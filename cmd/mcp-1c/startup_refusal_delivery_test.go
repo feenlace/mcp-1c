@@ -125,6 +125,34 @@ func TestStartupRefusalReachesTheUserInPipeMode(t *testing.T) {
 	}
 }
 
+func TestEarlyStartupOptionsRefuseBeforeEPF(t *testing.T) {
+	for _, tc := range []struct {
+		name, flag, value, diagnostic string
+	}{
+		{"native", "--native-check-platform", "synthetic-designer", "native help check requires all three explicit options: --native-check-platform, --native-check-file-db, --native-check-output-root"},
+		{"project", "--project-root", "missing-project", "--project-root requires an existing directory"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			args := []string{"--cache-dir", root, tc.flag, filepath.Join(root, tc.value)}
+			run := runChildWithStdin(t, nil, args...)
+			if run.exit != 1 || len(run.stdout) != 0 || !strings.Contains(string(run.stderr), tc.diagnostic) {
+				t.Errorf("exit=%d, stdout=%q, stderr=%q; want startup refusal %q", run.exit, run.stdout, run.stderr, tc.diagnostic)
+			}
+			listener := loopbackListenerInRange(t)
+			defer listener.Close()
+			token := filepath.Join(root, "pairing-token")
+			run = runChildWithStdin(t, nil, append(args, "--epf-listen", listener.Addr().String(), "--epf-token-file", token)...)
+			if run.exit != 1 || len(run.stdout) != 0 || !strings.Contains(string(run.stderr), tc.diagnostic) {
+				t.Errorf("with occupied EPF listener: exit=%d, stdout=%q, stderr=%q; want startup refusal %q before binding", run.exit, run.stdout, run.stderr, tc.diagnostic)
+			}
+			if _, err := os.Stat(token); !os.IsNotExist(err) {
+				t.Errorf("invalid startup initialized the EPF pairing file: %v", err)
+			}
+		})
+	}
+}
+
 // TestStartupRefusalPositiveControl is the control that proves the redirect is
 // the cause. Same binary, same input, one flag: --verbose sets effectiveTTY and
 // the redirect does not run. If this case is silent too, the cause is something

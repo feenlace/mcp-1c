@@ -1852,7 +1852,10 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, shardErr error
 // safety property. Old generations are left on disk and reaped by the GC pass at
 // the end. Runs in NewIndex's background goroutine; the caller closes idx.done.
 func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
-	input, err := idx.options.observeGeneration(dir)
+	input, err := idx.options.observeGenerationContext(idx.ctx, dir)
+	if ctxErr := idx.ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if err != nil {
 		if prewarm {
 			return fmt.Errorf("reindex: computing the dump signature: %w", err)
@@ -1864,6 +1867,9 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 		slog.Warn("reindex: could not compute generation signature; falling back to a "+
 			"flat rebuild (generations preserved)", "dir", dir, "error", err)
 		if cpath, cerr := idx.options.CacheDir(dir, cacheDir); cerr == nil {
+			if err := idx.ctx.Err(); err != nil {
+				return err
+			}
 			removeFlatCacheContents(cpath)
 			idx.acquireCacheLock(cpath)
 			idx.buildShards(cpath, true, false)
@@ -1903,6 +1909,9 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 		return err
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
+	if err := idx.ctx.Err(); err != nil {
+		return err
+	}
 	modules := len(idx.names)
 	idx.ready.Store(true)
 
@@ -1928,6 +1937,9 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 	// produce a usable generation leaves the old flat cache in place as the
 	// fallback it has always been.
 	if pid, present := readCacheLock(cpath); !present || pid == os.Getpid() {
+		if err := idx.ctx.Err(); err != nil {
+			return err
+		}
 		if _, err := removeFlatCacheContents(cpath); err != nil {
 			if prewarm {
 				return fmt.Errorf("reindex: removing the old flat cache: %w", err)
@@ -4269,10 +4281,8 @@ func (idx *Index) saveManifest(cacheDir string, readStamps map[string]*fileStamp
 // Close cancels the background context, waits for any in-progress build to
 // finish, and closes all shard indexes.
 //
-// It takes reloadMu, so a Reload in flight completes its swap first and Close
-// then frees the shards the reload published rather than the ones it retired.
-// A reload cannot be interrupted mid-build (BuildGeneration is synchronous, the
-// same limitation PrepareServeGeneration documents), so Close can wait for one.
+// It takes reloadMu to wait for a reload to observe cancellation or finish a
+// swap already in progress, then frees the shards that are still attached.
 func (idx *Index) Close() error {
 	idx.cancel()
 	<-idx.done

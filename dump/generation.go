@@ -1737,6 +1737,9 @@ func ForceRebuildGeneration(dir, cacheDir, gensig string) error {
 // come back through buildGeneration, which picks the right one.
 func (opts IndexOptions) forceRebuildGeneration(dir, cpath string, input generationInput, claim buildClaim) (*readerRegistration, error) {
 	gensig := input.sig
+	if err := input.context().Err(); err != nil {
+		return nil, err
+	}
 	forceDropGeneration(generationDir(cpath, gensig), gensig)
 	reg, err := opts.buildGeneration(dir, cpath, input, claim)
 	if err != nil {

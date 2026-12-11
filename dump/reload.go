@@ -161,6 +161,13 @@ func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err e
 		idx.reloadState.Unlock()
 		return ReloadReport{Elapsed: time.Since(start)}, err
 	}
+	if err := idx.ctx.Err(); err != nil {
+		idx.reloadState.Unlock()
+		if idx.closed.Load() {
+			return ReloadReport{Elapsed: time.Since(start)}, ErrReloadClosed
+		}
+		return ReloadReport{Elapsed: time.Since(start)}, err
+	}
 	if !idx.reloadMu.TryLock() {
 		idx.reloadState.Unlock()
 		return ReloadReport{Elapsed: time.Since(start)}, ErrReloadInProgress
@@ -200,9 +207,9 @@ func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err e
 	rep := ReloadReport{ModulesBefore: before, ModulesAfter: before, SigBefore: sigBefore}
 
 	// A recently verified common result belongs to both calls. A sample older
-	// than this request needs one reconciliation. Automatic-only refusals always
-	// fall through to the explicit registration policy.
-	shareResult := joined != nil && !errors.Is(joined.err, errAutomaticPromotion)
+	// than this request needs one reconciliation. Maintenance cancellation and
+	// automatic-only refusals fall through to the manual reload path.
+	shareResult := joined != nil && !errors.Is(joined.err, errAutomaticPromotion) && !errors.Is(joined.err, context.Canceled)
 	if shareResult && !joined.verifiedAt.Before(start) {
 		report := joined.report
 		report.Elapsed = time.Since(start)
