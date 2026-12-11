@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/blevesearch/bleve/v2"
 )
 
 // migration_safety_test.go covers the three defects the v3 -> v4 schema bump turns
@@ -515,13 +517,62 @@ func TestFlatAdoptionAndIncrementalMutationRequireAdmittedManifest(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Scorch rewrites root.bolt of shards opened for write in the
+			// background, so that file's time says nothing about this call. A
+			// write through bleve goes through a batch; any other change shows
+			// in the rest of the shard files.
+			shards := idx.shards
 			opened := snapshotShardTree(t, dirs)
+			batches := shardBatchCount(t, shards)
 			err = idx.loadFromManifestAndDiff(cpath, admitted, update)
-			if !errors.Is(err, os.ErrNotExist) || !sameSnapshot(snapshotShardTree(t, dirs), opened) {
+			if !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("missing writer stamp did not stop before mutation: %v", err)
+			}
+			if after := shardBatchCount(t, shards); after != batches {
+				t.Fatalf("the fenced update applied %d batches to the shards", after-batches)
+			}
+			if after := snapshotShardTree(t, dirs); !sameSnapshot(withoutRootBolt(after), withoutRootBolt(opened)) {
+				t.Fatalf("the fenced update changed the shard files: %v, want %v", after, opened)
+			}
+			// The count has to move on a write, or the batch check proves nothing.
+			if err := shards[0].Delete("batch-count-control"); err != nil {
+				t.Fatal(err)
+			}
+			if shardBatchCount(t, shards) == batches {
+				t.Fatal("a delete did not change the shard batch count")
 			}
 		})
 	}
+}
+
+// shardBatchCount returns the number of batches the shards have applied since
+// they were opened.
+func shardBatchCount(t *testing.T, shards []bleve.Index) uint64 {
+	t.Helper()
+	var total uint64
+	for _, shard := range shards {
+		stats, _ := shard.StatsMap()["index"].(map[string]any)
+		n, ok := stats["TotBatches"].(uint64)
+		if !ok {
+			t.Fatalf("shard stats carry no batch count: %v", shard.StatsMap())
+		}
+		total += n
+	}
+	return total
+}
+
+// withoutRootBolt keeps the store/root.bolt entries of a shard snapshot but not
+// their time and size, which scorch changes on its own while a shard is open
+// for write.
+func withoutRootBolt(snap map[string]string) map[string]string {
+	out := make(map[string]string, len(snap))
+	for name, stamp := range snap {
+		if strings.HasSuffix(name, "/store/root.bolt") {
+			stamp = ""
+		}
+		out[name] = stamp
+	}
+	return out
 }
 
 func TestFlatMigrationIncompleteRollbackStopsStartup(t *testing.T) {
