@@ -324,7 +324,7 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 		rep.Elapsed = time.Since(start)
 		return rep, err
 	}
-	names, pathByName, pathToDocID, err := readGenerationNames(idx.dir, genDir, shards, len(input.files) != 0)
+	names, pathByName, pathToDocID, err := readGenerationNames(idx.dir, genDir, shards, input.hasIndexableModule)
 	if err != nil {
 		closeErr := closeCachedShards(shards)
 		reg.Close()

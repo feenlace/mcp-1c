@@ -180,3 +180,70 @@ func TestReadyWithShardsRequiresReadableManifest(t *testing.T) {
 		})
 	}
 }
+
+func TestReadyInventoryFollowsIndexableModulePolicy(t *testing.T) {
+	for _, inside := range []bool{false, true} {
+		name := "skipped link keeps a genuinely empty generation"
+		if inside {
+			name = "indexable link requires inventory"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir, cache := t.TempDir(), t.TempDir()
+			targetRoot := t.TempDir()
+			if inside {
+				targetRoot = dir
+			}
+			target := filepath.Join(targetRoot, "module.txt")
+			if err := os.WriteFile(target, []byte("// IndexableLinkWitness\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(dir, "CommonModules", "Link", "Ext", "Module.bsl")
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlinks are unavailable: %v", err)
+			}
+			open := func() (*Index, string) {
+				gen := mustPrepareServeGeneration(t, dir, cache)
+				idx := NewServePlaceholder(dir)
+				idx.FinishServeOpen(cache, gen, nil)
+				<-idx.Done()
+				return idx, gen.Gensig()
+			}
+			idx, sig := open()
+			if !idx.Ready() {
+				t.Errorf("a freshly built generation was refused: %v", idx.BuildError())
+			} else if inside {
+				requireModuleHits(t, idx, "IndexableLinkWitness", "", "", map[string]string{
+					"ОбщийМодуль.Link.Модуль": "// IndexableLinkWitness\n",
+				})
+			} else {
+				requireModuleHits(t, idx, "IndexableLinkWitness", "", "", nil)
+			}
+			if err := idx.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !inside {
+				return
+			}
+
+			cpath, err := CacheDir(dir, cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			genDir := generationDir(cpath, sig)
+			for _, name := range []string{"shard_0", manifestFileName} {
+				if err := os.RemoveAll(filepath.Join(genDir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			idx, _ = open()
+			defer idx.Close()
+			if idx.Ready() || idx.BuildError() == nil {
+				t.Fatal("sentinel-only READY was accepted despite an indexable link")
+			}
+			requireNoGenerationClaim(t, genDir)
+		})
+	}
+}

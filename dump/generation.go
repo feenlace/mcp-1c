@@ -324,13 +324,14 @@ var ErrGenerationSourceMoved = errors.New("dump changed while preparing the inde
 
 // Keep the ownership observation with the signature through build and attach.
 type generationInput struct {
-	sig        string
-	files      []generationFile
-	regular    bool
-	layout     extensionLayout
-	ctx        context.Context
-	observedAt time.Time
-	verifiedAt *time.Time
+	sig                string
+	files              []generationFile
+	regular            bool
+	hasIndexableModule bool
+	layout             extensionLayout
+	ctx                context.Context
+	observedAt         time.Time
+	verifiedAt         *time.Time
 }
 
 func (input generationInput) context() context.Context {
@@ -411,6 +412,7 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	}
 	var files []generationFile
 	regular := true
+	hasIndexableModule := false
 	err := visitBSLFiles(ctx, dir, readDumpDir, func(f bslFile) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -421,6 +423,9 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 		}
 		files = append(files, generationFile{f.rel, info.ModTime().UnixMilli(), info.Size()})
 		regular = regular && info.Mode().IsRegular()
+		if observed != nil && !hasIndexableModule {
+			hasIndexableModule = indexableBSLPath(dir, f.path, f.entry)
+		}
 		return nil
 	})
 	if err != nil {
@@ -448,7 +453,7 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 		return "", err
 	}
 	if observed != nil {
-		observed.files, observed.regular = files, regular
+		observed.files, observed.regular, observed.hasIndexableModule = files, regular, hasIndexableModule
 	}
 	return sig, nil
 }
@@ -1793,7 +1798,7 @@ func OpenForServe(dir, cacheDir string) (*Index, error) {
 	}
 	genDir := generationDir(cpath, input.sig)
 	if generationReadyDir(genDir) {
-		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout, len(input.files) != 0)
+		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout, input.hasIndexableModule)
 	}
 	_, reg, migrated, mErr := opts.migrateFlatToGeneration(dir, cpath, input, withClaim)
 	var rollbackErr flatMigrationRollbackError
@@ -1836,7 +1841,7 @@ func openClaimedGeneration(dir, cacheDir string, input generationInput, reg *rea
 		return nil, fmt.Errorf("generation %q is not ready (no %s sentinel at %s)",
 			gensig, readySentinelName, genDir)
 	}
-	return openReadOnlyWithLayout(dir, cacheDir, genDir, reg, input.layout, len(input.files) != 0)
+	return openReadOnlyWithLayout(dir, cacheDir, genDir, reg, input.layout, input.hasIndexableModule)
 }
 
 // migrateFlatToGeneration migrates an existing LEGACY flat cache (shard_* directly

@@ -227,5 +227,5 @@ func (opts IndexOptions) heldGeneration(cpath string, input generationInput, reg
 		return nil, fmt.Errorf("the prepared generation %s carries no reader claim, so it cannot be served",
 			gensig)
 	}
-	return &ServeGeneration{gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, sourceHasModules: len(input.files) != 0, reg: reg}, nil
+	return &ServeGeneration{gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, sourceHasModules: input.hasIndexableModule, reg: reg}, nil
 }

@@ -1850,7 +1850,7 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 		return err
 	}
 	idx.reloadLayout.Store(&input.layout)
-	if err := idx.loadNamesReadOnly(genDir, len(input.files) != 0); err != nil {
+	if err := idx.loadNamesReadOnly(genDir, input.hasIndexableModule); err != nil {
 		return err
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
@@ -3857,7 +3857,7 @@ func (idx *Index) prewarmWithLayout(cpath string, layout extensionLayout) error 
 	if err := idx.attachReadOnlyShards(genDir, reg); err != nil {
 		return err
 	}
-	if err := idx.loadNamesReadOnly(genDir, len(input.files) != 0); err != nil {
+	if err := idx.loadNamesReadOnly(genDir, input.hasIndexableModule); err != nil {
 		return err
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
