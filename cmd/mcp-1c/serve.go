@@ -109,10 +109,10 @@ func openServeIndexLocal(ctx context.Context, dumpDir, cacheDir string, reindex 
 		if ctx.Err() != nil {
 			return
 		}
-		if prepErr != nil {
-			slog.Error("serve index: background prepare failed; search_code / code_read "+
+		if buildErr := placeholder.BuildError(); buildErr != nil || !placeholder.Ready() {
+			slog.Error("serve index: background open failed; search_code / code_read "+
 				"report a build error for this dump until restart",
-				"dump", dumpDir, "error", prepErr)
+				"dump", dumpDir, "error", buildErr)
 			return
 		}
 

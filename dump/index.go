@@ -1668,7 +1668,7 @@ func (opts IndexOptions) newIndex(dir, cacheDir string, reindex, prewarm bool) (
 
 	// Try to open existing sharded cache.
 	if useCache && !reindex {
-		shardDirs, shardErr := flatShardDirs(cpath)
+		shardDirs, shardErr := canonicalCacheShardDirs(cpath)
 		if shardErr != nil && !errors.Is(shardErr, errShardSetMismatch) {
 			idx.setBuildErr(fmt.Errorf("listing flat shards: %w", shardErr))
 			close(idx.done)
@@ -1741,8 +1741,12 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, shardErr error
 		return openErr
 	}
 	if openErr == nil {
-		if err := checkFlatShards(shards, manifest); err != nil {
-			openErr = fmt.Errorf("flat shards do not match the manifest: %w", err)
+		validationErr := checkFlatShards(shards, manifest)
+		if validationErr == nil && len(shards) > 1 {
+			validationErr = checkFlatUpdatePlacement(shards, manifest, update.diff)
+		}
+		if validationErr != nil {
+			openErr = fmt.Errorf("flat shards do not match the manifest: %w", validationErr)
 			closeErr := closeCachedShards(shards)
 			if closeErr != nil || !errors.Is(openErr, errShardSetMismatch) {
 				return errors.Join(openErr, closeErr)
@@ -1846,7 +1850,7 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 		return err
 	}
 	idx.reloadLayout.Store(&input.layout)
-	if err := idx.loadNamesReadOnly(genDir); err != nil {
+	if err := idx.loadNamesReadOnly(genDir, len(input.files) != 0); err != nil {
 		return err
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
@@ -3699,6 +3703,25 @@ func (idx *Index) prepareFlatUpdate(manifest *Manifest) (*flatUpdate, error) {
 	return update, nil
 }
 
+// A legacy writer or partial restore can leave the right counts but put IDs
+// in different shards. Verify only the existing IDs the update would touch.
+func checkFlatUpdatePlacement(shards []bleve.Index, manifest *Manifest, diff *DiffResult) error {
+	for _, changed := range [][]string{diff.Modified, diff.Deleted} {
+		for _, path := range changed {
+			id := NFC(manifest.Files[path].DocID)
+			shardNumber := shardForID(id, len(shards))
+			doc, err := shards[shardNumber].Document(id)
+			if err != nil {
+				return fmt.Errorf("checking flat document %q in shard %d: %w", id, shardNumber, err)
+			}
+			if doc == nil {
+				return fmt.Errorf("%w: document %q is absent from shard %d", errShardSetMismatch, id, shardNumber)
+			}
+		}
+	}
+	return nil
+}
+
 // loadFromManifestAndDiff attaches the admitted names and applies prepared edits.
 func (idx *Index) loadFromManifestAndDiff(cacheDir string, manifest *Manifest, update *flatUpdate) error {
 	diff := update.diff
@@ -3834,7 +3857,7 @@ func (idx *Index) prewarmWithLayout(cpath string, layout extensionLayout) error 
 	if err := idx.attachReadOnlyShards(genDir, reg); err != nil {
 		return err
 	}
-	if err := idx.loadNamesReadOnly(genDir); err != nil {
+	if err := idx.loadNamesReadOnly(genDir, len(input.files) != 0); err != nil {
 		return err
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)

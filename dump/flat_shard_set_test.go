@@ -536,3 +536,79 @@ func TestFinishCacheBuildReportsCloseError(t *testing.T) {
 		}
 	}
 }
+
+func TestFlatUpdateChecksPlacementBeforeMutating(t *testing.T) {
+	dir, cache, cpath, _ := smallFlatShardFixture(t, 3)
+	const edited = "ОбщийМодуль.Fixture00002.Модуль"
+	const deleted = "ОбщийМодуль.Fixture00005.Модуль"
+	for i := range 12 {
+		if i == 2 || i == 5 {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, "CommonModules", fmt.Sprintf("Fixture%05d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := BuildCache(dir, cache, false); err != nil {
+		t.Fatal(err)
+	}
+	if shardForID(edited, 3) != 1 || shardForID(deleted, 3) != 0 ||
+		shardForID(edited, 2) != 0 || shardForID(deleted, 2) != 1 {
+		t.Fatal("the old and new shard positions must disagree")
+	}
+	if err := os.RemoveAll(filepath.Join(cpath, "shard_2")); err != nil {
+		t.Fatal(err)
+	}
+
+	idx := migOpen(t, dir, cache, false)
+	requireFlatShardCounts(t, idx, 1, 1)
+	for i, id := range []string{deleted, edited} {
+		onDisk, err := idx.shards[i].Document(id)
+		wrong, wrongErr := idx.shards[1-i].Document(id)
+		if err != nil || wrongErr != nil || onDisk == nil || wrong != nil {
+			t.Fatalf("wrong fixture position for %q: %v, %v", id, err, wrongErr)
+		}
+	}
+	if err := idx.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	mkBSLFile(t, dir, "CommonModules/Fixture00002/Ext/Module.bsl", "// FlatPlacementUpdatedMarker\n")
+	if err := os.RemoveAll(filepath.Join(dir, "CommonModules", "Fixture00005")); err != nil {
+		t.Fatal(err)
+	}
+	idx = migOpen(t, dir, cache, false)
+	for attempt := range 2 {
+		var edits, deletions int
+		for i, shard := range idx.shards {
+			for _, id := range []string{edited, deleted} {
+				found, err := shard.Document(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if found == nil {
+					continue
+				}
+				if id == edited {
+					edits++
+					if i != shardForID(id, len(idx.shards)) {
+						t.Errorf("edited ID retained in physical shard %d on open %d", i, attempt)
+					}
+				} else {
+					deletions++
+				}
+			}
+		}
+		if edits != 1 || deletions != 0 {
+			t.Errorf("physical occurrences after open %d: changed=%d, removed=%d", attempt, edits, deletions)
+		}
+		requireModuleHits(t, idx, "FlatPlacementUpdatedMarker", "", "", map[string]string{edited: "// FlatPlacementUpdatedMarker\n"})
+		requireModuleHits(t, idx, "fixture filler", "", "", nil)
+		if err := idx.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if attempt == 0 {
+			idx = migOpen(t, dir, cache, false)
+		}
+	}
+}

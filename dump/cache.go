@@ -78,9 +78,9 @@ func cacheShardDirs(cacheDir string) []string {
 	return dirs
 }
 
-// flatShardDirs verifies the numbering before any shard can be opened or moved.
+// canonicalCacheShardDirs verifies the numbering before any shard can be opened or moved.
 // The old manifest has no shard count, so count the entries actually present.
-func flatShardDirs(dir string) ([]string, error) {
+func canonicalCacheShardDirs(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -101,7 +101,7 @@ func flatShardDirs(dir string) ([]string, error) {
 	return paths, nil
 }
 
-var errShardSetMismatch = errors.New("shard set does not match the flat cache")
+var errShardSetMismatch = errors.New("index shard set mismatch")
 
 func numberedShardPaths(dir string, entries []os.DirEntry, count int) ([]string, error) {
 	paths := make([]string, count)

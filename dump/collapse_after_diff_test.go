@@ -150,7 +150,7 @@ func TestReadGenerationNamesRejectsDuplicatePersistedIDs(t *testing.T) {
 	if err := m.Save(dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := readGenerationNames(dir, dir); err == nil {
+	if _, _, _, err := readGenerationNames(dir, dir, nil, false); err == nil || !strings.Contains(err.Error(), "duplicate document ID") {
 		t.Fatal("duplicate NFC document IDs were accepted")
 	}
 }

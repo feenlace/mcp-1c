@@ -494,10 +494,10 @@ func OpenGenerationReadOnly(dir, cacheDir, gensig string) (*Index, error) {
 // held is a claim the caller already took on genDir, or nil; see
 // attachReadOnlyShards, which owns it from here on either way.
 func openReadOnlyFrom(dumpDir, cacheDir, genDir string, held *readerRegistration) (*Index, error) {
-	return openReadOnlyWithLayout(dumpDir, cacheDir, genDir, held, detectExtensionLayout(dumpDir))
+	return openReadOnlyWithLayout(dumpDir, cacheDir, genDir, held, detectExtensionLayout(dumpDir), false)
 }
 
-func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegistration, layout extensionLayout) (*Index, error) {
+func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegistration, layout extensionLayout, sourceHasModules bool) (*Index, error) {
 	start := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	idx := &Index{
@@ -529,7 +529,7 @@ func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegist
 
 	go func() {
 		defer close(idx.done)
-		if err := idx.loadNamesReadOnly(genDir); err != nil {
+		if err := idx.loadNamesReadOnly(genDir, sourceHasModules); err != nil {
 			idx.setBuildErr(err)
 			return
 		}
@@ -699,7 +699,7 @@ func (idx *Index) FinishServeOpen(cacheDir string, gen *ServeGeneration, prepErr
 		return
 	}
 	idx.reloadLayout.Store(&gen.layout)
-	if err := idx.loadNamesReadOnly(genDir); err != nil {
+	if err := idx.loadNamesReadOnly(genDir, gen.sourceHasModules); err != nil {
 		idx.setBuildErr(err)
 		return
 	}
@@ -761,23 +761,12 @@ func (idx *Index) attachReadOnlyShards(genDir string, held *readerRegistration) 
 	// claim LOST later reach the same tool response a claim never taken reaches.
 	idx.adoptClaim(reg)
 
-	shardDirs := cacheShardDirs(genDir)
-	// A reaper renames the entire directory, including READY. A genuine
-	// empty-dump generation has no shards and still carries its sentinel.
-	if len(shardDirs) == 0 && !generationReadyDir(genDir) {
-		// Close FIRST and outside mu (dropClaim takes it): Close waits for the
-		// heartbeat goroutine, and the heartbeat takes mu to report a lost claim.
-		reg.Close()
-		idx.dropClaim()
-		return fmt.Errorf("generation %s has no shards and no %s sentinel, so it was removed while this "+
-			"open was resolving it; refusing to serve an index with nothing in it",
-			filepath.Base(genDir), readySentinelName)
-	}
-	shards, err := openCachedShards(shardDirs, true, defaultBoltTimeout)
+	shards, err := openGenerationShards(genDir)
 	if err != nil {
+		// Close outside mu because the heartbeat can report a lost claim.
 		reg.Close()
 		idx.dropClaim()
-		return fmt.Errorf("opening read-only generation shards: %w", err)
+		return err
 	}
 	idx.readOnly = true
 	idx.shards = shards
@@ -789,6 +778,28 @@ func (idx *Index) attachReadOnlyShards(genDir string, held *readerRegistration) 
 	idx.attachmentNotice = &attachmentNotice{}
 	idx.alias.Add(shards...)
 	return nil
+}
+
+func openGenerationShards(genDir string) ([]bleve.Index, error) {
+	shardDirs, err := canonicalCacheShardDirs(genDir)
+	if err != nil {
+		return nil, generationAttachmentError(genDir, fmt.Errorf("listing generation shards: %w", err))
+	}
+	// A reaper renames the entire directory, including READY. A genuine
+	// empty-dump generation has no shards and still carries its sentinel.
+	if len(shardDirs) == 0 && !generationReadyDir(genDir) {
+		return nil, generationAttachmentError(genDir, fmt.Errorf("no shards and no %s sentinel", readySentinelName))
+	}
+	shards, err := openCachedShards(shardDirs, true, defaultBoltTimeout)
+	if err != nil {
+		return nil, generationAttachmentError(genDir, fmt.Errorf("opening read-only generation shards: %w", err))
+	}
+	return shards, nil
+}
+
+func generationAttachmentError(genDir string, err error) error {
+	return fmt.Errorf("cannot open index generation %s: %w. Stop processes using this cache, then restart with --reindex, or use a separate writable --cache-dir",
+		filepath.Base(genDir), err)
 }
 
 // GCGenerations removes old immutable generations that are safe to delete: any
@@ -1279,46 +1290,47 @@ func buildDirStale(tmpDir string, cutoff time.Time) bool {
 
 // loadNamesReadOnly installs the stored document IDs without consulting the
 // live dump for names or running the warm-start diff.
-func (idx *Index) loadNamesReadOnly(genDir string) error {
-	names, pathByName, pathToDocID, err := readGenerationNames(idx.dir, genDir)
+func (idx *Index) loadNamesReadOnly(genDir string, sourceHasModules bool) (err error) {
+	loaded := false
+	defer func() {
+		if loaded {
+			return
+		}
+		idx.alias.Remove(idx.shards...)
+		err = errors.Join(err, closeCachedShards(idx.shards))
+		idx.shards = nil
+		idx.mu.Lock()
+		idx.gensig = ""
+		idx.attachmentNotice = nil
+		reg := idx.readerReg
+		idx.mu.Unlock()
+		reg.Close()
+		idx.dropClaim()
+	}()
+
+	names, pathByName, pathToDocID, err := readGenerationNames(idx.dir, genDir, idx.shards, sourceHasModules)
 	if err != nil {
 		return err
 	}
 	idx.mu.Lock()
-	// pathToDocID is not pre-initialized on every Index-creation path (NewIndex's
-	// reindex path reuses its own idx, which leaves it nil); init it lazily, as
-	// loadBSLPaths does, so this shared helper is safe regardless of caller.
-	if idx.pathToDocID == nil {
-		idx.pathToDocID = make(map[string]string, len(pathToDocID))
-	}
-	idx.names = append(idx.names, names...)
-	for docID, absPath := range pathByName {
-		idx.pathByName[docID] = absPath
-	}
-	for relPath, docID := range pathToDocID {
-		idx.pathToDocID[relPath] = docID
-	}
-	slices.Sort(idx.names)
-	idx.noteCollapsedKeys(idx.names)
+	idx.names, idx.pathByName, idx.pathToDocID = names, pathByName, pathToDocID
+	idx.noteCollapsedKeys(names)
 	idx.mu.Unlock()
+	loaded = true
 	return nil
 }
 
-// readGenerationNames reads a generation's manifest and returns the three name /
-// path collections it implies, WITHOUT touching any Index. It is the pure core of
-// loadNamesReadOnly: the read-only open assigns the result into a fresh Index,
-// while Reload builds the replacement state off to the side and only then swaps it
-// in, so a failure here can never leave a live index half-updated.
-//
-// Empty-dump generations have neither a manifest nor shards.
-func readGenerationNames(dumpDir, genDir string) (names []string, pathByName, pathToDocID map[string]string, err error) {
+// readGenerationNames validates the already-opened shards against the same
+// manifest that supplies the inventory. Opening a generation at an arbitrary
+// old signature has no observation of the original dump's module count.
+func readGenerationNames(dumpDir, genDir string, shards []bleve.Index, sourceHasModules bool) (names []string, pathByName, pathToDocID map[string]string, err error) {
 	manifest, err := LoadManifest(genDir)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("loading generation manifest: %w", err)
+		return nil, nil, nil, generationAttachmentError(genDir, fmt.Errorf("loading generation manifest: %w", err))
 	}
 	if manifest == nil {
-		if len(cacheShardDirs(genDir)) != 0 {
-			return nil, nil, nil, fmt.Errorf("generation manifest missing or incompatible")
+		if len(shards) != 0 || sourceHasModules {
+			return nil, nil, nil, generationAttachmentError(genDir, fmt.Errorf("generation manifest missing or incompatible"))
 		}
 		return nil, map[string]string{}, map[string]string{}, nil
 	}
@@ -1326,21 +1338,27 @@ func readGenerationNames(dumpDir, genDir string) (names []string, pathByName, pa
 	names = make([]string, 0, len(manifest.Files))
 	pathByName = make(map[string]string, len(manifest.Files))
 	pathToDocID = make(map[string]string, len(manifest.Files))
+	counts := make([]uint64, len(shards))
 	for relPath, entry := range manifest.Files {
-		absPath := filepath.Join(dumpDir, filepath.FromSlash(relPath))
-		// Defensive NFC at the manifest chokepoint, mirroring bslPathToModuleName and
-		// loadFromManifestAndDiff. A generation is gensig-keyed (the schema version is
-		// folded into the signature), so a binary only ever opens a generation whose
-		// manifest it wrote itself with NFC keys — but normalising here keeps this
-		// read-only load correct by construction instead of relying on that argument,
-		// and is an allocation-free no-op on already-NFC keys.
 		docID := NFC(entry.DocID)
 		if _, duplicate := pathByName[docID]; duplicate {
-			return nil, nil, nil, fmt.Errorf("generation manifest contains duplicate document ID %q", docID)
+			return nil, nil, nil, generationAttachmentError(genDir, fmt.Errorf("generation manifest contains duplicate document ID %q", docID))
 		}
 		names = append(names, docID)
-		pathByName[docID] = absPath
+		pathByName[docID] = filepath.Join(dumpDir, filepath.FromSlash(relPath))
 		pathToDocID[relPath] = docID
+		if len(counts) != 0 {
+			counts[shardForID(docID, len(counts))]++
+		}
+	}
+	if (sourceHasModules || len(names) != 0) && len(shards) == 0 {
+		return nil, nil, nil, generationAttachmentError(genDir, fmt.Errorf("nonempty generation contains no shards"))
+	}
+	if sourceHasModules && len(names) == 0 {
+		return nil, nil, nil, generationAttachmentError(genDir, fmt.Errorf("nonempty dump has an empty generation manifest"))
+	}
+	if err := verifyShardCounts(shards, counts); err != nil {
+		return nil, nil, nil, generationAttachmentError(genDir, err)
 	}
 	slices.Sort(names)
 	return names, pathByName, pathToDocID, nil
@@ -1775,7 +1793,7 @@ func OpenForServe(dir, cacheDir string) (*Index, error) {
 	}
 	genDir := generationDir(cpath, input.sig)
 	if generationReadyDir(genDir) {
-		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout)
+		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout, len(input.files) != 0)
 	}
 	_, reg, migrated, mErr := opts.migrateFlatToGeneration(dir, cpath, input, withClaim)
 	var rollbackErr flatMigrationRollbackError
@@ -1818,7 +1836,7 @@ func openClaimedGeneration(dir, cacheDir string, input generationInput, reg *rea
 		return nil, fmt.Errorf("generation %q is not ready (no %s sentinel at %s)",
 			gensig, readySentinelName, genDir)
 	}
-	return openReadOnlyWithLayout(dir, cacheDir, genDir, reg, input.layout)
+	return openReadOnlyWithLayout(dir, cacheDir, genDir, reg, input.layout, len(input.files) != 0)
 }
 
 // migrateFlatToGeneration migrates an existing LEGACY flat cache (shard_* directly
@@ -1874,7 +1892,7 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 		reg, err := claimBuiltGeneration(genDir, claim)
 		return reg, flatGenerationReady, err
 	}
-	shardDirs, err := flatShardDirs(cpath)
+	shardDirs, err := canonicalCacheShardDirs(cpath)
 	if err != nil {
 		if errors.Is(err, errShardSetMismatch) {
 			slog.Info("Legacy flat cache not safely adoptable; leaving it in place", "gen", input.sig, "reason", err)
@@ -2024,9 +2042,13 @@ func checkFlatShards(shards []bleve.Index, manifest *Manifest) error {
 	if len(shards) == 0 && len(manifest.Files) != 0 {
 		return fmt.Errorf("%w: all shards are missing", errShardSetMismatch)
 	}
-	for i, count := range generationShardCounts(manifest, len(shards)) {
+	return verifyShardCounts(shards, generationShardCounts(manifest, len(shards)))
+}
+
+func verifyShardCounts(shards []bleve.Index, counts []uint64) error {
+	for i, count := range counts {
 		if err := validateShardCount(shards[i], count); err != nil {
-			return fmt.Errorf("flat shard %d: %w", i, err)
+			return fmt.Errorf("shard %d: %w", i, err)
 		}
 	}
 	return nil
@@ -2160,7 +2182,7 @@ func restoreFlatCache(cpath string, shardDirs []string, originalShards []fs.File
 }
 
 func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifest, claim buildClaim) (reg *readerRegistration, published bool, err error) {
-	currentShards, err := flatShardDirs(cpath)
+	currentShards, err := canonicalCacheShardDirs(cpath)
 	if err != nil {
 		return nil, false, err
 	}

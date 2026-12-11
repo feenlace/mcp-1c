@@ -33,11 +33,12 @@ import (
 // A nil *ServeGeneration is usable: Gensig returns "" and Release does nothing, so
 // the failure paths that have no generation need no special case.
 type ServeGeneration struct {
-	gensig    string
-	cachePath string
-	options   IndexOptions
-	layout    extensionLayout
-	reg       *readerRegistration
+	gensig           string
+	cachePath        string
+	options          IndexOptions
+	layout           extensionLayout
+	sourceHasModules bool
+	reg              *readerRegistration
 }
 
 // Gensig returns the signature of the prepared generation, or "" for a nil handle.
@@ -226,5 +227,5 @@ func (opts IndexOptions) heldGeneration(cpath string, input generationInput, reg
 		return nil, fmt.Errorf("the prepared generation %s carries no reader claim, so it cannot be served",
 			gensig)
 	}
-	return &ServeGeneration{gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, reg: reg}, nil
+	return &ServeGeneration{gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, sourceHasModules: len(input.files) != 0, reg: reg}, nil
 }
