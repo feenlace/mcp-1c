@@ -1850,21 +1850,23 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 			return fmt.Errorf("reindex: computing the dump signature: %w", err)
 		}
 
-		// Cannot compute a generation signature (e.g. the dump dir is unreadable).
-		// Fall back to a legacy flat rebuild that still preserves g/ — never wipe the
-		// generations subtree, which a concurrent reader may hold.
+		cpath, cacheErr := idx.options.CacheDir(dir, cacheDir)
+		if cacheErr == nil {
+			if pid, present := readCacheLock(cpath); present && pid != os.Getpid() {
+				return fmt.Errorf("reindex: computing the dump signature: %w", err)
+			}
+		}
+		if ctxErr := idx.ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		// If the signature is unavailable, the flat rebuild preserves g/.
 		slog.Warn("reindex: could not compute generation signature; falling back to a "+
 			"flat rebuild (generations preserved)", "dir", dir, "error", err)
-		if cpath, cerr := idx.options.CacheDir(dir, cacheDir); cerr == nil {
-			if err := idx.ctx.Err(); err != nil {
-				return err
-			}
+		if cacheErr == nil {
 			removeFlatCacheContents(cpath)
 			idx.acquireCacheLock(cpath)
-			idx.buildShards(cpath, true, false)
-		} else {
-			idx.buildShards("", false, false) // no writable cache: in-memory build
 		}
+		idx.buildShards(cpath, cacheErr == nil, false)
 		return idx.BuildError()
 	}
 
@@ -1901,9 +1903,6 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 	if err := idx.ctx.Err(); err != nil {
 		return err
 	}
-	modules := len(idx.names)
-	idx.ready.Store(true)
-
 	// THE FLAT CACHE GOES TOO, and only now that the replacement is proven.
 	//
 	// A generation-aware reindex builds a fresh generation and never touches g/,
@@ -1925,10 +1924,11 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 	// It runs AFTER the attach and the name load, so a reindex that failed to
 	// produce a usable generation leaves the old flat cache in place as the
 	// fallback it has always been.
-	if pid, present := readCacheLock(cpath); !present || pid == os.Getpid() {
-		if err := idx.ctx.Err(); err != nil {
-			return err
-		}
+	pid, present := readCacheLock(cpath)
+	if err := idx.ctx.Err(); err != nil {
+		return err
+	}
+	if !present || pid == os.Getpid() {
 		if _, err := removeFlatCacheContents(cpath); err != nil {
 			if prewarm {
 				return fmt.Errorf("reindex: removing the old flat cache: %w", err)
@@ -1940,6 +1940,12 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 			"holds it; the fresh generation is served, but this cache dir still carries the "+
 			"old flat index", "path", cpath, "holder_pid", pid)
 	}
+
+	if err := idx.ctx.Err(); err != nil {
+		return err
+	}
+	modules := len(idx.names)
+	idx.ready.Store(true)
 
 	// Now that a fresh generation is current, reap old, unheld generations.
 	if dropped, gcErr := idx.options.GCGenerations(dir, cacheDir, gensig); gcErr != nil {

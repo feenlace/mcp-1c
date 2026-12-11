@@ -161,7 +161,8 @@ func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err e
 		idx.reloadState.Unlock()
 		return ReloadReport{Elapsed: time.Since(start)}, err
 	}
-	if err := idx.ctx.Err(); err != nil {
+	// A failed initial build can cancel its workers before storing its cause.
+	if err := idx.ctx.Err(); err != nil && (idx.ready.Load() || idx.closed.Load()) {
 		idx.reloadState.Unlock()
 		if idx.closed.Load() {
 			return ReloadReport{Elapsed: time.Since(start)}, ErrReloadClosed

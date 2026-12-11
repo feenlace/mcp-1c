@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -353,40 +354,151 @@ func TestReindexClosePreservesFlatAndReadyCaches(t *testing.T) {
 	}
 }
 
-// TestReindexLeavesAForeignFlatCacheAlone is the guard on the same change. A flat
-// cache another live process has memory-mapped must not be deleted under it; that
-// is the whole reason the reindex stopped doing os.RemoveAll(cpath) in the first
-// place, and a fix that reintroduced the unlink would be the older, worse bug.
-func TestReindexLeavesAForeignFlatCacheAlone(t *testing.T) {
-	dumpDir := t.TempDir()
-	cacheDir := t.TempDir()
-	migWriteModule(t, dumpDir, "CommonModules/Общий/Ext/Module.bsl", "Процедура Тест()\nКонецПроцедуры\n")
-	if err := BuildCache(dumpDir, cacheDir, false); err != nil {
-		t.Fatalf("BuildCache: %v", err)
-	}
-	cpath := migCachePath(t, dumpDir, cacheDir)
-
-	// A serve lock naming a pid that is not ours: another process holds this cache.
-	if err := os.WriteFile(filepath.Join(cpath, serveLockName), []byte("999999"), 0o644); err != nil {
+func TestReindexRetainsFlatFallbackAfterTransientSignatureError(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	migWriteModule(t, dir, "CommonModules/Original/Ext/Module.bsl", "// existing module\n")
+	if err := BuildCache(dir, cache, false); err != nil {
 		t.Fatal(err)
 	}
-	// CONTROL: the lock is seen as foreign.
-	if pid, present := readCacheLock(cpath); !present || pid == os.Getpid() {
-		t.Fatalf("control failed: the lock is not read as another process's (pid=%d present=%v)", pid, present)
+	oldSignature := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cache, oldSignature); err != nil {
+		t.Fatal(err)
 	}
-
-	shardsBefore := cacheShardDirs(cpath)
-	if len(shardsBefore) == 0 {
-		t.Fatal("control failed: no flat shards to protect")
+	migWriteModule(t, dir, "CommonModules/Next/Ext/Module.bsl", "// FlatFallbackMarker\n")
+	read := readDumpDir
+	defer func() { readDumpDir = read }()
+	var failed atomic.Bool
+	readDumpDir = func(path string) ([]fs.DirEntry, error) {
+		if path == dir && failed.CompareAndSwap(false, true) {
+			return nil, fs.ErrPermission
+		}
+		return read(path)
 	}
-
-	idx := migOpen(t, dumpDir, cacheDir, true)
+	idx := migOpen(t, dir, cache, true)
 	defer idx.Close()
-
-	if got := cacheShardDirs(cpath); len(got) != len(shardsBefore) {
-		t.Errorf("the reindex removed %d of %d flat shard dirs while another process holds "+
-			"the cache lock", len(shardsBefore)-len(got), len(shardsBefore))
+	cpath := migCachePath(t, dir, cache)
+	if !failed.Load() || !idx.Ready() || idx.readOnly || idx.lockDir != cpath || !GenerationReady(dir, cache, oldSignature) {
+		t.Fatal("an ordinary signature error did not rebuild the unoccupied flat cache beside the former generation")
 	}
+	manifest, err := LoadManifest(cpath)
+	if err != nil || manifest == nil || len(manifest.Files) != 2 {
+		t.Fatalf("the fallback did not persist both modules: %v", err)
+	}
+	requireModuleHits(t, idx, "FlatFallbackMarker", "", "", map[string]string{
+		"ОбщийМодуль.Next.Модуль": "// FlatFallbackMarker\n",
+	})
+}
+
+// TestReindexLeavesAForeignFlatCacheAlone keeps the owning index open in the
+// parent while another process runs both reindex paths against its flat cache.
+func TestReindexLeavesAForeignFlatCacheAlone(t *testing.T) {
+	const childFlag = "MCP_1C_REINDEX_TEST_DUMP"
+	if dir := os.Getenv(childFlag); dir != "" {
+		idx, err := NewIndex(dir, os.Getenv("MCP_1C_REINDEX_TEST_CACHE"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-idx.Done()
+		if os.Getenv("MCP_1C_REINDEX_TEST_MISSING") == "1" {
+			if buildErr := idx.BuildError(); idx.Ready() || !errors.Is(buildErr, os.ErrNotExist) || !strings.Contains(buildErr.Error(), dir) {
+				t.Errorf("missing dump gave ready=%t, error=%v", idx.Ready(), buildErr)
+			}
+		} else if !idx.Ready() || idx.BuildError() != nil {
+			t.Errorf("normal reindex gave ready=%t, error=%v", idx.Ready(), idx.BuildError())
+		}
+		if err := idx.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	root, cacheDir := t.TempDir(), t.TempDir()
+	dumpDir := filepath.Join(root, "dump")
+	const module = "ОбщийМодуль.Original.Модуль"
+	const content = "// ForeignFlatOwnerMarker\n"
+	migWriteModule(t, dumpDir, "CommonModules/Original/Ext/Module.bsl", content)
+	if err := BuildCache(dumpDir, cacheDir, false); err != nil {
+		t.Fatal(err)
+	}
+	owner := migOpen(t, dumpDir, cacheDir, false)
+	closeOwner := sync.OnceValue(owner.Close)
+	t.Cleanup(func() { _ = closeOwner() })
+	cpath := migCachePath(t, dumpDir, cacheDir)
+	assertOwned := func(t *testing.T) {
+		t.Helper()
+		if pid, present := readCacheLock(cpath); !present || pid != os.Getpid() {
+			t.Errorf("the living owner lost its cache lock: present=%t pid=%d", present, pid)
+		}
+		requireModuleHits(t, owner, "ForeignFlatOwnerMarker", "", "", map[string]string{module: content})
+	}
+	assertOwned(t)
+	dirs := cacheShardDirs(cpath)
+	if len(dirs) != 1 {
+		t.Fatalf("expected one live flat shard, got %v", dirs)
+	}
+	bolt := filepath.Join(dirs[0], "store", "root.bolt")
+	boltInfo, err := os.Stat(bolt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The owner's open Bolt file can change its mtime during normal persistence.
+	boltKey := filepath.Base(dirs[0]) + "/store/root.bolt"
+	before := snapshotShardTree(t, dirs)
+	delete(before, boltKey)
+	manifest := readFlatFixtureFile(t, manifestPath(cpath))
+
+	for _, source := range []string{"present", "missing"} {
+		t.Run(source, func(t *testing.T) {
+			cmdCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(cmdCtx, os.Args[0], "-test.run=^TestReindexLeavesAForeignFlatCacheAlone$")
+			cmd.Env = append(os.Environ(), childFlag+"="+dumpDir, "MCP_1C_REINDEX_TEST_CACHE="+cacheDir, "MCP_1C_REINDEX_TEST_MISSING=0")
+			restore := func() error { return nil }
+			if source == "missing" {
+				moved := filepath.Join(root, "temporarily-moved")
+				if err := os.Rename(dumpDir, moved); err != nil {
+					t.Fatal(err)
+				}
+				restore = sync.OnceValue(func() error { return os.Rename(moved, dumpDir) })
+				t.Cleanup(func() { _ = restore() })
+				if _, err := os.Stat(dumpDir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("test dump still exists: %v", err)
+				}
+				cmd.Env = append(cmd.Env, "MCP_1C_REINDEX_TEST_MISSING=1")
+			}
+			out, err := cmd.CombinedOutput()
+			if restoreErr := restore(); restoreErr != nil {
+				t.Fatal(restoreErr)
+			}
+			if err != nil {
+				t.Errorf("child reindex failed its assertions: %v\n%s", err, out)
+			}
+			assertOwned(t)
+			observed := snapshotShardTree(t, cacheShardDirs(cpath))
+			delete(observed, boltKey)
+			if !sameSnapshot(before, observed) {
+				t.Errorf("the living owner's immutable shard files changed: before=%v after=%v", before, observed)
+			}
+			if current, err := os.Stat(bolt); err != nil || !os.SameFile(boltInfo, current) {
+				t.Errorf("the living owner's Bolt file was removed or replaced: %v", err)
+			}
+			if restored := readFlatFixtureFile(t, manifestPath(cpath)); string(restored) != string(manifest) {
+				t.Error("the live owner's flat manifest changed")
+			}
+		})
+	}
+	if t.Failed() {
+		return
+	}
+	if err := closeOwner(); err != nil {
+		t.Fatal(err)
+	}
+	if pid, present := readCacheLock(cpath); present {
+		t.Fatalf("closed owner left the flat cache locked with PID %d", pid)
+	}
+	reopened := migOpen(t, dumpDir, cacheDir, false)
+	defer reopened.Close()
+	requireModuleHits(t, reopened, "ForeignFlatOwnerMarker", "", "", map[string]string{module: content})
 }
 
 // migHasName reports whether the index knows a module by exactly this name.

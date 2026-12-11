@@ -394,7 +394,15 @@ func TestOpenForServeFlatMigrationCannotWriteGeneration(t *testing.T) {
 					!strings.Contains(fmt.Sprint(err), gens) || len(idx.shards) != 0 {
 					t.Errorf("want both errors and no partial shards, ready=%t, shards=%d, error=%v", idx.Ready(), len(idx.shards), err)
 				}
-				idx.Close()
+				if _, reloadErr := idx.Reload(); !errors.Is(reloadErr, err) {
+					t.Errorf("reload lost the initial build error: got %v, want %v", reloadErr, err)
+				}
+				if closeErr := idx.Close(); closeErr != nil {
+					t.Fatal(closeErr)
+				}
+				if _, reloadErr := idx.Reload(); !errors.Is(reloadErr, ErrReloadClosed) {
+					t.Errorf("reload on closed index: got %v, want %v", reloadErr, ErrReloadClosed)
+				}
 				assertPreserved()
 				if err := os.Chmod(path, 0o644); err != nil {
 					t.Fatal(err)
