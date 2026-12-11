@@ -1872,6 +1872,13 @@ func OpenForServe(dir, cacheDir string) (*Index, error) {
 	if generationReadyDir(genDir) {
 		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout, input.hasIndexableModule)
 	}
+	if len(input.links) != 0 {
+		reg, err := opts.buildGeneration(dir, cpath, input, withClaim)
+		if err != nil {
+			return nil, err
+		}
+		return openClaimedGeneration(dir, cacheDir, input, reg)
+	}
 	_, reg, migrated, mErr := opts.migrateFlatToGeneration(dir, cpath, input, withClaim)
 	var rollbackErr flatMigrationRollbackError
 	var sourceErr generationSourceError
@@ -1879,9 +1886,6 @@ func OpenForServe(dir, cacheDir string) (*Index, error) {
 		return nil, mErr
 	}
 	if mErr != nil {
-		if len(input.links) != 0 {
-			return nil, mErr
-		}
 		slog.Warn("dump: flat→generation migration failed; building a temporary index in memory",
 			"dir", dir, "error", mErr)
 		idx := opts.newIndexState(dir, cacheDir)
@@ -1972,11 +1976,6 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 		reg, err := claimBuiltGeneration(genDir, claim)
 		return reg, flatGenerationReady, err
 	}
-	if len(input.links) != 0 {
-		// A legacy flat stamp has no evidence about the linked target that
-		// supplied the cached text, even when both stat tuples match.
-		return nil, flatGenerationIneligible, nil
-	}
 	shardDirs, err := canonicalCacheShardDirs(cpath)
 	if err != nil {
 		if errors.Is(err, errShardSetMismatch) {
@@ -1991,6 +1990,12 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 			return nil, flatGenerationIneligible, nil
 		}
 		return nil, flatGenerationAbsent, nil
+	}
+
+	if len(input.links) != 0 {
+		// A legacy flat stamp has no evidence about the linked target that
+		// supplied the cached text, even when both stat tuples match.
+		return nil, flatGenerationIneligible, nil
 	}
 
 	manifest, reason, err := flatCacheAdoptable(cpath, dir, input.layout)

@@ -36,6 +36,36 @@ func replaceFixtureLink(t *testing.T, path, target string) {
 	}
 }
 
+func linkedTargetsWithEqualStamps(t *testing.T, dir string) (alpha, bravo string) {
+	t.Helper()
+	mkBSLFile(t, dir, "targets/alpha.txt", linkedOld)
+	mkBSLFile(t, dir, "targets/bravo.txt", linkedNew)
+	alpha = filepath.Join(dir, "targets", "alpha.txt")
+	bravo = filepath.Join(dir, "targets", "bravo.txt")
+	before, err := os.Stat(alpha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(bravo, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.Stat(bravo); err != nil || stampOf(after) != stampOf(before) {
+		t.Fatalf("target stamps should match: %v", err)
+	}
+	return alpha, bravo
+}
+
+func linkedIntermediateFixture(t *testing.T, dir string) string {
+	t.Helper()
+	linkedTargetsWithEqualStamps(t, dir)
+	path := filepath.Join(dir, "targets", "entry.txt")
+	if err := os.Symlink("alpha.txt", path); err != nil {
+		t.Skipf("symlinks are unavailable: %v", err)
+	}
+	linkBSLFixture(t, dir, path)
+	return path
+}
+
 func TestLinkedBSLTargetChangeUpdatesGeneration(t *testing.T) {
 	dir, cache := t.TempDir(), t.TempDir()
 	writeGenerationDeltaFixture(t, dir, 20)
@@ -66,20 +96,7 @@ func TestLinkedBSLTargetChangeUpdatesGeneration(t *testing.T) {
 
 func TestLinkedBSLFlatDoesNotReuseIdenticallyStampedTarget(t *testing.T) {
 	dir, flatServe, flatOffline := t.TempDir(), t.TempDir(), t.TempDir()
-	mkBSLFile(t, dir, "alpha.txt", linkedOld)
-	mkBSLFile(t, dir, "bravo.txt", linkedNew)
-	alpha := filepath.Join(dir, "alpha.txt")
-	bravo := filepath.Join(dir, "bravo.txt")
-	stat, err := os.Stat(alpha)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(bravo, stat.ModTime(), stat.ModTime()); err != nil {
-		t.Fatal(err)
-	}
-	if newer, err := os.Stat(bravo); err != nil || stampOf(newer) != stampOf(stat) {
-		t.Fatalf("target stamps should match: %v", err)
-	}
+	alpha, bravo := linkedTargetsWithEqualStamps(t, dir)
 	link := filepath.Join(dir, filepath.FromSlash(linkedBSLPath))
 	linkBSLFixture(t, dir, alpha)
 	for _, cache := range []string{flatServe, flatOffline} {
@@ -132,22 +149,7 @@ func TestLinkedBSLFlatDoesNotReuseIdenticallyStampedTarget(t *testing.T) {
 
 func TestLinkedBSLGenerationTracksIntermediateTarget(t *testing.T) {
 	dir := t.TempDir()
-	mkBSLFile(t, dir, "targets/alpha.txt", linkedOld)
-	mkBSLFile(t, dir, "targets/bravo.txt", linkedNew)
-	alpha := filepath.Join(dir, "targets", "alpha.txt")
-	bravo := filepath.Join(dir, "targets", "bravo.txt")
-	stat, err := os.Stat(alpha)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(bravo, stat.ModTime(), stat.ModTime()); err != nil {
-		t.Fatal(err)
-	}
-	intermediate := filepath.Join(dir, "targets", "entry.txt")
-	if err := os.Symlink("alpha.txt", intermediate); err != nil {
-		t.Skipf("symlinks are unavailable: %v", err)
-	}
-	linkBSLFixture(t, dir, intermediate)
+	intermediate := linkedIntermediateFixture(t, dir)
 	a := mustGenSig(t, dir)
 	replaceFixtureLink(t, intermediate, "bravo.txt")
 	b := mustGenSig(t, dir)
@@ -204,22 +206,7 @@ func TestLinkedBSLSignatureIsRootRelative(t *testing.T) {
 
 func TestLinkedBSLGenerationReadsItsSampledTarget(t *testing.T) {
 	dir, cache := t.TempDir(), t.TempDir()
-	mkBSLFile(t, dir, "targets/alpha.txt", linkedOld)
-	mkBSLFile(t, dir, "targets/bravo.txt", linkedNew)
-	alpha := filepath.Join(dir, "targets", "alpha.txt")
-	bravo := filepath.Join(dir, "targets", "bravo.txt")
-	stat, err := os.Stat(alpha)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(bravo, stat.ModTime(), stat.ModTime()); err != nil {
-		t.Fatal(err)
-	}
-	intermediate := filepath.Join(dir, "targets", "entry.txt")
-	if err := os.Symlink("alpha.txt", intermediate); err != nil {
-		t.Skipf("symlinks are unavailable: %v", err)
-	}
-	linkBSLFixture(t, dir, intermediate)
+	intermediate := linkedIntermediateFixture(t, dir)
 	sig := mustGenSig(t, dir)
 	builder := buildFullGeneration
 	defer func() { buildFullGeneration = builder }()
@@ -244,4 +231,25 @@ func TestLinkedBSLGenerationReadsItsSampledTarget(t *testing.T) {
 	if !strings.Contains(string(ready), "gensig_version=3\n") || strings.Contains(string(ready), "seed_version=") {
 		t.Fatalf("unexpected ready marker for linked BSL: %s", ready)
 	}
+}
+
+func TestAdoptLinkedFlatWithoutCacheIsANoOp(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	mkBSLFile(t, dir, "module.txt", linkedOld)
+	linkBSLFixture(t, dir, "../../../module.txt")
+	sig, migrated, err := AdoptFlatGeneration(dir, cache)
+	if err != nil || migrated || GenerationReady(dir, cache, sig) {
+		t.Fatalf("adoption without a flat cache changed disk state: %s, %t, %v", sig, migrated, err)
+	}
+
+	idx, err := OpenForServe(dir, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+	<-idx.Done()
+	if !idx.Ready() || !idx.readOnly || idx.gensig != sig {
+		t.Fatalf("serving should prepare the current linked generation: %v", idx.BuildError())
+	}
+	requireModuleHits(t, idx, "LinkedAlphaWitness", "", "", map[string]string{linkedModuleID: linkedOld})
 }

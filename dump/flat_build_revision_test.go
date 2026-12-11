@@ -168,6 +168,52 @@ func TestFlatIncrementalManifestRetainsReadRevision(t *testing.T) {
 	requireModuleHits(t, idx, "AdmittedFlatWitness", "", "", nil)
 }
 
+func fixtureModuleReplacement(t *testing.T, path, replacement string) (replace, restore func() error) {
+	t.Helper()
+	backup, next := path+".backup", path+".replacement"
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(replacement)) != info.Size() {
+		t.Fatal("replacement must keep the original file size")
+	}
+	if err := os.WriteFile(next, []byte(replacement), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	later := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(next, later, later); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	replace = func() error {
+		if err := os.Rename(path, backup); err != nil {
+			return err
+		}
+		swapped = true
+		return os.Rename(next, path)
+	}
+	restore = func() error {
+		if !swapped {
+			return nil
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Rename(backup, path); err != nil {
+			return err
+		}
+		swapped = false
+		return nil
+	}
+	t.Cleanup(func() {
+		if err := restore(); err != nil {
+			t.Error(err)
+		}
+	})
+	return replace, restore
+}
+
 func TestCertifiedBuildRejectsReplacementBetweenObservationAndRead(t *testing.T) {
 	dir, cache := t.TempDir(), t.TempDir()
 	const rel = "CommonModules/Original/Ext/Module.bsl"
@@ -176,19 +222,7 @@ func TestCertifiedBuildRejectsReplacementBetweenObservationAndRead(t *testing.T)
 	const replacementBody = "// AnchorVersionBravo\n"
 	mkBSLFile(t, dir, rel, originalBody)
 	file := filepath.Join(dir, filepath.FromSlash(rel))
-	backup := file + ".backup"
-	next := file + ".replacement"
-	if err := os.WriteFile(next, []byte(replacementBody), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	stamp, err := os.Stat(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	later := stamp.ModTime().Add(time.Second)
-	if err := os.Chtimes(next, later, later); err != nil {
-		t.Fatal(err)
-	}
+	replace, restore := fixtureModuleReplacement(t, file, replacementBody)
 	sig := mustGenSig(t, dir)
 
 	build := buildFullGeneration
@@ -196,16 +230,8 @@ func TestCertifiedBuildRejectsReplacementBetweenObservationAndRead(t *testing.T)
 	ran := false
 	buildFullGeneration = func(opts IndexOptions, input generationInput, root, target string) (_ *generationCertificate, err error) {
 		ran = true
-		if err := os.Rename(file, backup); err != nil {
-			return nil, err
-		}
-		defer func() {
-			if clearErr := os.Remove(file); clearErr != nil && !os.IsNotExist(clearErr) {
-				err = errors.Join(err, clearErr)
-			}
-			err = errors.Join(err, os.Rename(backup, file))
-		}()
-		if err := os.Rename(next, file); err != nil {
+		defer func() { err = errors.Join(err, restore()) }()
+		if err := replace(); err != nil {
 			return nil, err
 		}
 		return build(opts, input, root, target)
@@ -249,42 +275,13 @@ func TestDeltaRejectsReplacementBetweenObservationAndFingerprint(t *testing.T) {
 	mkBSLFile(t, dir, rel, updated)
 	sig := mustGenSig(t, dir)
 	path := filepath.Join(dir, filepath.FromSlash(rel))
-	backup, next := path+".backup", path+".replacement"
-	if err := os.WriteFile(next, []byte(replacement), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	later := info.ModTime().Add(time.Second)
-	if err := os.Chtimes(next, later, later); err != nil {
-		t.Fatal(err)
-	}
+	replace, restore := fixtureModuleReplacement(t, path, replacement)
 
 	reload, copyShard := reloadBuildGeneration, copyGenerationShard
 	defer func() { reloadBuildGeneration, copyGenerationShard = reload, copyShard }()
-	swapped := false
-	restore := func() error {
-		if !swapped {
-			return nil
-		}
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		if err := os.Rename(backup, path); err != nil {
-			return err
-		}
-		swapped = false
-		return nil
-	}
 	reloadBuildGeneration = func(opts IndexOptions, root, cpath string, input generationInput, seed string) (reg *readerRegistration, kind generationBuildKind, err error) {
-		if err := os.Rename(path, backup); err != nil {
-			return nil, generationReused, err
-		}
-		swapped = true
 		defer func() { err = errors.Join(err, restore()) }()
-		if err := os.Rename(next, path); err != nil {
+		if err := replace(); err != nil {
 			return nil, generationReused, err
 		}
 		return reload(opts, root, cpath, input, seed)
