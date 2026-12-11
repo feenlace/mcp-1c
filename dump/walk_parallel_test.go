@@ -164,6 +164,39 @@ func TestWalkBSLFilesReadError(t *testing.T) {
 	}
 }
 
+// On a read error walkBSLFilesWith gives the files before the failed directory
+// and nothing after it, while walkBSLFiles and the module list give nothing.
+func TestWalkBSLFilesGivesNoPartialResult(t *testing.T) {
+	root := t.TempDir()
+	for _, f := range []string{"a/x.bsl", "b/y.bsl", "b/z/w.bsl", "c/v.bsl"} {
+		writeWalkFile(t, root, f)
+	}
+	errZ := errors.New("b/z")
+	read := readDumpDir
+	t.Cleanup(func() { readDumpDir = read })
+	readDumpDir = func(name string) ([]fs.DirEntry, error) {
+		if name == filepath.Join(root, "b", "z") {
+			return nil, errZ
+		}
+		return read(name)
+	}
+	files, err := walkBSLFilesWith(context.Background(), root, readDumpDir)
+	var rels []string
+	for _, f := range files {
+		rels = append(rels, f.rel)
+	}
+	if !errors.Is(err, errZ) || !slices.Equal(rels, []string{"a/x.bsl", "b/y.bsl"}) {
+		t.Fatalf("walkBSLFilesWith: %q, %v; want the files before b/z and its error", rels, err)
+	}
+	if files, err := walkBSLFiles(context.Background(), root); !errors.Is(err, errZ) || files != nil {
+		t.Fatalf("walkBSLFiles: %d files, %v; want none and the error of b/z", len(files), err)
+	}
+	idx := &Index{ctx: context.Background(), names: []string{"Old"}, contentByName: map[string]cachedModule{}, pathByName: map[string]string{}}
+	if err := idx.loadBSLPaths(root); !errors.Is(err, errZ) || !slices.Equal(idx.names, []string{"Old"}) {
+		t.Fatalf("loadBSLPaths: %v, names %q; want the error of b/z and the old list", err, idx.names)
+	}
+}
+
 // A failure later in WalkDir's order that comes after an earlier one, while a
 // directory before both is still being read, does not replace it.
 func TestWalkBSLFilesKeepsTheEarlierFailure(t *testing.T) {
@@ -212,11 +245,13 @@ func TestWalkBSLFilesSkipsTheTreeAfterAReadError(t *testing.T) {
 	goroutines := runtime.NumGoroutine()
 	errA := errors.New("a")
 	var (
-		mu      sync.Mutex
-		started []string
-		running atomic.Int32
-		release = make(chan struct{})
-		waited  atomic.Bool
+		mu          sync.Mutex
+		started     []string
+		running     atomic.Int32
+		lateStarted = make(chan struct{})
+		lateOnce    sync.Once
+		release     = make(chan struct{})
+		waited      atomic.Bool
 	)
 	readDir := func(name string) ([]fs.DirEntry, error) {
 		rel, err := filepath.Rel(root, name)
@@ -231,12 +266,18 @@ func TestWalkBSLFilesSkipsTheTreeAfterAReadError(t *testing.T) {
 		case ".":
 			return os.ReadDir(name)
 		case "a":
+			// Fail only once a later read is held, so there is one to wait for.
+			select {
+			case <-lateStarted:
+			case <-time.After(5 * time.Second):
+			}
 			entries, _ := os.ReadDir(name)
 			return entries, errA
 		}
 		// Later directories are held until the walk has returned.
 		running.Add(1)
 		defer running.Add(-1)
+		lateOnce.Do(func() { close(lateStarted) })
 		select {
 		case <-release:
 		case <-time.After(5 * time.Second):
@@ -263,7 +304,7 @@ func TestWalkBSLFilesSkipsTheTreeAfterAReadError(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	slices.Sort(started)
-	if len(started) < 2 || started[0] != "." || started[1] != "a" || len(started) > 1+bslWalkWorkers {
+	if len(started) < 3 || started[0] != "." || started[1] != "a" || len(started) > 1+bslWalkWorkers {
 		t.Fatalf("read %q", started)
 	}
 	for _, rel := range started[2:] {
@@ -661,9 +702,21 @@ func TestSignatureReportsTheFirstFailureInWalkOrder(t *testing.T) {
 			writeWalkFile(t, root, c.failedDir+"/Module.bsl")
 			read := readDumpDir
 			t.Cleanup(func() { readDumpDir = read })
+			// When a fails, it fails after b's module is taken, so that only the
+			// files before the failed directory are signed, not all collected.
+			bTaken := make(chan struct{})
 			readDumpDir = func(name string) ([]fs.DirEntry, error) {
 				if filepath.Base(name) == c.failedDir {
+					if c.failedDir == "a" {
+						select {
+						case <-bTaken:
+						case <-time.After(5 * time.Second):
+						}
+					}
 					return nil, errRead
+				}
+				if filepath.Base(name) == "b" {
+					defer time.AfterFunc(50*time.Millisecond, func() { close(bTaken) })
 				}
 				entries, err := read(name)
 				for i, e := range entries {

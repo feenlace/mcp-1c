@@ -42,7 +42,8 @@ type bslFile struct {
 //
 // Once ctx is done no reader starts another directory read, entries read after
 // it are dropped, the queued directories are discarded, and ctx's error is
-// returned when the reads already started have finished.
+// returned when the walk would return otherwise: once the reads already started
+// have finished or, with a read failure known, once nothing before it is left.
 func walkBSLFiles(ctx context.Context, root string) ([]bslFile, error) {
 	files, err := walkBSLFilesWith(ctx, root, readDumpDir)
 	if err != nil {
