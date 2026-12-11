@@ -27,19 +27,25 @@ type bslFile struct {
 // walkBSLFiles lists the .bsl files under root (name suffix, any case) in the
 // order filepath.WalkDir visits them. A configuration dump has about one
 // directory per file, so a sequential walk spends its time waiting for one
-// os.ReadDir after another; here several directories are read at once.
+// os.ReadDir after another; here several directories are read at once, taken
+// in WalkDir's order.
 //
 // It keeps WalkDir's rules: the root is Lstat'ed and a root that is not a
 // directory is not entered (it is listed itself if its name ends in .bsl); a
 // symlink to a directory is not entered either (listed if named *.bsl). On a
 // read error it returns the error of the directory WalkDir would have reached
-// first. Unlike a WalkDir callback that stops at the first error, the rest of
-// the tree is still read before the error is returned. Once ctx is done no
-// reader starts another directory read (reads already started finish) and
-// ctx's error is returned.
+// first and no files. A directory whose read failed is not descended into, and
+// once a failure is known no directory WalkDir would visit after it is read;
+// directories before it still are, as one of them may fail first. Once ctx is
+// done no reader starts another directory read and ctx's error is returned. In
+// both cases reads already started finish before the walk returns.
 func walkBSLFiles(ctx context.Context, root string) ([]bslFile, error) {
-	return walkBSLFilesWith(ctx, root, os.ReadDir)
+	return walkBSLFilesWith(ctx, root, readDumpDir)
 }
+
+// readDumpDir reads the directories of walkBSLFiles; tests replace it to watch
+// what the callers do with the entries.
+var readDumpDir = os.ReadDir
 
 // walkBSLFilesWith is walkBSLFiles reading directories with readDir; tests pass
 // a reader that injects errors.
@@ -64,12 +70,14 @@ func walkBSLFilesWith(ctx context.Context, root string, readDir func(string) ([]
 		err error
 	}
 	var (
-		mu      sync.Mutex
-		cond    = sync.NewCond(&mu)
+		mu   sync.Mutex
+		cond = sync.NewCond(&mu)
+		// A stack: subdirectories are pushed last name first, so readers take
+		// directories in WalkDir's order and an early failure skips the most.
 		queue   = []dirJob{{path: root}}
 		pending = 1 // directories queued or being read
 		files   []bslFile
-		errs    []readErr
+		failed  *readErr // of the failed directory first in WalkDir's order so far
 		wg      sync.WaitGroup
 	)
 	for range bslWalkWorkers {
@@ -89,13 +97,18 @@ func walkBSLFilesWith(ctx context.Context, root string, readDir func(string) ([]
 				}
 				job := queue[len(queue)-1]
 				queue = queue[:len(queue)-1]
+				// WalkDir stops at the failed directory before reaching this one.
+				skip := failed != nil && compareWalkOrder(job.rel, failed.rel) > 0
 				mu.Unlock()
 
-				// A cancelled walk drains the queue without reading.
+				// A cancelled or failed walk drains the queue without reading.
 				var entries []fs.DirEntry
 				var err error
-				if ctx.Err() == nil {
+				if !skip && ctx.Err() == nil {
 					entries, err = readDir(job.path)
+				}
+				if err != nil {
+					entries = nil // WalkDir does not enter a directory it failed to read
 				}
 				var subdirs []dirJob
 				for _, e := range entries {
@@ -114,9 +127,10 @@ func walkBSLFilesWith(ctx context.Context, root string, readDir func(string) ([]
 					}
 				}
 
+				slices.Reverse(subdirs)
 				mu.Lock()
-				if err != nil {
-					errs = append(errs, readErr{job.rel, err})
+				if err != nil && (failed == nil || compareWalkOrder(job.rel, failed.rel) < 0) {
+					failed = &readErr{job.rel, err}
 				}
 				queue = append(queue, subdirs...)
 				pending += len(subdirs) - 1
@@ -133,9 +147,8 @@ func walkBSLFilesWith(ctx context.Context, root string, readDir func(string) ([]
 		return nil, err
 	}
 
-	if len(errs) > 0 {
-		first := slices.MinFunc(errs, func(a, b readErr) int { return compareWalkOrder(a.rel, b.rel) })
-		return nil, first.err
+	if failed != nil {
+		return nil, failed.err
 	}
 	slices.SortFunc(files, func(a, b bslFile) int { return compareWalkOrder(a.rel, b.rel) })
 	return files, nil

@@ -2482,6 +2482,9 @@ func (idx *Index) loadBSLPaths(dir string) error {
 	}
 	var paths []string
 	for _, f := range bsl {
+		if err := idx.ctx.Err(); err != nil {
+			return err
+		}
 		// Refuse a .bsl leaf that is a symlink escaping the dump root: following it
 		// would index an outside host file (arbitrary-file exfiltration through
 		// search_code / GetContent). walkBSLFiles, like filepath.WalkDir, does not
@@ -2494,7 +2497,12 @@ func (idx *Index) loadBSLPaths(dir string) error {
 		}
 		paths = append(paths, f.rel)
 	}
-	idx.installBSLPaths(dir, paths, assignBSLDocIDs(paths, idx.layout()))
+	ids := assignBSLDocIDs(paths, idx.layout())
+	// A cancelled load keeps the list already installed.
+	if err := idx.ctx.Err(); err != nil {
+		return err
+	}
+	idx.installBSLPaths(dir, paths, ids)
 	return nil
 }
 

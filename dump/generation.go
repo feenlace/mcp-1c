@@ -416,6 +416,9 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	files := make([]generationFile, 0, len(bsl))
 	regular := true
 	for _, f := range bsl {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		info, err := f.entry.Info()
 		if err != nil {
 			return "", fmt.Errorf("computing dump signature: %w", err)
