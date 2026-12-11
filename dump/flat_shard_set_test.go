@@ -537,10 +537,12 @@ func TestFinishCacheBuildReportsCloseError(t *testing.T) {
 	}
 }
 
-func TestFlatUpdateChecksPlacementBeforeMutating(t *testing.T) {
+const misplacedEdited = "ОбщийМодуль.Fixture00002.Модуль"
+const misplacedDeleted = "ОбщийМодуль.Fixture00005.Модуль"
+
+func smallMisplacedFlatFixture(t *testing.T) (dir, cache string, idx *Index) {
+	t.Helper()
 	dir, cache, cpath, _ := smallFlatShardFixture(t, 3)
-	const edited = "ОбщийМодуль.Fixture00002.Модуль"
-	const deleted = "ОбщийМодуль.Fixture00005.Модуль"
 	for i := range 12 {
 		if i == 2 || i == 5 {
 			continue
@@ -549,26 +551,35 @@ func TestFlatUpdateChecksPlacementBeforeMutating(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	mkBSLFile(t, dir, "CommonModules/Fixture00002/Ext/Module.bsl", "// DynamicFlatCommon DynamicFlatOld\n")
+	mkBSLFile(t, dir, "CommonModules/Fixture00005/Ext/Module.bsl", "// DynamicFlatDeleted\n")
 	if err := BuildCache(dir, cache, false); err != nil {
 		t.Fatal(err)
 	}
-	if shardForID(edited, 3) != 1 || shardForID(deleted, 3) != 0 ||
-		shardForID(edited, 2) != 0 || shardForID(deleted, 2) != 1 {
+	if shardForID(misplacedEdited, 3) != 1 || shardForID(misplacedDeleted, 3) != 0 ||
+		shardForID(misplacedEdited, 2) != 0 || shardForID(misplacedDeleted, 2) != 1 {
 		t.Fatal("the old and new shard positions must disagree")
 	}
 	if err := os.RemoveAll(filepath.Join(cpath, "shard_2")); err != nil {
 		t.Fatal(err)
 	}
 
-	idx := migOpen(t, dir, cache, false)
+	idx = migOpen(t, dir, cache, false)
 	requireFlatShardCounts(t, idx, 1, 1)
-	for i, id := range []string{deleted, edited} {
+	for i, id := range []string{misplacedDeleted, misplacedEdited} {
 		onDisk, err := idx.shards[i].Document(id)
 		wrong, wrongErr := idx.shards[1-i].Document(id)
 		if err != nil || wrongErr != nil || onDisk == nil || wrong != nil {
 			t.Fatalf("wrong fixture position for %q: %v, %v", id, err, wrongErr)
 		}
 	}
+	return dir, cache, idx
+}
+
+func TestFlatUpdateChecksPlacementBeforeMutating(t *testing.T) {
+	dir, cache, idx := smallMisplacedFlatFixture(t)
+	const edited = misplacedEdited
+	const deleted = misplacedDeleted
 	if err := idx.Close(); err != nil {
 		t.Fatal(err)
 	}

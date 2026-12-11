@@ -509,11 +509,11 @@ func (idx *Index) swapGeneration(
 	return oldShards, oldReg, activeCount, nil
 }
 
-// writeTarget snapshots, under mu, the two fields a runtime write needs: whether
-// the base is read-only and which shards it would write to. Reload replaces both
-// together, so reading them separately and unlocked would race the swap.
-func (idx *Index) writeTarget() (readOnly bool, shards []bleve.Index) {
+// writeTarget snapshots the writable shards and whether the key belongs to a
+// file under the same lock. Reload replaces that state together.
+func (idx *Index) writeTarget(id string) (readOnly bool, shards []bleve.Index, fileKey bool) {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
-	return idx.readOnly, idx.shards
+	_, fileKey = idx.pathByName[id]
+	return idx.readOnly, idx.shards, fileKey
 }

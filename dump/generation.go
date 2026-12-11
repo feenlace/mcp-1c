@@ -1628,7 +1628,9 @@ func (opts IndexOptions) produceGeneration(dir, cpath string, input generationIn
 func (input generationInput) generationWriteError(err error) error {
 	if len(input.links) != 0 && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS)) {
 		return fmt.Errorf("cannot prepare the current index for a dump with linked BSL files: %w. "+
-			"Run this version once with write access to this cache and the same --dump, or choose a separate writable --cache-dir", err)
+			"Start this version of the server once with write access to this cache and the same --dump and traversal options. "+
+			"Wait until search_code is ready, stop the server normally, then restore read-only access. "+
+			"Alternatively, choose a separate writable --cache-dir.", err)
 	}
 	return err
 }

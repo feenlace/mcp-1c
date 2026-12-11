@@ -147,7 +147,7 @@ func isFlatShardEntry(e os.DirEntry) bool {
 
 // removeFlatCacheContents removes the LEGACY flat cache artifacts directly under
 // cpath (shard_* dirs, manifest.json, serve.lock, ...) WITHOUT touching the
-// immutable generations subtree (g/). It is the safe replacement for
+// immutable generations subtree (g/) or the shared dump.json summary. It is the safe replacement for
 // os.RemoveAll(cpath) on every path that discards a flat cache: a flat rebuild must
 // never destroy a generation a concurrent read-only serve may hold. Best-effort.
 //
@@ -213,7 +213,7 @@ func removeFlatCacheContents(cpath string) (removed []string, failure error) {
 	}
 	for _, entry := range entries {
 		switch name := entry.Name(); {
-		case name == generationsDirName, name == manifestFileName, strings.HasPrefix(name, "shard_"):
+		case name == generationsDirName, name == "dump.json", name == manifestFileName, strings.HasPrefix(name, "shard_"):
 			continue
 		default:
 			remove(name)

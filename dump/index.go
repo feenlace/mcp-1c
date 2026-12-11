@@ -226,6 +226,9 @@ func retryModuleRead[T any](path string, read func() (T, error)) (T, error) {
 // most on, and would have replaced a correct verdict with a readRetryDelay on
 // every call for every held file. An unrecognised failure keeps recording.
 func readFailureSaysSomethingAboutTheFile(err error) bool {
+	if errors.Is(err, ErrGenerationSourceMoved) {
+		return false
+	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) && errno.Temporary() {
 		return false
@@ -1596,33 +1599,16 @@ func (idx *Index) GetContent(id string) (string, bool) {
 		return "", false
 	}
 
-	// Stamp BEFORE reading, never after: if the file is rewritten between the two
-	// syscalls we then cache newer content under an older stamp, and the next call
-	// re-reads. Stamping after the read could pin stale content under the stamp of
-	// a revision we never read, which would hide the change permanently.
-	//
-	// Read (with one retry) WITHOUT holding contentMu, so a transient read
-	// failure's retry pause does not block other readers. A concurrent caller may
-	// read the same file in parallel; that is harmless (identical content) and is
-	// resolved by the double-check below.
-	stamp, stamped := statStamp(path)
-	content, rerr := readModuleContentErr(path)
+	// Sample the bytes and their revision on each attempt from the same
+	// descriptor. The retry stays outside contentMu so other readers can proceed.
+	sampled, rerr := readStampedModule(path, os.Open, nil)
 	if rerr != nil {
-		// The file is present enough to have reached this line and could not be
-		// opened. Record it so the next caller is refused for microseconds instead
-		// of re-paying readRetryDelay — but only when the failure was about the
-		// FILE. See readFailureSaysSomethingAboutTheFile.
 		if readFailureSaysSomethingAboutTheFile(rerr) {
 			idx.noteUnreadable(id)
 		}
 		return "", false
 	}
-	if !stamped {
-		// Content in hand but its revision is unknown, so it cannot be
-		// revalidated later. Serve it and cache nothing rather than pin a copy
-		// that would never be refreshed.
-		return content, true
-	}
+	content, stamp := stripBOM(string(sampled.data)), sampled.stamp
 
 	idx.contentMu.Lock()
 	defer idx.contentMu.Unlock()
@@ -1783,6 +1769,9 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, shardErr error
 
 	var shards []bleve.Index
 	openErr := shardErr
+	if openErr == nil {
+		openErr = checkFlatBoltFiles(shardDirs)
+	}
 	if openErr == nil {
 		shards, openErr = openCachedShards(shardDirs, false, "")
 	}
@@ -2426,6 +2415,25 @@ func openCachedShards(dirs []string, readOnly bool, boltTimeout string) ([]bleve
 	return shards, nil
 }
 
+// A writable Bolt open creates a missing store and initializes an empty one.
+// Observe this evidence before opening any flat shard for writing.
+func checkFlatBoltFiles(dirs []string) error {
+	var damage error
+	for _, dir := range dirs {
+		path := filepath.Join(dir, "store", "root.bolt")
+		info, err := os.Stat(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			damage = err
+		case err != nil:
+			return err
+		case info.Mode().IsRegular() && info.Size() == 0:
+			damage = fmt.Errorf("%w: empty flat shard store %q", errShardSetMismatch, path)
+		}
+	}
+	return damage
+}
+
 type cachedShardCloseError struct{ error }
 
 func (e cachedShardCloseError) Unwrap() error { return e.error }
@@ -2935,8 +2943,46 @@ func parseModuleName(fullName string) moduleNameParts {
 	return moduleNameParts{namespace: namespace, category: category, name: name, module: module}
 }
 
+// dynamicWriteShard locates an existing file-backed ID in a writable flat
+// cache. Legacy flat updates could leave it outside its normal FNV shard.
+func dynamicWriteShard(shards []bleve.Index, id string, fileKey bool) (int, error) {
+	expected := shardForID(id, len(shards))
+	if len(shards) == 1 || !fileKey {
+		return expected, nil
+	}
+	doc, err := shards[expected].Document(id)
+	if err != nil {
+		return 0, fmt.Errorf("locating doc %q in shard %d: %w", id, expected, err)
+	}
+	if doc != nil {
+		return expected, nil
+	}
+
+	found := -1
+	for i, shard := range shards {
+		if i == expected {
+			continue
+		}
+		doc, err := shard.Document(id)
+		if err != nil {
+			return 0, fmt.Errorf("locating doc %q in shard %d: %w", id, i, err)
+		}
+		if doc == nil {
+			continue
+		}
+		if found != -1 {
+			return 0, fmt.Errorf("cannot write doc %q: present in shards %d and %d", id, found, i)
+		}
+		found = i
+	}
+	if found != -1 {
+		return found, nil
+	}
+	return expected, nil
+}
+
 // IndexDoc adds or replaces a document in the index at runtime.
-// The document is routed to a shard by FNV-1a hash of the id.
+// New documents are routed to a shard by FNV-1a hash of the id.
 // It updates contentByName and names (with dedup), so ModuleCount and all
 // search modes (regex, exact, smart) reflect the new document immediately.
 // Requires Ready() == true.
@@ -2952,7 +2998,7 @@ func (idx *Index) IndexDoc(id string, content string) error {
 	// flag under its own lock) and the caller can retry. It never panics, and a
 	// half-written shard is impossible because a retired shard is closed only
 	// after the swap has published its replacement.
-	readOnly, shards := idx.writeTarget()
+	readOnly, shards, fileKey := idx.writeTarget(id)
 	if readOnly {
 		return fmt.Errorf("index opened read-only: cannot IndexDoc (extension overlay not yet available)")
 	}
@@ -2963,7 +3009,10 @@ func (idx *Index) IndexDoc(id string, content string) error {
 	parts := parseModuleName(id)
 	doc := bslDocumentFor(parts, content)
 
-	si := shardForID(id, len(shards))
+	si, err := dynamicWriteShard(shards, id, fileKey)
+	if err != nil {
+		return err
+	}
 	if err := shards[si].Index(id, doc); err != nil {
 		return fmt.Errorf("indexing doc %q in shard %d: %w", id, si, err)
 	}
@@ -3026,7 +3075,7 @@ func (idx *Index) ensureOverlayLocked() (bleve.Index, error) {
 
 // IndexDocWithMeta adds or replaces a document in the index with explicit metadata.
 // Unlike IndexDoc, the CATEGORY and MODULE are the caller's and are not derived
-// from the id. The document is routed to a shard by FNV-1a hash of the id.
+// from the id. New documents are routed like IndexDoc.
 // Requires Ready() == true.
 //
 // The NAMESPACE is derived from the id even here, exactly as PathIndex.AddEntryWithMeta
@@ -3074,7 +3123,11 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 		if len(shards) == 0 {
 			return fmt.Errorf("index has no shards")
 		}
-		si := shardForID(id, len(shards))
+		_, fileKey := idx.pathByName[id]
+		si, err := dynamicWriteShard(shards, id, fileKey)
+		if err != nil {
+			return err
+		}
 		if err := shards[si].Index(id, doc); err != nil {
 			return fmt.Errorf("indexing doc %q in shard %d: %w", id, si, err)
 		}
@@ -3104,7 +3157,7 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 }
 
 // DeleteDoc removes a document from the index at runtime.
-// The shard is determined by FNV-1a hash of the id (same routing as IndexDoc).
+// It locates the document with the same routing as IndexDoc.
 // It removes from both contentByName and names, so ModuleCount and all search
 // modes (regex, exact, smart) no longer see the deleted document.
 // Requires Ready() == true.
@@ -3113,7 +3166,7 @@ func (idx *Index) DeleteDoc(id string) error {
 		return fmt.Errorf("index not ready: cannot DeleteDoc while building")
 	}
 
-	readOnly, shards := idx.writeTarget() // snapshot under mu; see IndexDoc
+	readOnly, shards, fileKey := idx.writeTarget(id) // snapshot under mu; see IndexDoc
 	if readOnly {
 		// Extension docs live only in the in-memory overlay (base is immutable,
 		// and DeleteDoc is only ever called with ext.-prefixed IDs). Remove from
@@ -3131,7 +3184,10 @@ func (idx *Index) DeleteDoc(id string) error {
 		if len(shards) == 0 {
 			return fmt.Errorf("index has no shards")
 		}
-		si := shardForID(id, len(shards))
+		si, err := dynamicWriteShard(shards, id, fileKey)
+		if err != nil {
+			return err
+		}
 		if err := shards[si].Delete(id); err != nil {
 			return fmt.Errorf("deleting doc %q from shard %d: %w", id, si, err)
 		}
@@ -3794,11 +3850,12 @@ func (idx *Index) prepareFlatUpdate(manifest *Manifest) (*flatUpdate, error) {
 			}
 			update.files = append(update.files, changedModule{rel, path, stripBOM(string(observation.data)), observation.stamp})
 		} else {
-			content, err := readModuleContentErr(path)
+			expected := stampOf(info)
+			observation, err := readStampedModule(path, os.Open, &expected)
 			if err != nil {
 				return nil, fmt.Errorf("reading changed BSL source %q: %w", rel, err)
 			}
-			update.files = append(update.files, changedModule{rel, path, content, stampOf(info)})
+			update.files = append(update.files, changedModule{rel, path, stripBOM(string(observation.data)), observation.stamp})
 		}
 	}
 	return update, nil
