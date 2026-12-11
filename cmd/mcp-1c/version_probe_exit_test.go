@@ -1,15 +1,15 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"os"
 )
 
 // version_probe_exit_test.go is about the CONTRACT the probe publishes, not
@@ -64,12 +64,7 @@ func hasVerdict(log string) bool {
 // the wire cannot.
 func slowVersionServer(t *testing.T, delay time.Duration, body string) (url string, hits *atomic.Int64) {
 	t.Helper()
-	hits = &atomic.Int64{}
-	ln := loopbackListenerInRange(t)
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/version" {
-			hits.Add(1)
-		}
+	return versionProbeServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if delay > 0 {
 			select {
 			case <-time.After(delay):
@@ -79,6 +74,20 @@ func slowVersionServer(t *testing.T, delay time.Duration, body string) (url stri
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
+	})
+}
+
+func versionProbeServer(t *testing.T, respond http.HandlerFunc) (url string, hits *atomic.Int64) {
+	t.Helper()
+	hits = &atomic.Int64{}
+	ln := loopbackListenerInRange(t)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/version" {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		respond(w, r)
 	}))
 	_ = srv.Listener.Close()
 	srv.Listener = ln
@@ -234,9 +243,9 @@ func TestVersionProbe_SilenceInPipeModeMeansVerified(t *testing.T) {
 	loggedOld, _ := os.ReadFile(filepath.Join(cacheOld, "stderr.log"))
 	t.Logf("control: exit=%d log=%d bytes requests=%d",
 		runOld.exit, len(loggedOld), hitsOld.Load())
-	if !strings.Contains(string(loggedOld), "level=ERROR") {
-		t.Errorf("an extension below the floor produced no ERROR line in pipe mode, so silence "+
-			"there does not discriminate:\n%s", loggedOld)
+	if runOld.exit != 0 || hitsOld.Load() != 1 || !strings.Contains(string(loggedOld), "Extension is OLDER") ||
+		slogAttrValue(string(loggedOld), "got") != "0.0.1" {
+		t.Errorf("expected a received old version to produce its specific error:\n%s", loggedOld)
 	}
 }
 
@@ -248,26 +257,60 @@ func TestVersionProbe_SilenceInPipeModeMeansVerified(t *testing.T) {
 // the way or a stopped 1C, and none of those is what happened when the reader's
 // own session ended first.
 func TestVersionProbe_CutShortSaysSoInsteadOfBlamingThePublication(t *testing.T) {
-	url, _ := slowVersionServer(t, 2*time.Second, `{"version":"`+expectedExtensionVersion+`"}`)
+	requested := make(chan struct{}, 1)
+	url, hits := versionProbeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case requested <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	})
+	run := runVersionProbeUntil(t, url, requested)
+	if run.exit != 0 || hits.Load() != 1 {
+		t.Fatalf("exit=%d, received GET /version=%d, want exit=0 and one held request:\n%s",
+			run.exit, hits.Load(), run.stderr)
+	}
+	assertStdoutIsProtocolOnly(t, run.stdout)
+	got := string(run.stderr)
+	if !strings.Contains(got, "the session ended before /version") || !strings.Contains(got, "did not finish") ||
+		strings.Contains(got, "the publication path is wrong") {
+		t.Errorf("expected the held probe to report the session ended:\n%s", got)
+	}
+}
+
+func TestVersionProbe_PromptHTTPRefusalKeepsPublicationAdvice(t *testing.T) {
+	answered := make(chan struct{}, 1)
+	url, hits := versionProbeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+		w.(http.Flusher).Flush()
+		select {
+		case answered <- struct{}{}:
+		default:
+		}
+	})
+	run := runVersionProbeUntil(t, url, answered)
+	got := string(run.stderr)
+	if run.exit != 0 || hits.Load() != 1 || slogAttrValue(got, "status") != "unsupported" ||
+		!strings.Contains(got, "the publication path is wrong") || strings.Contains(got, "did not finish") {
+		t.Fatalf("exit=%d, received GET /version=%d, want one HTTP 404 and the publication diagnosis:\n%s",
+			run.exit, hits.Load(), got)
+	}
+	assertStdoutIsProtocolOnly(t, run.stdout)
+}
+
+func runVersionProbeUntil(t *testing.T, url string, ready <-chan struct{}) refusalRun {
+	t.Helper()
+	in, closeIn := io.Pipe()
+	t.Cleanup(func() { _ = in.Close(); _ = closeIn.Close() })
+	go func() {
+		// Incidental fixture failure still releases stdin so the assertion can report it.
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+		}
+		_ = closeIn.Close()
+	}()
 
 	cacheDir := filepath.Join(t.TempDir(), "cache")
-	run := runChildWithStdin(t, nil, "--base", url, "--cache-dir", cacheDir, "--verbose")
-	got := string(run.stderr)
-
-	if !strings.Contains(got, "did not finish") {
-		t.Errorf("a probe cut short by the end of the session does not say so:\n%s", got)
-	}
-	if strings.Contains(got, "the publication path is wrong") {
-		t.Errorf("a probe cut short by the end of the session blames the publication, which is "+
-			"not what happened:\n%s", got)
-	}
-
-	// CONTROL: the publication advice is still given where it is true, on a base
-	// nothing is listening at.
-	dead := runChildWithStdin(t, nil,
-		"--base", "http://127.0.0.1:19899/hs/mcp-1c", "--cache-dir",
-		filepath.Join(t.TempDir(), "cache"), "--verbose")
-	if !strings.Contains(string(dead.stderr), "the publication path is wrong") {
-		t.Errorf("an unreachable base lost the advice that belongs to it:\n%s", dead.stderr)
-	}
+	return runChildWithInput(t, in, "--base", url, "--cache-dir", cacheDir, "--verbose")
 }

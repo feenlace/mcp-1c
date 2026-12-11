@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,11 @@ import (
 // go test's own "PASS" off fd 1 and keeps the stdout assertions falsifiable.
 func runChildWithStdin(t *testing.T, stdin []byte, args ...string) refusalRun {
 	t.Helper()
+	return runChildWithInput(t, bytes.NewReader(stdin), args...)
+}
+
+func runChildWithInput(t *testing.T, stdin io.Reader, args ...string) refusalRun {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestStartupRefusalHelperProcess$", "-test.timeout=120s")
 	cmd.Env = append(os.Environ(),
 		refusalHelperEnv+"=1",
@@ -44,7 +50,7 @@ func runChildWithStdin(t *testing.T, stdin []byte, args ...string) refusalRun {
 		"MCP_1C_CACHE_DIR=",
 		"MCP_1C_NO_TTY=",
 	)
-	cmd.Stdin = bytes.NewReader(stdin)
+	cmd.Stdin = stdin
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
