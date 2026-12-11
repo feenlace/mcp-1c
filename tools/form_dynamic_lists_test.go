@@ -2,12 +2,14 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/feenlace/mcp-1c/dump"
@@ -372,16 +374,11 @@ func TestNewFormStructureHandler_FarSideDynamicListsAreNotPrinted(t *testing.T) 
 	}
 }
 
-// TestNewFormStructureHandler_CommonFormIsAnsweredFromTheDump is the whole point
-// of this change seen from outside.
-//
-// The 1C HTTP service answers 404 for a common form: the extension's object map
-// holds applied kinds only and ОбщиеФормы is not among them. Until now the dump
-// leg could not answer either, because the type was unknown to it, so both legs
-// failed and the call returned an error. Now the dump answers and the call
-// succeeds, with a note saying the service did not take part.
+// Common forms come from their own XML layout and never require a 1C form request.
 func TestNewFormStructureHandler_CommonFormIsAnsweredFromTheDump(t *testing.T) {
+	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": "Object not found"})
@@ -389,38 +386,79 @@ func TestNewFormStructureHandler_CommonFormIsAnsweredFromTheDump(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	dumpDir := t.TempDir()
-	extDir := filepath.Join(dumpDir, "CommonForms", "ФайлыВТоме", "Ext")
-	if err := os.MkdirAll(extDir, 0o755); err != nil {
+	const name = "ФайлыВТоме"
+	path := filepath.Join(dumpDir, "CommonForms", name, "Ext", "Form.xml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(extDir, "Form.xml"), []byte(listsOnlyFormXML), 0o644); err != nil {
-		t.Fatal(err)
+	restore := func() {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(listsOnlyFormXML), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
+	restore()
 
-	for _, objectType := range []string{"ОбщаяФорма", "CommonForm"} {
-		t.Run(objectType, func(t *testing.T) {
-			result, err := callFormHandler(t, srv.URL, dumpDir, objectType, "ФайлыВТоме", "")
-			if err != nil {
-				t.Fatalf("a common form must no longer fail outright: %v", err)
+	for _, kind := range []string{"ОбщаяФорма", "ОбщиеФормы", "CommonForm", "CommonForms"} {
+		t.Run(kind, func(t *testing.T) {
+			requests.Store(0)
+			read := func(t *testing.T, root, object string) (string, bool) {
+				t.Helper()
+				result, err := callFormHandler(t, srv.URL, root, kind, object, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer := resultText(t, result)
+				for _, unexpected := range []string{"Запрос к HTTP-сервису 1С завершился ошибкой", "Так отвечает расширение", "учётные данные"} {
+					if strings.Contains(answer, unexpected) {
+						t.Errorf("unexpected transport advice %q:\n%s", unexpected, answer)
+					}
+				}
+				return answer, result.IsError
 			}
-			text := resultText(t, result)
-
-			if !strings.Contains(text, "# Форма: ФайлыВТоме") {
-				t.Errorf("the answer does not name the common form:\n%s", text)
+			checkSuccess := func() {
+				t.Helper()
+				answer, failed := read(t, dumpDir, name)
+				if failed || !strings.Contains(answer, "# Форма: "+name) ||
+					!strings.Contains(answer, "## Динамические списки формы") ||
+					!strings.Contains(answer, "| `Список` | да | `Catalog.Валюты` |") ||
+					strings.Contains(answer, "ВЫБРАТЬ") {
+					t.Errorf("expected a local form with a redacted dynamic list:\n%s", answer)
+				}
 			}
-			if !strings.Contains(text, "## Динамические списки формы") {
-				t.Errorf("the answer carries no dynamic list section:\n%s", text)
+			checkFailure := func(t *testing.T, root, object, cause string) {
+				t.Helper()
+				answer, failed := read(t, root, object)
+				if !failed || !strings.Contains(answer, cause) {
+					t.Errorf("expected local failure %q:\n%s", cause, answer)
+				}
 			}
-			if !strings.Contains(text, "| `Список` | да | `Catalog.Валюты` |") {
-				t.Errorf("the list summary is missing:\n%s", text)
-			}
-			if strings.Contains(text, "ВЫБРАТЬ") {
-				t.Errorf("the query text must not appear in this answer:\n%s", text)
-			}
-			// The service really did fail, and the answer says so rather than
-			// crediting 1C with what the dump supplied.
-			if !strings.Contains(text, "Запрос к HTTP-сервису 1С завершился ошибкой") {
-				t.Errorf("the answer does not say the 1C service call failed:\n%s", text)
+			checkSuccess()
+			checkFailure(t, "", name, "без флага `--dump`")
+			checkFailure(t, dumpDir, "НетТакойФормы", dumpReasonNotFound.code())
+			t.Run("unreadable XML", func(t *testing.T) {
+				if err := os.Chmod(path, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Chmod(path, 0o644); err != nil {
+						t.Error(err)
+					}
+				})
+				file, err := os.Open(path)
+				if err == nil {
+					_ = file.Close()
+					t.Skip("test user can read a file with mode 000")
+				}
+				if !errors.Is(err, os.ErrPermission) {
+					t.Fatal(err)
+				}
+				checkFailure(t, dumpDir, name, dumpReasonUnreadable.code())
+			})
+			restore()
+			checkSuccess()
+			if got := requests.Load(); got != 0 {
+				t.Errorf("common form made %d HTTP requests", got)
 			}
 		})
 	}

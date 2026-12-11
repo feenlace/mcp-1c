@@ -272,6 +272,11 @@ func IsServiceFormKind(objectType string) bool {
 	return ok
 }
 
+// IsDumpOnlyFormKind reports whether the form is read without a 1C transport.
+func IsDumpOnlyFormKind(objectType string) bool {
+	return IsServiceFormKind(objectType) || isCommonFormType(objectType)
+}
+
 // commonFormsDumpDir is the dump directory holding common forms.
 //
 // It is a separate constant and NOT an entry in metadataTypes, because a common

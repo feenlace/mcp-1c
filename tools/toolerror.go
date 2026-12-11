@@ -537,16 +537,12 @@ const remedyEventLogEventFilterUnresolved = "Так расширение отв�
 const lineDumpLegReason = "Чтение из выгрузки тоже не удалось, причина `%s`: %s"
 
 // lineFormDumpOnly opens the refusal of a form only the dump can supply
-// (formDumpOnlyRefusal). It says the service was NOT asked, because the reader's
-// first move after a form failure is to check the 1C side, and here there is
-// nothing on that side to check.
+// (formDumpOnlyRefusal), so the suggested checks point to the XML source.
 //
 // IT NAMES NO TOOL, for the reason given on remedyFormNotFound.
 //
 // Customer-facing RU: no тире.
-const lineFormDumpOnly = "❌ Форма не прочитана. Формы журнала документов, хранилища настроек и " +
-	"критерия отбора читаются только из выгрузки конфигурации: HTTP-сервис 1С объекты этих видов " +
-	"не находит, поэтому запрос к нему не выполнялся."
+const lineFormDumpOnly = "❌ Форма не прочитана. Формы этого вида читаются только из выгрузки конфигурации."
 
 // remedyFormDumpOnlyNoDump is the cause when there is no dump to read from.
 //

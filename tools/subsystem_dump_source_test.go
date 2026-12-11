@@ -242,6 +242,19 @@ func TestDumpObjectStructFunc_SubsystemHandled(t *testing.T) {
 	}
 }
 
+func TestDumpObjectStructHandlerMatchesDecomposedXML(t *testing.T) {
+	const name = "Раи\u0306он"
+	root := t.TempDir()
+	dumpWrite(t, root, subBody(name, "Document.GateUnicodeWitness"), "Subsystems", "Район.xml")
+	h := NewObjectStructureHandlerWithSource(nil, DumpObjectStructFunc(root))
+	for _, input := range []string{name, "Подсистема." + name, "Район"} {
+		out, err := runHandlerText(t, h, "get_object_structure", map[string]any{"object_type": "Subsystem", "object_name": input})
+		if err != nil || !strings.Contains(out, "Документ.GateUnicodeWitness") {
+			t.Errorf("subsystem XML with decomposed name, input %q: %s (%v)", input, out, err)
+		}
+	}
+}
+
 func TestDumpObjectStructFunc_NonSubsystemFallsThrough(t *testing.T) {
 	dir := t.TempDir()
 	dumpWrite(t, dir, subBody("Продажи"), "Subsystems", "Продажи.xml")
