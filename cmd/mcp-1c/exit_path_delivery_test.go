@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -13,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // exit_path_delivery_test.go covers the two exits that were still writing to
@@ -82,6 +86,15 @@ func runChildWithInput(t *testing.T, stdin io.Reader, args ...string) refusalRun
 // answers one it never got.
 func assertStdoutIsProtocolOnly(t *testing.T, stdout []byte) {
 	t.Helper()
+	assertStdioFrames(t, stdout, jsonrpc.ID{})
+}
+
+// A final initialize request can receive one normal reply before EOF is read.
+func assertStdioFrames(t *testing.T, stdout []byte, initializeID jsonrpc.ID) {
+	t.Helper()
+	if len(stdout) != 0 && !bytes.HasSuffix(stdout, []byte("\n")) {
+		t.Error("fd 1 ended with an unterminated JSON-RPC frame")
+	}
 	for _, line := range bytes.Split(bytes.TrimRight(stdout, "\n"), []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
@@ -93,15 +106,21 @@ func assertStdoutIsProtocolOnly(t *testing.T, stdout []byte) {
 				err, line)
 			continue
 		}
-		req, ok := msg.(*jsonrpc.Request)
-		switch {
-		case !ok:
-			t.Errorf("fd 1 received a response, and this child sent no request: %q", line)
-		case req.ID.IsValid():
-			t.Errorf("fd 1 received a request with an id; with no request on stdin only "+
-				"notifications may be here: %q", line)
-		case !unpromptedNotifications[req.Method]:
-			t.Errorf("fd 1 received a notification the server does not send unprompted: %q", line)
+		switch msg := msg.(type) {
+		case *jsonrpc.Request:
+			if msg.ID.IsValid() || !unpromptedNotifications[msg.Method] {
+				t.Errorf("fd 1 received a message other than an expected notification: %q", line)
+			}
+		case *jsonrpc.Response:
+			if !initializeID.IsValid() || msg.ID != initializeID || msg.Error != nil {
+				t.Errorf("fd 1 received an unexpected response: %.200s", line)
+				continue
+			}
+			initializeID = jsonrpc.ID{}
+			var result mcp.InitializeResult
+			if err := json.Unmarshal(msg.Result, &result); err != nil || result.ServerInfo == nil || result.ServerInfo.Name != "mcp-1c" {
+				t.Errorf("fd 1 did not receive a valid initialize result: %.200s", line)
+			}
 		}
 	}
 }
@@ -155,6 +174,79 @@ func TestAssertStdoutHelperFiresOnProse(t *testing.T) {
 	}
 }
 
+const initializeBeforeEOF = `{"jsonrpc":"2.0","id":19,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"eof-check","version":"1"}}}` + "\n"
+
+func TestServeInitializeBeforeEOF(t *testing.T) {
+	initializeID, _ := jsonrpc.MakeID(float64(19))
+	for _, dump := range []string{"no-dump", "good-dump", "missing-dump"} {
+		t.Run(dump, func(t *testing.T) {
+			root := t.TempDir()
+			args := []string{"--project-root", root, "--cache-dir", filepath.Join(root, "cache")}
+			switch dump {
+			case "good-dump":
+				args = append(args, "--dump", root)
+			case "missing-dump":
+				args = append(args, "--dump", filepath.Join(root, "missing"))
+			}
+			run := runChildWithStdin(t, []byte(initializeBeforeEOF), args...)
+			if run.exit != 0 || len(run.stderr) != 0 {
+				t.Errorf("initialize then EOF: exit=%d, fd2=%q; want exit 0 and zero bytes", run.exit, run.stderr)
+			}
+			assertStdioFrames(t, run.stdout, initializeID)
+		})
+	}
+}
+
+func TestIsStdioClientEOF(t *testing.T) {
+	closing := &jsonrpc.Error{Code: -32004, Message: "server is closing"}
+	ordinary := fmt.Errorf("%w: %v", closing, io.EOF)
+	writer := &os.PathError{Op: "write", Path: "/dev/stdout", Err: os.ErrPermission}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"SDK refused to write after EOF", ordinary, true},
+		{"nil", nil, false},
+		{"bare EOF", io.EOF, false},
+		{"same text only", errors.New("server is closing: EOF"), false},
+		{"same text wrong code", fmt.Errorf("%w: %v", &jsonrpc.Error{Code: -32001, Message: "server is closing"}, io.EOF), false},
+		{"wrong closing message", fmt.Errorf("%w: %v", &jsonrpc.Error{Code: -32004, Message: "client is closing"}, io.EOF), false},
+		{"different read failure", fmt.Errorf("%w: %v", closing, io.ErrUnexpectedEOF), false},
+		{"truncated frame", io.ErrUnexpectedEOF, false},
+		{"stdout failure", writer, false},
+		{"extra wrapper", fmt.Errorf("outer: %w", ordinary), false},
+		{"joined error", errors.Join(ordinary, writer), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isStdioClientEOF(tc.err); got != tc.want {
+				t.Errorf("isStdioClientEOF(%v) = %t, want %t", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestServeTruncatedFrameRemainsAnError(t *testing.T) {
+	initializeID, _ := jsonrpc.MakeID(float64(19))
+	for _, prefix := range []struct {
+		name, frame string
+		responseID  jsonrpc.ID
+	}{
+		{name: "first frame"},
+		{name: "after initialize", frame: initializeBeforeEOF, responseID: initializeID},
+	} {
+		t.Run(prefix.name, func(t *testing.T) {
+			root := t.TempDir()
+			input := []byte(prefix.frame + `{"jsonrpc":"2.0"`)
+			run := runChildWithStdin(t, input, "--project-root", root, "--cache-dir", filepath.Join(root, "cache"))
+			if run.exit != 1 || string(run.stderr) != "mcp-1c error: unexpected EOF\n" {
+				t.Errorf("truncated frame: exit=%d, fd2=%q; want exit 1 and unexpected EOF", run.exit, run.stderr)
+			}
+			assertStdioFrames(t, run.stdout, prefix.responseID)
+		})
+	}
+}
+
 // TestServeFailureReachesTheUserInPipeMode is the reachable half of the defect.
 //
 // A single undecodable byte on stdin ends the session with an error, and the
@@ -165,7 +257,7 @@ func TestServeFailureReachesTheUserInPipeMode(t *testing.T) {
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 
 	run := runChildWithStdin(t, malformedFrame,
-		"--base", "http://127.0.0.1:19899/hs/mcp-1c", "--cache-dir", cacheDir)
+		"--project-root", filepath.Dir(cacheDir), "--cache-dir", cacheDir)
 
 	t.Logf("EXIT=%d  stdout=%d bytes  stderr=%d bytes", run.exit, len(run.stdout), len(run.stderr))
 
@@ -194,7 +286,7 @@ func TestServeFailureReachesTheUserInPipeMode(t *testing.T) {
 func TestServeFailurePositiveControl(t *testing.T) {
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 	run := runChildWithStdin(t, malformedFrame,
-		"--base", "http://127.0.0.1:19899/hs/mcp-1c", "--cache-dir", cacheDir, "--verbose")
+		"--project-root", filepath.Dir(cacheDir), "--cache-dir", cacheDir, "--verbose")
 
 	t.Logf("EXIT=%d  stdout=%d bytes  stderr=%d bytes", run.exit, len(run.stdout), len(run.stderr))
 	if run.exit != 1 {
@@ -212,7 +304,7 @@ func TestServeFailurePositiveControl(t *testing.T) {
 func TestServeFailureNegativeControl(t *testing.T) {
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 	run := runChildWithStdin(t, nil,
-		"--base", "http://127.0.0.1:19899/hs/mcp-1c", "--cache-dir", cacheDir)
+		"--project-root", filepath.Dir(cacheDir), "--cache-dir", cacheDir)
 
 	t.Logf("EXIT=%d  stdout=%d bytes  stderr=%d bytes", run.exit, len(run.stdout), len(run.stderr))
 	if run.exit != 0 {
