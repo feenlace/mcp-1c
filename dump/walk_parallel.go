@@ -2,20 +2,24 @@ package dump
 
 import (
 	"cmp"
+	"container/heap"
 	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
-// bslWalkWorkers bounds the concurrent os.ReadDir calls of walkBSLFiles. On a
+// bslWalkWorkers bounds concurrent BSL directory reads of the same dump. On a
 // 131 915-directory dump (Windows, NTFS, NVMe) 4 readers had the lowest median
 // walk time of 2, 3, 4, 6, 8, 16 and 32; 3, 6 and 8 were close, 2 and 16 or
 // more 50-80 % slower.
 const bslWalkWorkers = 4
+
+// Keep a small prefix of listings ready to visit while reading deeper branches.
+const bslWalkLookahead = 32
 
 // bslFile is one .bsl file found by walkBSLFiles.
 type bslFile struct {
@@ -24,26 +28,7 @@ type bslFile struct {
 	entry fs.DirEntry // from the parent directory's read, as WalkDir passes it
 }
 
-// walkBSLFiles lists the .bsl files under root (name suffix, any case) in the
-// order filepath.WalkDir visits them. A configuration dump has about one
-// directory per file, so a sequential walk spends its time waiting for one
-// os.ReadDir after another; here several directories are read at once, taken
-// in WalkDir's order.
-//
-// It keeps WalkDir's rules: the root is Lstat'ed and a root that is not a
-// directory is not entered (it is listed itself if its name ends in .bsl); a
-// symlink to a directory is not entered either (listed if named *.bsl).
-//
-// On a read error it returns the error of the directory WalkDir would have
-// reached first and no files, as soon as no directory before that one is still
-// queued or being read. A failed directory is not entered, and no directory
-// after a known failure is read; reads of such directories already started are
-// not waited for and finish on their own.
-//
-// Once ctx is done no reader starts another directory read, entries read after
-// it are dropped, the queued directories are discarded, and ctx's error is
-// returned when the walk would return otherwise: once the reads already started
-// have finished or, with a read failure known, once nothing before it is left.
+// walkBSLFiles lists modules in filepath.WalkDir order. On error it returns no files.
 func walkBSLFiles(ctx context.Context, root string) ([]bslFile, error) {
 	files, err := walkBSLFilesWith(ctx, root, readDumpDir)
 	if err != nil {
@@ -52,163 +37,375 @@ func walkBSLFiles(ctx context.Context, root string) ([]bslFile, error) {
 	return files, nil
 }
 
-// readDumpDir reads the directories of walkBSLFiles; tests replace it to watch
-// what the callers do with the entries.
+// readDumpDir reads directories for the BSL walk. A walk captures it once.
 var readDumpDir = os.ReadDir
 
-// walkBSLFilesWith is walkBSLFiles reading directories with readDir, except
-// that on a read error it also returns the files WalkDir would have visited
-// before the failed directory: the signature reports an error of one of them
-// first, as it did when the walk called Info on each file in turn.
+// walkBSLFilesWith retains the ordered prefix on a filesystem error.
 func walkBSLFilesWith(ctx context.Context, root string, readDir func(string) ([]fs.DirEntry, error)) ([]bslFile, error) {
+	var files []bslFile
+	err := visitBSLFiles(ctx, root, readDir, func(file bslFile) error {
+		files = append(files, file)
+		return nil
+	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	return files, err
+}
+
+// visitBSLFiles reads directories ahead but calls visit in filepath.WalkDir
+// order. On a decisive error it stops issuing reads and returns immediately.
+func visitBSLFiles(ctx context.Context, root string, readDir func(string) ([]fs.DirEntry, error), visit func(bslFile) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	info, err := os.Lstat(root)
 	// A cancellation that came during Lstat wins over its result.
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !info.IsDir() {
-		if !isBSLName(info.Name()) {
-			return nil, nil
+		if isBSLName(info.Name()) {
+			return visit(bslFile{root, ".", fs.FileInfoToDirEntry(info)})
 		}
-		return []bslFile{{path: root, rel: ".", entry: fs.FileInfoToDirEntry(info)}}, nil
+		return nil
 	}
 
-	type dirJob struct{ path, rel string }
-	var (
-		mu   sync.Mutex
-		cond = sync.NewCond(&mu)
-		// A stack: subdirectories are pushed last name first, so readers take
-		// directories in WalkDir's order and an early failure is met before
-		// its later siblings are read.
-		queue   = []dirJob{{path: root}}
-		reading []string // relative paths of the directories being read
-		pending = 1      // directories queued or being read
-		files   []bslFile
-		failed  *readErr // of the failed directory first in WalkDir's order so far
-	)
-	// beforeFailure reports whether WalkDir would visit rel before the first
-	// failed directory known so far.
-	beforeFailure := func(rel string) bool {
-		return failed == nil || compareWalkOrder(rel, failed.rel) < 0
+	key, err := filepath.Abs(root)
+	if err != nil {
+		return err
 	}
+	capacity := retainBSLReadCapacity(key)
+	jobs := make(chan *bslWalkDir, bslWalkWorkers)
+	results := make(chan bslReadResult, bslWalkWorkers)
+	stopped := make(chan struct{})
+	var users atomic.Int32
+	users.Store(bslWalkWorkers + 1)
+	release := func() {
+		if users.Add(-1) == 0 {
+			releaseBSLReadCapacity(key, capacity)
+		}
+	}
+	defer func() {
+		close(stopped)
+		close(jobs)
+		release()
+	}()
 	for range bslWalkWorkers {
 		go func() {
-			mu.Lock()
-			defer mu.Unlock()
-			for {
-				for len(queue) == 0 && pending > 0 {
-					cond.Wait()
-				}
-				if pending == 0 {
-					return
-				}
-				if ctx.Err() != nil {
-					pending -= len(queue)
-					queue = queue[:0]
-					cond.Broadcast()
+			defer release()
+			for dir := range jobs {
+				select {
+				case <-stopped:
+					capacity.release(dir)
 					continue
-				}
-				job := queue[len(queue)-1]
-				queue = queue[:len(queue)-1]
-				reading = append(reading, job.rel)
-				mu.Unlock()
-
-				entries, err := readDir(job.path)
-				var subdirs []dirJob
-				var found []bslFile
-				// The entries of a failed read are not walked, as WalkDir does
-				// not enter a directory it failed to read, nor those of a read
-				// that returned after the cancellation.
-				if err == nil && ctx.Err() == nil {
-					for _, e := range entries {
-						if !e.IsDir() && !isBSLName(e.Name()) {
-							continue
-						}
-						rel := e.Name()
-						if job.rel != "" {
-							rel = job.rel + "/" + rel
-						}
-						path := filepath.Join(job.path, e.Name())
-						if e.IsDir() {
-							subdirs = append(subdirs, dirJob{path, rel})
-						} else {
-							found = append(found, bslFile{path, rel, e})
-						}
-					}
-				}
-
-				mu.Lock()
-				i := slices.Index(reading, job.rel)
-				reading = slices.Delete(reading, i, i+1)
-				pending--
-				switch {
-				case ctx.Err() != nil:
-					pending -= len(queue)
-					queue = queue[:0]
-				case !beforeFailure(job.rel):
-					// WalkDir stops at the failed directory before this one.
-				case err != nil:
-					failed = &readErr{job.rel, err}
-					kept := queue[:0]
-					for _, j := range queue {
-						if beforeFailure(j.rel) {
-							kept = append(kept, j)
-						} else {
-							pending--
-						}
-					}
-					queue = kept
 				default:
-					files = append(files, found...)
-					for _, d := range slices.Backward(subdirs) {
-						if beforeFailure(d.rel) {
-							queue = append(queue, d)
-							pending++
+				}
+				result := bslReadResult{dir: dir, err: ctx.Err()}
+				if result.err == nil {
+					result.entries, result.err = readDir(dir.path)
+				}
+				capacity.release(dir)
+				if err := ctx.Err(); err != nil {
+					result.err = err
+				}
+				if result.err == nil {
+				classify:
+					for i, entry := range result.entries {
+						select {
+						case <-stopped:
+							break classify
+						default:
+							if result.err = ctx.Err(); result.err == nil && entry.IsDir() {
+								name := entry.Name()
+								result.children = append(result.children, &bslWalkDir{
+									path: filepath.Join(dir.path, name), rel: dir.relative(name), index: i,
+								})
+							}
+						}
+						if result.err != nil {
+							break
 						}
 					}
 				}
-				// Wakes readers for the new directories, all of them to exit
-				// once pending is zero, and the caller to check for its result.
-				cond.Broadcast()
+				// The outstanding demand and lookahead always fit in results.
+				select {
+				case <-stopped:
+					continue
+				default:
+					results <- result
+				}
 			}
 		}()
 	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	// After a failure the queue holds only directories before it.
-	for pending > 0 && (failed == nil || len(queue) > 0 || slices.ContainsFunc(reading, beforeFailure)) {
-		cond.Wait()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if failed != nil {
-		var before []bslFile
-		for _, f := range files {
-			if beforeFailure(f.rel) {
-				before = append(before, f)
-			}
-		}
-		files = before
-	}
-	slices.SortFunc(files, func(a, b bslFile) int { return compareWalkOrder(a.rel, b.rel) })
-	if failed != nil {
-		return files, failed.err
-	}
-	return files, nil
+	w := bslWalk{ctx: ctx, capacity: capacity, jobs: jobs, results: results}
+	return w.visit(&bslWalkDir{path: root}, visit)
 }
 
-// readErr is a failed directory read of walkBSLFilesWith.
-type readErr struct {
-	rel string
-	err error
+// A walk and its readers share one registry reference until the last reader
+// exits. A late ReadDir therefore keeps its own slot across subsequent walks.
+var bslReadCapacity = struct {
+	sync.Mutex
+	roots map[string]*bslReadSlots
+}{roots: make(map[string]*bslReadSlots)}
+
+type bslReadSlots struct {
+	walks int // protected by the registry mutex
+
+	mu        sync.Mutex
+	available int
+	released  chan struct{}
+}
+
+func (s *bslReadSlots) admit(dir, demand *bslWalkDir, wait bool) (bool, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Demand can use the last slot. Lookahead can use it while demand owns
+	// another slot, but once that read returns, its ordered child may need it.
+	if s.available > 0 && (s.available > 1 || dir == demand || (demand != nil && demand.holdsSlot)) {
+		s.available--
+		dir.holdsSlot = true
+		return true, nil
+	}
+	if wait && s.released == nil {
+		s.released = make(chan struct{})
+	}
+	return false, s.released
+}
+
+func (s *bslReadSlots) release(dir *bslWalkDir) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir.holdsSlot = false
+	s.available++
+	if s.released != nil {
+		close(s.released)
+		s.released = nil
+	}
+}
+
+func retainBSLReadCapacity(key string) *bslReadSlots {
+	bslReadCapacity.Lock()
+	defer bslReadCapacity.Unlock()
+	capacity := bslReadCapacity.roots[key]
+	if capacity == nil {
+		capacity = &bslReadSlots{available: bslWalkWorkers}
+		bslReadCapacity.roots[key] = capacity
+	}
+	capacity.walks++
+	return capacity
+}
+
+func releaseBSLReadCapacity(key string, capacity *bslReadSlots) {
+	bslReadCapacity.Lock()
+	defer bslReadCapacity.Unlock()
+	capacity.walks--
+	if capacity.walks == 0 {
+		delete(bslReadCapacity.roots, key)
+	}
+}
+
+// Only the ordered consumer owns the pending heap and installs listings.
+// A worker reads its assigned directory and reports its listing and children.
+type bslWalk struct {
+	ctx      context.Context
+	capacity *bslReadSlots
+	jobs     chan *bslWalkDir
+	results  chan bslReadResult
+	pending  bslWalkPending
+	inFlight int         // assigned reads whose results have not been collected
+	ahead    int         // assigned lookahead directories not yet visited
+	failed   *bslWalkDir // earliest failed directory known so far
+}
+
+type bslWalkDir struct {
+	path, rel      string
+	index          int // position in the parent's listing
+	started        bool
+	childrenQueued bool
+	holdsSlot      bool // protected by the capacity mutex
+	ready          bool
+	entries        []fs.DirEntry
+	children       []*bslWalkDir
+	err            error
+}
+
+type bslReadResult struct {
+	dir      *bslWalkDir
+	entries  []fs.DirEntry
+	children []*bslWalkDir
+	err      error
+}
+
+type bslWalkPending []*bslWalkDir
+
+func (p bslWalkPending) Len() int           { return len(p) }
+func (p bslWalkPending) Less(i, j int) bool { return compareWalkOrder(p[i].rel, p[j].rel) < 0 }
+func (p bslWalkPending) Swap(i, j int)      { p[i], p[j] = p[j], p[i] }
+func (p *bslWalkPending) Push(dir any)      { *p = append(*p, dir.(*bslWalkDir)) }
+func (p *bslWalkPending) Pop() any {
+	last := len(*p) - 1
+	dir := (*p)[last]
+	(*p)[last] = nil
+	*p = (*p)[:last]
+	return dir
+}
+
+func (w *bslWalk) collect(result bslReadResult, demand *bslWalkDir) {
+	w.inFlight--
+	dir := result.dir
+	dir.ready = true
+	dir.err = result.err
+	if w.failed != nil && compareWalkOrder(dir.rel, w.failed.rel) >= 0 {
+		return
+	}
+	if result.err != nil {
+		w.failed = dir
+		return
+	}
+	dir.entries, dir.children = result.entries, result.children
+	// Do not fill the lookahead window with descendants of distant branches.
+	parent := strings.LastIndexByte(dir.rel, '/')
+	if dir == demand || (parent >= 0 && strings.HasPrefix(demand.rel, dir.rel[:parent+1])) {
+		w.enqueueChildren(dir)
+	}
+}
+
+func (w *bslWalk) enqueueChildren(dir *bslWalkDir) {
+	if dir.childrenQueued {
+		return
+	}
+	dir.childrenQueued = true
+	for _, child := range dir.children {
+		if w.ctx.Err() != nil {
+			return
+		}
+		heap.Push(&w.pending, child)
+	}
+}
+
+func (w *bslWalk) start(dir *bslWalkDir) {
+	w.inFlight++
+	dir.started = true
+	w.jobs <- dir
+}
+
+func (w *bslWalk) canReadAhead(limit int) bool {
+	if w.inFlight >= limit || w.ahead >= bslWalkLookahead || w.ctx.Err() != nil {
+		return false
+	}
+	for len(w.pending) != 0 {
+		next := w.pending[0]
+		if !next.started {
+			return w.failed == nil || compareWalkOrder(next.rel, w.failed.rel) < 0
+		}
+		// Demand can jump the heap to use its reserved lane.
+		heap.Pop(&w.pending)
+	}
+	return false
+}
+
+func (w *bslWalk) startAhead() {
+	dir := heap.Pop(&w.pending).(*bslWalkDir)
+	w.ahead++
+	w.start(dir)
+}
+
+func (w *bslWalk) prefetch() {
+	for w.canReadAhead(bslWalkWorkers - 1) {
+		if admitted, _ := w.capacity.admit(w.pending[0], nil, false); !admitted {
+			return
+		}
+		w.startAhead()
+	}
+}
+
+func (w *bslWalk) read(dir *bslWalkDir) error {
+	if dir.started {
+		// The demanded directory takes over its existing lookahead read.
+		w.ahead--
+	} else {
+		for {
+			if err := w.ctx.Err(); err != nil {
+				return err
+			}
+			admitted, released := w.capacity.admit(dir, dir, true)
+			if admitted {
+				w.start(dir)
+				break
+			}
+			select {
+			case <-w.ctx.Done():
+				return w.ctx.Err()
+			case <-released:
+			}
+		}
+	}
+	for !dir.ready {
+		// Take ready results first so a newly known failure cuts off lookahead.
+		select {
+		case result := <-w.results:
+			w.collect(result, dir)
+			continue
+		default:
+		}
+		var released <-chan struct{}
+		if w.canReadAhead(bslWalkWorkers) {
+			admitted, available := w.capacity.admit(w.pending[0], dir, true)
+			if admitted {
+				w.startAhead()
+				continue
+			}
+			released = available
+		}
+		select {
+		case <-w.ctx.Done():
+			return w.ctx.Err()
+		case result := <-w.results:
+			w.collect(result, dir)
+		case <-released:
+		}
+	}
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	w.enqueueChildren(dir)
+	return dir.err
+}
+
+func (w *bslWalk) visit(dir *bslWalkDir, visit func(bslFile) error) error {
+	if err := w.read(dir); err != nil {
+		return err
+	}
+	entries, children := dir.entries, dir.children
+	dir.entries, dir.children = nil, nil
+	for i, entry := range entries {
+		if err := w.ctx.Err(); err != nil {
+			return err
+		}
+		if len(children) != 0 && i == children[0].index {
+			if err := w.visit(children[0], visit); err != nil {
+				return err
+			}
+			children = children[1:]
+		} else if name := entry.Name(); isBSLName(name) {
+			w.prefetch()
+			if err := visit(bslFile{filepath.Join(dir.path, name), dir.relative(name), entry}); err != nil {
+				return err
+			}
+		}
+	}
+	return w.ctx.Err()
+}
+
+func (dir *bslWalkDir) relative(name string) string {
+	if dir.rel == "" {
+		return name
+	}
+	return dir.rel + "/" + name
 }
 
 func isBSLName(name string) bool {

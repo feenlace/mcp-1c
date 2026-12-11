@@ -409,24 +409,22 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	// On a read error bsl holds the files before the failed directory, and an
-	// Info error of one of them is reported first, in WalkDir's order.
-	bsl, walkErr := walkBSLFilesWith(ctx, dir, readDumpDir)
-	files := make([]generationFile, 0, len(bsl))
+	var files []generationFile
 	regular := true
-	for _, f := range bsl {
+	err := visitBSLFiles(ctx, dir, readDumpDir, func(f bslFile) error {
 		if err := ctx.Err(); err != nil {
-			return "", fmt.Errorf("computing dump signature: %w", err)
+			return err
 		}
 		info, err := f.entry.Info()
 		if err != nil {
-			return "", fmt.Errorf("computing dump signature: %w", err)
+			return err
 		}
 		files = append(files, generationFile{f.rel, info.ModTime().UnixMilli(), info.Size()})
 		regular = regular && info.Mode().IsRegular()
-	}
-	if walkErr != nil {
-		return "", fmt.Errorf("computing dump signature: %w", walkErr)
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("computing dump signature: %w", err)
 	}
 
 	slices.SortFunc(files, func(a, b generationFile) int { return strings.Compare(a.rel, b.rel) })
@@ -445,10 +443,14 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	for _, f := range files {
 		fmt.Fprintf(h, "%s\x00%d\x00%d\n", f.rel, f.mod, f.size)
 	}
+	sig := hex.EncodeToString(h.Sum(nil))[:16]
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if observed != nil {
 		observed.files, observed.regular = files, regular
 	}
-	return hex.EncodeToString(h.Sum(nil))[:16], ctx.Err()
+	return sig, nil
 }
 
 // GenerationReady reports whether a READY (adoptable) generation for gensig
