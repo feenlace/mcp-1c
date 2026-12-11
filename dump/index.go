@@ -1723,6 +1723,14 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, manifest *Mani
 
 	shards, openErr := openCachedShards(shardDirs, false, "")
 	if openErr == nil {
+		if err := checkFlatShards(shards, manifest); err != nil {
+			for _, shard := range shards {
+				shard.Close()
+			}
+			openErr = fmt.Errorf("flat shards do not match the manifest: %w", err)
+		}
+	}
+	if openErr == nil {
 		idx.shards = shards
 		idx.alias.Add(shards...)
 		idx.acquireCacheLock(cpath)

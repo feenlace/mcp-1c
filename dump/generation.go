@@ -1868,6 +1868,11 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 	}
 
 	manifest, reason := flatCacheAdoptable(cpath, dir, input.layout)
+	if manifest != nil {
+		if err := verifyFlatShards(shardDirs, manifest); err != nil {
+			manifest, reason = nil, fmt.Sprintf("flat shards do not match the manifest: %v", err)
+		}
+	}
 	if manifest == nil {
 		slog.Info("Legacy flat cache not safely adoptable; leaving it in place", "gen", input.sig, "reason", reason)
 		return nil, flatGenerationIneligible, nil
@@ -1983,6 +1988,36 @@ func flatCacheAdoptable(cpath, dir string, layout extensionLayout) (*Manifest, s
 		}
 	}
 	return m, ""
+}
+
+// checkFlatShards reports whether each opened flat shard holds the manifest
+// documents shardForID routes to it for the number of shards found. The flat
+// cache routes every update by that number, so with a shard missing the cache
+// would be served, and adopted as a generation, without that shard's modules in
+// smart search and with later updates sent to the wrong shards. A cache built on
+// disk holds every manifest document: the offline builder fails the whole build
+// on a module it cannot read.
+func checkFlatShards(shards []bleve.Index, manifest *Manifest) error {
+	for i, count := range generationShardCounts(manifest, len(shards)) {
+		if err := validateShardCount(shards[i], count); err != nil {
+			return fmt.Errorf("flat shard %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// verifyFlatShards opens the flat shards read-only for checkFlatShards.
+func verifyFlatShards(shardDirs []string, manifest *Manifest) (err error) {
+	shards, err := openCachedShards(shardDirs, true, defaultBoltTimeout)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		for _, shard := range shards {
+			err = errors.Join(err, shard.Close())
+		}
+	}()
+	return checkFlatShards(shards, manifest)
 }
 
 // flatCacheManifest reads the flat stamp once before opening any shards. An
