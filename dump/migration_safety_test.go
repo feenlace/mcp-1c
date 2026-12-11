@@ -15,6 +15,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/blevesearch/bleve/v2"
 )
 
 // migration_safety_test.go covers the three defects the v3 -> v4 schema bump turns
@@ -700,13 +702,77 @@ func TestFlatAdoptionAndIncrementalMutationRequireAdmittedManifest(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
+			// A writable Scorch can persist its loaded snapshot without
+			// applying a batch. Keep checking the other files and Bolt's
+			// identity, but measure successful writes here by applied batches.
+			boltPath := filepath.Join(dirs[0], "store", "root.bolt")
+			boltBefore, err := os.Stat(boltPath)
+			if err != nil {
+				t.Fatal(err)
+			}
 			opened := snapshotShardTree(t, dirs)
+			batches := shardBatchCount(t, idx.shards)
 			err = idx.loadFromManifestAndDiff(cpath, admitted, update)
-			if !errors.Is(err, os.ErrNotExist) || !sameSnapshot(snapshotShardTree(t, dirs), opened) {
+			var pathErr *os.PathError
+			if !errors.Is(err, os.ErrNotExist) || !errors.As(err, &pathErr) || pathErr.Path != manifestPath(cpath) {
 				t.Fatalf("missing writer stamp did not stop before mutation: %v", err)
+			}
+			if _, err := os.Stat(manifestPath(cpath)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("missing writer stamp was republished: %v", err)
+			}
+			if after := shardBatchCount(t, idx.shards); after != batches {
+				t.Fatalf("the fenced update changed the shard batch count from %d to %d", batches, after)
+			}
+			if after := snapshotShardTree(t, dirs); !maps.Equal(withoutRootBoltStamps(after), withoutRootBoltStamps(opened)) {
+				t.Fatalf("the fenced update changed the shard files: %v, want %v", after, opened)
+			}
+			boltAfter, err := os.Stat(boltPath)
+			if err != nil || boltAfter.Size() == 0 || !os.SameFile(boltBefore, boltAfter) {
+				t.Fatalf("the fenced update removed, emptied or replaced %s: %v", boltPath, err)
+			}
+
+			// Prove that the live Scorch counter counts both write paths.
+			const control = "batch-count-control"
+			if err := idx.shards[0].Index(control, bslDocumentFor(parseModuleName(control), "// batch control\n")); err != nil {
+				t.Fatal(err)
+			}
+			if got := shardBatchCount(t, idx.shards); got != batches+1 {
+				t.Fatalf("Index changed the batch count from %d to %d, want +1", batches, got)
+			}
+			if err := idx.shards[0].Delete(control); err != nil {
+				t.Fatal(err)
+			}
+			if got := shardBatchCount(t, idx.shards); got != batches+2 {
+				t.Fatalf("Delete left the batch count at %d, want %d", got, batches+2)
 			}
 		})
 	}
+}
+
+// shardBatchCount returns the number of batches applied since the shards opened.
+func shardBatchCount(t *testing.T, shards []bleve.Index) uint64 {
+	t.Helper()
+	var total uint64
+	for _, shard := range shards {
+		stats, _ := shard.StatsMap()["index"].(map[string]any)
+		n, ok := stats["TotBatches"].(uint64)
+		if !ok {
+			t.Fatalf("shard stats carry no batch count: %v", stats)
+		}
+		total += n
+	}
+	return total
+}
+
+// withoutRootBoltStamps retains the file keys and the stamps of other files.
+func withoutRootBoltStamps(snapshot map[string]string) map[string]string {
+	normalized := maps.Clone(snapshot)
+	for name := range normalized {
+		if strings.HasSuffix(name, "/store/root.bolt") {
+			normalized[name] = ""
+		}
+	}
+	return normalized
 }
 
 func TestFlatMigrationIncompleteRollbackStopsStartup(t *testing.T) {
