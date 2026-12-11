@@ -169,7 +169,9 @@ func (m *Manifest) diff(dumpDir string, include func(rel, path string, entry fs.
 			return nil
 		}
 
-		if existing.ModTime != info.ModTime().UnixMilli() || existing.Size != info.Size() {
+		// No persisted flat stamp proves the identity of a link's previous
+		// target. Re-read admitted links when updating a legacy flat index.
+		if info.Mode()&fs.ModeSymlink != 0 || existing.ModTime != info.ModTime().UnixMilli() || existing.Size != info.Size() {
 			result.Modified = append(result.Modified, rel)
 		}
 

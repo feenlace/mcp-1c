@@ -46,9 +46,11 @@ func generationDigest(data []byte) string {
 }
 
 func (input generationInput) generationManifest() *Manifest {
-	paths := make([]string, len(input.files))
-	for i, file := range input.files {
-		paths[i] = file.rel
+	paths := make([]string, 0, len(input.files))
+	for _, file := range input.files {
+		if link, ok := input.links[file.rel]; !ok || link.target != "" {
+			paths = append(paths, file.rel)
+		}
 	}
 	ids := assignBSLDocIDs(paths, input.layout)
 	manifest := &Manifest{
@@ -56,31 +58,42 @@ func (input generationInput) generationManifest() *Manifest {
 		Files: make(map[string]FileEntry, len(paths)),
 	}
 	for _, file := range input.files {
-		manifest.Files[file.rel] = FileEntry{ModTime: file.mod, Size: file.size, DocID: ids[file.rel]}
+		id, ok := ids[file.rel]
+		if !ok {
+			continue
+		}
+		stamp := fileStamp{modTime: file.mod, size: file.size}
+		if link, ok := input.links[file.rel]; ok {
+			stamp = link.stamp
+		}
+		manifest.Files[file.rel] = FileEntry{ModTime: stamp.modTime, Size: stamp.size, DocID: id}
 	}
 	return manifest
 }
 
 // Every shard reads its own documents, so each digest has exactly one writer.
-type certifiedModule struct {
+type sampledGenerationModule struct {
 	rel    string
 	stamp  fileStamp
 	digest string
 }
 
-type certifiedGenerationSource struct {
+type sampledGenerationSource struct {
 	root    *os.Root
-	modules map[string]*certifiedModule
+	modules map[string]*sampledGenerationModule
+	certify bool
 }
 
-func (s *certifiedGenerationSource) read(id string) (string, error) {
+func (s *sampledGenerationSource) read(id string) (string, error) {
 	module := s.modules[id]
 	path := filepath.FromSlash(module.rel)
 	sampled, err := readStampedModule(path, s.root.Open, &module.stamp)
 	if err != nil {
 		return "", err
 	}
-	module.digest = generationDigest(sampled.data)
+	if s.certify {
+		module.digest = generationDigest(sampled.data)
+	}
 	return stripBOM(string(sampled.data)), nil
 }
 

@@ -386,10 +386,11 @@ func pathWithinRoot(root, path string) bool {
 	if !ok {
 		return false
 	}
-	if pathReal == rootReal {
-		return true
-	}
-	return strings.HasPrefix(pathReal, rootReal+string(filepath.Separator))
+	return withinResolvedRoot(rootReal, pathReal)
+}
+
+func withinResolvedRoot(rootReal, pathReal string) bool {
+	return rootReal != "" && (pathReal == rootReal || strings.HasPrefix(pathReal, rootReal+string(filepath.Separator)))
 }
 
 // Match represents a single search hit in a BSL module.
@@ -2137,7 +2138,7 @@ func (idx *Index) buildShards(cpath string, useCache, strictRead bool) {
 	idx.buildLoadedShards(cpath, useCache, nil, strictRead)
 }
 
-func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *certifiedGenerationSource, strictRead bool) {
+func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *sampledGenerationSource, strictRead bool) {
 	slices.Sort(idx.names)
 	total := len(idx.names)
 	if total == 0 {
@@ -3757,15 +3758,36 @@ func (idx *Index) prepareFlatUpdate(manifest *Manifest) (*flatUpdate, error) {
 		if !pathWithinRoot(idx.dir, path) {
 			return nil, fmt.Errorf("changed BSL source %q escapes the dump root", rel)
 		}
-		info, err := os.Stat(path)
+		info, err := os.Lstat(path)
 		if err != nil {
 			return nil, fmt.Errorf("checking changed BSL source %q: %w", rel, err)
 		}
-		content, err := readModuleContentErr(path)
-		if err != nil {
-			return nil, fmt.Errorf("reading changed BSL source %q: %w", rel, err)
+		if info.Mode()&fs.ModeSymlink != 0 {
+			rootReal, _ := resolveReal(idx.dir)
+			link, err := observeGenerationLink(rootReal, path)
+			if err != nil {
+				return nil, fmt.Errorf("observing linked BSL source %q: %w", rel, err)
+			}
+			if link.target == "" {
+				return nil, fmt.Errorf("%w: linked BSL source %q no longer resolves inside the dump", ErrGenerationSourceMoved, rel)
+			}
+			root, err := os.OpenRoot(idx.dir)
+			if err != nil {
+				return nil, err
+			}
+			observation, err := readStampedModule(filepath.FromSlash(link.target), root.Open, &link.stamp)
+			root.Close()
+			if err != nil {
+				return nil, fmt.Errorf("reading linked BSL source %q: %w", rel, err)
+			}
+			update.files = append(update.files, changedModule{rel, path, stripBOM(string(observation.data)), observation.stamp})
+		} else {
+			content, err := readModuleContentErr(path)
+			if err != nil {
+				return nil, fmt.Errorf("reading changed BSL source %q: %w", rel, err)
+			}
+			update.files = append(update.files, changedModule{rel, path, content, stampOf(info)})
 		}
-		update.files = append(update.files, changedModule{rel, path, content, stampOf(info)})
 	}
 	return update, nil
 }
