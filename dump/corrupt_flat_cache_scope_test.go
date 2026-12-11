@@ -388,7 +388,7 @@ func TestRecoveryDoesNotAnnounceARemovalItDidNotMake(t *testing.T) {
 	}
 
 	rec := captureLogs(t)
-	if !dropFlatCacheForRecovery(cpath, "test") {
+	if cleared, err := dropFlatCacheForRecovery(cpath, "test"); err != nil || !cleared {
 		t.Fatal("the recovery refused a cache directory nothing else holds")
 	}
 
@@ -431,7 +431,7 @@ func TestRecoveryStillAnnouncesARemovalItDidMake(t *testing.T) {
 	}
 
 	rec := captureLogs(t)
-	if !dropFlatCacheForRecovery(cpath, "test") {
+	if cleared, err := dropFlatCacheForRecovery(cpath, "test"); err != nil || !cleared {
 		t.Fatal("the recovery refused a cache directory nothing else holds")
 	}
 	msgs := strings.Join(rec.atLevel(slog.LevelError), "\n")
@@ -476,7 +476,7 @@ func TestRecoveryCannotReachTheLogsBecauseTheyAreOneLevelUp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !dropFlatCacheForRecovery(cpath, "test") {
+	if cleared, err := dropFlatCacheForRecovery(cpath, "test"); err != nil || !cleared {
 		t.Fatal("the recovery refused a cache directory nothing else holds")
 	}
 	// PREMISE: the recovery really did run and really did remove something, or the

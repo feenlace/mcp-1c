@@ -23,6 +23,7 @@ import (
 	"github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
 	"github.com/blevesearch/bleve/v2/search"
 	"github.com/blevesearch/bleve/v2/search/query"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // utf8BOM is the 3-byte UTF-8 Byte Order Mark (U+FEFF) that 1C DumpConfigToFiles
@@ -1606,9 +1607,9 @@ func (opts IndexOptions) NewIndex(dir, cacheDir string, reindex bool) (*Index, e
 	return opts.newIndex(dir, cacheDir, reindex, false)
 }
 
-func (opts IndexOptions) newIndex(dir, cacheDir string, reindex, prewarm bool) (*Index, error) {
+func (opts IndexOptions) newIndexState(dir, cacheDir string) *Index {
 	ctx, cancel := context.WithCancel(context.Background())
-	idx := &Index{
+	return &Index{
 		dir:           dir,
 		cacheDir:      cacheDir,
 		options:       opts,
@@ -1619,6 +1620,10 @@ func (opts IndexOptions) newIndex(dir, cacheDir string, reindex, prewarm bool) (
 		cancel:        cancel,
 		done:          make(chan struct{}),
 	}
+}
+
+func (opts IndexOptions) newIndex(dir, cacheDir string, reindex, prewarm bool) (*Index, error) {
+	idx := opts.newIndexState(dir, cacheDir)
 
 	cpath, cacheErr := opts.CacheDir(dir, cacheDir)
 	useCache := cacheErr == nil
@@ -1654,7 +1659,7 @@ func (opts IndexOptions) newIndex(dir, cacheDir string, reindex, prewarm bool) (
 		// blocks the MCP initialize handshake.
 		go func() {
 			defer close(idx.done)
-			if err := idx.reindexGeneration(dir, cacheDir); err != nil {
+			if err := idx.reindexGeneration(dir, cacheDir, prewarm); err != nil {
 				idx.setBuildErr(err)
 			}
 		}()
@@ -1663,8 +1668,14 @@ func (opts IndexOptions) newIndex(dir, cacheDir string, reindex, prewarm bool) (
 
 	// Try to open existing sharded cache.
 	if useCache && !reindex {
-		if shardDirs := cacheShardDirs(cpath); len(shardDirs) > 0 {
-			manifest, stale := flatCacheManifest(cpath)
+		shardDirs, shardErr := flatShardDirs(cpath)
+		if shardErr != nil && !errors.Is(shardErr, errShardSetMismatch) {
+			idx.setBuildErr(fmt.Errorf("listing flat shards: %w", shardErr))
+			close(idx.done)
+			return idx, nil
+		}
+		manifest, stale := flatCacheManifest(cpath)
+		if shardErr != nil || len(shardDirs) > 0 || manifest != nil && len(manifest.Files) > 0 {
 			if stale || manifest == nil {
 				// Shards without a compatible stamp may have unrelated docIDs
 				// and may still be open in another process.
@@ -1677,14 +1688,14 @@ func (opts IndexOptions) newIndex(dir, cacheDir string, reindex, prewarm bool) (
 						return
 					}
 					slog.Info("Building current index in memory beside a flat cache without a compatible stamp", "path", cpath)
-					idx.buildShards("", false)
+					idx.buildShards("", false, false)
 				}()
 				return idx, nil
 			}
 
 			go func() {
 				defer close(idx.done)
-				if err := idx.openFlatCache(cpath, shardDirs, manifest, prewarm); err != nil {
+				if err := idx.openFlatCache(cpath, shardDirs, shardErr, manifest, prewarm); err != nil {
 					idx.setBuildErr(err)
 				}
 			}()
@@ -1698,7 +1709,7 @@ func (opts IndexOptions) newIndex(dir, cacheDir string, reindex, prewarm bool) (
 	}
 	go func() {
 		defer close(idx.done)
-		idx.buildShards(cpath, useCache)
+		idx.buildShards(cpath, useCache, false)
 	}()
 
 	return idx, nil
@@ -1706,7 +1717,7 @@ func (opts IndexOptions) newIndex(dir, cacheDir string, reindex, prewarm bool) (
 
 // Prepare changed input before opening any writable shard. Opening and
 // closing a Bleve writer can itself change the on-disk store.
-func (idx *Index) openFlatCache(cpath string, shardDirs []string, manifest *Manifest, prewarm bool) error {
+func (idx *Index) openFlatCache(cpath string, shardDirs []string, shardErr error, manifest *Manifest, prewarm bool) error {
 	update, err := idx.prepareFlatUpdate(manifest)
 	if err != nil {
 		return err
@@ -1717,43 +1728,57 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, manifest *Mani
 		}
 		slog.Warn("Flat cache keys changed, building the current index in memory", "path", cpath)
 		idx.installBSLPaths(idx.dir, update.paths, update.ids)
-		idx.buildLoadedShards("", false, nil)
+		idx.buildLoadedShards("", false, nil, false)
 		return idx.BuildError()
 	}
 
-	shards, openErr := openCachedShards(shardDirs, false, "")
+	var shards []bleve.Index
+	openErr := shardErr
 	if openErr == nil {
-		if err := checkFlatShards(shards, manifest); err != nil {
-			for _, shard := range shards {
-				shard.Close()
-			}
-			openErr = fmt.Errorf("flat shards do not match the manifest: %w", err)
-		}
+		shards, openErr = openCachedShards(shardDirs, false, "")
+	}
+	if openErr != nil && !confirmedFlatShardDamage(openErr) {
+		return openErr
 	}
 	if openErr == nil {
-		idx.shards = shards
-		idx.alias.Add(shards...)
-		idx.acquireCacheLock(cpath)
+		if err := checkFlatShards(shards, manifest); err != nil {
+			openErr = fmt.Errorf("flat shards do not match the manifest: %w", err)
+			closeErr := closeCachedShards(shards)
+			if closeErr != nil || !errors.Is(openErr, errShardSetMismatch) {
+				return errors.Join(openErr, closeErr)
+			}
+			shards = nil
+		}
 	}
 
 	// A writer or adopter may have taken the old stamp while we prepared or
 	// opened shards. Never update or recover a flat cache on that observation.
 	current, err := LoadManifest(cpath)
 	if err != nil {
-		return err
+		return errors.Join(err, closeCachedShards(shards))
 	}
 	if current == nil || !current.sameRevision(manifest) {
-		return fmt.Errorf("flat index manifest changed while opening shards")
+		return errors.Join(fmt.Errorf("flat index manifest changed while opening shards"), closeCachedShards(shards))
 	}
 	if openErr != nil {
 		// Recover the corrupt flat cache without deleting immutable generations.
-		useCache := dropFlatCacheForRecovery(cpath, fmt.Sprintf("opening the flat shards failed: %v", openErr))
+		useCache, err := dropFlatCacheForRecovery(cpath, openErr.Error())
+		if err != nil {
+			return errors.Join(openErr, err)
+		}
 		if useCache {
 			idx.acquireCacheLock(cpath)
+		} else if prewarm {
+			return fmt.Errorf("flat index cache is in use, cannot persist a rebuild: %w", openErr)
+		} else {
+			slog.Info("Building a temporary index in memory beside a cache held by another process", "path", cpath)
 		}
-		idx.buildShards(cpath, useCache)
+		idx.buildShards(cpath, useCache, false)
 		return idx.BuildError()
 	}
+	idx.shards = shards
+	idx.alias.Add(shards...)
+	idx.acquireCacheLock(cpath)
 	if err := idx.loadFromManifestAndDiff(cpath, manifest, update); err != nil {
 		return err
 	}
@@ -1773,9 +1798,13 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, manifest *Mani
 // read-only. It NEVER wipes a generation a live reader holds — that is the core
 // safety property. Old generations are left on disk and reaped by the GC pass at
 // the end. Runs in NewIndex's background goroutine; the caller closes idx.done.
-func (idx *Index) reindexGeneration(dir, cacheDir string) error {
+func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 	input, err := idx.options.observeGeneration(dir)
 	if err != nil {
+		if prewarm {
+			return fmt.Errorf("reindex: computing the dump signature: %w", err)
+		}
+
 		// Cannot compute a generation signature (e.g. the dump dir is unreadable).
 		// Fall back to a legacy flat rebuild that still preserves g/ — never wipe the
 		// generations subtree, which a concurrent reader may hold.
@@ -1784,9 +1813,9 @@ func (idx *Index) reindexGeneration(dir, cacheDir string) error {
 		if cpath, cerr := idx.options.CacheDir(dir, cacheDir); cerr == nil {
 			removeFlatCacheContents(cpath)
 			idx.acquireCacheLock(cpath)
-			idx.buildShards(cpath, true)
+			idx.buildShards(cpath, true, false)
 		} else {
-			idx.buildShards("", false) // no writable cache: in-memory build
+			idx.buildShards("", false, false) // no writable cache: in-memory build
 		}
 		return idx.BuildError()
 	}
@@ -1846,7 +1875,12 @@ func (idx *Index) reindexGeneration(dir, cacheDir string) error {
 	// produce a usable generation leaves the old flat cache in place as the
 	// fallback it has always been.
 	if pid, present := readCacheLock(cpath); !present || pid == os.Getpid() {
-		removeFlatCacheContents(cpath)
+		if _, err := removeFlatCacheContents(cpath); err != nil {
+			if prewarm {
+				return fmt.Errorf("reindex: removing the old flat cache: %w", err)
+			}
+			slog.Warn("reindex: could not fully remove the old flat cache", "path", cpath, "error", err)
+		}
 	} else {
 		slog.Info("reindex: leaving the legacy flat cache in place because another process "+
 			"holds it; the fresh generation is served, but this cache dir still carries the "+
@@ -1926,14 +1960,8 @@ func (opts IndexOptions) BuildCache(dir, cacheDir string, reindex bool) error {
 	if err != nil {
 		return err
 	}
-	defer idx.Close()
-
-	<-idx.Done()
-	if err := idx.BuildError(); err != nil {
-		return fmt.Errorf("building index cache: %w", err)
-	}
-	if !idx.Ready() {
-		return fmt.Errorf("index build did not complete")
+	if err := finishCacheBuild(idx); err != nil {
+		return err
 	}
 
 	// Issue #26: the cache folder is named after an opaque hash of the dump's
@@ -1944,6 +1972,22 @@ func (opts IndexOptions) BuildCache(dir, cacheDir string, reindex bool) error {
 	fmt.Fprintf(os.Stderr, "Папка индексов: %s\n", cpath)
 	writeDumpInfo(cpath, dir, idx.ModuleCount(), time.Since(start))
 
+	return nil
+}
+
+func finishCacheBuild(idx *Index) (err error) {
+	defer func() {
+		if closeErr := idx.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("closing built index cache: %w", closeErr))
+		}
+	}()
+	<-idx.Done()
+	if err := idx.BuildError(); err != nil {
+		return fmt.Errorf("building index cache: %w", err)
+	}
+	if !idx.Ready() {
+		return fmt.Errorf("index build did not complete")
+	}
 	return nil
 }
 
@@ -2028,7 +2072,7 @@ func (idx *Index) setBuildErr(err error) {
 }
 
 // buildShards loads BSL files and builds N shards in parallel.
-func (idx *Index) buildShards(cpath string, useCache bool) {
+func (idx *Index) buildShards(cpath string, useCache, strictRead bool) {
 	// Load module paths only (no file content). The shard builders below read
 	// each .bsl from disk on demand, so the full corpus (hundreds of MB) is never
 	// resident at once — the dominant cold-build memory peak. Sort names into the
@@ -2038,10 +2082,10 @@ func (idx *Index) buildShards(cpath string, useCache bool) {
 		idx.setBuildErr(generationSourceError{fmt.Errorf("loading BSL paths: %w", err)})
 		return
 	}
-	idx.buildLoadedShards(cpath, useCache, nil)
+	idx.buildLoadedShards(cpath, useCache, nil, strictRead)
 }
 
-func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *certifiedGenerationSource) {
+func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *certifiedGenerationSource, strictRead bool) {
 	slices.Sort(idx.names)
 	total := len(idx.names)
 	if total == 0 {
@@ -2096,6 +2140,14 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *certifi
 			return "", generationSourceError{err}
 		}
 		return content, nil
+	}
+
+	if basePath == "" && !strictRead {
+		resolve := getContent
+		getContent = func(name string) (string, error) {
+			content, _ := resolve(name)
+			return content, nil
+		}
 	}
 
 	// Tighten GC for the parallel build instead of disabling it. Previously the
@@ -2195,10 +2247,10 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *certifi
 		// generations beside them were written by other runs, are sealed, and may be
 		// memory-mapped by a live reader right now.
 		if basePath != "" {
-			removed := removeFlatCacheContents(basePath)
+			removed, cleanupErr := removeFlatCacheContents(basePath)
 			slog.Error("index build failed; removed the partial flat index cache it had "+
 				"written. The immutable generations under g/ were kept",
-				"path", basePath, "removed", strings.Join(removed, " "), "error", firstErr)
+				"path", basePath, "removed", strings.Join(removed, " "), "error", firstErr, "cleanup_error", cleanupErr)
 		}
 		idx.setBuildErr(firstErr)
 		return
@@ -2276,14 +2328,48 @@ func openCachedShards(dirs []string, readOnly bool, boltTimeout string) ([]bleve
 			})
 		}
 		if err != nil {
-			for j := range i {
-				shards[j].Close()
+			if errors.Is(err, bleve.ErrorIndexMetaMissing) {
+				// Bleve uses this error for every metadata read failure. Keep the
+				// filesystem cause so a permission error cannot authorize removal.
+				if _, readErr := os.ReadFile(filepath.Join(dir, "index_meta.json")); readErr != nil {
+					err = errors.Join(err, readErr)
+				}
 			}
-			return nil, fmt.Errorf("opening shard %d: %w", i, err)
+			return nil, errors.Join(fmt.Errorf("opening shard %d: %w", i, err), closeCachedShards(shards[:i]))
 		}
 		shards[i] = blevIdx
 	}
 	return shards, nil
+}
+
+type cachedShardCloseError struct{ error }
+
+func (e cachedShardCloseError) Unwrap() error { return e.error }
+
+func closeCachedShards(shards []bleve.Index) error {
+	var closeErr error
+	for i, shard := range shards {
+		if err := shard.Close(); err != nil {
+			closeErr = errors.Join(closeErr, fmt.Errorf("closing shard %d: %w", i, err))
+		}
+	}
+	if closeErr == nil {
+		return nil
+	}
+	return cachedShardCloseError{closeErr}
+}
+
+func confirmedFlatShardDamage(err error) bool {
+	var closeErr cachedShardCloseError
+	if errors.As(err, &closeErr) {
+		return false
+	}
+	return errors.Is(err, errShardSetMismatch) ||
+		errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, bleve.ErrorIndexPathDoesNotExist) ||
+		errors.Is(err, bleve.ErrorIndexMetaCorrupt) ||
+		errors.Is(err, bolterrors.ErrInvalid) ||
+		errors.Is(err, bolterrors.ErrChecksum)
 }
 
 // buildIndexBuilder creates a Bleve index using the offline builder (bleve.NewBuilder).

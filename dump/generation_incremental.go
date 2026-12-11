@@ -311,22 +311,11 @@ func numericGenerationShards(dir string, count int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	paths := make([]string, count)
-	for _, entry := range entries {
-		suffix, ok := strings.CutPrefix(entry.Name(), "shard_")
-		if !ok {
-			continue
-		}
-		num, err := strconv.Atoi(suffix)
-		if err != nil || num < 0 || num >= count || strconv.Itoa(num) != suffix || !entry.IsDir() {
-			return nil, fmt.Errorf("invalid seed shard %q", entry.Name())
-		}
-		paths[num] = filepath.Join(dir, entry.Name())
+	paths, err := numberedShardPaths(dir, entries, count)
+	if err != nil {
+		return nil, err
 	}
 	for i, path := range paths {
-		if path == "" {
-			return nil, fmt.Errorf("missing seed shard %d", i)
-		}
 		meta, err := os.Lstat(filepath.Join(path, "index_meta.json"))
 		if err != nil || !meta.Mode().IsRegular() {
 			return nil, fmt.Errorf("invalid metadata for seed shard %d", i)
@@ -363,7 +352,7 @@ func validateShardCount(shard bleve.Index, expected uint64) error {
 		return err
 	}
 	if actual != expected {
-		return fmt.Errorf("document count %d does not match manifest count %d", actual, expected)
+		return fmt.Errorf("%w: document count %d does not match manifest count %d", errShardSetMismatch, actual, expected)
 	}
 	return nil
 }

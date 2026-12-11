@@ -463,7 +463,10 @@ func TestFlatAdoptionAndIncrementalMutationRequireAdmittedManifest(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			admitted, reason := flatCacheAdoptable(cpath, root, input.layout)
+			admitted, reason, err := flatCacheAdoptable(cpath, root, input.layout)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if admitted == nil {
 				t.Fatalf("intact flat cache refused: %s", reason)
 			}

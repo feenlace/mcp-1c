@@ -1697,9 +1697,9 @@ func (opts IndexOptions) buildSampledGenerationInto(input generationInput, dumpD
 			paths[i], ids[file.rel] = file.rel, id
 		}
 		idx.installBSLPaths(dumpDir, paths, ids)
-		idx.buildLoadedShards(targetDir, true, source)
+		idx.buildLoadedShards(targetDir, true, source, false)
 	} else {
-		idx.buildShards(targetDir, true)
+		idx.buildShards(targetDir, true, false)
 	}
 	if err := idx.BuildError(); err != nil {
 		return nil, err
@@ -1753,8 +1753,9 @@ func writeGenerationReady(genDir, gensig string, cert *generationCertificate) er
 // LEGACY flat cache exists, it is migrated to the generation layout in place
 // (migrateFlatToGeneration — adopt the existing shards, or one-time build if
 // adoption is unsafe) and the resulting generation is opened read-only. Only when
-// neither a generation nor a flat cache is present (or migration fails) does it
-// fall back to the legacy flat NewIndex behavior (backward-compat read/build).
+// neither a generation nor a flat cache is present does it fall back to the
+// legacy flat NewIndex behavior. If migration fails after finding a flat cache,
+// it can build a temporary in-memory index and leave the flat cache in place.
 //
 // This is the foundational read path. It does NOT build a missing generation FROM
 // AN EMPTY CACHE or elect a build leader — that orchestration (build-on-miss,
@@ -1778,13 +1779,24 @@ func OpenForServe(dir, cacheDir string) (*Index, error) {
 	}
 	_, reg, migrated, mErr := opts.migrateFlatToGeneration(dir, cpath, input, withClaim)
 	var rollbackErr flatMigrationRollbackError
-	if errors.As(mErr, &rollbackErr) {
+	var sourceErr generationSourceError
+	if errors.As(mErr, &rollbackErr) || errors.As(mErr, &sourceErr) {
 		return nil, mErr
 	}
 	if mErr != nil {
-		slog.Warn("dump: flat→generation migration failed; using legacy flat cache",
+		slog.Warn("dump: flat→generation migration failed; building a temporary index in memory",
 			"dir", dir, "error", mErr)
-	} else if migrated {
+		idx := opts.newIndexState(dir, cacheDir)
+		go func() {
+			defer close(idx.done)
+			idx.buildShards("", false, true)
+			if err := idx.BuildError(); err != nil {
+				idx.setBuildErr(fmt.Errorf("building an in-memory index: %w", errors.Join(err, mErr)))
+			}
+		}()
+		return idx, nil
+	}
+	if migrated {
 		return openClaimedGeneration(dir, cacheDir, input, reg)
 	}
 	return NewIndex(dir, cacheDir, false)
@@ -1862,12 +1874,26 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 		reg, err := claimBuiltGeneration(genDir, claim)
 		return reg, flatGenerationReady, err
 	}
-	shardDirs := cacheShardDirs(cpath)
+	shardDirs, err := flatShardDirs(cpath)
+	if err != nil {
+		if errors.Is(err, errShardSetMismatch) {
+			slog.Info("Legacy flat cache not safely adoptable; leaving it in place", "gen", input.sig, "reason", err)
+			return nil, flatGenerationIneligible, nil
+		}
+		return nil, flatGenerationIneligible, fmt.Errorf("listing flat shards: %w", err)
+	}
 	if len(shardDirs) == 0 {
+		manifest, err := LoadManifest(cpath)
+		if err == nil && manifest != nil && len(manifest.Files) != 0 {
+			return nil, flatGenerationIneligible, nil
+		}
 		return nil, flatGenerationAbsent, nil
 	}
 
-	manifest, reason := flatCacheAdoptable(cpath, dir, input.layout)
+	manifest, reason, err := flatCacheAdoptable(cpath, dir, input.layout)
+	if err != nil {
+		return nil, flatGenerationIneligible, err
+	}
 	if manifest != nil {
 		if err := verifyFlatShards(shardDirs, manifest); err != nil {
 			manifest, reason = nil, fmt.Sprintf("flat shards do not match the manifest: %v", err)
@@ -1951,53 +1977,53 @@ func AdoptFlatGeneration(dir, cacheDir string) (gensig string, migrated bool, er
 // other process holds the flat cache open, a version-compatible manifest is
 // present, the manifest's schema+zap versions match the running binary, and the
 // flat cache has not drifted from the current dump content.
-func flatCacheAdoptable(cpath, dir string, layout extensionLayout) (*Manifest, string) {
+func flatCacheAdoptable(cpath, dir string, layout extensionLayout) (*Manifest, string, error) {
 	// A foreign process serving the flat cache (serve.lock) must not have its
 	// shard files moved out from under it; build a separate generation instead. A
 	// stale lock conservatively forces the (safe) build fallback rather than risk
 	// corrupting a live process — at worst a one-time rebuild.
 	if pid, present := readCacheLock(cpath); present && pid != os.Getpid() {
-		return nil, fmt.Sprintf("flat cache is in use (serve.lock pid=%d)", pid)
+		return nil, fmt.Sprintf("flat cache is in use (serve.lock pid=%d)", pid), nil
 	}
 
 	m, err := LoadManifest(cpath)
 	if err != nil {
-		return nil, fmt.Sprintf("flat manifest unreadable: %v", err)
+		return nil, fmt.Sprintf("flat manifest unreadable: %v", err), nil
 	}
 	if m == nil {
 		// No manifest (or an incompatible manifest version): cannot verify the flat
 		// shards match the current dump+schema, so adopting them under this gensig
 		// would be unfounded. Rebuild instead.
-		return nil, "flat manifest missing or incompatible version"
+		return nil, "flat manifest missing or incompatible version", nil
 	}
 	if m.schemaVersion() != dumpIndexSchemaVersion || m.zapVersion() != zapSegmentVersion {
 		return nil, fmt.Sprintf("flat cache schema/format mismatch (cache schema=%d zap=%d; current schema=%d zap=%d)",
-			m.schemaVersion(), m.zapVersion(), dumpIndexSchemaVersion, zapSegmentVersion)
+			m.schemaVersion(), m.zapVersion(), dumpIndexSchemaVersion, zapSegmentVersion), nil
 	}
 	diff, paths, err := m.diffAndPaths(dir)
 	if err != nil {
-		return nil, fmt.Sprintf("flat cache drift check failed: %v", err)
+		return nil, "", generationSourceError{fmt.Errorf("checking the source before flat cache migration: %w", err)}
 	}
 	if !diff.Empty() {
 		return nil, fmt.Sprintf("flat cache is stale (added=%d modified=%d deleted=%d)",
-			len(diff.Added), len(diff.Modified), len(diff.Deleted))
+			len(diff.Added), len(diff.Modified), len(diff.Deleted)), nil
 	}
 	for path, id := range assignBSLDocIDs(paths, layout) {
 		if m.Files[path].DocID != id {
-			return nil, "flat cache document IDs differ from current extension ownership"
+			return nil, "flat cache document IDs differ from current extension ownership", nil
 		}
 	}
-	return m, ""
+	return m, "", nil
 }
 
-// checkFlatShards reports whether each opened flat shard holds the manifest
-// documents shardForID routes to it for the number of shards found. The flat
-// cache routes every update by that number, so with a shard missing the cache
-// would be served, and adopted as a generation, without that shard's modules in
-// smart search and with later updates sent to the wrong shards. A cache built on
-// disk holds every manifest document: the offline builder fails the whole build
-// on a module it cannot read.
+// checkFlatShards compares per-shard document counts with the manifest's
+// expected distribution across the shards present. It detects a missing
+// nonempty shard, but cannot prove document identity or detect a missing empty
+// tail when the remaining counts happen to match.
 func checkFlatShards(shards []bleve.Index, manifest *Manifest) error {
+	if len(shards) == 0 && len(manifest.Files) != 0 {
+		return fmt.Errorf("%w: all shards are missing", errShardSetMismatch)
+	}
 	for i, count := range generationShardCounts(manifest, len(shards)) {
 		if err := validateShardCount(shards[i], count); err != nil {
 			return fmt.Errorf("flat shard %d: %w", i, err)
@@ -2012,11 +2038,7 @@ func verifyFlatShards(shardDirs []string, manifest *Manifest) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		for _, shard := range shards {
-			err = errors.Join(err, shard.Close())
-		}
-	}()
+	defer func() { err = errors.Join(err, closeCachedShards(shards)) }()
 	return checkFlatShards(shards, manifest)
 }
 
@@ -2138,6 +2160,13 @@ func restoreFlatCache(cpath string, shardDirs []string, originalShards []fs.File
 }
 
 func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifest, claim buildClaim) (reg *readerRegistration, published bool, err error) {
+	currentShards, err := flatShardDirs(cpath)
+	if err != nil {
+		return nil, false, err
+	}
+	if !slices.Equal(currentShards, shardDirs) {
+		return nil, false, fmt.Errorf("flat shard paths changed after admission")
+	}
 	originalShards := make([]fs.FileInfo, len(shardDirs))
 	for i, path := range shardDirs {
 		// File.Stat captures the identity now on Windows as well as Unix.

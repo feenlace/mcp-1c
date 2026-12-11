@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -77,6 +78,52 @@ func cacheShardDirs(cacheDir string) []string {
 	return dirs
 }
 
+// flatShardDirs verifies the numbering before any shard can be opened or moved.
+// The old manifest has no shard count, so count the entries actually present.
+func flatShardDirs(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	count := 0
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "shard_") {
+			count++
+		}
+	}
+	paths, err := numberedShardPaths(dir, entries, count)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errShardSetMismatch, err)
+	}
+	return paths, nil
+}
+
+var errShardSetMismatch = errors.New("shard set does not match the flat cache")
+
+func numberedShardPaths(dir string, entries []os.DirEntry, count int) ([]string, error) {
+	paths := make([]string, count)
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), "shard_")
+		if !ok {
+			continue
+		}
+		num, err := strconv.Atoi(suffix)
+		if err != nil || num < 0 || num >= count || strconv.Itoa(num) != suffix || !entry.IsDir() {
+			return nil, fmt.Errorf("invalid shard %q", entry.Name())
+		}
+		paths[num] = filepath.Join(dir, entry.Name())
+	}
+	for i, path := range paths {
+		if path == "" {
+			return nil, fmt.Errorf("missing shard %d", i)
+		}
+	}
+	return paths, nil
+}
+
 // compareShardDirs orders shard_<n> directories by n; a name without a number
 // sorts after the numbered ones, by name.
 func compareShardDirs(a, b string) int {
@@ -93,11 +140,7 @@ func compareShardDirs(a, b string) int {
 	return strings.Compare(a, b)
 }
 
-// isFlatShardEntry reports whether a directory entry is one of the flat cache's
-// shards. It is shared by cacheShardDirs and removeFlatCacheContents so the set
-// the schema gate INSPECTS is the same set the drop REMOVES. Two copies of this
-// predicate could disagree, and a shard the gate counts but the drop does not
-// recognise is exactly the leftover this ordering exists to prevent.
+// isFlatShardEntry recognizes actual shard directories for the broad listing.
 func isFlatShardEntry(e os.DirEntry) bool {
 	return e.IsDir() && strings.HasPrefix(e.Name(), "shard_")
 }
@@ -145,61 +188,52 @@ func isFlatShardEntry(e os.DirEntry) bool {
 // whose removal FAILS. Removing the manifest after that would take the only
 // surviving evidence that the shards beside it are foreign, which is the same end
 // state by a different route.
-func removeFlatCacheContents(cpath string) []string {
+func removeFlatCacheContents(cpath string) (removed []string, failure error) {
 	if cpath == "" {
-		return nil
+		return nil, nil
 	}
 	entries, err := os.ReadDir(cpath)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	var removed []string
-	shardsLeft := 0
-
-	// The shards first.
-	for _, e := range entries {
-		if !isFlatShardEntry(e) {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(cpath, e.Name())); err == nil {
-			removed = append(removed, e.Name())
+	remove := func(name string) {
+		if err := os.RemoveAll(filepath.Join(cpath, name)); err != nil {
+			failure = errors.Join(failure, err)
 		} else {
-			shardsLeft++
+			removed = append(removed, name)
 		}
 	}
-
-	// Then everything else that is neither a generation nor the manifest.
-	for _, e := range entries {
-		if e.Name() == generationsDirName {
-			continue // preserve immutable generations
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "shard_") {
+			remove(entry.Name())
 		}
-		if e.Name() == manifestFileName || isFlatShardEntry(e) {
+	}
+	if failure != nil {
+		return removed, failure
+	}
+	for _, entry := range entries {
+		switch name := entry.Name(); {
+		case name == generationsDirName, name == manifestFileName, strings.HasPrefix(name, "shard_"):
 			continue
-		}
-		if err := os.RemoveAll(filepath.Join(cpath, e.Name())); err == nil {
-			removed = append(removed, e.Name())
+		default:
+			remove(name)
 		}
 	}
-
-	// The manifest last, and not at all while a shard it describes is still there.
-	if shardsLeft == 0 {
-		for _, e := range entries {
-			if e.Name() != manifestFileName {
-				continue
-			}
-			if err := os.RemoveAll(filepath.Join(cpath, e.Name())); err == nil {
-				removed = append(removed, e.Name())
+	if failure == nil {
+		for _, entry := range entries {
+			if entry.Name() == manifestFileName {
+				remove(entry.Name())
+				break
 			}
 		}
 	}
-
 	slices.Sort(removed)
-	return removed
+	return removed, failure
 }
 
 // dropFlatCacheForRecovery discards a flat index cache that could not be opened,
 // and SAYS WHAT IT DISCARDED. It reports whether the cache dir may now be built
-// into.
+// into, and returns a failed removal to the caller.
 //
 // TWO THINGS WERE WRONG WITH THE RECOVERY IT REPLACES, and they are independent.
 //
@@ -244,23 +278,25 @@ func removeFlatCacheContents(cpath string) []string {
 // better than corrupting a peer.
 //
 // Customer-facing RU: no тире.
-func dropFlatCacheForRecovery(cpath, why string) bool {
-	if cpath == "" {
-		return false
-	}
+func dropFlatCacheForRecovery(cpath, why string) (bool, error) {
 	if pid, present := readCacheLock(cpath); present && pid != os.Getpid() {
 		slog.Error("dump: the flat index cache could not be opened, but another process holds "+
-			"it; leaving it untouched and building this index in memory instead",
+			"it; leaving it untouched",
 			"path", cpath, "holder_pid", pid, "reason", why)
 		if showProgress.Load() {
 			fmt.Fprintf(os.Stderr, "Внимание: кэш индекса не открылся, но им пользуется другой процесс "+
-				"(pid %d). Кэш оставлен без изменений, индекс для этого запуска построен в памяти. "+
+				"(pid %d). Кэш оставлен без изменений. "+
 				"Каталог: %s\n", pid, cpath)
 		}
-		return false
+		return false, nil
 	}
 
-	removed := removeFlatCacheContents(cpath)
+	removed, err := removeFlatCacheContents(cpath)
+	if err != nil {
+		slog.Error("dump: could not fully remove the damaged flat cache", "path", cpath,
+			"removed", strings.Join(removed, " "), "error", err)
+		return false, fmt.Errorf("removing damaged flat cache: %w", err)
+	}
 	if len(removed) == 0 {
 		// THE SENTENCE MATCHES THE ATTRIBUTE OR IT IS NOT WORTH THE ATTRIBUTE. The
 		// message below used to announce a removal unconditionally, so a recovery that
@@ -282,7 +318,7 @@ func dropFlatCacheForRecovery(cpath, why string) bool {
 				"удалено. Индекс будет построен заново. Каталог: %s. Неизменяемые "+
 				"поколения сохранены.\n", cpath)
 		}
-		return true
+		return true, nil
 	}
 	slog.Error("dump: removed a flat index cache that could not be opened; it will be rebuilt. "+
 		"The immutable generations under g/ were kept",
@@ -292,7 +328,7 @@ func dropFlatCacheForRecovery(cpath, why string) bool {
 			"построен заново. Каталог: %s. Удалено: %s. Неизменяемые поколения сохранены.\n",
 			cpath, strings.Join(removed, " "))
 	}
-	return true
+	return true, nil
 }
 
 // serveLockName is the lock file an Index writes into its cache directory while
