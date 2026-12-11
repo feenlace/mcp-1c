@@ -2657,7 +2657,7 @@ func (idx *Index) loadBSLPaths(dir string) error {
 		// an in-root symlink (target under root) is kept and served. Mirrors the
 		// depgraph / compat EvalSymlinks containment. The symlink-type gate keeps
 		// the fast startup path allocation-free for the ordinary regular-file case.
-		if !indexableBSLPath(dir, f.path, f.entry) {
+		if !indexableBSLPath(dir, f.path, f.entry.Type()) {
 			continue
 		}
 		paths = append(paths, f.rel)
@@ -2671,8 +2671,8 @@ func (idx *Index) loadBSLPaths(dir string) error {
 	return nil
 }
 
-func indexableBSLPath(dir, path string, entry fs.DirEntry) bool {
-	return entry.Type()&fs.ModeSymlink == 0 || pathWithinRoot(dir, path)
+func indexableBSLPath(dir, path string, mode fs.FileMode) bool {
+	return mode&fs.ModeSymlink == 0 || pathWithinRoot(dir, path)
 }
 
 // assignBSLDocIDs keeps unambiguous keys and assigns every member of a

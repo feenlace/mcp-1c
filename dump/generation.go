@@ -422,9 +422,13 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 			return err
 		}
 		files = append(files, generationFile{f.rel, info.ModTime().UnixMilli(), info.Size()})
-		regular = regular && info.Mode().IsRegular()
+		mode := info.Mode()
+		regular = regular && mode.IsRegular()
 		if observed != nil && !hasIndexableModule {
-			hasIndexableModule = indexableBSLPath(dir, f.path, f.entry)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			hasIndexableModule = indexableBSLPath(dir, f.path, mode)
 		}
 		return nil
 	})

@@ -194,7 +194,7 @@ func (m *Manifest) diff(dumpDir string, include func(rel, path string, entry fs.
 func (m *Manifest) diffAndPaths(dir string) (*DiffResult, []string, error) {
 	var paths []string
 	diff, err := m.diff(dir, func(rel, path string, entry fs.DirEntry) bool {
-		if !indexableBSLPath(dir, path, entry) {
+		if !indexableBSLPath(dir, path, entry.Type()) {
 			return false
 		}
 		paths = append(paths, rel)
