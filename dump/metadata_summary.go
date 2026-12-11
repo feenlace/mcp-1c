@@ -782,6 +782,11 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	short := summaryIdentifier(sel.Name)
 	walk(subs, short)
 	if len(matches) == 0 {
+		for _, warning := range warnings {
+			if strings.HasSuffix(warning, ": "+ambiguousSubsystemDirectory) {
+				return result, errSubsystemSummarySource
+			}
+		}
 		return result, errors.New("selected subsystem was not found")
 	}
 	if len(matches) > 1 {

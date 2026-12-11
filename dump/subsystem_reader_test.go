@@ -1,6 +1,8 @@
 package dump
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -213,6 +215,92 @@ func TestParseAllSubsystems_HierarchicalNestedRecursive_FromDisk(t *testing.T) {
 
 // In Hierarchical layout the in-XML <ChildObjects> text-name list must be ignored;
 // children come only from disk traversal.
+func TestParseAllSubsystems_Hierarchical_UnicodeParentDirectory(t *testing.T) {
+	const parent, parentNFD = "Семей", "Семеи\u0306"
+	for _, tc := range []struct {
+		name, xmlStem, dirStem string
+		literalCase            bool
+	}{
+		{name: "NFC XML and NFD directory", xmlStem: parent, dirStem: parentNFD},
+		{name: "NFD XML and NFC directory", xmlStem: parentNFD, dirStem: parent},
+		{name: "filesystem case alias", xmlStem: parent, dirStem: strings.ToLower(parent), literalCase: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			secWrite(t, filepath.Join(dir, "Subsystems", tc.xmlStem+".xml"), secSubBody(parent))
+			secWrite(t, filepath.Join(dir, "Subsystems", tc.dirStem, "Subsystems", "Край.xml"), secSubBody("Край"))
+			_, err := os.Lstat(filepath.Join(dir, "Subsystems", tc.xmlStem))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			t.Logf("literal directory spelling resolves: %t", err == nil)
+			wantChild := !tc.literalCase || err == nil
+			subs, warnings, err := ParseAllSubsystemsCtx(t.Context(), dir)
+			if err != nil || len(subs) != 1 || subs[0].Name != parent || len(warnings) != 0 {
+				t.Fatalf("unexpected tree: %+v, warnings %v, error %v", subs, warnings, err)
+			}
+			children := subs[0].Children
+			if wantChild {
+				if len(children) != 1 || children[0].Path != "Подсистема.Семей.Край" {
+					t.Fatalf("expected the child below the single matching directory: %+v", children)
+				}
+			} else if len(children) != 0 {
+				t.Fatalf("accepted a different case on a filesystem that distinguishes it: %+v", children)
+			}
+		})
+	}
+}
+
+func TestParseAllSubsystems_Hierarchical_UnicodeDirectoryAmbiguityAndRetry(t *testing.T) {
+	const parent, parentNFD = "Семей", "Семеи\u0306"
+	dir := t.TempDir()
+	root := filepath.Join(dir, "Subsystems")
+	secWrite(t, filepath.Join(dir, "Configuration.xml"), "<MetaDataObject><Configuration><Properties><Name>UnicodeFixture</Name></Properties></Configuration></MetaDataObject>")
+	secWrite(t, filepath.Join(root, parent+".xml"), secSubBody(parent))
+	secWrite(t, filepath.Join(root, parentNFD, "Subsystems", "Край.xml"), secSubBody("Край"))
+	secWrite(t, filepath.Join(root, "Соседняя.xml"), secSubBody("Соседняя"))
+	alternate := filepath.Join(root, parent)
+	if _, err := os.Lstat(alternate); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Skip("filesystem treats the directory aliases as one entry")
+	}
+	alternateChild := filepath.Join(alternate, "Subsystems", "Другая.xml")
+	secWrite(t, alternateChild, secSubBody("Другая"))
+	read := func() ([]Subsystem, []string) {
+		t.Helper()
+		subs, warnings, err := ParseAllSubsystemsCtx(t.Context(), dir)
+		if err != nil || len(subs) != 2 || subs[0].Name != parent || subs[1].Name != "Соседняя" {
+			t.Fatalf("expected the parent and sibling: %+v, warnings %v, error %v", subs, warnings, err)
+		}
+		return subs[0].Children, warnings
+	}
+
+	children, warnings := read()
+	if len(children) != 0 || len(warnings) != 1 ||
+		!strings.Contains(warnings[0], "Подсистема.Семей") || !strings.Contains(warnings[0], "неоднознач") {
+		t.Fatalf("expected a named ambiguity without adopting either directory: children %+v, warnings %v", children, warnings)
+	}
+	for _, sel := range []MetadataSelection{
+		{Kind: "subsystem", Name: "Край"},
+		{Kind: "object", ObjectType: "Subsystem", Name: "Подсистема.Семей.Край"},
+	} {
+		if _, err := ReadMetadataSummary(t.Context(), dir, sel); !errors.Is(err, errSubsystemSummarySource) {
+			t.Errorf("summary for %q should report the ambiguous source, got %v", sel.Name, err)
+		}
+	}
+	for _, path := range []string{alternateChild, filepath.Dir(alternateChild), alternate} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	children, warnings = read()
+	if len(children) != 1 || children[0].Path != "Подсистема.Семей.Край" || len(warnings) != 0 {
+		t.Fatalf("expected the single remaining directory on retry: children %+v, warnings %v", children, warnings)
+	}
+}
+
 func TestParseAllSubsystems_Hierarchical_IgnoresChildObjectsTextNames(t *testing.T) {
 	dir := t.TempDir()
 	body := `<?xml version="1.0" encoding="UTF-8"?>

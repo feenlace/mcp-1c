@@ -84,19 +84,26 @@ func TestMetadataSummarySubsystemUnicodeSources(t *testing.T) {
 			}
 		}
 	}
-	t.Run("hierarchical", func(t *testing.T) {
-		root := t.TempDir()
-		write(t, root, "Configuration.xml", "<MetaDataObject><Configuration><Properties><Name>UnicodeFixture</Name></Properties></Configuration></MetaDataObject>")
-		topRel := filepath.Join("Subsystems", topNFD+".xml")
-		topXML := "<MetaDataObject>" + xml(top, "") + "</MetaDataObject>"
-		write(t, root, topRel, topXML)
-		childRel := filepath.Join("Subsystems", parentNFD, "Subsystems", childNFD+".xml")
-		childXML := "<MetaDataObject>" + xml(child, "") + "</MetaDataObject>"
-		write(t, root, filepath.Join("Subsystems", parentNFD+".xml"), "<MetaDataObject>"+xml(parent, "")+"</MetaDataObject>")
-		write(t, root, childRel, childXML)
-		selectSource(t, root, topRel, topXML, top, "Подсистема."+top)
-		selectSource(t, root, childRel, childXML, child, "Подсистема."+parent+"."+child)
-	})
+	for _, names := range []struct {
+		label, xmlStem, dirStem string
+	}{
+		{label: "NFC parent XML, NFD directory", xmlStem: parent, dirStem: parentNFD},
+		{label: "NFD parent XML, NFC directory", xmlStem: parentNFD, dirStem: parent},
+	} {
+		t.Run(names.label, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, "Configuration.xml", "<MetaDataObject><Configuration><Properties><Name>UnicodeFixture</Name></Properties></Configuration></MetaDataObject>")
+			topRel := filepath.Join("Subsystems", topNFD+".xml")
+			topXML := "<MetaDataObject>" + xml(top, "") + "</MetaDataObject>"
+			write(t, root, topRel, topXML)
+			childRel := filepath.Join("Subsystems", names.dirStem, "Subsystems", childNFD+".xml")
+			childXML := "<MetaDataObject>" + xml(child, "") + "</MetaDataObject>"
+			write(t, root, filepath.Join("Subsystems", names.xmlStem+".xml"), "<MetaDataObject>"+xml(parent, "")+"</MetaDataObject>")
+			write(t, root, childRel, childXML)
+			selectSource(t, root, topRel, topXML, top, "Подсистема."+top)
+			selectSource(t, root, childRel, childXML, child, "Подсистема."+parent+"."+child)
+		})
+	}
 	t.Run("legacy and decomposed XML", func(t *testing.T) {
 		root := t.TempDir()
 		write(t, root, "Configuration.xml", "<MetaDataObject><Configuration><Properties><Name>UnicodeFixture</Name></Properties></Configuration></MetaDataObject>")
