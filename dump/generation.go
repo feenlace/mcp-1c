@@ -409,15 +409,14 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	bsl, err := walkBSLFiles(ctx, dir)
-	if err != nil {
-		return "", fmt.Errorf("computing dump signature: %w", err)
-	}
+	// On a read error bsl holds the files before the failed directory, and an
+	// Info error of one of them is reported first, in WalkDir's order.
+	bsl, walkErr := walkBSLFilesWith(ctx, dir, readDumpDir)
 	files := make([]generationFile, 0, len(bsl))
 	regular := true
 	for _, f := range bsl {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return "", fmt.Errorf("computing dump signature: %w", err)
 		}
 		info, err := f.entry.Info()
 		if err != nil {
@@ -425,6 +424,9 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 		}
 		files = append(files, generationFile{f.rel, info.ModTime().UnixMilli(), info.Size()})
 		regular = regular && info.Mode().IsRegular()
+	}
+	if walkErr != nil {
+		return "", fmt.Errorf("computing dump signature: %w", walkErr)
 	}
 
 	slices.SortFunc(files, func(a, b generationFile) int { return strings.Compare(a.rel, b.rel) })

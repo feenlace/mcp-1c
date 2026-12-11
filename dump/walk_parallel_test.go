@@ -164,23 +164,59 @@ func TestWalkBSLFilesReadError(t *testing.T) {
 	}
 }
 
-// Once a directory fails to read, no directory WalkDir would visit after it is
-// started, the failed one included; reads in progress finish before the walk
-// returns the error, and the next walk is not affected.
+// A failure later in WalkDir's order that comes after an earlier one, while a
+// directory before both is still being read, does not replace it.
+func TestWalkBSLFilesKeepsTheEarlierFailure(t *testing.T) {
+	root := t.TempDir()
+	for _, f := range []string{"0/Module.bsl", "a/Module.bsl", "b/Module.bsl"} {
+		writeWalkFile(t, root, f)
+	}
+	errA, errB := errors.New("a"), errors.New("b")
+	bStarted, aFailed, bFailed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	// The pauses let the walk take each failure before the next read returns.
+	after := func(ch chan struct{}) { time.AfterFunc(50*time.Millisecond, func() { close(ch) }) }
+	readDir := func(name string) ([]fs.DirEntry, error) {
+		switch filepath.Base(name) {
+		case "0":
+			<-bFailed
+		case "a":
+			// b must be taken before a fails, or it is dropped unread.
+			<-bStarted
+			after(aFailed)
+			return nil, errA
+		case "b":
+			close(bStarted)
+			<-aFailed
+			after(bFailed)
+			return nil, errB
+		}
+		return os.ReadDir(name)
+	}
+	if _, err := walkBSLFilesWith(context.Background(), root, readDir); !errors.Is(err, errA) {
+		t.Fatalf("got %v, want the error of a", err)
+	}
+}
+
+// Once a directory fails to read, the walk returns its error without waiting
+// for the reads of later directories already started, and starts no directory
+// WalkDir would visit after it, the failed one's subdirectories included. The
+// reads left running finish on their own and the readers exit; the next walk is
+// not affected.
 func TestWalkBSLFilesSkipsTheTreeAfterAReadError(t *testing.T) {
 	root := t.TempDir()
 	writeWalkFile(t, root, "a/sub/Module.bsl")
-	for i := range 3 * bslWalkWorkers {
+	const later = 3 * bslWalkWorkers
+	for i := range later {
 		writeWalkFile(t, root, fmt.Sprintf("b%02d/sub/Module.bsl", i))
 	}
-	errA, errB := errors.New("a"), errors.New("b00")
+	goroutines := runtime.NumGoroutine()
+	errA := errors.New("a")
 	var (
-		mu       sync.Mutex
-		started  []string
-		inFlight int
-		others   int
-		othersIn = make(chan struct{})
-		release  = make(chan struct{})
+		mu      sync.Mutex
+		started []string
+		running atomic.Int32
+		release = make(chan struct{})
+		waited  atomic.Bool
 	)
 	readDir := func(name string) ([]fs.DirEntry, error) {
 		rel, err := filepath.Rel(root, name)
@@ -190,63 +226,55 @@ func TestWalkBSLFilesSkipsTheTreeAfterAReadError(t *testing.T) {
 		rel = filepath.ToSlash(rel)
 		mu.Lock()
 		started = append(started, rel)
-		inFlight++
-		if rel != "." && rel != "a" {
-			if others++; others == bslWalkWorkers-1 {
-				close(othersIn)
-			}
-		}
 		mu.Unlock()
-		defer func() {
-			mu.Lock()
-			inFlight--
-			mu.Unlock()
-		}()
 		switch rel {
 		case ".":
 			return os.ReadDir(name)
 		case "a":
-			// Fail while the other readers are in later directories, and let
-			// them finish once the walk has taken the failure.
-			select {
-			case <-othersIn:
-			case <-time.After(5 * time.Second):
-			}
-			time.AfterFunc(100*time.Millisecond, func() { close(release) })
 			entries, _ := os.ReadDir(name)
 			return entries, errA
 		}
+		// Later directories are held until the walk has returned.
+		running.Add(1)
+		defer running.Add(-1)
 		select {
 		case <-release:
 		case <-time.After(5 * time.Second):
+			waited.Store(true)
 		}
-		entries, err := os.ReadDir(name)
-		if rel == "b00" {
-			return entries, errB
-		}
-		return entries, err
+		return os.ReadDir(name)
 	}
 	files, err := walkBSLFilesWith(context.Background(), root, readDir)
-	if !errors.Is(err, errA) || files != nil {
+	close(release)
+	if waited.Load() {
+		t.Fatal("the walk waited for the reads of later directories")
+	}
+	if !errors.Is(err, errA) || len(files) != 0 {
 		t.Fatalf("got %d files, %v; want the error of a", len(files), err)
 	}
+	for deadline := time.Now().Add(5 * time.Second); running.Load() > 0 || runtime.NumGoroutine() > goroutines; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d held reads and %d goroutines over the start still running", running.Load(), runtime.NumGoroutine()-goroutines)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Besides the root and a, only the later directories taken while a was being
+	// read: at most one per other reader, the first ones in WalkDir's order.
 	mu.Lock()
 	defer mu.Unlock()
-	if inFlight != 0 {
-		t.Fatalf("%d reads still running when the walk returned", inFlight)
-	}
-	// The root, the failed directory and the later ones read at the same time.
-	want := []string{".", "a"}
-	for i := range bslWalkWorkers - 1 {
-		want = append(want, fmt.Sprintf("b%02d", i))
-	}
 	slices.Sort(started)
-	if !slices.Equal(started, want) {
-		t.Fatalf("read %q, want %q", started, want)
+	if len(started) < 2 || started[0] != "." || started[1] != "a" || len(started) > 1+bslWalkWorkers {
+		t.Fatalf("read %q", started)
+	}
+	for _, rel := range started[2:] {
+		var i int
+		if _, err := fmt.Sscanf(rel, "b%02d", &i); err != nil || rel != fmt.Sprintf("b%02d", i) || i >= bslWalkWorkers-1 {
+			t.Fatalf("read %s after the failure of a: %q", rel, started)
+		}
 	}
 
 	files, err = walkBSLFiles(context.Background(), root)
-	if err != nil || len(files) != 1+3*bslWalkWorkers {
+	if err != nil || len(files) != 1+later {
 		t.Fatalf("next walk: %d files, %v", len(files), err)
 	}
 }
@@ -414,11 +442,14 @@ func (c *errCountingContext) Err() error {
 // checks it once per directory: a walk on context.Background() would not stop
 // a server shutdown or a background refresh check until the whole dump is read.
 func TestWalkBSLFilesGetsTheCallersContext(t *testing.T) {
+	// One module, so the callers' own checks per module do not add up to the
+	// walk's checks per directory.
 	root := t.TempDir()
 	const dirs = 40
 	for i := range dirs {
-		writeWalkFile(t, root, fmt.Sprintf("d%02d/Module.bsl", i))
+		writeWalkFile(t, root, fmt.Sprintf("d%02d/Form.xml", i))
 	}
+	writeWalkFile(t, root, "Module.bsl")
 	ctx := &errCountingContext{Context: context.Background()}
 	if _, err := signGenerationContext(ctx, root, detectExtensionLayout(root), 1, 1, nil); err != nil {
 		t.Fatal(err)
@@ -510,6 +541,141 @@ func TestLoadBSLPathsStopsWhenCancelledAfterTheWalk(t *testing.T) {
 			}
 			if !slices.Equal(idx.names, []string{"Old"}) || len(idx.pathByName) != 0 {
 				t.Fatalf("a new list was installed: %q", idx.names)
+			}
+		})
+	}
+}
+
+// touchedEntry counts every call on a directory entry.
+type touchedEntry struct {
+	fs.DirEntry
+	calls *atomic.Int32
+}
+
+func (e touchedEntry) Name() string {
+	e.calls.Add(1)
+	return e.DirEntry.Name()
+}
+
+func (e touchedEntry) IsDir() bool {
+	e.calls.Add(1)
+	return e.DirEntry.IsDir()
+}
+
+func (e touchedEntry) Type() fs.FileMode {
+	e.calls.Add(1)
+	return e.DirEntry.Type()
+}
+
+func (e touchedEntry) Info() (fs.FileInfo, error) {
+	e.calls.Add(1)
+	return e.DirEntry.Info()
+}
+
+// A read that returns after the cancellation has its entries dropped unlooked
+// at, and the queued directories are discarded at once, not taken one by one.
+func TestWalkBSLFilesDropsTheWorkLeftAtCancellation(t *testing.T) {
+	root := t.TempDir()
+	const dirs = 100
+	for i := range dirs {
+		writeWalkFile(t, root, fmt.Sprintf("d%03d/sub/Module.bsl", i))
+	}
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := &errCountingContext{Context: parent}
+	var atCancel, touched atomic.Int32
+	readDir := func(name string) ([]fs.DirEntry, error) {
+		entries, err := os.ReadDir(name)
+		if filepath.Base(name) == "d000" {
+			cancel()
+			atCancel.Store(ctx.calls.Load())
+			for i, e := range entries {
+				entries[i] = touchedEntry{e, &touched}
+			}
+		}
+		return entries, err
+	}
+	files, err := walkBSLFilesWith(ctx, root, readDir)
+	if !errors.Is(err, context.Canceled) || files != nil {
+		t.Fatalf("got %d files, %v; want context.Canceled", len(files), err)
+	}
+	if n := touched.Load(); n != 0 {
+		t.Fatalf("%d calls on the entries read after the cancellation", n)
+	}
+	// About a hundred directories were queued; taking them one by one would
+	// check the context once for each.
+	if n := ctx.calls.Load() - atCancel.Load(); n > 4*bslWalkWorkers {
+		t.Fatalf("%d context checks after the cancellation", n)
+	}
+}
+
+// cancelledAfterFirstCheck reports no error to its first Err call and
+// context.Canceled to the later ones.
+type cancelledAfterFirstCheck struct {
+	context.Context
+	calls atomic.Int32
+}
+
+func (c *cancelledAfterFirstCheck) Err() error {
+	if c.calls.Add(1) == 1 {
+		return nil
+	}
+	return context.Canceled
+}
+
+// A cancellation that comes while the root is Lstat'ed wins over the result.
+func TestWalkBSLFilesCancelledDuringLstat(t *testing.T) {
+	dir := t.TempDir()
+	writeWalkFile(t, dir, "Module.bsl")
+	for _, root := range []string{filepath.Join(dir, "Module.bsl"), filepath.Join(dir, "missing"), dir} {
+		ctx := &cancelledAfterFirstCheck{Context: context.Background()}
+		if files, err := walkBSLFiles(ctx, root); !errors.Is(err, context.Canceled) || files != nil {
+			t.Fatalf("%s: got %d files, %v; want context.Canceled", root, len(files), err)
+		}
+	}
+}
+
+// failingInfoEntry is a walked file whose Info fails.
+type failingInfoEntry struct {
+	fs.DirEntry
+	err error
+}
+
+func (e failingInfoEntry) Info() (fs.FileInfo, error) { return nil, e.err }
+
+// With a module whose Info fails and a directory that fails to read, the
+// signature reports the one WalkDir meets first, as it did when it walked with
+// WalkDir and called Info on each module in turn.
+func TestSignatureReportsTheFirstFailureInWalkOrder(t *testing.T) {
+	errInfo, errRead := errors.New("info"), errors.New("read")
+	for _, c := range []struct {
+		module, failedDir string
+		want              error
+	}{
+		{"a/Module.bsl", "b", errInfo},
+		{"b/Module.bsl", "a", errRead},
+	} {
+		t.Run(c.module, func(t *testing.T) {
+			root := t.TempDir()
+			writeWalkFile(t, root, c.module)
+			writeWalkFile(t, root, c.failedDir+"/Module.bsl")
+			read := readDumpDir
+			t.Cleanup(func() { readDumpDir = read })
+			readDumpDir = func(name string) ([]fs.DirEntry, error) {
+				if filepath.Base(name) == c.failedDir {
+					return nil, errRead
+				}
+				entries, err := read(name)
+				for i, e := range entries {
+					if !e.IsDir() {
+						entries[i] = failingInfoEntry{e, errInfo}
+					}
+				}
+				return entries, err
+			}
+			sig, err := signGenerationContext(context.Background(), root, detectExtensionLayout(root), 1, 1, nil)
+			if !errors.Is(err, c.want) || sig != "" {
+				t.Fatalf("got %q, %v; want %v", sig, err, c.want)
 			}
 		})
 	}
