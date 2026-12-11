@@ -2668,26 +2668,20 @@ func (idx *Index) loadBSLFiles(dir string) error {
 // Populates idx.names, idx.pathByName, and idx.pathToDocID.
 // This is the fast startup path (~0.5s) used when cached shards exist.
 func (idx *Index) loadBSLPaths(dir string) error {
-	bsl, err := walkBSLFiles(idx.ctx, dir)
-	if err != nil {
-		return err
-	}
 	var paths []string
-	for _, f := range bsl {
+	err := visitBSLFiles(idx.ctx, dir, readDumpDir, func(f bslFile) error {
 		if err := idx.ctx.Err(); err != nil {
 			return err
 		}
-		// Refuse a .bsl leaf that is a symlink escaping the dump root: following it
-		// would index an outside host file (arbitrary-file exfiltration through
-		// search_code / GetContent). walkBSLFiles, like filepath.WalkDir, does not
-		// descend into symlinked directories, so only a symlinked leaf can escape;
-		// an in-root symlink (target under root) is kept and served. Mirrors the
-		// depgraph / compat EvalSymlinks containment. The symlink-type gate keeps
-		// the fast startup path allocation-free for the ordinary regular-file case.
-		if !indexableBSLPath(dir, f.path, f.entry.Type()) {
-			continue
+		// Directory symlinks are not walked. Include a linked BSL leaf only
+		// when its target remains inside the dump.
+		if indexableBSLPath(dir, f.path, f.entry.Type()) {
+			paths = append(paths, f.rel)
 		}
-		paths = append(paths, f.rel)
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	ids := assignBSLDocIDs(paths, idx.layout())
 	// A cancelled load keeps the list already installed.

@@ -19,6 +19,28 @@ import (
 )
 
 // walkBSLFilesReference is the sequential walk walkBSLFiles replaces.
+// walkBSLFiles lists modules in filepath.WalkDir order. On error it returns no files.
+func walkBSLFiles(ctx context.Context, root string) ([]bslFile, error) {
+	files, err := walkBSLFilesWith(ctx, root, readDumpDir)
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// walkBSLFilesWith retains the ordered prefix on a filesystem error.
+func walkBSLFilesWith(ctx context.Context, root string, readDir func(string) ([]fs.DirEntry, error)) ([]bslFile, error) {
+	var files []bslFile
+	err := visitBSLFiles(ctx, root, readDir, func(file bslFile) error {
+		files = append(files, file)
+		return nil
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return files, err
+}
+
 func walkBSLFilesReference(root string) ([]bslFile, error) {
 	var got []bslFile
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -742,5 +764,30 @@ func TestSignatureReportsTheFirstFailureInWalkOrder(t *testing.T) {
 				synctest.Wait()
 			})
 		})
+	}
+}
+
+// A demanded directory must leave pending even when the full lookahead
+// window prevents canReadAhead from performing its regular heap cleanup.
+func TestWalkDemandUnqueuesDirectoryWhenLookaheadIsFull(t *testing.T) {
+	demand := &bslWalkDir{rel: "A/Child"}
+	later := &bslWalkDir{rel: "B"}
+	walk := bslWalk{
+		ctx:      context.Background(),
+		capacity: &bslReadSlots{available: bslWalkWorkers},
+		jobs:     make(chan *bslWalkDir, 1),
+		results:  make(chan bslReadResult, 1),
+		pending:  bslWalkPending{demand, later},
+		ahead:    bslWalkLookahead,
+	}
+	walk.results <- bslReadResult{dir: demand}
+	if err := walk.read(demand); err != nil {
+		t.Fatal(err)
+	}
+	if len(walk.pending) != 1 || walk.pending[0] != later {
+		t.Fatalf("pending has %d entries, want only the later branch", len(walk.pending))
+	}
+	if walk.ahead != bslWalkLookahead {
+		t.Fatalf("lookahead=%d, want %d", walk.ahead, bslWalkLookahead)
 	}
 }
