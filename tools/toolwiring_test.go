@@ -104,7 +104,7 @@ func operationalSites() []operationalSite {
 		{name: "help source refusal", site: `help_add.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewHelpAddHandler("", nil) }, args: `{"mode":"patch","language":"ru"}`, heading: "Добавление справки не выполнено", wants: []string{"project source directory"}},
 		{name: "count operation refusal", site: `record_count.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewRecordCountHandler(nil) }, args: `{}`, heading: "Количество доступных записей не получено", wants: []string{"Catalog"}},
 		{name: "metadata summary kind required", site: `metadata_summary.go "kind must be"`, build: func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, args: `{}`, heading: "Сводка XML метаданных не получена", wants: []string{"kind must be"}},
-		{name: "metadata summary source failure", site: `metadata_summary.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, args: `{"kind":"configuration"}`, heading: "Сводка XML метаданных не получена", wants: []string{"source unavailable"}},
+		{name: "metadata summary source failure", site: `metadata_summary.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, args: `{"kind":"configuration"}`, heading: "Сводка XML метаданных не получена", wants: []string{"--dump", "--project-root", "Configuration.xml", "перезапустите"}},
 		{name: "passport mode refusal", site: `environment_passport.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler {
 			return NewEnvironmentPassportHandler(nil, PassportContext{Mode: "bad"})
 		}, args: `{}`, heading: "Паспорт среды не получен", wants: []string{"mode must be"}},
@@ -283,6 +283,16 @@ func operationalSites() []operationalSite {
 			},
 			args:    `{"object_type":"Subsystem","object_name":"Продажи"}`,
 			heading: headingObject, wants: []string{"подсистема из выгрузки не прочитана"},
+		},
+		{
+			name: "object_structure selected connection failure", site: `object_structure.go "return nil, err"`,
+			build: func(t *testing.T) mcp.ToolHandler {
+				return NewObjectStructureHandlerWithConnection(nil, func(ctx context.Context) (context.Context, *onec.Client, error) {
+					return ctx, nil, errors.New("выбранный источник недоступен")
+				})
+			},
+			args:    `{"object_type":"Catalog","object_name":"Номенклатура"}`,
+			heading: headingObject, wants: []string{"выбранный источник недоступен"},
 		},
 		{
 			name: "object_structure live fetch", site: `object_structure.go "fetching object structure from 1C"`,

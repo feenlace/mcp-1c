@@ -1,0 +1,33 @@
+{{define "assets"}}
+<link rel="stylesheet" href="preference.css">
+<script type="module" src="preference.js"></script>
+{{end}}
+
+{{define "menu"}}
+<a href="#summary">Обзор</a>
+<a href="#предпочтения">Предпочтения</a>
+{{end}}
+
+{{define "screens"}}
+<section id="summary" class="card" aria-labelledby="summary-title">
+  <h1 id="summary-title" tabindex="-1">Обзор</h1>
+</section>
+<section id="предпочтения" class="card" aria-labelledby="preferences-title" hidden>
+  <h1 id="preferences-title" tabindex="-1">Предпочтения</h1>
+  {{template "draft-preference" .}}
+</section>
+{{end}}
+
+{{define "shell-footer"}}{{template "version-footer" .}}{{end}}
+
+{{define "version-action"}}
+<a class="button button-secondary" href="#предпочтения">Проверить предпочтения</a>
+{{end}}
+
+{{define "draft-preference"}}
+<form id="preferences-form">
+  {{template "checkbox" (checkbox "keep-draft" "draft" "Хранить <черновик>" .KeepDraft)}}
+  <p class="preference-note" role="status"></p>
+  <button class="button button-primary">Сохранить</button>
+</form>
+{{end}}

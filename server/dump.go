@@ -1,0 +1,68 @@
+package server
+
+import (
+	"context"
+	"errors"
+
+	"github.com/feenlace/mcp-1c/dump"
+	"github.com/feenlace/mcp-1c/tools"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+var ErrOffline = errors.New("Используется режим «Только выгрузка». Для этого инструмента выберите подключение к базе 1С")
+var errDumpUnavailable = errors.New("Откройте настройки, выберите папку на странице «Выгрузка» и дождитесь завершения индексации")
+
+// DumpSource is a consistent snapshot of the active source for one tool call.
+type DumpSource struct {
+	Root, MetadataRoot string
+	Index              *dump.Index
+	Offline            bool
+	Reload             func(context.Context) (dump.ReloadReport, error)
+}
+
+type AcquireDump func(context.Context) (context.Context, DumpSource, func())
+
+func toolError(err error) (*mcp.CallToolResult, error) {
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil
+}
+
+func withDump(acquire AcquireDump, initial DumpSource, factory func(DumpSource) mcp.ToolHandler) mcp.ToolHandler {
+	if acquire == nil {
+		return factory(initial)
+	}
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		ctx, current, release := acquire(ctx)
+		defer release()
+		return factory(current)(ctx, req)
+	}
+}
+
+// SetDumpTools publishes the search/reload pair on the existing MCP server.
+func SetDumpTools(s *mcp.Server, acquire AcquireDump, enabled bool) {
+	if !enabled {
+		s.RemoveTools(tools.SearchCodeTool().Name, tools.ReloadDumpTool().Name)
+		return
+	}
+	addDumpTools(s, acquire, DumpSource{})
+}
+
+func addDumpTools(s *mcp.Server, acquire AcquireDump, initial DumpSource) {
+	missing := func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return toolError(errDumpUnavailable)
+	}
+	s.AddTool(tools.SearchCodeTool(), withDump(acquire, initial, func(current DumpSource) mcp.ToolHandler {
+		if current.Index == nil {
+			return missing
+		}
+		return tools.NewSearchCodeHandler(current.Index)
+	}))
+	s.AddTool(tools.ReloadDumpTool(), withDump(acquire, initial, func(current DumpSource) mcp.ToolHandler {
+		if current.Index == nil {
+			return missing
+		}
+		if current.Reload != nil {
+			return tools.NewObservedReloadDumpHandler(current.Index, current.Reload)
+		}
+		return tools.NewReloadDumpHandler(current.Index)
+	}))
+}

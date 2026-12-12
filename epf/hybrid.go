@@ -191,7 +191,7 @@ func (b *Bridge) PinSession(ctx context.Context) (context.Context, error) {
 	if pin, ok := ctx.Value(sessionPinKey{}).(sessionPin); ok && (pin.bridge != b || pin.session != b.session || pin.identity != b.identity || pin.core != b.core) {
 		return nil, ErrSessionChanged
 	}
-	return context.WithValue(ctx, sessionPinKey{}, sessionPin{b, b.session, b.identity, b.core}), nil
+	return context.WithValue(ctx, sessionPinKey{}, sessionPin{b, b.session, b.identity, b.core, b.pairingGeneration}), nil
 }
 
 // PinDocument freezes admission for a multi-call document workflow.
@@ -242,6 +242,7 @@ type sessionPinKey struct{}
 type sessionPin struct {
 	bridge                  *Bridge
 	session, identity, core string
+	generation              uint64
 }
 
 // EnableQueryPackage opts a paid server into the fixed native package contract.

@@ -876,12 +876,20 @@ func renderFailure(heading string, err error) string {
 	var dumpOnly *formDumpOnlyRefusal
 	switch {
 	case errors.As(err, &dumpOnly):
-		p.add(lineFormDumpOnly)
-		if dumpOnly.noDump {
-			p.add(remedyFormDumpOnlyNoDump)
+		if dumpOnly.offline {
+			p.add("❌ Форма не прочитана из XML-выгрузки.")
+			if dumpOnly.noDump {
+				p.add("Выберите папку на странице «Выгрузка» или укажите её в параметре `--dump`.")
+				break
+			}
 		} else {
-			p.add(fmt.Sprintf(lineFormDumpOnlyReason, dumpOnly.reason.code(), dumpLegReasonText[dumpOnly.reason]))
+			p.add(lineFormDumpOnly)
+			if dumpOnly.noDump {
+				p.add(remedyFormDumpOnlyNoDump)
+				break
+			}
 		}
+		p.add(fmt.Sprintf(lineFormDumpOnlyReason, dumpOnly.reason.code(), dumpLegReasonText[dumpOnly.reason]))
 	case errors.As(err, &we):
 		if we.EarlierDeadline {
 			p.add(fmt.Sprintf("Истёк более ранний срок ожидания вызывающей стороны или сервера (%s). Проверьте срок вызова и `--request-timeout` / `MCP_1C_REQUEST_TIMEOUT`.", we.Budget))

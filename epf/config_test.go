@@ -2,12 +2,31 @@ package epf
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestWebOriginErrorPreservesDiagnostic(t *testing.T) {
+	const origin = "https://example.test/not-an-origin"
+	_, err := Connections(ConnectionFlags{"127.0.0.1:9090"}, ConnectionFlags{filepath.Join(t.TempDir(), "code")}, ConnectionFlags{origin})
+	var originError WebOriginError
+	if !errors.As(err, &originError) || err.Error() != validateWebOrigin(origin).Error() {
+		t.Fatal("web origin classification changed the CLI diagnostic")
+	}
+}
+
+func TestCodeFileErrorPreservesDiagnostic(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "missing", "code")
+	_, err := Connections(ConnectionFlags{"127.0.0.1:9090"}, ConnectionFlags{file}, nil)
+	var fileError CodeFileError
+	if !errors.As(err, &fileError) || err.Error() != codeFileError().Error() {
+		t.Fatal("code file classification changed the CLI diagnostic")
+	}
+}
 
 func TestConnectionConfiguration(t *testing.T) {
 	root := t.TempDir()

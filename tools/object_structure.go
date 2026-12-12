@@ -62,6 +62,13 @@ func NewObjectStructureHandler(client *onec.Client) mcp.ToolHandler {
 // fetched over HTTP with client.Get(ctx, "/object/<type>/<name>", ...),
 // byte-for-byte identical to the legacy live path.
 func NewObjectStructureHandlerWithSource(client *onec.Client, sub onec.SubsystemStructFunc) mcp.ToolHandler {
+	return NewObjectStructureHandlerWithConnection(sub, func(ctx context.Context) (context.Context, *onec.Client, error) {
+		return ctx, client, nil
+	})
+}
+
+// NewObjectStructureHandlerWithConnection resolves live only after the local subsystem lookup.
+func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live func(context.Context) (context.Context, *onec.Client, error)) mcp.ToolHandler {
 	return WithToolErrors(headingObject, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input objectInput
 		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
@@ -94,6 +101,10 @@ func NewObjectStructureHandlerWithSource(client *onec.Client, sub onec.Subsystem
 			}
 		}
 
+		ctx, client, err := live(ctx)
+		if err != nil {
+			return nil, err
+		}
 		endpoint := fmt.Sprintf("/object/%s/%s", objectType, objectName)
 		var obj onec.ObjectStructure
 		if err := client.Get(ctx, endpoint, &obj); err != nil {

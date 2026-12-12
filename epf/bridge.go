@@ -125,6 +125,7 @@ type Bridge struct {
 	mu                         sync.Mutex
 	pairing, session, identity string
 	pairingExpires             time.Time
+	pairingGeneration          uint64
 	waitTimeout                time.Duration
 	defaultWaitLimit           time.Duration
 	codeFile                   *os.File
@@ -344,35 +345,47 @@ func preflightMethod(path string) string {
 
 // Start binds only a literal loopback address.
 func (b *Bridge) Start(address string) (func(), error) {
+	_, stop, err := b.start(address)
+	return stop, err
+}
+
+func (b *Bridge) start(address string) (*net.TCPAddr, func(), error) {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil || host != "127.0.0.1" {
 		b.Close()
-		return nil, errors.New("EPF listener requires 127.0.0.1:PORT")
+		return nil, nil, errors.New("EPF listener requires 127.0.0.1:PORT")
 	}
 	ln, err := net.Listen("tcp", address)
 	if err != nil {
 		b.Close()
-		return nil, errors.New("EPF listener cannot bind the configured address")
+		return nil, nil, errors.New("EPF listener cannot bind the configured address")
 	}
 	b.mu.Lock()
 	if b.closed || b.started {
 		b.mu.Unlock()
 		ln.Close()
-		return nil, ErrUnavailable
+		return nil, nil, ErrUnavailable
 	}
 	if b.codeFile != nil {
 		if err := b.issueCode(); err != nil {
 			b.mu.Unlock()
 			ln.Close()
 			b.Close()
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	b.started = true
 	b.mu.Unlock()
 	server := &http.Server{Handler: b.Handler(ln.Addr().String()), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
-	go func() { _ = server.Serve(ln) }()
-	return func() { b.Close(); _ = server.Close() }, nil
+	go func() {
+		_ = server.Serve(ln)
+		b.Close()
+	}()
+	return ln.Addr().(*net.TCPAddr), func() {
+		b.Close()
+		_ = server.Close()
+		_ = ln.Close()
+	}, nil
 }
 func (b *Bridge) Handler(host string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -607,6 +620,7 @@ func (b *Bridge) pair(w http.ResponseWriter, r *http.Request) {
 	b.pairing = ""
 	b.pairingExpires = time.Time{}
 	b.session = randomToken(32)
+	b.pairingGeneration++
 	b.identity = in.Identity
 	b.waitTimeout = waitTimeout
 	if b.defaultWaitLimit > 0 && b.defaultWaitLimit < b.waitTimeout {

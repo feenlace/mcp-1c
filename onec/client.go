@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -61,6 +62,7 @@ type Client struct {
 	// схемами (proxy://, poll://), которые никто не вводил руками.
 	baseErr                 error
 	transportManagedTimeout bool
+	publicationRoot         *url.URL
 }
 
 // Option настраивает Client при создании через NewClient.
@@ -266,6 +268,12 @@ func (c *Client) Post(ctx context.Context, endpoint string, body any, result any
 // уже BaseURL+endpoint, и обратно имя метода из него не достать, не зная, какая
 // часть пути принадлежит публикации базы.
 func (c *Client) do(req *http.Request, endpoint string, result any) error {
+	if c.publicationRoot != nil {
+		if _, allowed := c.publicationTarget(req.URL); !allowed || req.URL.Fragment != "" {
+			return errPublicationRequest
+		}
+		req.URL.RawPath = encodedPath(req.URL)
+	}
 	// sendAuth покрывает случай пустого логина; «c.User != \"\"» сохраняет прежнее
 	// поведение для вызывающего, который присвоил экспортируемые поля уже после
 	// создания клиента. Ни одного из двух условий по отдельности недостаточно.
@@ -288,6 +296,22 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if c.publicationRoot != nil {
+			switch {
+			case errors.Is(err, ErrPublicationRedirect):
+				return ErrPublicationRedirect
+			case errors.Is(err, errPublicationRedirectLimit):
+				return errPublicationRedirectLimit
+			case req.Context().Err() != nil:
+				return req.Context().Err()
+			default:
+				var transportErr *url.Error
+				if errors.As(err, &transportErr) && transportErr.Timeout() {
+					return context.DeadlineExceeded
+				}
+				return errors.New("Подключение к публикации 1С не удалось")
+			}
+		}
 		// http.Client строит СВОЙ *url.Error из адреса запроса и маскирует в нём
 		// только пароль, логин печатается целиком. После разделения на границе
 		// в адресе учётных данных уже нет, но вызывающий мог присвоить BaseURL
@@ -300,6 +324,9 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		if c.publicationRoot != nil {
+			return &StatusError{StatusCode: resp.StatusCode, Endpoint: endpoint, Base: c.displayBase}
+		}
 		return c.statusError(resp, endpoint)
 	}
 

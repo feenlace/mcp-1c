@@ -141,6 +141,55 @@ func externalXMLDocument(data []byte) error {
 	return nil
 }
 
+// RelativeExternalXMLPath converts a selected XML file into a path for inspection without reading it.
+func RelativeExternalXMLPath(projectRoot, selectedPath string) (string, error) {
+	relative, err := filepath.Rel(projectRoot, selectedPath)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(filepath.Ext(selectedPath), ".xml") {
+		return "", errors.New("select an XML file in the project")
+	}
+	root, err := openExternalRoot(projectRoot)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if !filepath.IsLocal(relative) {
+		// Native dialogs can return different case or Unicode spelling for the same directory.
+		opened, err := root.Stat(".")
+		if err != nil {
+			return "", err
+		}
+		for parent := filepath.Dir(selectedPath); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+			selected, err := os.Lstat(parent)
+			if err != nil {
+				return "", err
+			}
+			if !os.SameFile(opened, selected) {
+				continue
+			}
+			resolvedParent, err := filepath.EvalSymlinks(parent)
+			if err == nil && resolvedParent == parent {
+				relative, err = filepath.Rel(parent, selectedPath)
+				if err != nil {
+					return "", err
+				}
+			}
+			break
+		}
+	}
+	manifest := filepath.ToSlash(relative)
+	info, err := externalStat(root, manifest, false)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("external source must be a regular file")
+	}
+	return manifest, nil
+}
+
 // InspectExternalSource admits the native-proven hierarchical2.20 external object profile.
 // The digest is SHA256 of sorted UTF-8 relative-path + NUL + file SHA256 + LF records.
 // It binds the root XML and every regular file below the selected object's directory, not unrelated projects.

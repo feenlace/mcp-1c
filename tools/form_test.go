@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1629,6 +1630,42 @@ func TestFormFromDump_FormNameMatchesADecomposedDirectory(t *testing.T) {
 		}
 		if form.Name != decomposed || len(form.Elements) != 1 {
 			t.Errorf("form_name %q: form = %+v, want %q with one element", formName, form, decomposed)
+		}
+	}
+}
+
+func TestOrdinaryFormPreservesXMLAndUnpairedEPFReason(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "Catalogs", "Goods", "Forms", "Item", "Ext")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(folder, "Form.xml")
+	if err := os.WriteFile(path, []byte(`<Form><ChildItems><InputField name="Quantity" id="1"/></ChildItems></Form>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	modeErr := errors.New("EPF ожидает подключения. Сопрягите обработку 1С.")
+	handler := NewFormStructureHandlerWithConnection(dir, func(ctx context.Context) (context.Context, *onec.Client, error) {
+		return ctx, nil, modeErr
+	})
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
+		Arguments: json.RawMessage(`{"object_type":"Catalog","object_name":"Goods"}`),
+	}}
+	for _, missing := range []bool{false, true} {
+		if missing {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rep, err := handler(t.Context(), req)
+		if err != nil || rep.IsError != missing || len(rep.Content) != 2 {
+			t.Fatalf("mixed form missing=%v: %+v %v", missing, rep, err)
+		}
+		result := rep.Content[0].(*mcp.TextContent).Text
+		detail := rep.Content[1].(*mcp.TextContent).Text
+		if !strings.Contains(detail, modeErr.Error()) || strings.Contains(result+detail, "HTTP") ||
+			!missing && !strings.Contains(result, "Quantity") || missing && !strings.Contains(result, "Форма не прочитана из XML") {
+			t.Fatalf("mixed form missing=%v: %s %s", missing, result, detail)
 		}
 	}
 }

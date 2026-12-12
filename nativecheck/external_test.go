@@ -49,6 +49,86 @@ done
 exit 0
 `
 
+func TestValidateExternalConfigChecksPathsWithoutBuilding(t *testing.T) {
+	input := checkFixture(t, "printf 'executed' > \"$0.executed\"\n")
+	if err := os.Remove(filepath.Join(input.SourceRoot, input.ManifestPath)); err != nil {
+		t.Fatal(err)
+	}
+	insideProject := filepath.Join(input.SourceRoot, "output")
+	if err := os.Mkdir(insideProject, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, project, platform, fileDB, output, reason string
+	}{
+		{"selected paths", input.SourceRoot, input.PlatformExecutable, input.TargetFileDatabase, input.OutputRoot, ""},
+		{"relative platform", input.SourceRoot, "local-platform", input.TargetFileDatabase, input.OutputRoot, "installed_platform_unavailable"},
+		{"database without FILE marker", input.SourceRoot, input.PlatformExecutable, t.TempDir(), input.OutputRoot, "file_fixture_unavailable"},
+		{"missing output", input.SourceRoot, input.PlatformExecutable, input.TargetFileDatabase, filepath.Join(input.OutputRoot, "missing"), "explicit_output_root_required"},
+		{"output in project", input.SourceRoot, input.PlatformExecutable, input.TargetFileDatabase, insideProject, "output_must_be_outside_source_root"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := ValidateExternalConfig(test.project, test.platform, test.fileDB, test.output)
+			if test.reason == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || err.Error() != test.reason {
+				t.Fatalf("got %v, want %s", err, test.reason)
+			}
+		})
+	}
+	if _, err := os.Lstat(input.PlatformExecutable + ".executed"); !os.IsNotExist(err) {
+		t.Fatalf("validation ran the executable: %v", err)
+	}
+	if entries, err := os.ReadDir(input.OutputRoot); err != nil || len(entries) != 0 {
+		t.Fatalf("validation wrote to output directory: %v %v", entries, err)
+	}
+}
+
+func TestCheckExternalRefusesCaseAliasesIntoProject(t *testing.T) {
+	input := checkFixture(t, "printf 'executed' > \"$0.executed\"\n")
+	parent := t.TempDir()
+	project := filepath.Join(parent, "OwnedProject")
+	if err := os.CopyFS(project, os.DirFS(input.SourceRoot)); err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.Stat(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(parent, "ownedproject")
+	aliased, err := os.Stat(alias)
+	if os.IsNotExist(err) {
+		t.Skip("requires a case-insensitive fixture volume")
+	}
+	if err != nil || !os.SameFile(source, aliased) {
+		t.Fatalf("expected the same project directory under both names: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(project, "results"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []string{alias, filepath.Join(alias, "results")} {
+		err := ValidateExternalConfig(project, input.PlatformExecutable, input.TargetFileDatabase, output)
+		if err == nil || err.Error() != "output_must_be_outside_source_root" {
+			t.Errorf("preview accepted a project alias: %v", err)
+		}
+	}
+	input.SourceRoot = project
+	input.OutputRoot = parent
+	input.ArtifactPath = "ownedproject/results/owned.epf"
+	result, err := CheckExternal(t.Context(), input)
+	if err == nil || result.NativeCheckStatus != "failed" || result.Stage != "preflight" || result.ReasonCode != "artifact_must_be_outside_source_root" {
+		t.Fatalf("unexpected result for an artifact below the project alias: %+v %v", result, err)
+	}
+	if _, err := os.Lstat(input.PlatformExecutable + ".executed"); !os.IsNotExist(err) {
+		t.Fatalf("native check ran the executable: %v", err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(project, "results")); err != nil || len(entries) != 0 {
+		t.Fatalf("native check wrote into the project: %v %v", entries, err)
+	}
+}
+
 func TestCheckExternalSnapshotBuildAndCollision(t *testing.T) {
 	input := checkFixture(t, fakeBuild)
 	r, err := CheckExternal(context.Background(), input)

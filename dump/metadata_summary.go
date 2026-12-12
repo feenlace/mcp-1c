@@ -68,7 +68,7 @@ type MetadataSummary struct {
 }
 
 var (
-	errMetadataSource = errors.New("metadata XML source unavailable: select an existing declared source directory containing Configuration.xml")
+	errMetadataSource = errors.New("XML-выгрузка или её файлы недоступны. Проверьте путь в параметре --dump или --project-root, если он указан вместо --dump. Укажите папку выгрузки с файлом Configuration.xml, проверьте доступность файлов и права на чтение, затем перезапустите AI-клиент")
 	errMetadataMatch  = errors.New("selected metadata XML is missing or ambiguous")
 )
 
@@ -254,6 +254,9 @@ func summaryObject(n *summaryXML, kind string) (*summaryXML, error) {
 	}
 	return n, nil
 }
+
+var errMetadataSourceAmbiguous = errors.New("metadata source root is missing or ambiguous; select one configuration or extension directory")
+
 func summarySourcePrefix(root *os.Root) (string, error) {
 	if _, err := root.Lstat("Configuration.xml"); err == nil {
 		return "", nil
@@ -282,8 +285,11 @@ func summarySourcePrefix(root *os.Root) (string, error) {
 	}
 	sort.Strings(candidates)
 	candidates = uniqueSummary(candidates)
-	if len(candidates) != 1 {
-		return "", errors.New("metadata source root is missing or ambiguous; select one configuration or extension directory")
+	if len(candidates) == 0 {
+		return "", errMetadataSource
+	}
+	if len(candidates) > 1 {
+		return "", errMetadataSourceAmbiguous
 	}
 	return candidates[0], nil
 }

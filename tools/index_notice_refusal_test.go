@@ -189,7 +189,7 @@ var refuseNoticedTool = map[string]func(t *testing.T, index *dump.Index, dumpDir
 	// dump directory for a signature before it touches the cache, so a directory
 	// that is gone fails there; on a frozen cache it would fail at the cache step
 	// instead, and both are the operational refusal this drives for.
-	"NewReloadDumpHandler": func(t *testing.T, index *dump.Index, dumpDir string) (*mcp.CallToolResult, error) {
+	"NewObservedReloadDumpHandler": func(t *testing.T, index *dump.Index, dumpDir string) (*mcp.CallToolResult, error) {
 		t.Helper()
 		if err := os.RemoveAll(dumpDir); err != nil {
 			t.Fatalf("removing the dump directory to force a failed reload: %v", err)
@@ -197,7 +197,7 @@ var refuseNoticedTool = map[string]func(t *testing.T, index *dump.Index, dumpDir
 		if _, err := os.Stat(dumpDir); !os.IsNotExist(err) {
 			t.Fatalf("control failed: %s still exists after RemoveAll (stat error %v), so the reload has no reason to fail", dumpDir, err)
 		}
-		return NewReloadDumpHandler(index)(context.Background(), &mcp.CallToolRequest{
+		return NewObservedReloadDumpHandler(index, index.ReloadContext)(context.Background(), &mcp.CallToolRequest{
 			Params: &mcp.CallToolParamsRaw{Name: "reload_dump", Arguments: json.RawMessage(`{}`)},
 		})
 	},

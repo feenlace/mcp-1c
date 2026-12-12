@@ -1,0 +1,123 @@
+package onec
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestPublicationURL(t *testing.T) {
+	a, err := PublicationURL("http://Example.test:80/region/%40archive/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := PublicationURL("http://example.test/region/%40archive")
+	if err != nil || !SamePublication(a, b) || a.EscapedPath() != "/region/%40archive" {
+		t.Fatal("address spelling or final slash changed publication identity")
+	}
+	c, err := PublicationURL("http://example.test/region/archive")
+	if err != nil || SamePublication(b, c) {
+		t.Fatal("another path shares publication identity")
+	}
+
+	for _, raw := range []string{
+		"https://user@example.test/base",
+		"https://example.test/base?",
+		"https://example.test/base#",
+		"https://example.test/base//",
+		"https://example.test/base%2fother",
+		"https://example.test/Регион/Архив%2FМай",
+		"https://example.test/base/%2E%2e",
+		"/base",
+	} {
+		if _, err := PublicationURL(raw); !errors.Is(err, ErrPublicationURL) {
+			t.Error("accepted an address outside the supported publication format")
+		}
+	}
+}
+
+func TestPublicationRedirects(t *testing.T) {
+	var neighbor atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/1c/configuration":
+			http.Redirect(w, r, "stable/configuration", http.StatusTemporaryRedirect)
+		case "/1c/stable/configuration", "/configuration/":
+			fmt.Fprintln(w, `{"name":"Test configuration"}`)
+		case "/1c/version", "/version":
+			http.Redirect(w, r, "/1c-neighbor/version", http.StatusTemporaryRedirect)
+		case "/configuration":
+			http.Redirect(w, r, "/configuration/", http.StatusPermanentRedirect)
+		case "/1c-neighbor/version":
+			neighbor.Add(1)
+			fmt.Fprintln(w, `{"version":"0.4.10"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	for _, base := range []string{upstream.URL + "/1c", upstream.URL} {
+		c := NewClient(base, "reader", "", WithPublicationScope())
+		var conf ConfigurationInfo
+		if err := c.Get(context.Background(), "/configuration", &conf); err != nil || conf.Name != "Test configuration" {
+			t.Fatalf("configuration read failed: %v", err)
+		}
+		if err := c.Get(context.Background(), "/version", new(VersionInfo)); !errors.Is(err, ErrPublicationRedirect) {
+			t.Fatalf("version had an unexpected redirect outcome: %v", err)
+		}
+	}
+	if got := neighbor.Load(); got != 0 {
+		t.Fatalf("neighbor publication received %d requests", got)
+	}
+	var v VersionInfo
+	if err := NewClient(upstream.URL+"/1c", "", "").Get(context.Background(), "/version", &v); err != nil || v.Version != "0.4.10" || neighbor.Load() != 1 {
+		t.Fatal("legacy same-origin redirect changed")
+	}
+}
+
+func TestPublicationURLPreservesEscapesWithUnicode(t *testing.T) {
+	parsed, err := PublicationURL("http://example.test:8080/Регион/%40архив/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := parsed.String()
+	reopened, err := PublicationURL(saved)
+	if err != nil || !SamePublication(reopened, parsed) || reopened.String() != saved ||
+		!strings.Contains(saved, "%40") {
+		t.Fatal("address changed after reparsing the saved URL")
+	}
+}
+
+func TestPublicationKeepsDistinctUnicodeHostsSeparate(t *testing.T) {
+	a, err := PublicationURL("https://δοκιμήσ.example/1c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := PublicationURL("https://δοκιμής.example/1c")
+	if err != nil || SamePublication(a, b) {
+		t.Fatal("different DNS labels shared a publication")
+	}
+}
+
+func TestProfileClientChecksInitialTargetBeforeTransport(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		c := NewClient("http://example.test/1c", "reader", "synthetic", WithPublicationScope())
+		c.BaseURL = "http://example.test/other"
+		req, err := http.NewRequest(method, c.BaseURL+"/configuration", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.do(req, "/configuration", nil); !errors.Is(err, errPublicationRequest) {
+			t.Fatal("a request outside the profile publication reached the transport path")
+		}
+		if req.Header.Get("Authorization") != "" {
+			t.Fatal("authorization was set before the target was verified")
+		}
+	}
+}

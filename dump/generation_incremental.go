@@ -458,6 +458,7 @@ func buildIncrementalGeneration(input generationInput, dumpDir, seedDir, seedSig
 		return nil, err
 	}
 	oldCounts, newCounts := generationShardCounts(old, count), generationShardCounts(target, count)
+	progress := input.progress.begin(IndexBuilding, len(target.Files))
 	ctx := input.context()
 	for i, source := range paths {
 		if err := ctx.Err(); err != nil {
@@ -489,6 +490,7 @@ func buildIncrementalGeneration(input generationInput, dumpDir, seedDir, seedSig
 		if err := verifyPrivateShard(dst, newCounts[i]); err != nil {
 			return nil, fmt.Errorf("verifying private shard %d: %w", i, err)
 		}
+		progress.processed.Add(int64(newCounts[i]))
 	}
 	return saveCertifiedManifest(targetDir, target, cert.depth+1)
 }

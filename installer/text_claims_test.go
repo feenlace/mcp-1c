@@ -124,9 +124,9 @@ func roleNoteClaims() []textClaim {
 			// Restored: the retired line was also the only place that told the
 			// reader a user with NO roles is refused. The docs kept it; someone
 			// installing from the command line sees only this note.
-			what:    "users with roles reach the service now, and a user with NO roles is REFUSED",
+			what:    "active, published extensions grant access via the declaration and refuse accounts without roles",
 			text:    roleNoteLines[1],
-			must:    []string{"уже есть роли", "без дополнительных действий", "нет ни одной роли", "отказом"},
+			must:    []string{"расширение активно", "сервис опубликован", "ролями конфигурации", "без дополнительных действий", "без ролей", "отказом"},
 			mustNot: []string{"тоже получают доступ", "получает доступ без"},
 			negated: "Сейчас пользователи, у которых уже есть роли конфигурации, получают доступ без дополнительных действий, и пользователь, у которого нет ни одной роли, тоже получает доступ.",
 		},
@@ -186,10 +186,10 @@ func roleNoteStrippedClaims() []textClaim {
 			negated: "Внимание: в загруженной конфигурации объявление основной роли есть, и автоматический доступ сохранён.",
 		},
 		{
-			what:    "the causes are the flag AND the old platform / old compat mode paths",
+			what:    "the flag removes the declaration and false can restore the bundled declaration",
 			text:    roleNoteStrippedLines[1],
-			must:    []string{"--strip-default-roles", "8.3.14", "режимах совместимости"},
-			mustNot: []string{"только под флагом", "исключительно под флагом"},
+			must:    []string{"--strip-default-roles", "восстановить комплектное объявление", "--strip-default-roles=false"},
+			mustNot: []string{"на платформах до 8.3.14", "старых режимах совместимости"},
 			negated: "Так выходит только под флагом --strip-default-roles.",
 		},
 		{
@@ -226,46 +226,6 @@ func roleNoteStrippedClaims() []textClaim {
 	}
 }
 
-func notAppliedClaims() []textClaim {
-	return []textClaim{
-		{
-			what:    "the database was NOT changed and the extension is loaded but NOT applied",
-			text:    notAppliedHead,
-			must:    []string{"не внесены", "загружено", "не применено"},
-			mustNot: []string{"успешно", "изменения внесены", "и применено"},
-			negated: "Изменения в базу данных внесены: расширение загружено в конфигурацию и применено.",
-		},
-		{
-			what:    "an extension that was already there KEEPS working and the new one is stranded",
-			text:    notAppliedPreviousKeepsWorking,
-			must:    []string{"уже стояло", "продолжает работать", "прежняя"},
-			mustNot: []string{"не работает", "перестала", "остановлена"},
-			negated: "Если расширение в этой базе уже стояло, прежняя его версия больше не работает.",
-		},
-		{
-			what:    "on a first install the extension does NOT work",
-			text:    notAppliedFirstInstall,
-			must:    []string{"первая установка", "не работает"},
-			mustNot: []string{"уже работает", "работает штатно"},
-			negated: "Если это первая установка, расширение уже работает.",
-		},
-		{
-			what:    "the previous version was REMOVED, so nothing is serving now",
-			text:    notAppliedPreviousDeleted,
-			must:    []string{"удалена", "не работает"},
-			mustNot: []string{"не удалена", "сохранена", "продолжает работать"},
-			negated: "Прежняя версия расширения сохранена и продолжает работать.",
-		},
-		{
-			what:    "the customer should fix the cause and INSTALL AGAIN",
-			text:    notAppliedAdvice,
-			must:    []string{"повторите установку"},
-			mustNot: []string{"повторять установку не нужно", "не повторяйте"},
-			negated: "Повторять установку не нужно.",
-		},
-	}
-}
-
 func TestCustomerFacingTextMakesTheClaimsItIsThereToMake(t *testing.T) {
 	groups := []struct {
 		name   string
@@ -273,7 +233,6 @@ func TestCustomerFacingTextMakesTheClaimsItIsThereToMake(t *testing.T) {
 	}{
 		{"role note, default", roleNoteClaims()},
 		{"role note, --strip-default-roles", roleNoteStrippedClaims()},
-		{"apply-failure note", notAppliedClaims()},
 	}
 
 	for _, group := range groups {
@@ -331,8 +290,6 @@ func TestNoTextClaimsFullRightsUsersAreRefused(t *testing.T) {
 	texts := map[string][]string{
 		"roleNoteLines":         roleNoteLines,
 		"roleNoteStrippedLines": roleNoteStrippedLines,
-		"notAppliedNote(false)": strings.Split(notAppliedNote(false), "\n"),
-		"notAppliedNote(true)":  strings.Split(notAppliedNote(true), "\n"),
 	}
 	// Both spellings the repository uses for the role.
 	forbidden := []string{"Полные права", "ПолныеПрава"}
@@ -600,7 +557,7 @@ func TestNoTextTellsTheCustomerToAssignTheRoleByHand(t *testing.T) {
 func TestEveryCustomerFacingSentenceHasAClaim(t *testing.T) {
 	claimed := map[string]bool{}
 	all := append(roleNoteClaims(), roleNoteStrippedClaims()...)
-	for _, c := range append(all, notAppliedClaims()...) {
+	for _, c := range all {
 		claimed[c.text] = true
 	}
 
@@ -611,16 +568,6 @@ func TestEveryCustomerFacingSentenceHasAClaim(t *testing.T) {
 			}
 		}
 	}
-	// Both renderings, so the delete-path sentence is covered as well as the
-	// two conditionals it replaces.
-	for _, rendered := range []string{notAppliedNote(false), notAppliedNote(true)} {
-		for _, line := range strings.Split(rendered, "\n") {
-			if !claimed[line] {
-				t.Errorf("this note sentence has no claim entry, so nothing above judges what it says: %q", line)
-			}
-		}
-	}
-
 	// Control: the map really is doing work. A sentence that is NOT part of
 	// either text must not be reported as pinned.
 	if claimed["Расширение установлено успешно."] {

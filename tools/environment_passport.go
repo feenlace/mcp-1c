@@ -72,6 +72,8 @@ func passportText(s string) string {
 func passportStatus(source, status string) PassportFieldStatus {
 	action := ""
 	switch status {
+	case "publication_redirect":
+		action = "use_final_service_url"
 	case "denied":
 		action = "check_current_read_rights"
 	case "unsupported":
@@ -88,6 +90,8 @@ func passportStatus(source, status string) PassportFieldStatus {
 func classifyPassportError(source string, err error) PassportFieldStatus {
 	status := "unavailable"
 	switch {
+	case errors.Is(err, onec.ErrPublicationRedirect):
+		status = "publication_redirect"
 	case errors.Is(err, context.Canceled):
 		status = "cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -151,10 +155,10 @@ func ReadEnvironmentPassport(ctx context.Context, client *onec.Client, pc Passpo
 	if err := client.Get(ctx, "/configuration", &conf); err != nil {
 		p.ConfigurationStatus = classifyPassportError("live_configuration", err)
 	} else {
-		p.ConfigurationName = passportText(conf.Name)
-		p.ConfigurationVersion = safePassportVersion(conf.Version)
-		p.Vendor = passportText(conf.Vendor)
-		p.PlatformVersion = safePassportVersion(conf.PlatformVersion)
+		p.ConfigurationName = passportText(client.SafePublicationText(conf.Name))
+		p.ConfigurationVersion = safePassportVersion(client.SafePublicationText(conf.Version))
+		p.Vendor = passportText(client.SafePublicationText(conf.Vendor))
+		p.PlatformVersion = safePassportVersion(client.SafePublicationText(conf.PlatformVersion))
 		if conf.Mode == "file" || conf.Mode == "server" {
 			p.DatabaseMode = conf.Mode
 		}
@@ -187,7 +191,7 @@ func ReadEnvironmentPassport(ctx context.Context, client *onec.Client, pc Passpo
 			p.VersionStatus = PassportFieldStatus{"live_connector", "unsupported", "update_connector"}
 		}
 	} else {
-		p.ExtensionVersion = safePassportVersion(ver.Version)
+		p.ExtensionVersion = safePassportVersion(client.SafePublicationText(ver.Version))
 		if p.ExtensionVersion != "" {
 			p.VersionStatus = passportStatus("live_extension", "available")
 		}
@@ -198,10 +202,18 @@ func EnvironmentPassportTool() *mcp.Tool {
 	return &mcp.Tool{Name: "environment_passport", Title: "Безопасный паспорт среды", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, Description: "Краткий паспорт выбранной среды: конфигурация, версия платформы, расширения или EPF-коннектора, редакция и явно объявленный транспорт. Без адресов, учётных данных, лицензий и сведений о машине. Каждый источник имеет отдельный статус; offline читает только XML.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)}
 }
 func NewEnvironmentPassportHandler(client *onec.Client, pc PassportContext) mcp.ToolHandler {
+	return NewObservedEnvironmentPassportHandler(client, pc, nil)
+}
+
+// NewObservedEnvironmentPassportHandler reports the structured passport to the service that ran it.
+func NewObservedEnvironmentPassportHandler(client *onec.Client, pc PassportContext, observe func(context.Context, *mcp.CallToolRequest, *onec.Client, EnvironmentPassport)) mcp.ToolHandler {
 	return WithToolErrors("Паспорт среды не получен", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		p, err := ReadEnvironmentPassport(ctx, client, pc)
 		if err != nil {
 			return nil, err
+		}
+		if observe != nil {
+			observe(ctx, req, client, p)
 		}
 		data, _ := json.MarshalIndent(p, "", "  ")
 		return textResult("# Паспорт среды\n\nНезаполненные значения недоступны. Статус относится к указанному источнику.\n\n```json\n" + string(data) + "\n```"), nil

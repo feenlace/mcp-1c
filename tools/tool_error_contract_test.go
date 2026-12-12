@@ -69,7 +69,7 @@ const (
 	// plus one for the empty event LIST it refuses there too,
 	// plus the two refusals get_form_structure gives for a kind only the dump can
 	// answer: a server without --dump, and a dump that did not supply the form.
-	wantSites = 59
+	wantSites = 60
 
 	// wantProtocolSites: 8 decode failures plus the 2 recovered-panic marks. The
 	// eighth decode failure is metadata's, which used to be discarded.
@@ -84,50 +84,48 @@ const (
 	// caller can only fix from text it can read. Two more are get_form_structure's
 	// refusals for a kind only the dump can answer, which the caller fixes the
 	// same way: by starting the server with --dump or by correcting the name.
-	wantOperationalSites = 42
+	wantOperationalSites = 43
 
 	// wantToolHandlerFuncs is every top-level func in the package returning
 	// mcp.ToolHandler, INCLUDING the two wrappers that are not constructors. It is
 	// pinned because the enclosing-declaration rule below excludes exactly those
 	// two by name, and a third wrapper appearing without anyone noticing would
 	// silently change what the census counts.
-	wantToolHandlerFuncs = 22
+	wantToolHandlerFuncs = 28
 
-	// wantConstructors is the exported New* subset: the public surface an importer
-	// such as the paid edition registers for itself.
-	wantConstructors = 20
+	// wantConstructors counts the exported New* wrappers and the shared private form constructor.
+	wantConstructors = 26
 
-	// wantDelegating: NewAnalyzeSubsystemsHandler and NewObjectStructureHandler
-	// forward to their WithSource twin and must NOT wrap again.
-	wantDelegating = 2
+	// wantDelegating counts handlers that forward to another checked constructor.
+	wantDelegating = 7
 
 	// wantDecorated: the remaining constructors, each of which must terminate in
 	// WithToolErrors, alone or inside withIndexProtectionNotice.
-	wantDecorated = 18
+	wantDecorated = 19
 )
 
 // wantPerConstructor is (protocol, operational) per constructor. It is compared
 // in BOTH directions, so a site drifting from one constructor to another while
 // the totals stay put is still a failure.
 var wantPerConstructor = map[string]siteClasses{
-	"NewHelpAddHandler":                     {protocol: 1, operational: 3},
-	"NewFormPatternsHandler":                {protocol: 1, operational: 1},
-	"NewSchemaRegistrationHandler":          {protocol: 1, operational: 1},
-	"NewImageGridHandler":                   {protocol: 1, operational: 1},
-	"NewRecordCountHandler":                 {protocol: 1, operational: 1},
-	"NewMetadataSummaryHandler":             {protocol: 1, operational: 2},
-	"NewEnvironmentPassportHandler":         {protocol: 0, operational: 1},
-	"NewAnalyzeSubsystemsHandlerWithSource": {protocol: 2, operational: 5},
-	"NewConfigurationInfoHandler":           {protocol: 0, operational: 1},
-	"NewEventLogHandler":                    {protocol: 1, operational: 4},
-	"NewFormStructureHandler":               {protocol: 1, operational: 6},
-	"NewMetadataHandler":                    {protocol: 1, operational: 1},
-	"NewObjectStructureHandlerWithSource":   {protocol: 2, operational: 3},
-	"NewQueryHandler":                       {protocol: 1, operational: 3},
-	"NewReloadDumpHandler":                  {protocol: 0, operational: 1},
-	"NewSearchCodeHandler":                  {protocol: 1, operational: 4},
-	"NewStorageStructureHandler":            {protocol: 1, operational: 2},
-	"NewValidateQueryHandler":               {protocol: 1, operational: 2},
+	"NewHelpAddHandler":                       {protocol: 1, operational: 3},
+	"NewFormPatternsHandler":                  {protocol: 1, operational: 1},
+	"NewSchemaRegistrationHandler":            {protocol: 1, operational: 1},
+	"NewImageGridHandler":                     {protocol: 1, operational: 1},
+	"NewRecordCountHandler":                   {protocol: 1, operational: 1},
+	"NewMetadataSummaryHandler":               {protocol: 1, operational: 2},
+	"NewObservedEnvironmentPassportHandler":   {protocol: 0, operational: 1},
+	"NewAnalyzeSubsystemsHandlerWithSource":   {protocol: 2, operational: 5},
+	"NewConfigurationInfoHandler":             {protocol: 0, operational: 1},
+	"NewEventLogHandler":                      {protocol: 1, operational: 4},
+	"newFormStructureHandler":                 {protocol: 1, operational: 6},
+	"NewMetadataHandler":                      {protocol: 1, operational: 1},
+	"NewObjectStructureHandlerWithConnection": {protocol: 2, operational: 4},
+	"NewQueryHandler":                         {protocol: 1, operational: 3},
+	"NewObservedReloadDumpHandler":            {protocol: 0, operational: 1},
+	"NewSearchCodeHandler":                    {protocol: 1, operational: 4},
+	"NewStorageStructureHandler":              {protocol: 1, operational: 2},
+	"NewValidateQueryHandler":                 {protocol: 1, operational: 2},
 }
 
 // wantNonConstructorHandlerFuncs are the two funcs that return mcp.ToolHandler
@@ -139,8 +137,16 @@ var wantPerConstructor = map[string]siteClasses{
 // tree. withIndexProtectionNotice is excluded by being unexported.
 var wantNonConstructorHandlerFuncs = []string{"WithToolErrors", "withIndexProtectionNotice"}
 
-// wantDelegatingConstructors are the two that forward instead of wrapping.
-var wantDelegatingConstructors = []string{"NewAnalyzeSubsystemsHandler", "NewObjectStructureHandler"}
+// wantDelegatingConstructors lists callers of another checked constructor.
+var wantDelegatingConstructors = []string{
+	"NewAnalyzeSubsystemsHandler",
+	"NewEnvironmentPassportHandler",
+	"NewFormStructureHandler",
+	"NewObjectStructureHandler",
+	"NewObjectStructureHandlerWithSource",
+	"NewOfflineFormStructureHandler",
+	"NewReloadDumpHandler",
+}
 
 // ---------------------------------------------------------------------------
 // THE AST CENSUS — enumeration (B).
@@ -270,7 +276,7 @@ func censusTools(dir string) (toolCensus, error) {
 				if !ok || fd.Recv != nil || fd.Body == nil || !returnsToolHandler(fd.Type) {
 					continue
 				}
-				isCtor := fd.Name.IsExported() && strings.HasPrefix(fd.Name.Name, "New")
+				isCtor := isToolConstructor(fd.Name.Name)
 				kind, src := classifyTerminal(fset, fd)
 				c.funcs = append(c.funcs, handlerFunc{
 					file:        base,
@@ -473,7 +479,7 @@ func classifyTerminalExpr(e ast.Expr) string {
 				return terminalDecorated
 			}
 			return terminalNoticeBare
-		case ast.IsExported(fn.Name) && strings.HasPrefix(fn.Name, "New"):
+		case isToolConstructor(fn.Name):
 			return terminalDelegating
 		}
 		return terminalUnknown
@@ -482,6 +488,10 @@ func classifyTerminalExpr(e ast.Expr) string {
 }
 
 // ---------------------------------------------------------------------------
+func isToolConstructor(name string) bool {
+	return name == "newFormStructureHandler" || (ast.IsExported(name) && strings.HasPrefix(name, "New"))
+}
+
 // THE VERDICT — shared by the real run and by the proofs that it can fail.
 // ---------------------------------------------------------------------------
 
@@ -579,7 +589,7 @@ func verifyCensus(c toolCensus) contractFindings {
 			fn.name, fn.file, fn.line, fn.terminal, fn.terminalSrc)
 	}
 	if len(ctors) != wantConstructors {
-		f.addf("G5", "found %d exported New* constructors returning mcp.ToolHandler, want exactly %d: %v",
+		f.addf("G5", "found %d constructors returning mcp.ToolHandler, want exactly %d: %v",
 			len(ctors), wantConstructors, ctors)
 	}
 	if len(delegating) != wantDelegating {
@@ -597,7 +607,7 @@ func verifyCensus(c toolCensus) contractFindings {
 	// third wrapper appearing here would change what the census counts without
 	// changing any total, which is a silent recalibration.
 	if !sameSet(nonCtors, wantNonConstructorHandlerFuncs) {
-		f.addf("G5", "funcs returning mcp.ToolHandler that are not New* constructors are %v, want %v; "+
+		f.addf("G5", "funcs returning mcp.ToolHandler that are not constructors are %v, want %v; "+
 			"the census excludes exactly these and a new one changes what it counts",
 			sorted(nonCtors), sorted(wantNonConstructorHandlerFuncs))
 	}
@@ -606,10 +616,10 @@ func verifyCensus(c toolCensus) contractFindings {
 
 // ctorShapes is the constructor population split by what each one returns.
 type ctorShapes struct {
-	ctors       []string      // exported New* returning mcp.ToolHandler
-	delegating  []string      // forwards to another New*
+	ctors       []string      // checked constructors returning mcp.ToolHandler
+	delegating  []string      // forwards to another checked constructor
 	decorated   []string      // terminates in WithToolErrors
-	nonCtors    []string      // returns mcp.ToolHandler and is not a New* constructor
+	nonCtors    []string      // returns mcp.ToolHandler and is not a constructor
 	undecorated []handlerFunc // neither: the regression, kept whole so a report can name the shape
 }
 

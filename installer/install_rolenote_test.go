@@ -93,13 +93,6 @@ func TestInstallPrintsTheRoleNoteOnEverySuccessfulInstall(t *testing.T) {
 			platformVersion: "8.3.27", wantNotes: 1,
 		},
 		{
-			// Recovered through the OTHER apply-leg branch. This one used to
-			// print the note itself and return early; it now falls through to
-			// the single exit like everything else, and must still print once.
-			name: "inherited-property override, recovered on the apply leg", mode: fakeModeInheritedOverride,
-			platformVersion: "8.3.27", wantNotes: 1,
-		},
-		{
 			// Nothing was applied. Telling the customer the role is installed
 			// would be false.
 			name: "apply exhausted", mode: fakeModeRunModeAlways,
@@ -115,23 +108,8 @@ func TestInstallPrintsTheRoleNoteOnEverySuccessfulInstall(t *testing.T) {
 			name: "strip-default-roles", mode: fakeModeOK,
 			platformVersion: "8.3.27", stripRoles: true, wantNotes: 1,
 		},
-		{
-			// NO FLAG, and the declaration is still gone: the pre-patch for
-			// platforms below 8.3.14 strips inherited properties, and
-			// <DefaultRoles> is one of the twelve.
-			name: "old platform strips the declaration without the flag", mode: fakeModeOK,
-			platformVersion: "8.3.13", wantNotes: 1,
-		},
-		{
-			// NO FLAG: the load-leg retry for old compat modes strips it.
-			name: "load-leg inherited-override strip, no flag", mode: fakeModeLoadInheritedOverride,
-			platformVersion: "8.3.27", wantNotes: 1,
-		},
-		{
-			// NO FLAG: the apply-leg retry this branch added strips it.
-			name: "apply-leg inherited-override strip, no flag", mode: fakeModeInheritedOverride,
-			platformVersion: "8.3.27", wantNotes: 1,
-		},
+		{name: "older platform refuses before writing", mode: fakeModeOK, platformVersion: "8.3.13", wantErr: true},
+		{name: "inherited override refuses without retry", mode: fakeModeInheritedOverride, platformVersion: "8.3.27", wantErr: true},
 		{
 			name: "strip-default-roles on a failed install", mode: fakeModeRunModeAlways,
 			platformVersion: "8.3.27", stripRoles: true, wantErr: true, wantNotes: 0,
@@ -145,7 +123,7 @@ func TestInstallPrintsTheRoleNoteOnEverySuccessfulInstall(t *testing.T) {
 
 			var err error
 			out := captureStdout(t, func() {
-				err = Install(extension.Source, `C:\base`, false, exe, "", "", tc.platformVersion, tc.stripRoles)
+				err = Install(extension.Source, dir, false, exe, "", "", tc.platformVersion, tc.stripRoles)
 			})
 			if tc.wantErr && err == nil {
 				t.Fatalf("expected Install to fail in mode %q\nstdout:\n%s", tc.mode, out)
@@ -154,11 +132,6 @@ func TestInstallPrintsTheRoleNoteOnEverySuccessfulInstall(t *testing.T) {
 				t.Fatalf("Install failed: %v\nstdout:\n%s", err, out)
 			}
 
-			// WHICH note is right is decided by the XML that was actually
-			// loaded, never by the flag. Three code paths strip the declaration
-			// with the flag unset, so a flag-driven selector tells the customer
-			// that users with roles are served while the declaration that serves
-			// them is absent from the applied configuration.
 			printed, silent := roleNoteLines, roleNoteStrippedLines
 			printedName, silentName := "default", "stripped"
 			if !tc.wantErr {
@@ -195,92 +168,6 @@ func TestInstallPrintsTheRoleNoteOnEverySuccessfulInstall(t *testing.T) {
 	}
 }
 
-// TestRoleNoteSelectorIsTheXMLNotTheFlag is the guard for the regression the
-// flag-driven selector was.
-//
-// The declaration's survival does NOT depend on --strip-default-roles. Three
-// other paths remove it with the flag unset: the pre-patch for platforms 8.3.10
-// to 8.3.13, the load-leg retry for old compat modes, and the apply-leg retry
-// for the same. Selecting the note by the flag told those customers that a user
-// holding roles of the configuration is served without further action, while the
-// declaration that serves them was absent from the applied XML. That is false by
-// our own measurement.
-//
-// The reading below is DERIVED: for every successful install, the note the
-// customer got is compared against the file the run actually loaded. Nothing
-// here says which note belongs to which scenario, so switching the selector back
-// to the flag reddens on the three flag-unset paths without any case needing to
-// be rewritten.
-func TestRoleNoteSelectorIsTheXMLNotTheFlag(t *testing.T) {
-	scenarios := []struct {
-		name       string
-		mode       string
-		platform   string
-		stripRoles bool
-		// declared is what the run is EXPECTED to end up loading. It is stated
-		// so the scenario set cannot silently collapse to one side.
-		declared bool
-	}{
-		{"nothing strips it", fakeModeOK, "8.3.27", false, true},
-		{"the flag strips it", fakeModeOK, "8.3.27", true, false},
-		{"the pre-patch strips it, flag unset", fakeModeOK, "8.3.13", false, false},
-		{"the load-leg retry strips it, flag unset", fakeModeLoadInheritedOverride, "8.3.27", false, false},
-		{"the apply-leg retry strips it, flag unset", fakeModeInheritedOverride, "8.3.27", false, false},
-		{"the narrow run-mode strip leaves it alone", fakeModeRunModeMismatch, "8.3.27", false, true},
-	}
-
-	// The set has to contain the case the flag-driven selector gets wrong, or
-	// this test passes on the implementation it exists to reject.
-	disagreements := 0
-	for _, sc := range scenarios {
-		if sc.stripRoles != !sc.declared {
-			disagreements++
-		}
-	}
-	if disagreements < 3 {
-		t.Fatalf("only %d scenarios have the flag disagreeing with the XML; those are the only ones "+
-			"that can tell an observing selector from a flag-driven one", disagreements)
-	}
-
-	for _, sc := range scenarios {
-		t.Run(sc.name, func(t *testing.T) {
-			dir := newFakeDesigner(t, sc.mode)
-
-			var err error
-			out := captureStdout(t, func() {
-				err = Install(extension.Source, `C:\base`, false, fakePlatformExe(t), "", "", sc.platform, sc.stripRoles)
-			})
-			if err != nil {
-				t.Fatalf("Install failed: %v\nstdout:\n%s", err, out)
-			}
-
-			loaded := lastLoadedConfiguration(t, dir)
-			declared := strings.Contains(loaded, "Role."+roleName)
-			if declared != sc.declared {
-				t.Fatalf("this scenario was supposed to end up with declared=%v and ended up with %v, "+
-					"so it is not exercising what it claims", sc.declared, declared)
-			}
-
-			want, wantName := roleNoteLines, "default"
-			other, otherName := roleNoteStrippedLines, "stripped"
-			if !declared {
-				want, wantName = roleNoteStrippedLines, "stripped"
-				other, otherName = roleNoteLines, "default"
-			}
-
-			if got := countRoleNote(t, out, want, other); got != 1 {
-				t.Errorf("the loaded configuration declares our role: %v, so the %s note belongs here "+
-					"and it printed %d times\nstdout:\n%s", declared, wantName, got, out)
-			}
-			if got := countRoleNote(t, out, other, want); got != 0 {
-				t.Errorf("the %s note printed %d times while the loaded configuration declares our "+
-					"role: %v. The flag was %v, and the flag is not what decides this\nstdout:\n%s",
-					otherName, got, declared, sc.stripRoles, out)
-			}
-		})
-	}
-}
-
 // TestRoleNoteHasOneCaller pins the shape that makes double printing impossible:
 // the lines are written once, in roleNoteLines, and printed from one call site.
 // A second call site is how "print it everywhere" turns into "print it twice on
@@ -302,10 +189,6 @@ func TestRoleNoteHasOneCaller(t *testing.T) {
 	if !slices.Contains(literals, "Updating database...") {
 		t.Fatalf("the literal walk did not find a string the package certainly contains, so its "+
 			"verdict on the note lines means nothing (found %d literals)", len(literals))
-	}
-	if _, stripCalls := packageLiteralsAndCalls(t, "stripInheritedProperties"); stripCalls < 2 {
-		t.Fatalf("the call walk found %d calls to stripInheritedProperties, which the package makes "+
-			"from more than one place, so its verdict on printRoleNote means nothing", stripCalls)
 	}
 
 	if calls != 1 {

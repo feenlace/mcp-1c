@@ -6,8 +6,43 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+type codeFileInfoWithStat struct {
+	os.FileInfo
+	stat syscall.Stat_t
+}
+
+func (i codeFileInfoWithStat) Sys() any { return &i.stat }
+
+func TestManagedCodeFileOwnerAndHardLink(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "code")
+	contents := codeFileHeader + strings.Repeat("a", 64) + "\n"
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || !privateCodeFileInfo(info) {
+		t.Fatal("owner fixture refused")
+	}
+	otherOwner := codeFileInfoWithStat{FileInfo: info, stat: *info.Sys().(*syscall.Stat_t)}
+	otherOwner.stat.Uid++
+	if privateCodeFileInfo(otherOwner) {
+		t.Fatal("a different owner was accepted")
+	}
+	if err := os.Link(path, path+"-alias"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := NewFromFile(path, nil); err == nil {
+		b.Close()
+		t.Fatal("managed envelope with a hard link was accepted")
+	}
+	if after, err := os.ReadFile(path + "-alias"); err != nil || string(after) != contents {
+		t.Fatal("a refused envelope was altered")
+	}
+}
 
 func TestReadTokenPrivateFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "token")

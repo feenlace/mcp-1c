@@ -34,6 +34,10 @@ var readDumpDir = os.ReadDir
 // visitBSLFiles reads directories ahead but calls visit in filepath.WalkDir
 // order. On a decisive error it stops issuing reads and returns immediately.
 func visitBSLFiles(ctx context.Context, root string, readDir func(string) ([]fs.DirEntry, error), visit func(bslFile) error) error {
+	return visitDumpFiles(ctx, root, readDir, visit, nil)
+}
+
+func visitDumpFiles(ctx context.Context, root string, readDir func(string) ([]fs.DirEntry, error), visit func(bslFile) error, inspectXML func(string)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -120,7 +124,7 @@ func visitBSLFiles(ctx context.Context, root string, readDir func(string) ([]fs.
 		}()
 	}
 	w := bslWalk{ctx: ctx, capacity: capacity, jobs: jobs, results: results}
-	return w.visit(&bslWalkDir{path: root}, visit)
+	return w.visit(&bslWalkDir{path: root}, visit, inspectXML)
 }
 
 // A walk and its readers share one registry reference until the last reader
@@ -359,7 +363,7 @@ func (w *bslWalk) read(dir *bslWalkDir) error {
 	return dir.err
 }
 
-func (w *bslWalk) visit(dir *bslWalkDir, visit func(bslFile) error) error {
+func (w *bslWalk) visit(dir *bslWalkDir, visit func(bslFile) error, inspectXML func(string)) error {
 	if err := w.read(dir); err != nil {
 		return err
 	}
@@ -370,7 +374,7 @@ func (w *bslWalk) visit(dir *bslWalkDir, visit func(bslFile) error) error {
 			return err
 		}
 		if len(children) != 0 && i == children[0].index {
-			if err := w.visit(children[0], visit); err != nil {
+			if err := w.visit(children[0], visit, inspectXML); err != nil {
 				return err
 			}
 			children = children[1:]
@@ -379,6 +383,8 @@ func (w *bslWalk) visit(dir *bslWalkDir, visit func(bslFile) error) error {
 			if err := visit(bslFile{filepath.Join(dir.path, name), dir.relative(name), entry}); err != nil {
 				return err
 			}
+		} else if inspectXML != nil && strings.HasSuffix(name, ".xml") {
+			inspectXML(dir.relative(name))
 		}
 	}
 	return w.ctx.Err()

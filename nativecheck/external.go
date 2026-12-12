@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -95,6 +96,93 @@ func checkRelative(root *os.Root, path string) (os.FileInfo, error) {
 	return nil, errors.New("invalid_path")
 }
 
+func openExternalDirectories(platformExecutable, targetFileDatabase, outputRoot string) (*os.Root, *os.Root, error) {
+	if !filepath.IsAbs(platformExecutable) {
+		return nil, nil, errors.New("installed_platform_unavailable")
+	}
+	platform, err := os.Stat(platformExecutable)
+	if err != nil || !platform.Mode().IsRegular() {
+		return nil, nil, errors.New("installed_platform_unavailable")
+	}
+	executable := platform.Mode().Perm()&0111 != 0
+	if runtime.GOOS == "windows" {
+		// Windows file modes do not represent executable bits for regular files.
+		executable = strings.EqualFold(filepath.Ext(platformExecutable), ".exe")
+	}
+	if !executable {
+		return nil, nil, errors.New("installed_platform_unavailable")
+	}
+	target, err := checkRoot(targetFileDatabase)
+	if err != nil {
+		return nil, nil, errors.New("explicit_owned_file_fixture_required")
+	}
+	st, err := checkRelative(target, "1Cv8.1CD")
+	if err != nil || !st.Mode().IsRegular() {
+		target.Close()
+		return nil, nil, errors.New("file_fixture_unavailable")
+	}
+	output, err := checkRoot(outputRoot)
+	if err != nil {
+		target.Close()
+		return nil, nil, errors.New("explicit_output_root_required")
+	}
+	return target, output, nil
+}
+
+func externalRootLocations(sourceRoot, outputRoot string) (string, string, error) {
+	if sourceRoot == "" {
+		return "", "", errors.New("source_root_unavailable")
+	}
+	sourceAbs, err := filepath.Abs(sourceRoot)
+	if err != nil {
+		return "", "", errors.New("source_root_unavailable")
+	}
+	sourceAbs, err = physicalDirectoryPath(sourceAbs)
+	if err != nil {
+		return "", "", errors.New("source_root_unavailable")
+	}
+	outputAbs, err := physicalDirectoryPath(outputRoot)
+	if err != nil {
+		return "", "", errors.New("output_root_unavailable")
+	}
+	if !directoryOutsideSource(sourceAbs, outputAbs) {
+		return "", "", errors.New("output_must_be_outside_source_root")
+	}
+	return sourceAbs, outputAbs, nil
+}
+
+// Canonical paths can retain different spellings of the same directory on case-insensitive volumes.
+func directoryOutsideSource(sourcePath, directory string) bool {
+	source, err := os.Stat(sourcePath)
+	if err != nil || !source.IsDir() {
+		return false
+	}
+	for {
+		ancestor, err := os.Stat(directory)
+		if err != nil || !ancestor.IsDir() || os.SameFile(source, ancestor) {
+			return false
+		}
+		parent := filepath.Dir(directory)
+		if parent == directory {
+			return true
+		}
+		directory = parent
+	}
+}
+
+// ValidateExternalConfig checks native build paths for a selected project without running Designer.
+// Executable provenance and the intended use of the FILE database are operator decisions.
+func ValidateExternalConfig(sourceRoot, platformExecutable, targetFileDatabase, outputRoot string) error {
+	target, output, err := openExternalDirectories(platformExecutable, targetFileDatabase, outputRoot)
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+	defer output.Close()
+	_, _, err = externalRootLocations(sourceRoot, outputRoot)
+	return err
+}
+
 // CheckExternal compiles an exact admitted snapshot with Designer's source-build command.
 // Passed means an artifact was built, not full module syntax validation or GUI help-open.
 func CheckExternal(ctx context.Context, input ExternalCheckRequest) (ExternalCheckResult, error) {
@@ -113,39 +201,15 @@ func CheckExternal(ctx context.Context, input ExternalCheckRequest) (ExternalChe
 	if input.SourceTreeSHA256 == "" || input.SourceTreeSHA256 != source.SourceTreeSHA256 || input.Kind != source.Kind {
 		return checkFailure(result, "failed", "trusted_source_digest_mismatch")
 	}
-	platform, err := os.Stat(input.PlatformExecutable)
-	if err != nil || !filepath.IsAbs(input.PlatformExecutable) || !platform.Mode().IsRegular() || platform.Mode().Perm()&0111 == 0 {
-		return checkFailure(result, "unavailable", "installed_platform_unavailable")
-	}
-	target, err := checkRoot(input.TargetFileDatabase)
+	target, output, err := openExternalDirectories(input.PlatformExecutable, input.TargetFileDatabase, input.OutputRoot)
 	if err != nil {
-		return checkFailure(result, "unavailable", "explicit_owned_file_fixture_required")
+		return checkFailure(result, "unavailable", err.Error())
 	}
 	defer target.Close()
-	st, err := checkRelative(target, "1Cv8.1CD")
-	if err != nil || !st.Mode().IsRegular() {
-		return checkFailure(result, "unavailable", "file_fixture_unavailable")
-	}
-	output, err := checkRoot(input.OutputRoot)
-	if err != nil {
-		return checkFailure(result, "unavailable", "explicit_output_root_required")
-	}
 	defer output.Close()
-	sourceAbs, err := filepath.Abs(input.SourceRoot)
+	sourceAbs, outputAbs, err := externalRootLocations(input.SourceRoot, input.OutputRoot)
 	if err != nil {
-		return checkFailure(result, "failed", "source_root_unavailable")
-	}
-	sourceAbs, err = filepath.EvalSymlinks(sourceAbs)
-	if err != nil {
-		return checkFailure(result, "failed", "source_root_unavailable")
-	}
-	outputAbs, err := filepath.EvalSymlinks(input.OutputRoot)
-	if err != nil {
-		return checkFailure(result, "failed", "output_root_unavailable")
-	}
-	rel, err := filepath.Rel(sourceAbs, outputAbs)
-	if err != nil || rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
-		return checkFailure(result, "failed", "output_must_be_outside_source_root")
+		return checkFailure(result, "failed", err.Error())
 	}
 	if !filepath.IsLocal(input.ArtifactPath) || filepath.ToSlash(filepath.Clean(input.ArtifactPath)) != input.ArtifactPath || strings.ContainsAny(input.ArtifactPath, "\\\x00\r\n") {
 		return checkFailure(result, "failed", "confined_artifact_path_required")
@@ -163,8 +227,9 @@ func CheckExternal(ctx context.Context, input ExternalCheckRequest) (ExternalChe
 			return checkFailure(result, "failed", "artifact_parent_unavailable")
 		}
 	}
-	artifactRel, e := filepath.Rel(sourceAbs, filepath.Join(outputAbs, filepath.FromSlash(input.ArtifactPath)))
-	if e != nil || artifactRel == "." || (artifactRel != ".." && !strings.HasPrefix(artifactRel, ".."+string(filepath.Separator))) {
+	artifactAbs := filepath.Join(outputAbs, filepath.FromSlash(input.ArtifactPath))
+	artifactParent, err := physicalDirectoryPath(filepath.Dir(artifactAbs))
+	if err != nil || !directoryOutsideSource(sourceAbs, artifactParent) {
 		return checkFailure(result, "failed", "artifact_must_be_outside_source_root")
 	}
 	if _, err := output.Lstat(input.ArtifactPath); !errors.Is(err, os.ErrNotExist) {

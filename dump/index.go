@@ -1344,10 +1344,12 @@ type docMeta struct {
 
 // Index provides full-text search over BSL modules using Bleve.
 type Index struct {
-	dir     string
-	alias   bleve.IndexAlias
-	shards  []bleve.Index
-	overlay bleve.Index // per-process in-memory bleve overlay for runtime extension ingest when base is read-only; merged into alias for smart search; nil in RW mode (writes go to shards as before)
+	progress *IndexProgress
+	source   DumpSource
+	dir      string
+	alias    bleve.IndexAlias
+	shards   []bleve.Index
+	overlay  bleve.Index // per-process in-memory bleve overlay for runtime extension ingest when base is read-only; merged into alias for smart search; nil in RW mode (writes go to shards as before)
 	// overlayMeta holds the category and the module the caller gave each document
 	// in the overlay. The overlay outlives a reload and the generation's names and
 	// path index do not, so swapGeneration puts these documents back from it.
@@ -1763,7 +1765,7 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, shardErr error
 		}
 		slog.Warn("Flat cache keys changed, building the current index in memory", "path", cpath)
 		idx.installBSLPaths(idx.dir, update.paths, update.ids)
-		idx.buildLoadedShards("", false, nil, false)
+		idx.buildLoadedShards("", false, nil, false, nil)
 		return idx.BuildError()
 	}
 
@@ -1877,16 +1879,8 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 	gensig := input.sig
 	genDir := generationDir(cpath, gensig)
 
-	// Force-rebuild semantics: a build is content-addressed and no-ops on an
-	// already-READY gensig, so to honor --reindex (e.g. recovering a corrupt cache)
-	// drop the current generation first — but ONLY if no live reader holds it (never
-	// wipe a generation a concurrent serve has memory-mapped). forceDropGeneration is
-	// the single force-drop primitive shared with the concurrent serve path.
-	//
-	// withClaim, and the claim is handed straight to the attach below. Building and
-	// only then claiming would publish this generation into the shared arena READY
-	// and held by nobody, and a co-located reaper firing in that window deletes the
-	// generation this reindex is about to serve.
+	// Validate the replacement before moving the old copy and carry a reader
+	// claim into the published generation so GC cannot take it before attach.
 	reg, err := idx.options.forceRebuildGeneration(dir, cpath, input, withClaim)
 	if err != nil {
 		return fmt.Errorf("reindex: building generation: %w", err)
@@ -1896,7 +1890,7 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 		return err
 	}
 	idx.reloadLayout.Store(&input.layout)
-	if err := idx.loadNamesReadOnly(genDir, input.hasIndexableModule); err != nil {
+	if err := idx.loadNamesReadOnly(genDir, input.hasIndexableModule, false); err != nil {
 		return err
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
@@ -2133,6 +2127,7 @@ func (idx *Index) setBuildErr(err error) {
 
 // buildShards loads BSL files and builds N shards in parallel.
 func (idx *Index) buildShards(cpath string, useCache, strictRead bool) {
+	idx.progress.begin(IndexWalking, 0)
 	// Load module paths only (no file content). The shard builders below read
 	// each .bsl from disk on demand, so the full corpus (hundreds of MB) is never
 	// resident at once — the dominant cold-build memory peak. Sort names into the
@@ -2142,13 +2137,18 @@ func (idx *Index) buildShards(cpath string, useCache, strictRead bool) {
 		idx.setBuildErr(generationSourceError{fmt.Errorf("loading BSL paths: %w", err)})
 		return
 	}
-	idx.buildLoadedShards(cpath, useCache, nil, strictRead)
+	idx.buildLoadedShards(cpath, useCache, nil, strictRead, nil)
 }
 
-func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *sampledGenerationSource, strictRead bool) {
+func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *sampledGenerationSource, strictRead bool, probe *dumpSourceProbe) {
 	slices.Sort(idx.names)
 	total := len(idx.names)
+	indexed := &idx.progress.begin(IndexBuilding, total).processed
 	if total == 0 {
+		if err := probe.checkCurrentRoot(); err != nil {
+			idx.setBuildErr(err)
+			return
+		}
 		idx.pathIndex = NewPathIndex(nil)
 		idx.ready.Store(true)
 		slog.Info("No BSL modules found, index is empty")
@@ -2242,7 +2242,6 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *sampled
 	defer debug.SetGCPercent(oldGC)
 
 	start := time.Now()
-	var indexed atomic.Int64
 
 	type shardResult struct {
 		index bleve.Index
@@ -2287,7 +2286,7 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *sampled
 				shardPath = filepath.Join(basePath, fmt.Sprintf("shard_%d", shardID))
 			}
 
-			shard, err := buildShard(shardPath, groups[shardID], getContent, shardID, n, bslMapping, &indexed)
+			shard, err := buildShard(shardPath, groups[shardID], getContent, shardID, n, bslMapping, indexed)
 			results <- shardResult{index: shard, id: shardID, err: err}
 		}(i)
 	}
@@ -2311,6 +2310,10 @@ func (idx *Index) buildLoadedShards(cpath string, useCache bool, source *sampled
 	if firstErr == nil && basePath != "" && source == nil {
 		firstErr = idx.saveManifest(basePath, readStamps)
 	}
+	if firstErr == nil {
+		firstErr = probe.checkCurrentRoot()
+	}
+
 	if firstErr != nil {
 		for _, s := range shards {
 			if s != nil {
@@ -2668,18 +2671,30 @@ func (idx *Index) loadBSLFiles(dir string) error {
 // Populates idx.names, idx.pathByName, and idx.pathToDocID.
 // This is the fast startup path (~0.5s) used when cached shards exist.
 func (idx *Index) loadBSLPaths(dir string) error {
+	return idx.loadBSLPathsWithSource(dir, nil)
+}
+
+func (idx *Index) loadBSLPathsWithSource(dir string, probe *dumpSourceProbe) error {
 	var paths []string
-	err := visitBSLFiles(idx.ctx, dir, readDumpDir, func(f bslFile) error {
+	var inspectXML func(string)
+	if probe != nil {
+		inspectXML = probe.inspectXML
+	}
+	err := visitDumpFiles(idx.ctx, dir, readDumpDir, func(f bslFile) error {
 		if err := idx.ctx.Err(); err != nil {
 			return err
 		}
 		// Directory symlinks are not walked. Include a linked BSL leaf only
 		// when its target remains inside the dump.
-		if indexableBSLPath(dir, f.path, f.entry.Type()) {
+		eligible := indexableBSLPath(dir, f.path, f.entry.Type())
+		if probe != nil {
+			eligible = selectedBSLPath(dir, f.path, f.entry.Type())
+		}
+		if eligible {
 			paths = append(paths, f.rel)
 		}
 		return nil
-	})
+	}, inspectXML)
 	if err != nil {
 		return err
 	}
@@ -2694,6 +2709,17 @@ func (idx *Index) loadBSLPaths(dir string) error {
 
 func indexableBSLPath(dir, path string, mode fs.FileMode) bool {
 	return mode&fs.ModeSymlink == 0 || pathWithinRoot(dir, path)
+}
+
+func selectedBSLPath(dir, path string, mode fs.FileMode) bool {
+	if mode.IsRegular() {
+		return true
+	}
+	if mode&fs.ModeSymlink == 0 || !pathWithinRoot(dir, path) {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // assignBSLDocIDs keeps unambiguous keys and assigns every member of a
@@ -4016,7 +4042,7 @@ func (idx *Index) prewarmWithLayout(cpath string, layout extensionLayout) error 
 	if err := idx.attachReadOnlyShards(genDir, reg); err != nil {
 		return err
 	}
-	if err := idx.loadNamesReadOnly(genDir, input.hasIndexableModule); err != nil {
+	if err := idx.loadNamesReadOnly(genDir, input.hasIndexableModule, false); err != nil {
 		return err
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)

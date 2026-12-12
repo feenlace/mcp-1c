@@ -89,6 +89,15 @@ func localPath(path string) bool {
 	return len(path) <= 1024 && utf8.ValidString(path) && strings.IndexFunc(path, unicode.IsControl) < 0 && path != "." && filepath.IsLocal(path) && filepath.ToSlash(filepath.Clean(path)) == path && !strings.Contains(path, "\\")
 }
 
+// ValidateProjectRoot checks the same directory contract used by the local helpers.
+func ValidateProjectRoot(path string) error {
+	root, err := openLocalRoot(path)
+	if err != nil {
+		return err
+	}
+	return root.Close()
+}
+
 func openLocalRoot(path string) (*os.Root, error) {
 	if path == "" {
 		return nil, errors.New("select an existing project directory with --project-root (or --dump)")

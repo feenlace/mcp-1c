@@ -15,6 +15,7 @@ PLATFORMS = tuple(f"{system}-{arch}" for system in ("darwin", "linux", "windows"
 VARIABLES = ["MCP_1C_BASE_URL", "MCP_1C_USER", "MCP_1C_PASSWORD",
              "MCP_1C_REQUEST_TIMEOUT", "MCP_1C_MAX_RESPONSE_SIZE"]
 DESCRIPTION = "MCP для 1С, Открытая редакция"
+SETTINGS_DESCRIPTION = DESCRIPTION + ". После установки напишите в чате «Открой настройки 1С»."
 STABLE_VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 TEMPLATES = Path(__file__).resolve().with_name("marketplace")
 
@@ -60,8 +61,9 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def plugin_servers(system):
+def plugin_servers(system, settings_entry=False):
     windows = system == "windows"
+    settings_args = ["--stdio", "--marketplace"] if settings_entry else []
     proxy = ["HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]
     env_vars = [*VARIABLES, *proxy]
     if not windows:
@@ -70,27 +72,32 @@ def plugin_servers(system):
         env_vars += ["XDG_CACHE_HOME"]
     if windows:
         env_vars += ["LOCALAPPDATA", "SystemRoot"]
-        codex = {"command": "cmd.exe", "args": ["/d", "/c", r"bin\launch.cmd"]}
+        codex = {"command": "cmd.exe", "args": ["/d", "/c", r"bin\launch.cmd", *settings_args]}
         # Expand the installed path after cmd has parsed operators, keeping its characters literal.
         claude = {
             "command": r"${SystemRoot}\System32\cmd.exe",
             "args": ["/d", "/e:on", "/v:on", "/s", "/c",
-                     r"if defined FEENLACE_PLUGIN_ROOT (cd /d !FEENLACE_PLUGIN_ROOT! && .\bin\launch.cmd) else exit /b 1"],
+                     r"if defined FEENLACE_PLUGIN_ROOT (cd /d !FEENLACE_PLUGIN_ROOT! && .\bin\launch.cmd"
+                     + "".join(" " + arg for arg in settings_args) + ") else exit /b 1"],
             "env": {"FEENLACE_PLUGIN_ROOT": "${CLAUDE_PLUGIN_ROOT}"},
         }
     else:
-        codex = {"command": "/bin/sh", "args": ["bin/launch.sh"]}
-        claude = {"command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/launch.sh"]}
+        codex = {"command": "/bin/sh", "args": ["bin/launch.sh", *settings_args]}
+        claude = {"command": "/bin/sh", "args": ["${CLAUDE_PLUGIN_ROOT}/bin/launch.sh", *settings_args]}
+    if settings_entry and system == "darwin":
+        env_vars.append("CODEX_HOME")
     codex.update(cwd=".", env_vars=env_vars, startup_timeout_sec=120)
     return codex, claude
 
 
-def package(tag, assets, destination, platforms, plugin_version=None):
+def package(tag, assets, destination, platforms, plugin_version=None, settings_entry=False):
     if not re.fullmatch("v" + STABLE_VERSION, tag):
         raise ValueError("Expected a release tag in the form vMAJOR.MINOR.PATCH")
     version = tag[1:] if plugin_version is None else plugin_version
     if not re.fullmatch(STABLE_VERSION, version):
         raise ValueError("Expected --plugin-version in the form MAJOR.MINOR.PATCH")
+    if settings_entry and any(tuple(map(int, number.split("."))) <= (1, 25, 1) for number in (tag[1:], version)):
+        raise ValueError("--settings-entry requires both a compatible binary and a plugin version newer than 1.25.1")
     if destination.exists() or destination.is_symlink():
         raise ValueError("The catalog destination must be a new directory")
     checksums = release_checksums(assets / "checksums.txt")
@@ -109,10 +116,14 @@ def package(tag, assets, destination, platforms, plugin_version=None):
             launcher.parent.mkdir(parents=True)
             script = (TEMPLATES / f"{filename}.in").read_text(encoding="utf-8")
             script = script.replace("@ASSET@", asset).replace("@TAG@", tag).replace("@SYSTEM@", system)
+            if settings_entry and platform == "darwin-arm64":
+                execute = 'exec "$binary" "$@"'
+                script = script.replace(execute, 'FEENLACE_MCP_SHORTCUT_PACKAGE="$tag:$expected" ' + execute)
             launcher.write_text(script.replace("@SHA256@", expected), encoding="utf-8", newline="\n")
             launcher.chmod(0o644 if system == "windows" else 0o755)
-            metadata = {"name": name, "version": version, "description": DESCRIPTION}
-            codex, claude = plugin_servers(system)
+            metadata = {"name": name, "version": version,
+                        "description": SETTINGS_DESCRIPTION if settings_entry else DESCRIPTION}
+            codex, claude = plugin_servers(system, settings_entry)
             write_json(plugin / ".codex-plugin" / "plugin.json", {**metadata, "mcpServers": {"1c": codex}})
             write_json(plugin / ".claude-plugin" / "plugin.json", {**metadata, "mcpServers": {"1c": claude}})
             entries.append({**metadata, "source": f"./plugins/{name}"})
@@ -130,9 +141,11 @@ def main():
     parser.add_argument("--platform", action="append", choices=PLATFORMS,
                         help="generate one platform for a pilot (repeatable, defaults to all six)")
     parser.add_argument("--plugin-version", help="stable plugin version MAJOR.MINOR.PATCH (defaults to the tagged release)")
+    parser.add_argument("--settings-entry", action="store_true",
+                        help="pass the Marketplace settings arguments to assets that support them")
     args = parser.parse_args()
     try:
-        package(args.tag, args.assets, args.destination, args.platform or PLATFORMS, args.plugin_version)
+        package(args.tag, args.assets, args.destination, args.platform or PLATFORMS, args.plugin_version, args.settings_entry)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 

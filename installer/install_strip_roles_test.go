@@ -43,7 +43,7 @@ func loadedUnderStripFlag(t *testing.T, stripRoles bool) (loaded, out string) {
 
 	var err error
 	out = captureStdout(t, func() {
-		err = Install(extension.Source, `C:\base`, false, fakePlatformExe(t), "", "", shippedPlatform, stripRoles)
+		err = Install(extension.Source, dir, false, fakePlatformExe(t), "", "", shippedPlatform, stripRoles)
 	})
 	if err != nil {
 		t.Fatalf("Install failed with stripRoles=%v: %v\nstdout:\n%s", stripRoles, err, out)
@@ -97,39 +97,9 @@ func TestDefaultRolesAreStrippedOnlyUnderTheFlag(t *testing.T) {
 		}
 	}
 
-	// Narrow against wide, the same way the run-mode strip is measured. Every
-	// element the WIDE regexp finds in the shipped file, other than the default
-	// roles, must survive the flag. The list comes from the production regexp
-	// and the shipped XML, not from a list typed here.
-	shipped := shippedConfiguration(t)
-	wide := inheritedPropertyRe.FindAllString(shipped, -1)
-	if len(wide) < 5 {
-		t.Fatalf("the wide strip matches %d elements of the shipped Configuration.xml; below five "+
-			"there is nothing for the narrow strip to be narrower THAN", len(wide))
+	if defaultRolesRe.ReplaceAllString(withoutFlag, "") != withFlag {
+		t.Fatal("the role flag changed more than the default role declaration")
 	}
-	narrow := defaultRolesRe.FindAllString(shipped, -1)
-	if len(narrow) != 1 {
-		t.Fatalf("defaultRolesRe matches %d elements of the shipped Configuration.xml, want exactly 1",
-			len(narrow))
-	}
-
-	survivors := 0
-	for _, element := range wide {
-		if strings.Contains(element, declaration) {
-			continue
-		}
-		survivors++
-		if !strings.Contains(withFlag, strings.TrimSpace(element)) {
-			t.Errorf("the flag also took %q. It is paid for one property, exactly like the run-mode "+
-				"strip", strings.TrimSpace(element))
-		}
-	}
-	if survivors < 4 {
-		t.Fatalf("only %d elements besides the declaration were checked for survival, so narrow is not "+
-			"being measured against wide", survivors)
-	}
-	t.Logf("the wide strip matches %d elements; %d of them must survive --strip-default-roles",
-		len(wide), survivors)
 }
 
 // TestDeclaresOurRoleAsDefaultReadsWhatItClaims pins the observation the note is

@@ -2,32 +2,19 @@ package installer
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/feenlace/mcp-1c/internal/profile"
 )
 
-// ---------------------------------------------------------------------------
-// A fake DESIGNER, so that Install can be driven end to end.
-//
-// Install shells out to the platform binary, so the only way to exercise the
-// retry ladder is to give it a binary to shell out to. This file makes the test
-// binary itself that binary: TestMain runs before the testing flags are parsed,
-// sees the environment variable, and serves the call instead of running tests.
-// No shell script and no toolchain are involved, so the harness works wherever
-// the package's own tests already run.
-//
-// The fake is a MODEL, not a tape of scripted answers. It keeps an "infobase"
-// file, /LoadConfigFromFiles copies the extension's Configuration.xml into it,
-// and /UpdateDBCfg reads THAT file and nothing else. This mirrors the fact the
-// retry under test depends on and which was measured on a real 1С 8.3.27 base:
-// /UpdateDBCfg does not look at the temp directory, it applies whatever the last
-// successful load put into the infobase. A fix that strips the property but does
-// not load the stripped XML again therefore still fails here, exactly as it does
-// on the customer's base.
-// ---------------------------------------------------------------------------
+// The test binary also acts as DESIGNER. The fake keeps distinct editor and
+// applied copies so an Apply can only use the contents from its preceding Load.
 
 // fakeDesignerDirEnv names the directory the fake DESIGNER reads its mode from
 // and writes its record of the run into. Install passes the platform path
@@ -76,23 +63,6 @@ const (
 	// Only the wide strip clears the refusal, so the order of the two cases in
 	// the apply-leg switch decides whether the install is recovered.
 	fakeModeBothPredicates = "both-predicates"
-	// fakeModeLoadInheritedOverride refuses the FIRST /LoadConfigFromFiles with
-	// the inherited-override text, which sends Install through the load-leg
-	// wide strip and a second load. It is the third of the three paths that
-	// remove <DefaultRoles> without the flag being set.
-	fakeModeLoadInheritedOverride = "load-inherited-override"
-)
-
-// Optional flags, written as files in the fake's directory alongside the mode.
-const (
-	// fakeReadOnlyAfterLoadFile makes the fake chmod the extension's
-	// Configuration.xml read-only once it has been loaded, so the next strip in
-	// Install fails on write. That is the only way to reach the strip-error
-	// return of either retry branch.
-	fakeReadOnlyAfterLoadFile = "readonly-after-load"
-	// fakeFailLoadsAfterFile holds a number N: loads after the N-th one fail.
-	// It reaches the reload-error return of either retry branch.
-	fakeFailLoadsAfterFile = "fail-loads-after"
 )
 
 // alreadyExistsLog is the load refusal that makes Install delete the installed
@@ -110,12 +80,6 @@ const unrelatedApplyLog = "Ошибка: Неверный пароль базы 
 // that overrides inherited properties of the base configuration.
 const inheritedOverrideLog = "Ошибка: переопределение свойств заимствованных объектов не поддерживается"
 
-// runModeMismatchLog is the DESIGNER message measured on a real 1С 8.3.27 base,
-// reproduced verbatim including the double space the platform leaves where the
-// object name would go.
-const runModeMismatchLog = "MCP_HTTPService: Значение контролируемого свойства ОсновнойРежимЗапуска " +
-	"у объекта  не совпадает со значением в расширяемой конфигурации"
-
 // loadFailureLog is a plausible unrelated load failure, used to show that the
 // apply-leg advice does NOT appear when nothing was loaded.
 const loadFailureLog = "Ошибка загрузки конфигурации из файлов"
@@ -127,11 +91,60 @@ const (
 	fakeInfobaseFile = "infobase.xml"
 )
 
+const fakeProtectedServer = "Test_Server:25441/Учебная База"
+const fakeProtectedUser = "Учебный оператор"
+const fakeProtectedPassword = " учебный пароль ! "
+const fakeDirectServerEnv = "MCP_1C_FAKE_DIRECT_SERVER_ACTOR"
+const fakeDirectServerAddressEnv = "MCP_1C_FAKE_DIRECT_SERVER_ADDRESS"
+
 func TestMain(m *testing.M) {
-	if dir := os.Getenv(fakeDesignerDirEnv); dir != "" {
-		os.Exit(serveFakeDesigner(dir, os.Args[1:]))
+	if dir := os.Getenv(fakeDesignerDirEnv); dir != "" && len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "DESIGNER":
+			os.Exit(serveFakeDesigner(dir, os.Args[1:], false))
+		case "/@":
+			if os.Getenv(fakeDirectServerEnv) != "" {
+				os.Exit(2)
+			}
+			if len(os.Args) != 3 || os.Args[2] != "/dev/fd/3" {
+				os.Exit(2)
+			}
+			args := readFakeProtectedArgs()
+			if len(args) == 0 || args[0] != "DESIGNER" || fakeArg(args, "/S") != fakeProtectedServer ||
+				fakeArg(args, "/N") != fakeProtectedUser || fakeArg(args, "/P") != fakeProtectedPassword {
+				os.Exit(2)
+			}
+			for _, required := range []string{"/WA-", "/DisableStartupDialogs", "/DisableStartupMessages"} {
+				if !slices.Contains(args, required) {
+					os.Exit(2)
+				}
+			}
+			if slices.Contains(args, "/F") {
+				os.Exit(2)
+			}
+			os.Exit(serveFakeDesigner(dir, args, true))
+		}
 	}
 	os.Exit(m.Run())
+}
+
+func readFakeProtectedArgs() []string {
+	file := os.NewFile(3, "arguments")
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil || !strings.HasSuffix(string(data), "\n") {
+		return nil
+	}
+	var args []string
+	// The independently checked encoder always surrounds complete operands with quotes.
+	for i, token := range strings.Split(string(data), `"`) {
+		if i%2 == 0 {
+			args = append(args, strings.Fields(token)...)
+		} else {
+			args = append(args, token)
+		}
+	}
+	return args
 }
 
 // designerCall is one invocation of the fake, as recorded in calls.log.
@@ -142,10 +155,41 @@ type designerCall struct {
 
 // serveFakeDesigner answers a single DESIGNER invocation and returns the exit
 // code the platform would return.
-func serveFakeDesigner(dir string, args []string) int {
+func serveFakeDesigner(dir string, args []string, protected bool) int {
 	op, extDir, outPath := classifyDesignerCall(args)
 
-	recordFakeCall(dir, op, args)
+	if actor := os.Getenv(fakeDirectServerEnv); actor != "" {
+		expected := []string{"DESIGNER", "/S", os.Getenv(fakeDirectServerAddressEnv)}
+		if actor != "anonymous" {
+			expected = append(expected, "/N", fakeProtectedUser)
+		}
+		if actor == "password" {
+			expected = append(expected, "/P", fakeProtectedPassword)
+		}
+		expected = append(expected, "/WA-", "/DisableStartupDialogs", "/DisableStartupMessages")
+		if !slices.Equal(args[:min(len(args), len(expected))], expected) {
+			return 2
+		}
+		root, err := profile.Directory(false)
+		if err != nil {
+			return 2
+		}
+		for _, path := range []string{outPath, fakeArg(args, "/DumpResult"), extDir,
+			fakeArg(args, "/DumpCfg"), fakeArg(args, "/DumpDBCfg"), fakeArg(args, "/DumpConfigToFiles")} {
+			if path == "" {
+				continue
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil || rel == "." || !filepath.IsLocal(rel) {
+				return 2
+			}
+		}
+		recordFakeCall(dir, op, []string{"direct-target-actor-and-paths-match"})
+	} else if protected {
+		recordFakeCall(dir, op, []string{"protected-target-and-actor-match"})
+	} else {
+		recordFakeCall(dir, op, args)
+	}
 
 	mode := readFakeFile(dir, fakeModeFile)
 	if mode == "" {
@@ -153,8 +197,34 @@ func serveFakeDesigner(dir string, args []string) int {
 	}
 	infobase := filepath.Join(dir, fakeInfobaseFile)
 
+	if rc, handled := serveFakeReadback(dir, mode, op, args); handled {
+		return rc
+	}
+	rc := fakeMutation(dir, mode, op, extDir, outPath, infobase, args)
+	if result := fakeArg(args, "/DumpResult"); result != "" && (mode != "unknown-apply-result" || op != "/UpdateDBCfg") {
+		value := rc
+		if op == "/UpdateDBCfg" && mode == "runmode-contradicted-result" && rc == 101 {
+			value = 1
+		}
+		writeFakeReceipt(result, strconv.Itoa(value))
+	}
+	return rc
+}
+
+func fakeMutation(dir, mode, op, extDir, outPath, infobase string, args []string) int {
 	switch op {
 	case "/LoadConfigFromFiles":
+		if mode == "compat-error" {
+			writeFakeLog(outPath, "Режим совместимости расширения не поддерживается")
+			return 1
+		}
+		if mode == fakeModeCompatNotFound && fakeArg(args, "/DumpResult") != "" {
+			writeFakeReceipt(outPath, "")
+			return 0
+		}
+		if mode == "held-load" {
+			holdFakeLoad(dir)
+		}
 		if mode == fakeModeLoadFails {
 			writeFakeLog(outPath, loadFailureLog)
 			return 1
@@ -165,16 +235,6 @@ func serveFakeDesigner(dir string, args []string) int {
 		if mode == fakeModeExistsThenRunModeAlways && attempt == 1 {
 			writeFakeLog(outPath, alreadyExistsLog)
 			return 1
-		}
-		if mode == fakeModeLoadInheritedOverride && attempt == 1 {
-			writeFakeLog(outPath, inheritedOverrideLog)
-			return 1
-		}
-		if limit := readFakeFile(dir, fakeFailLoadsAfterFile); limit != "" {
-			if n, convErr := strconv.Atoi(limit); convErr == nil && attempt > n {
-				writeFakeLog(outPath, loadFailureLog)
-				return 1
-			}
 		}
 		cfg, err := os.ReadFile(filepath.Join(extDir, "Configuration.xml"))
 		if err != nil {
@@ -193,10 +253,8 @@ func serveFakeDesigner(dir string, args []string) int {
 			writeFakeLog(outPath, err.Error())
 			return 1
 		}
-		// Make the next strip fail on write, which is the only route to the
-		// strip-error return of either retry branch.
-		if readFakeFileExists(dir, fakeReadOnlyAfterLoadFile) {
-			os.Chmod(filepath.Join(extDir, "Configuration.xml"), 0o444) //nolint:errcheck // best effort
+		if mode == "late-collision" {
+			writeFakeReceipt(filepath.Join(dir, "applied.xml"), "late foreign state")
 		}
 		writeFakeLog(outPath, "Загрузка конфигурации из файлов завершена")
 		return 0
@@ -222,8 +280,11 @@ func serveFakeDesigner(dir string, args []string) int {
 		case fakeModeUnrelatedApplyFailure:
 			writeFakeLog(outPath, unrelatedApplyLog)
 			return 1
-		case fakeModeRunModeMismatch:
+		case fakeModeRunModeMismatch, "hold-after-apply", "runmode-cfe-drift", "runmode-editor-changed", "runmode-contradicted-result":
 			if strings.Contains(string(loaded), "<DefaultRunMode>") {
+				if mode == "runmode-editor-changed" {
+					_ = os.WriteFile(infobase, append(loaded, []byte(" foreign editor change")...), 0600)
+				}
 				writeFakeLog(outPath, runModeMismatchLog)
 				return 101
 			}
@@ -242,6 +303,9 @@ func serveFakeDesigner(dir string, args []string) int {
 				writeFakeLog(outPath, inheritedOverrideLog+"\n"+runModeMismatchLog)
 				return 101
 			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "applied.xml"), loaded, 0600); err != nil {
+			return 1
 		}
 		writeFakeLog(outPath, "Обновление конфигурации базы данных завершено")
 		return 0
@@ -262,7 +326,7 @@ func classifyDesignerCall(args []string) (op, extDir, outPath string) {
 			if i+1 < len(args) {
 				extDir = args[i+1]
 			}
-		case "/UpdateDBCfg", "/ManageCfgExtensions":
+		case "/UpdateDBCfg", "/ManageCfgExtensions", "/DumpDBCfgList", "/DumpCfg", "/DumpDBCfg", "/DumpConfigToFiles":
 			op = a
 		case "/Out":
 			if i+1 < len(args) {
@@ -323,21 +387,17 @@ func writeFakeLog(outPath, text string) {
 
 // newFakeDesigner prepares a directory for the fake, points the environment at
 // it and returns the directory. The platform path callers should pass to Install
-// is the test binary itself. Extra flag files are created empty unless the name
-// carries a value after '=', as in "fail-loads-after=1".
-func newFakeDesigner(t *testing.T, mode string, flags ...string) string {
+// is the test binary itself.
+func newFakeDesigner(t *testing.T, mode string) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, fakeModeFile), []byte(mode), 0o644); err != nil {
 		t.Fatalf("write fake mode: %v", err)
 	}
-	for _, flag := range flags {
-		name, value, _ := strings.Cut(flag, "=")
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o644); err != nil {
-			t.Fatalf("write fake flag %q: %v", name, err)
-		}
-	}
 	t.Setenv(fakeDesignerDirEnv, dir)
+	t.Setenv("HOME", filepath.Join(dir, "test-profile"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(dir, "test-profile"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "test-profile"))
 	return dir
 }
 

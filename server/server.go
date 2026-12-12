@@ -1,6 +1,9 @@
 package server
 
 import (
+	"context"
+	"log/slog"
+
 	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/internal/instructions"
 	"github.com/feenlace/mcp-1c/onec"
@@ -12,10 +15,20 @@ import (
 // New creates an MCP server with basic configuration and registers tools.
 // If dumpIndex is provided, the search_code tool will be registered.
 type Options struct {
-	SourceRoot  string
-	ProjectRoot string
-	Passport    tools.PassportContext
-	HelpCheck   *tools.HelpCheckConfig
+	SourceRoot      string
+	ProjectRoot     string
+	ProjectReadOnly bool // Disallows project changes, including native help builds.
+	Passport        tools.PassportContext
+	HelpCheck       *tools.HelpCheckConfig
+	Offline         bool
+	AcquireDump     AcquireDump
+
+	LiveClient     func() (*onec.Client, error)
+	LiveConnection func(context.Context) (context.Context, *onec.Client, string, error)
+	PassportRead   func(context.Context, *mcp.CallToolRequest, *onec.Client, tools.EnvironmentPassport)
+	Initialized    func(context.Context, *mcp.InitializedRequest)
+	Logger         *slog.Logger
+	RegisteredTool func(string)
 }
 
 func New(version string, onecClient *onec.Client, dumpIndex *dump.Index) *mcp.Server {
@@ -40,41 +53,72 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 		// caller's pointer (`options = nil // prevent reuse`), the field lives on
 		// ServerOptions rather than on Server, and the only read of it is the
 		// InitializeResult built by mcp/server.go:ServerSession.initialize.
-		&mcp.ServerOptions{Instructions: instructions.Text},
+		&mcp.ServerOptions{Instructions: instructions.Text, InitializedHandler: opts.Initialized, Logger: opts.Logger},
 	)
-	// dumpDir is the offline configuration dump directory, when one is present.
-	// Several tools can answer from the dump instead of the live 1C extension; an
-	// empty dumpDir selects the live path (the offline source constructors return
-	// nil, making the WithSource handlers byte-identical to the live-only ones).
-	var dumpDir string
+	register := func(tool *mcp.Tool, handler mcp.ToolHandler) {
+		s.AddTool(tool, handler)
+		if opts.RegisteredTool != nil {
+			opts.RegisteredTool(tool.Name)
+		}
+	}
+	initial := DumpSource{Index: dumpIndex, MetadataRoot: opts.SourceRoot, Offline: opts.Offline}
 	if dumpIndex != nil {
-		dumpDir = dumpIndex.Dir()
+		initial.Root = dumpIndex.Dir()
+	}
+	bound := func(factory func(DumpSource) mcp.ToolHandler) mcp.ToolHandler {
+		return withDump(opts.AcquireDump, initial, factory)
+	}
+	connect := liveConnection(onecClient, opts)
+	offline := func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return toolError(ErrOffline)
+	}
+	bind := func(factory func(*onec.Client) mcp.ToolHandler) mcp.ToolHandler {
+		return bound(func(src DumpSource) mcp.ToolHandler {
+			if src.Offline {
+				return offline
+			}
+			return bindLive(onecClient, opts, func(client *onec.Client, _ string) mcp.ToolHandler { return factory(client) })
+		})
+	}
+	register(tools.MetadataTool(), bind(tools.NewMetadataHandler))
+	register(tools.ObjectStructureTool(), bound(func(src DumpSource) mcp.ToolHandler {
+		return tools.NewObjectStructureHandlerWithConnection(tools.DumpObjectStructFunc(src.Root),
+			func(ctx context.Context) (context.Context, *onec.Client, error) {
+				if src.Offline {
+					return ctx, nil, ErrOffline
+				}
+				ctx, client, _, err := connect(ctx)
+				return ctx, client, err
+			})
+	}))
+	register(tools.QueryTool(), bind(tools.NewQueryHandler))
+	if dumpIndex != nil {
+		addDumpTools(s, opts.AcquireDump, initial)
 	}
 
-	s.AddTool(tools.MetadataTool(), tools.NewMetadataHandler(onecClient))
-	// object_structure serves object_type=Subsystem from the dump when present and
-	// falls through to live HTTP for every other type (nil source -> fully live).
-	s.AddTool(tools.ObjectStructureTool(), tools.NewObjectStructureHandlerWithSource(onecClient, tools.DumpObjectStructFunc(dumpDir)))
-	s.AddTool(tools.QueryTool(), tools.NewQueryHandler(onecClient))
-	if dumpIndex != nil {
-		s.AddTool(tools.SearchCodeTool(), tools.NewSearchCodeHandler(dumpIndex))
-		// reload_dump only makes sense where search_code does: it picks the dump
-		// index up from disk again so a re-run of DumpConfigToFiles becomes
-		// visible without restarting the server. Registered next to search_code
-		// so the pair is present or absent together.
-		s.AddTool(tools.ReloadDumpTool(), tools.NewReloadDumpHandler(dumpIndex))
-	}
+	register(tools.FormStructureTool(), bound(func(src DumpSource) mcp.ToolHandler {
+		if src.Offline {
+			return tools.NewOfflineFormStructureHandler(src.Root)
+		}
+		if opts.AcquireDump != nil && src.Root != "" {
+			return tools.NewFormStructureHandlerWithConnection(src.Root, func(ctx context.Context) (context.Context, *onec.Client, error) {
+				ctx, client, _, err := connect(ctx)
+				return ctx, client, err
+			})
+		}
+		return bindLive(onecClient, opts, func(client *onec.Client, _ string) mcp.ToolHandler {
+			return tools.NewFormStructureHandler(client, src.Root)
+		})
+	}))
 
-	// Pass dump directory to form handler so it can enrich the HTTP response
-	// with data from Form.xml files parsed from the dump.
-	s.AddTool(tools.FormStructureTool(), tools.NewFormStructureHandler(onecClient, dumpDir))
-
-	s.AddTool(tools.ValidateQueryTool(), tools.NewValidateQueryHandler(onecClient))
-	s.AddTool(tools.EventLogTool(), tools.NewEventLogHandler(onecClient))
-	s.AddTool(tools.ConfigurationInfoTool(), tools.NewConfigurationInfoHandler(onecClient))
-	s.AddTool(tools.StorageStructureTool(), tools.NewStorageStructureHandler(onecClient))
-	s.AddTool(tools.RecordCountTool(), tools.NewRecordCountHandler(onecClient))
-	s.AddTool(tools.MetadataSummaryTool(), tools.NewMetadataSummaryHandler(opts.SourceRoot))
+	register(tools.ValidateQueryTool(), bind(tools.NewValidateQueryHandler))
+	register(tools.EventLogTool(), bind(tools.NewEventLogHandler))
+	register(tools.ConfigurationInfoTool(), bind(tools.NewConfigurationInfoHandler))
+	register(tools.StorageStructureTool(), bind(tools.NewStorageStructureHandler))
+	register(tools.RecordCountTool(), bind(tools.NewRecordCountHandler))
+	register(tools.MetadataSummaryTool(), bound(func(src DumpSource) mcp.ToolHandler {
+		return tools.NewMetadataSummaryHandler(src.MetadataRoot)
+	}))
 	passport := opts.Passport
 	if passport.Mode == "" {
 		passport.Mode = tools.ModeLive
@@ -82,15 +126,74 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 	if passport.ProductVersion == "" {
 		passport.ProductVersion = version
 	}
-	passport.SourceRoot = opts.SourceRoot
-	s.AddTool(tools.EnvironmentPassportTool(), tools.NewEnvironmentPassportHandler(onecClient, passport))
-	s.AddTool(tools.FormPatternsTool(), tools.NewFormPatternsHandler())
-	s.AddTool(tools.SchemaRegistrationTool(), tools.NewSchemaRegistrationHandler(opts.ProjectRoot))
-	s.AddTool(tools.ImageGridTool(), tools.NewImageGridHandler(opts.ProjectRoot))
-	s.AddTool(tools.HelpAddTool(), tools.NewHelpAddHandler(opts.ProjectRoot, opts.HelpCheck))
-	// analyze_subsystems answers from the dump when present (nil source -> live).
-	s.AddTool(tools.AnalyzeSubsystemsTool(), tools.NewAnalyzeSubsystemsHandlerWithSource(onecClient, tools.DumpSubsystemForestFunc(dumpDir)))
-	tools.RegisterBSLHelp(s)
+	register(tools.EnvironmentPassportTool(), bound(func(src DumpSource) mcp.ToolHandler {
+		pc := passport
+		pc.SourceRoot = src.MetadataRoot
+		if src.Offline {
+			pc.Mode, pc.Transport = tools.ModeOffline, "offline"
+			return tools.NewObservedEnvironmentPassportHandler(nil, pc, opts.PassportRead)
+		}
+		return bindLive(onecClient, opts, func(client *onec.Client, transport string) mcp.ToolHandler {
+			current := pc
+			if transport != "" {
+				current.Transport = transport
+			}
+			return tools.NewObservedEnvironmentPassportHandler(client, current, opts.PassportRead)
+		})
+	}))
+	register(tools.FormPatternsTool(), tools.NewFormPatternsHandler())
+	projectRoot, helpCheck := opts.ProjectRoot, opts.HelpCheck
+	if opts.ProjectReadOnly {
+		projectRoot, helpCheck = "", nil
+	}
+	register(tools.SchemaRegistrationTool(), tools.NewSchemaRegistrationHandler(projectRoot))
+	register(tools.ImageGridTool(), tools.NewImageGridHandler(projectRoot))
+	register(tools.HelpAddTool(), tools.NewHelpAddHandler(projectRoot, helpCheck))
+	register(tools.AnalyzeSubsystemsTool(), bound(func(src DumpSource) mcp.ToolHandler {
+		if src.Root != "" {
+			return tools.NewAnalyzeSubsystemsHandlerWithSource(nil, tools.DumpSubsystemForestFunc(src.Root))
+		}
+		if src.Offline {
+			return offline
+		}
+		return bindLive(onecClient, opts, func(client *onec.Client, _ string) mcp.ToolHandler {
+			return tools.NewAnalyzeSubsystemsHandler(client)
+		})
+	}))
+	bslHelp := tools.BSLHelpTool()
+	mcp.AddTool(s, bslHelp, tools.HandleBSLHelp)
+	if opts.RegisteredTool != nil {
+		opts.RegisteredTool(bslHelp.Name)
+	}
 	prompts.RegisterAll(s)
 	return s
+}
+
+// bindLive keeps static callers on their original handler and selects one client per live call.
+func liveConnection(client *onec.Client, opts Options) func(context.Context) (context.Context, *onec.Client, string, error) {
+	if opts.LiveConnection != nil {
+		return opts.LiveConnection
+	}
+	return func(ctx context.Context) (context.Context, *onec.Client, string, error) {
+		if opts.LiveClient == nil {
+			return ctx, client, "", nil
+		}
+		client, err := opts.LiveClient()
+		return ctx, client, "", err
+	}
+}
+
+// bindLive keeps static callers on their original handler and selects one client per live call.
+func bindLive(client *onec.Client, opts Options, factory func(*onec.Client, string) mcp.ToolHandler) mcp.ToolHandler {
+	if opts.LiveConnection == nil && opts.LiveClient == nil {
+		return factory(client, "")
+	}
+	connect := liveConnection(client, opts)
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		ctx, client, transport, err := connect(ctx)
+		if err != nil {
+			return toolError(err)
+		}
+		return factory(client, transport)(ctx, req)
+	}
 }

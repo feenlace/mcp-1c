@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru" data-theme="{{.Theme}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{.CSRF}}">
+  <title>{{block "page-title" .}}Настройки mcp-1c{{end}}</title>
+  <link rel="stylesheet" href="{{block "shell-asset-prefix" .}}{{end}}ui.css">
+  <script type="module" src="{{block "shell-asset-prefix" .}}{{end}}ui.js"></script>
+  {{template "assets" .}}
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <button id="menu" class="button button-quiet" type="button" aria-expanded="false" aria-controls="sections"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>Меню</button>
+      <div class="brand-group">
+        <span class="brand">
+          <svg width="20" height="20" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect x="2" y="8" width="8" height="16" rx="2" fill="var(--logo-a)"></rect><rect x="12" y="4" width="8" height="24" rx="2" fill="var(--logo-b)"></rect><rect x="22" y="8" width="8" height="16" rx="2" fill="var(--logo-c)"></rect></svg>
+          mcp-1c
+        </span>
+        <span class="edition">{{.Edition}}</span>
+      </div>
+      {{block "header-status" .}}{{end}}
+      <button id="theme" class="button button-quiet" type="button" aria-label="Тёмная тема" title="Тёмная тема" aria-pressed="{{if eq .Theme "dark"}}true{{else}}false{{end}}">
+        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path class="theme-moon" d="M20.5 15.1A8.8 8.8 0 0 1 8.9 3.5a8.8 8.8 0 1 0 11.6 11.6Z"/><g class="theme-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42m-11.3 11.3-1.42 1.42"/></g></svg>
+      </button>
+    </div>
+  </header>
+  {{block "shell-notices" .}}{{end}}
+  <div class="workspace">
+    <aside class="sidebar">
+      <nav id="sections" aria-label="Разделы настроек">
+        {{template "menu" .}}
+      </nav>
+    </aside>
+    <main>
+      <p class="error" id="theme-error" role="alert" hidden></p>
+      {{template "screens" .}}
+    </main>
+    {{block "shell-footer" .}}{{end}}
+  </div>
+</body>
+</html>
+
+{{define "checkbox"}}<label class="checkbox"><input type="checkbox" name="{{.Name}}" id="{{.ID}}"{{if .Checked}} checked{{end}}><span><span class="label-text">{{.Label}}</span></span></label>{{end}}
+
+{{define "version-footer"}}
+<footer class="version-footer">
+  <span>{{if .ProductVersion}}Версия MCP <code>{{.ProductVersion}}</code>{{else}}Версия MCP не указана{{end}}</span>
+  {{block "version-action" .}}{{end}}
+</footer>
+{{end}}

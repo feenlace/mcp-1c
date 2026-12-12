@@ -1,19 +1,19 @@
 package config
 
 import (
+	"os"
 	"testing"
 	"time"
 )
 
 func TestLoadDefaults(t *testing.T) {
-	// Unset env vars to test defaults.
-	t.Setenv("MCP_1C_BASE_URL", "")
-	t.Setenv("MCP_1C_USER", "")
-	t.Setenv("MCP_1C_PASSWORD", "")
-	t.Setenv("MCP_1C_MAX_RESPONSE_SIZE", "")
-	t.Setenv("MCP_1C_REQUEST_TIMEOUT", "")
+	t.Setenv("MCP_1C_BASE_URL", "http://discarded.invalid/hs/mcp")
+	t.Setenv("MCP_1C_USER", "inherited-user")
+	t.Setenv("MCP_1C_PASSWORD", "inherited-placeholder")
+	t.Setenv("MCP_1C_MAX_RESPONSE_SIZE", "2")
+	t.Setenv("MCP_1C_REQUEST_TIMEOUT", "3")
 
-	cfg := Load()
+	cfg := Load(func(string) string { return "" })
 
 	if cfg.BaseURL != "http://localhost:8080/hs/mcp-1c" {
 		t.Errorf("expected default base URL, got %s", cfg.BaseURL)
@@ -37,7 +37,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	t.Setenv("MCP_1C_USER", "admin")
 	t.Setenv("MCP_1C_PASSWORD", "secret")
 
-	cfg := Load()
+	cfg := Load(os.Getenv)
 
 	if cfg.BaseURL != "http://custom:9090/api" {
 		t.Errorf("expected overridden base URL, got %s", cfg.BaseURL)
@@ -55,7 +55,7 @@ func TestLoadPartialOverride(t *testing.T) {
 	t.Setenv("MCP_1C_USER", "operator")
 	t.Setenv("MCP_1C_PASSWORD", "")
 
-	cfg := Load()
+	cfg := Load(os.Getenv)
 
 	if cfg.BaseURL != "http://localhost:8080/hs/mcp-1c" {
 		t.Errorf("expected default base URL, got %s", cfg.BaseURL)
@@ -71,7 +71,7 @@ func TestLoadPartialOverride(t *testing.T) {
 func TestLoadMaxResponseSize(t *testing.T) {
 	t.Run("env override", func(t *testing.T) {
 		t.Setenv("MCP_1C_MAX_RESPONSE_SIZE", "256")
-		cfg := Load()
+		cfg := Load(os.Getenv)
 		if cfg.MaxResponseSizeMiB != 256 {
 			t.Errorf("expected 256 MiB, got %d", cfg.MaxResponseSizeMiB)
 		}
@@ -79,7 +79,7 @@ func TestLoadMaxResponseSize(t *testing.T) {
 
 	t.Run("invalid value falls back to default", func(t *testing.T) {
 		t.Setenv("MCP_1C_MAX_RESPONSE_SIZE", "not-a-number")
-		cfg := Load()
+		cfg := Load(os.Getenv)
 		if cfg.MaxResponseSizeMiB != DefaultMaxResponseSizeMiB {
 			t.Errorf("expected default %d on invalid value, got %d", DefaultMaxResponseSizeMiB, cfg.MaxResponseSizeMiB)
 		}
@@ -87,7 +87,7 @@ func TestLoadMaxResponseSize(t *testing.T) {
 
 	t.Run("non-positive value falls back to default", func(t *testing.T) {
 		t.Setenv("MCP_1C_MAX_RESPONSE_SIZE", "0")
-		cfg := Load()
+		cfg := Load(os.Getenv)
 		if cfg.MaxResponseSizeMiB != DefaultMaxResponseSizeMiB {
 			t.Errorf("expected default %d on zero value, got %d", DefaultMaxResponseSizeMiB, cfg.MaxResponseSizeMiB)
 		}
@@ -97,7 +97,7 @@ func TestLoadMaxResponseSize(t *testing.T) {
 func TestLoadRequestTimeout(t *testing.T) {
 	t.Run("env override", func(t *testing.T) {
 		t.Setenv("MCP_1C_REQUEST_TIMEOUT", "600")
-		cfg := Load()
+		cfg := Load(os.Getenv)
 		if cfg.RequestTimeout != 600*time.Second {
 			t.Errorf("expected 600s, got %s", cfg.RequestTimeout)
 		}
@@ -105,7 +105,7 @@ func TestLoadRequestTimeout(t *testing.T) {
 
 	t.Run("invalid value falls back to default", func(t *testing.T) {
 		t.Setenv("MCP_1C_REQUEST_TIMEOUT", "abc")
-		cfg := Load()
+		cfg := Load(os.Getenv)
 		if cfg.RequestTimeout != DefaultRequestTimeout {
 			t.Errorf("expected default %s on invalid value, got %s", DefaultRequestTimeout, cfg.RequestTimeout)
 		}
@@ -113,7 +113,7 @@ func TestLoadRequestTimeout(t *testing.T) {
 
 	t.Run("non-positive value falls back to default", func(t *testing.T) {
 		t.Setenv("MCP_1C_REQUEST_TIMEOUT", "-5")
-		cfg := Load()
+		cfg := Load(os.Getenv)
 		if cfg.RequestTimeout != DefaultRequestTimeout {
 			t.Errorf("expected default %s on negative value, got %s", DefaultRequestTimeout, cfg.RequestTimeout)
 		}
@@ -123,14 +123,14 @@ func TestLoadRequestTimeout(t *testing.T) {
 func TestRequestTimeoutExplicitAndOverflow(t *testing.T) {
 	for _, value := range []string{"9223372036854775807", "9223372037", "0", "-1", "1.5", "bad"} {
 		t.Setenv("MCP_1C_REQUEST_TIMEOUT", value)
-		cfg := Load()
+		cfg := Load(os.Getenv)
 		if cfg.RequestTimeoutExplicit || cfg.RequestTimeout != DefaultRequestTimeout {
 			t.Fatalf("invalid explicit timeout accepted: %s", value)
 		}
 	}
 	for _, value := range []string{"300", "600", "9223372036"} {
 		t.Setenv("MCP_1C_REQUEST_TIMEOUT", value)
-		cfg := Load()
+		cfg := Load(os.Getenv)
 		if !cfg.RequestTimeoutExplicit || cfg.RequestTimeout <= 0 {
 			t.Fatalf("valid explicit timeout ignored: %s", value)
 		}

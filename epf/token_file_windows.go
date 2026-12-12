@@ -110,17 +110,13 @@ func openCodeFile(path string) (*os.File, bool, error) {
 }
 
 func validateCodeFile(f *os.File, path string) error {
-	expected, err := os.Lstat(path)
-	if err != nil || !expected.Mode().IsRegular() {
-		return codeFileError()
-	}
 	actual, err := f.Stat()
-	if err != nil || !actual.Mode().IsRegular() || !os.SameFile(expected, actual) {
+	if err != nil || !actual.Mode().IsRegular() {
 		return codeFileError()
 	}
 	h := windows.Handle(f.Fd())
 	var attrs windows.ByHandleFileInformation
-	if windows.GetFileInformationByHandle(h, &attrs) != nil || attrs.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+	if windows.GetFileInformationByHandle(h, &attrs) != nil || attrs.NumberOfLinks != 1 || attrs.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
 		return codeFileError()
 	}
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
@@ -129,6 +125,24 @@ func validateCodeFile(f *os.File, path string) error {
 	}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil || !privateTokenDACL(sd, user.User.Sid) {
+		return codeFileError()
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return codeFileError()
+	}
+	// The metadata check must share write access with our held issuer handle.
+	named, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return codeFileError()
+	}
+	defer windows.CloseHandle(named)
+	var expected windows.ByHandleFileInformation
+	if windows.GetFileInformationByHandle(named, &expected) != nil ||
+		expected.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+		expected.VolumeSerialNumber != attrs.VolumeSerialNumber || expected.FileIndexHigh != attrs.FileIndexHigh || expected.FileIndexLow != attrs.FileIndexLow {
 		return codeFileError()
 	}
 	return nil

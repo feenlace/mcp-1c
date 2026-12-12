@@ -191,7 +191,7 @@ func TestVersionProbe_SupportedPairingIsNotAnError(t *testing.T) {
 // TestVersionProbe_TooOldIsStillReported keeps the fix from becoming useless.
 // Below the constant the pairing is genuinely broken, and that must still speak.
 func TestVersionProbe_TooOldIsStillReported(t *testing.T) {
-	for _, older := range []string{"0.4.9", "0.4.5", "0.4.0", "0.3.9"} {
+	for _, older := range []string{"0.4.9", "0.4.8", "0.4.5", "0.4.0", "0.3.9"} {
 		t.Run(older, func(t *testing.T) {
 			got := versionAnswer(t, older)
 			if !hasError(got) {
@@ -202,13 +202,16 @@ func TestVersionProbe_TooOldIsStillReported(t *testing.T) {
 			if !strings.Contains(got, older) || slogAttrValue(got, "required_at_least") != minimumExtensionVersion {
 				t.Errorf("the line must name both what was found and what is required.\ngot: %s", got)
 			}
-			// Here --install IS the remedy, and it must say what it installs.
+			// The automated path is only appropriate for a verified stock 0.4.8.
 			hint := slogAttrValue(got, "hint")
 			if hint == "" {
 				t.Fatalf("no hint on the one outcome that has a remedy:\n%s", got)
 			}
 			if !strings.Contains(hint, expectedExtensionVersion) {
 				t.Errorf("the hint does not name the version it would install.\nhint: %s", hint)
+			}
+			if strings.Contains(hint, "--install") != (older == "0.4.8") {
+				t.Errorf("hint automation scope for %s: %s", older, hint)
 			}
 		})
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,6 +23,7 @@ import (
 	"github.com/feenlace/mcp-1c/extension"
 	"github.com/feenlace/mcp-1c/installer"
 	"github.com/feenlace/mcp-1c/internal/config"
+	"github.com/feenlace/mcp-1c/internal/configure"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/feenlace/mcp-1c/server"
 	"github.com/feenlace/mcp-1c/tools"
@@ -40,6 +43,41 @@ const (
 )
 
 func main() {
+	if runtime.GOOS == "windows" && (len(os.Args) == 3 || len(os.Args) == 4) &&
+		os.Args[1] == "configure" && os.Args[2] == configure.FolderPickerChildArg {
+		if configure.RunFolderPickerChild(os.Stdout, os.Args[3:]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	dump.BuildVersion = version
+	service := len(os.Args) == 4 && os.Args[1] == "configure" && (os.Args[2] == configure.ServiceArg || os.Args[2] == configure.TrialServiceArg)
+	update := len(os.Args) == 3 && os.Args[1] == "configure" && os.Args[2] == configure.ShortcutUpdateArg
+	shortcut := len(os.Args) == 1 && configure.ShortcutLaunch()
+	if service || update || shortcut || len(os.Args) == 2 && os.Args[1] == "configure" || desktopConfigure() {
+		slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		var err error
+		if service {
+			var generation []byte
+			generation, err = hex.DecodeString(os.Args[3])
+			if err == nil {
+				err = configure.RunService(ctx, version, string(generation), os.Args[2] == configure.TrialServiceArg)
+			}
+		} else if update {
+			err = configure.RunShortcutUpdate(ctx, version)
+		} else if shortcut {
+			err = configure.OpenShortcut(ctx)
+		} else {
+			err = configure.Run(ctx, os.Stdout, version)
+		}
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	// realStderr is fd 2 as the process was launched with, captured before any
 	// line below can reassign os.Stderr.
 	//
@@ -60,6 +98,15 @@ func main() {
 	// Only ERROR and above reach stderr, where [error] label is appropriate.
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
 
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), "Open the local connection settings with mcp-1c configure.")
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage of %s:\n", os.Args[0])
+		flag.PrintDefaults()
+	}
+	stdio := flag.Bool("stdio", false, "Run the MCP protocol over standard input and output")
+	marketplaceMode := flag.Bool("marketplace", false, "Enable settings actions in a local Marketplace plugin (requires --stdio)")
+	noMCPEnv := flag.Bool("no-mcp-env", false, "Use explicit stdio settings without MCP_1C_* connection, cache, or logging overrides")
+	profileName := flag.String("profile", "", "Use the saved connection (default), or its absolute profile directory with --no-mcp-env")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	debug := flag.Bool("debug", false, "Enable verbose logging to file (~/.cache/mcp-1c/server.log). In terminal mode also suppresses the stderr progress indicator.")
 	baseURL := flag.String("base", "", "Base URL of 1C HTTP service")
@@ -70,6 +117,7 @@ func main() {
 	user := flag.String("user", "", "1C HTTP service user")
 	password := flag.String("password", "", "1C HTTP service password")
 	projectRoot := flag.String("project-root", "", "Explicit project directory for local helpers; without --dump, metadata XML can be read here without a code index")
+	projectReadOnly := flag.Bool("project-read-only", false, "Disable project file changes and native help builds while keeping metadata and code reads available")
 	nativeCheckPlatform := flag.String("native-check-platform", "", "Explicit installed Designer executable for trusted external-object builds; requires native-check-file-db and native-check-output-root")
 	nativeCheckFileDB := flag.String("native-check-file-db", "", "Explicit owned synthetic file database directory for help source builds only")
 	nativeCheckOutputRoot := flag.String("native-check-output-root", "", "Existing separate output directory for explicitly requested trusted help source builds")
@@ -92,6 +140,26 @@ func main() {
 	maxResponseSize := flag.Int("max-response-size", 0, "Maximum size of a 1C HTTP response, in mebibytes (MiB). A larger response is rejected with a clear error instead of a cryptic decode failure. Default: 128.")
 	requestTimeout := flag.Int("request-timeout", 0, "Timeout for an HTTP request to 1C, in seconds. Raise it if fetching a very large response (e.g. extensions of a big database) times out. Default: 300.")
 	flag.Parse()
+	if *marketplaceMode && !*stdio {
+		fmt.Fprintln(os.Stderr, "--marketplace requires --stdio")
+		os.Exit(2)
+	}
+	getenv := os.Getenv
+	if *noMCPEnv {
+		if !*stdio || *marketplaceMode {
+			fmt.Fprintln(os.Stderr, "--no-mcp-env requires --stdio without --marketplace")
+			os.Exit(2)
+		}
+		var profilePassed bool
+		flag.Visit(func(setting *flag.Flag) {
+			profilePassed = profilePassed || setting.Name == "profile"
+		})
+		if profilePassed && *profileName == "" {
+			fmt.Fprintln(os.Stderr, "Укажите полный путь к каталогу профиля из записи stdio")
+			os.Exit(2)
+		}
+		getenv = func(string) string { return "" }
+	}
 	indexOptions, optsErr := dump.NewIndexOptions(*deepScanLimit)
 	if optsErr != nil {
 		fmt.Fprintf(os.Stderr, "--extension-deep-scan-limit: %v\n", optsErr)
@@ -99,13 +167,13 @@ func main() {
 	}
 
 	if *cacheDir == "" {
-		*cacheDir = os.Getenv("MCP_1C_CACHE_DIR")
+		*cacheDir = getenv("MCP_1C_CACHE_DIR")
 	}
 
 	// Env var override: MCP_1C_NO_TTY=1 forces non-TTY (quiet) mode.
 	// More convenient than --quiet in Docker/systemd environments where
 	// CLI arguments are less flexible than environment variables.
-	if os.Getenv("MCP_1C_NO_TTY") == "1" {
+	if getenv("MCP_1C_NO_TTY") == "1" {
 		*quiet = true
 	}
 
@@ -141,7 +209,6 @@ func main() {
 
 	// Record the binary version for the dump package so it can be written into the
 	// cache folder's dump.json (the dump package cannot import main).
-	dump.BuildVersion = version
 
 	if *showVersion {
 		fmt.Println("mcp-1c version " + version)
@@ -155,7 +222,6 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Installation error: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Println("Extension installed successfully.")
 		return
 	}
 
@@ -234,7 +300,7 @@ func main() {
 	dump.SetShowProgress(effectiveTTY && !*debug)
 
 	// Load defaults and env var overrides.
-	cfg := config.Load()
+	cfg := config.Load(getenv)
 
 	// CLI flags take highest priority (override env vars).
 	if *baseURL != "" {
@@ -246,13 +312,16 @@ func main() {
 	if *password != "" {
 		cfg.Password = *password
 	}
-	if *maxResponseSize > 0 {
+	if _, valid := config.ResponseSizeMiB(strconv.Itoa(*maxResponseSize)); valid || (*profileName == "" && *maxResponseSize > 0) {
 		cfg.MaxResponseSizeMiB = *maxResponseSize
+		cfg.MaxResponseSizeExplicit = valid
 	}
 	if d, ok := config.RequestTimeoutSeconds(strconv.Itoa(*requestTimeout)); ok {
 		cfg.RequestTimeout = d
 		cfg.RequestTimeoutExplicit = true
 	}
+
+	explicitBase := *baseURL != "" || getenv("MCP_1C_BASE_URL") != ""
 
 	// Отказ выносится ЗДЕСЬ, на границе флага, и только здесь.
 	//
@@ -285,12 +354,17 @@ func main() {
 		reportStartupFailure(realStderr, err)
 		os.Exit(1)
 	}
-	if len(connections) > 0 && (*baseURL != "" || os.Getenv("MCP_1C_BASE_URL") != "" || cfg.User != "" || cfg.Password != "") {
+	if len(connections) > 0 && (explicitBase || *profileName != "" || cfg.User != "" || cfg.Password != "") {
 		reportStartupFailure(realStderr, errors.New("use EPF flags without HTTP base/user/password settings"))
 		os.Exit(1)
 	}
-
-	localOptions := localToolOptions(version, *dumpDir, *projectRoot, *baseURL != "" || os.Getenv("MCP_1C_BASE_URL") != "")
+	if *profileName != "" {
+		if err := loadSelectedProfile(context.Background(), *profileName, cfg, explicitBase, *noMCPEnv); err != nil {
+			reportStartupFailure(realStderr, err)
+			os.Exit(1)
+		}
+	}
+	localOptions := localToolOptions(version, *dumpDir, *projectRoot, explicitBase || *profileName != "" || *marketplaceMode)
 	if *nativeCheckPlatform != "" || *nativeCheckFileDB != "" || *nativeCheckOutputRoot != "" {
 		if *nativeCheckPlatform == "" || *nativeCheckFileDB == "" || *nativeCheckOutputRoot == "" {
 			reportStartupFailure(realStderr, fmt.Errorf("native help check requires all three explicit options: --native-check-platform, --native-check-file-db, --native-check-output-root"))
@@ -304,12 +378,19 @@ func main() {
 			os.Exit(1)
 		}
 	}
-
 	clientBase := cfg.BaseURL
 	if len(connections) > 0 {
 		clientBase = connections[0].Endpoint
 	}
-	client := onec.NewClient(clientBase, cfg.User, cfg.Password, onec.WithMaxResponseSize(cfg.MaxResponseSizeMiB), onec.WithRequestTimeout(cfg.RequestTimeout))
+	clientOpts := []onec.Option{onec.WithMaxResponseSize(cfg.MaxResponseSizeMiB), onec.WithRequestTimeout(cfg.RequestTimeout)}
+	if *profileName != "" {
+		clientOpts = append(clientOpts, onec.WithPublicationScope())
+	}
+	offline := *stdio && (*dumpDir != "" || *projectRoot != "") && !explicitBase && *profileName == "" && len(connections) == 0 && !*marketplaceMode
+	var client *onec.Client
+	if !offline {
+		client = onec.NewClient(clientBase, cfg.User, cfg.Password, clientOpts...)
+	}
 	if len(connections) > 0 {
 		bridge, err := epf.NewConnection(connections[0], nil)
 		if err != nil {
@@ -328,14 +409,28 @@ func main() {
 		}
 		defer stop()
 		client.HTTPClient.Transport = bridge
-		localOptions.Passport.Mode = tools.ModeLive
-		localOptions.Passport.Transport = "epf"
 	}
 
 	serveCtx, stopServing := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopServing()
 	// A second signal can interrupt the SDK while it drains an admitted request.
 	stopSignalRestore := context.AfterFunc(serveCtx, stopServing)
+
+	var market *marketplace
+	if *marketplaceMode {
+		explicit := explicitBase || *profileName != "" || cfg.User != "" || cfg.Password != "" || len(connections) > 0
+		market = newMarketplace(serveCtx, version, *cfg, client, explicit, len(connections) > 0)
+		client, _ = market.client()
+	}
+	localOptions.Offline = offline
+	localOptions.ProjectReadOnly = *projectReadOnly
+	if market != nil {
+		localOptions.LiveClient = market.client
+	}
+	if len(connections) > 0 {
+		localOptions.Passport.Mode = tools.ModeLive
+		localOptions.Passport.Transport = "epf"
+	}
 
 	var dumpIndex *dump.Index
 	if *dumpDir != "" {
@@ -418,17 +513,20 @@ func main() {
 	versionCtx, versionCancel := context.WithCancel(context.Background())
 	defer versionCancel()
 	versionDone := make(chan struct{})
-	if localOptions.Passport.Mode == tools.ModeOffline || len(connections) > 0 {
+	if localOptions.Passport.Mode == tools.ModeOffline || len(connections) > 0 || client == nil {
 		close(versionDone)
 	} else {
 		go func() { defer close(versionDone); checkExtensionVersion(versionCtx, client, versionNoticeOutput) }()
 	}
 
 	s := server.NewWithOptions(version, client, dumpIndex, localOptions)
+	if market != nil {
+		market.register(s)
+	}
 
 	var transport mcp.Transport = &mcp.StdioTransport{}
 	if dumpIndex != nil {
-		stopRefresh := dumpIndex.StartRefresh(serveCtx, serveRefreshInterval)
+		stopRefresh := dumpIndex.StartRefresh(serveCtx, dump.ServeRefreshInterval)
 		transport = &mcp.IOTransport{
 			Reader: serveInput{ReadCloser: os.Stdin, stopRefresh: stopRefresh},
 			Writer: serveOutput{Writer: os.Stdout},
@@ -438,6 +536,9 @@ func main() {
 	interrupted := serveCtx.Err() != nil && errors.Is(runErr, context.Canceled)
 	stopSignalRestore()
 	stopServing()
+	if market != nil {
+		market.close()
+	}
 	if dumpIndex != nil {
 		if err := dumpIndex.Close(); err != nil {
 			slog.Warn("dump: closing serving index", "error", err)
@@ -1162,7 +1263,7 @@ func checkExtensionVersion(ctx context.Context, client *onec.Client, noticeOutpu
 	// shown is what any line below may put in front of a reader. got stays whole
 	// for the comparison, which bounds itself; the LOG does not, and it is a file
 	// openAppendLog restarts once it reaches logRollAtBytes.
-	shown := versionForLog(got)
+	shown := versionForLog(client.SafePublicationText(got))
 	if got == "" {
 		// An answer that carries no version is not a version mismatch. The old code
 		// let the zero value fall through to the comparison and reported got="",
@@ -1184,11 +1285,13 @@ func checkExtensionVersion(ctx context.Context, client *onec.Client, noticeOutpu
 	}
 
 	if floorOrder < 0 {
+		hint := "Check both extension configurations in 1C Designer before updating to " + expectedExtensionVersion + "."
+		if got == "0.4.8" {
+			hint = `To update a verified stock 0.4.8 to ` + expectedExtensionVersion + `, run mcp-1c --install "path\to\db".`
+		}
 		slog.Error("Extension is OLDER than this build requires, so endpoints it calls may be "+
 			"missing and some tools will fail.",
-			"got", shown, "required_at_least", minimumExtensionVersion,
-			"hint", `reinstall the bundled extension `+expectedExtensionVersion+
-				`: mcp-1c --install "path\to\db"`)
+			"got", shown, "required_at_least", minimumExtensionVersion, "hint", hint)
 		return
 	}
 

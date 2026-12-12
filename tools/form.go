@@ -109,6 +109,38 @@ type formInput struct {
 //     the consequence for form_name) or stand alone when the form is simply
 //     empty in the dump.
 func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandler {
+	return newFormStructureHandler(client, dumpDir, false)
+}
+
+// NewOfflineFormStructureHandler answers from the selected XML dump.
+func NewOfflineFormStructureHandler(dumpDir string) mcp.ToolHandler {
+	return newFormStructureHandler(nil, dumpDir, true)
+}
+
+// NewFormStructureHandlerWithConnection tries the chosen live route for an
+// ordinary form and keeps the local reply when that route is unavailable.
+func NewFormStructureHandlerWithConnection(dumpDir string, connect func(context.Context) (context.Context, *onec.Client, error)) mcp.ToolHandler {
+	return WithToolErrors(headingForm, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var input formInput
+		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil ||
+			input.ObjectType == "" || input.ObjectName == "" || dump.IsDumpOnlyFormKind(input.ObjectType) {
+			return NewFormStructureHandler(nil, dumpDir)(ctx, req)
+		}
+		ctx, client, liveErr := connect(ctx)
+		if liveErr == nil {
+			return NewFormStructureHandler(client, dumpDir)(ctx, req)
+		}
+		result, err := NewOfflineFormStructureHandler(dumpDir)(ctx, req)
+		if err == nil && result != nil {
+			result.Content = append(result.Content, &mcp.TextContent{
+				Text: "Выбранное подключение к 1С недоступно. " + liveErr.Error(),
+			})
+		}
+		return result, err
+	})
+}
+
+func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) mcp.ToolHandler {
 	return WithToolErrors(headingForm, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input formInput
 		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
@@ -118,11 +150,10 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 			return nil, fmt.Errorf("object_type and object_name are required")
 		}
 
-		// 1C does not serve these forms, so an HTTP failure would misidentify
-		// the cause. The dump supplies the form or its local refusal.
+		// 1C does not serve these forms, so the dump supplies the form or its local refusal.
 		dumpOnlyKind := dump.IsDumpOnlyFormKind(input.ObjectType)
-		if dumpOnlyKind && dumpDir == "" {
-			return nil, &formDumpOnlyRefusal{noDump: true}
+		if (offline || dumpOnlyKind) && dumpDir == "" {
+			return nil, &formDumpOnlyRefusal{noDump: true, offline: offline}
 		}
 
 		// Hit the 1C HTTP endpoint for the form's Name and Title (Synonym).
@@ -132,7 +163,7 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		// kind goes as the service's case-sensitive table of kinds spells it.
 		endpoint := fmt.Sprintf("/form/%s/%s", dump.CanonicalKind(input.ObjectType), dump.NFC(input.ObjectName))
 		var httpErr error
-		if !dumpOnlyKind {
+		if !offline && !dumpOnlyKind {
 			if client == nil {
 				httpErr = errors.New("transport_unavailable")
 			} else {
@@ -212,11 +243,11 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 				// dump is a local file tree, so its form list stays valid and
 				// actionable even when the 1C service is unreachable.
 				return nil, dumpErr
-			case dumpOnlyKind:
+			case offline || dumpOnlyKind:
 				// The dump is the only source for this kind and it did not answer.
 				// The cause travels as a CODE from the closed set, for the reason
 				// given on the next case.
-				return nil, &formDumpOnlyRefusal{reason: classifyDumpLegFailure(dumpErr)}
+				return nil, &formDumpOnlyRefusal{reason: classifyDumpLegFailure(dumpErr), offline: offline}
 			case httpErr != nil:
 				// Both sources failed. The HTTP error is wrapped so the renderer
 				// still classifies it with errors.As and answers about the 1C
@@ -257,6 +288,9 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		}
 
 		text := formatFormStructure(&form, dynamicLists)
+		if offline {
+			text += "\n\nИсточник: XML-выгрузка.\n"
+		}
 		// bodyHasComposition is read off the SAME predicate formatFormStructure
 		// renders the sections from, so a note about what is shown above cannot
 		// drift from what is actually printed. Every note below that says
@@ -295,10 +329,18 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		// would additionally SWALLOW one of them if that guarantee ever broke,
 		// and a note going missing is harder to notice than one too many.
 		if dumpRead.partial {
-			text += formPartialParseNote(bodyHasComposition, !dumpOnlyKind)
+			if offline {
+				text += "> Файл Form.xml прочитан не полностью. Разбор остановился на ошибке XML. Ответ содержит сведения из прочитанной части файла. Проверьте полноту выгрузки.\n"
+			} else {
+				text += formPartialParseNote(bodyHasComposition, !dumpOnlyKind)
+			}
 		}
 		if dumpRead.noFormRoot {
-			text += formNoFormRootNote(bodyHasComposition, !dumpOnlyKind)
+			if offline {
+				text += "> Файл Form.xml прочитан целиком. В нём отсутствует элемент `Form`. Проверьте содержимое выгрузки.\n"
+			} else {
+				text += formNoFormRootNote(bodyHasComposition, !dumpOnlyKind)
+			}
 		}
 		if len(dumpRead.unknownElements) > 0 {
 			text += formUnknownElementsNote(dumpRead.unknownElements)
@@ -308,7 +350,11 @@ func NewFormStructureHandler(client *onec.Client, dumpDir string) mcp.ToolHandle
 		// It also stands alone, for the form that is simply empty in the dump:
 		// that file is read whole, holds a form, and sets neither flag.
 		if namedFormWithoutStructure {
-			text += formNameNoStructureNote(serviceNamedForm, !dumpOnlyKind)
+			if offline {
+				text += "> Форма, указанная в `form_name`, найдена в выгрузке. Из её XML состав формы прочитать не удалось.\n"
+			} else {
+				text += formNameNoStructureNote(serviceNamedForm, !dumpOnlyKind)
+			}
 		}
 		return textResult(text), nil
 	})
@@ -816,6 +862,7 @@ func withDumpLegReason(err error, reason dumpLegReason) error {
 // that failed, after an HTTP error this refusal does not have. renderFailure
 // gives it its own lines.
 type formDumpOnlyRefusal struct {
+	offline bool
 	// noDump: the server runs without --dump, so there was nothing to read from.
 	noDump bool
 	// reason: why the dump did not supply the form. Read only when noDump is

@@ -336,6 +336,11 @@ type generationInput struct {
 	ctx                context.Context
 	observedAt         time.Time
 	verifiedAt         *time.Time
+	progress           *IndexProgress
+	published          *bool
+	protected          *bool
+	source             *dumpSourceProbe
+	force              bool
 }
 
 func (input generationInput) context() context.Context {
@@ -350,14 +355,27 @@ func (opts IndexOptions) observeGeneration(dir string) (generationInput, error) 
 }
 
 func (opts IndexOptions) observeGenerationContext(ctx context.Context, dir string) (generationInput, error) {
-	input := generationInput{ctx: ctx, observedAt: time.Now()}
-	if err := ctx.Err(); err != nil {
+	return opts.observeSelectedGeneration(ctx, dir, nil)
+}
+
+func (opts IndexOptions) observeSelectedGeneration(ctx context.Context, dir string, probe *dumpSourceProbe) (generationInput, error) {
+	input := generationInput{ctx: ctx, observedAt: time.Now(), source: probe}
+	if err := input.checkPublication(); err != nil {
 		return input, err
 	}
 	input.layout = opts.detectExtensionLayout(dir)
 	var err error
 	input.sig, err = signGenerationContext(ctx, dir, input.layout, dumpIndexSchemaVersion, zapSegmentVersion, &input)
-	return input, err
+	if err != nil {
+		return input, err
+	}
+	if err := input.checkPublication(); err != nil {
+		return input, err
+	}
+	if probe != nil && !probe.source.XML && probe.modules == 0 {
+		return input, ErrUnrecognizedDump
+	}
+	return input, nil
 }
 
 // observeGenerationForVerification lets tests hold or fail the final source sample.
@@ -440,7 +458,15 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	var rootReal string
 	regular := true
 	hasIndexableModule := false
-	err := visitBSLFiles(ctx, dir, readDumpDir, func(f bslFile) error {
+	var probe *dumpSourceProbe
+	var inspectXML func(string)
+	if observed != nil {
+		probe = observed.source
+		if probe != nil {
+			inspectXML = probe.inspectXML
+		}
+	}
+	err := visitDumpFiles(ctx, dir, readDumpDir, func(f bslFile) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -450,6 +476,9 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 		}
 		files = append(files, generationFile{f.rel, info.ModTime().UnixMilli(), info.Size()})
 		mode := info.Mode()
+		if probe != nil && selectedBSLPath(dir, f.path, mode) {
+			probe.modules++
+		}
 		regular = regular && mode.IsRegular()
 		if mode&fs.ModeSymlink != 0 {
 			if err := ctx.Err(); err != nil {
@@ -469,7 +498,7 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 			hasIndexableModule = true
 		}
 		return nil
-	})
+	}, inspectXML)
 	if err != nil {
 		return "", fmt.Errorf("computing dump signature: %w", err)
 	}
@@ -585,7 +614,7 @@ func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegist
 
 	go func() {
 		defer close(idx.done)
-		if err := idx.loadNamesReadOnly(genDir, sourceHasModules); err != nil {
+		if err := idx.loadNamesReadOnly(genDir, sourceHasModules, false); err != nil {
 			idx.setBuildErr(err)
 			return
 		}
@@ -755,9 +784,20 @@ func (idx *Index) FinishServeOpen(cacheDir string, gen *ServeGeneration, prepErr
 		return
 	}
 	idx.reloadLayout.Store(&gen.layout)
-	if err := idx.loadNamesReadOnly(genDir, gen.sourceHasModules); err != nil {
+	if err := idx.loadNamesReadOnly(genDir, gen.sourceHasModules, gen.source != nil); err != nil {
 		idx.setBuildErr(err)
 		return
+	}
+	if gen.source != nil {
+		if err := gen.source.checkCurrentRoot(); err != nil {
+			idx.setBuildErr(err)
+			return
+		}
+		if len(idx.names) != gen.source.modules {
+			idx.setBuildErr(errors.New("число модулей выгрузки не совпадает с открытым индексом. Перестройте индекс или выберите другой кеш"))
+			return
+		}
+		idx.source = gen.source.source
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
 	// Issue #53: ordinary serve opens bypass BuildCache, so record the same
@@ -1033,37 +1073,35 @@ func (opts IndexOptions) GCGenerations(dir, cacheDir, keepGensig string) ([]stri
 // rename, and attachReadOnlyShards refuses a shardless generation that has lost it.
 // Neither branch ends with a deleted generation that something is serving.
 func removeUnheldGeneration(gensDir, name string, retryClaim bool) (bool, error) {
-	genDir := filepath.Join(gensDir, name)
-
-	allowed, err := canClaimGenerationForRemoval(genDir)
-	if err != nil || !allowed {
-		return false, err
-	}
-
-	claimed, err := claimGenerationForRemoval(gensDir, name, retryClaim)
+	claimed, err := reserveUnheldGeneration(gensDir, name, retryClaim)
 	if err != nil || claimed == "" {
 		return false, err
 	}
-
-	live, err := generationHasLiveReader(claimed)
-	if err != nil || live {
-		// Someone claimed it in the window between the first scan and the rename.
-		// Put it back where its holder expects it.
-		if rbErr := os.Rename(claimed, genDir); rbErr != nil {
-			slog.Error("GC: a reader claimed a generation while it was being removed and it could not be "+
-				"moved back; the holder keeps serving from its open files, and the directory is reclaimed "+
-				"once that holder exits",
-				"gen", name, "claimed", claimed, "error", rbErr)
-		} else {
-			slog.Info("GC: a reader claimed a generation while it was being removed; kept it", "gen", name)
-		}
-		return false, err
-	}
-
 	if err := os.RemoveAll(claimed); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func reserveUnheldGeneration(gensDir, name string, retryClaim bool) (string, error) {
+	genDir := filepath.Join(gensDir, name)
+	allowed, err := canClaimGenerationForRemoval(genDir)
+	if err != nil || !allowed {
+		return "", err
+	}
+	claimed, err := claimGenerationForRemoval(gensDir, name, retryClaim)
+	if err != nil || claimed == "" {
+		return "", err
+	}
+	live, err := generationHasLiveReader(claimed)
+	if err != nil || live {
+		// A reader claimed the generation after our first check. Put it back.
+		if restoreErr := os.Rename(claimed, genDir); restoreErr != nil {
+			return "", errors.Join(err, fmt.Errorf("restoring held generation from %s: %w", claimed, restoreErr))
+		}
+		return "", err
+	}
+	return claimed, nil
 }
 
 func canClaimGenerationForRemoval(genDir string) (bool, error) {
@@ -1346,7 +1384,7 @@ func buildDirStale(tmpDir string, cutoff time.Time) bool {
 
 // loadNamesReadOnly installs the stored document IDs without consulting the
 // live dump for names or running the warm-start diff.
-func (idx *Index) loadNamesReadOnly(genDir string, sourceHasModules bool) (err error) {
+func (idx *Index) loadNamesReadOnly(genDir string, sourceHasModules, verifyDocuments bool) (err error) {
 	loaded := false
 	defer func() {
 		if loaded {
@@ -1367,6 +1405,11 @@ func (idx *Index) loadNamesReadOnly(genDir string, sourceHasModules bool) (err e
 	names, pathByName, pathToDocID, err := readGenerationNames(idx.dir, genDir, idx.shards, sourceHasModules)
 	if err != nil {
 		return err
+	}
+	if verifyDocuments {
+		if err := verifyGenerationDocuments(idx.shards, names); err != nil {
+			return err
+		}
 	}
 	idx.mu.Lock()
 	idx.names, idx.pathByName, idx.pathToDocID = names, pathByName, pathToDocID
@@ -1500,14 +1543,20 @@ const (
 
 func (opts IndexOptions) produceGeneration(dir, cpath string, input generationInput, seed string, claim buildClaim) (*readerRegistration, generationBuildKind, error) {
 	ctx := input.context()
-	if err := ctx.Err(); err != nil {
+	if err := input.checkPublication(); err != nil {
 		return nil, generationReused, err
 	}
 	gensig := input.sig
 	genDir := generationDir(cpath, gensig)
 	if generationReadyDir(genDir) {
-		reg, err := claimBuiltGeneration(genDir, claim)
-		return reg, generationReused, err
+		if !input.force {
+			reg, err := claimBuiltGeneration(genDir, claim)
+			return reg, generationReused, err
+		}
+		if allowed, err := canClaimGenerationForRemoval(genDir); !allowed {
+			reg, reuseErr := reuseProtectedGeneration(genDir, input, claim, err)
+			return reg, generationReused, reuseErr
+		}
 	}
 
 	gensDir := generationsDir(cpath)
@@ -1517,6 +1566,10 @@ func (opts IndexOptions) produceGeneration(dir, cpath string, input generationIn
 
 	tmpDir, err := os.MkdirTemp(gensDir, buildTmpPrefix+gensig+"-")
 	if err != nil {
+		if input.force && generationReadyDir(genDir) && (errors.Is(err, os.ErrPermission) || probeProvesReadOnlyFilesystem(err)) {
+			reg, reuseErr := reuseProtectedGeneration(genDir, input, claim, err)
+			return reg, generationReused, reuseErr
+		}
 		return nil, generationReused, input.generationWriteError(fmt.Errorf("creating generation temp dir: %w", err))
 	}
 	committed := false
@@ -1575,6 +1628,11 @@ func (opts IndexOptions) produceGeneration(dir, cpath string, input generationIn
 	if err := opts.verifyGenerationSource(dir, input); err != nil {
 		return nil, generationReused, fmt.Errorf("verifying generation %q before publication: %w", gensig, err)
 	}
+	if input.force {
+		if err := validateStagedGeneration(dir, tmpDir, input.hasIndexableModule); err != nil {
+			return nil, generationReused, fmt.Errorf("opening replacement generation %q: %w", gensig, err)
+		}
+	}
 
 	// An empty-dump build writes no shards/manifest; ensure the dir exists so the
 	// sentinel can be written and the (empty) generation is still adoptable.
@@ -1601,26 +1659,55 @@ func (opts IndexOptions) produceGeneration(dir, cpath string, input generationIn
 		}
 	}
 
-	// Adopt atomically. If another builder adopted the same gensig first, the
-	// rename fails (target non-empty); treat an existing READY generation as
-	// success and let the deferred cleanup drop our temp dir.
-	if err := ctx.Err(); err != nil {
+	if err := input.checkPublication(); err != nil {
 		reg.Close()
 		return nil, generationReused, err
 	}
+	// Only move the previous copy after the candidate has opened successfully.
+	var previous string
+	if input.force {
+		if _, statErr := os.Stat(genDir); !errors.Is(statErr, os.ErrNotExist) {
+			previous, err = reserveUnheldGeneration(gensDir, gensig, true)
+			if err != nil || previous == "" {
+				reg.Close()
+				if generationReadyDir(genDir) {
+					existing, reuseErr := reuseProtectedGeneration(genDir, input, claim, err)
+					return existing, generationReused, reuseErr
+				}
+				if err != nil {
+					return nil, generationReused, err
+				}
+				return nil, generationReused, fmt.Errorf("generation %q changed during replacement", gensig)
+			}
+		}
+	}
+
+	if err := input.checkPublication(); err != nil {
+		reg.Close()
+		return nil, generationReused, restorePreviousGeneration(previous, genDir, err)
+	}
+
+	// Adopt atomically. If another builder adopted the same gensig first, the
+	// rename fails (target non-empty); treat an existing READY generation as
+	// success and let the deferred cleanup drop our temp dir.
 	if err := os.Rename(tmpDir, genDir); err != nil {
 		// The claim never reached the arena. Close removes it from the temp dir it
 		// is still in, and does not block, because its heartbeat never started.
 		reg.Close()
 		if generationReadyDir(genDir) {
+			removeReplacedGeneration(previous)
 			reg, err := claimBuiltGeneration(genDir, claim)
 			return reg, generationReused, err
 		}
-		return nil, generationReused, fmt.Errorf("adopting generation %q: %w", gensig, err)
+		return nil, generationReused, fmt.Errorf("adopting generation %q: %w", gensig, restorePreviousGeneration(previous, genDir, err))
 	}
 	committed = true
+	if input.published != nil {
+		*input.published = true
+	}
 	// The entry moved with the directory; only now does reg.path name a real file.
 	reg.start()
+	removeReplacedGeneration(previous)
 	slog.Info("Built and adopted index generation", "gen", gensig, "dir", genDir, "incremental", kind == generationIncremental)
 	return reg, kind, nil
 }
@@ -1660,55 +1747,111 @@ func claimBuiltGeneration(genDir string, claim buildClaim) (*readerRegistration,
 	return claimOrServeUnprotected(genDir), nil
 }
 
-// forceDropGeneration removes the immutable generation directory genDir to force a
-// COLD rebuild of gensig, but ONLY when no live reader currently holds it. It is the
-// single force-drop primitive shared by the legacy in-memory reindex
-// (reindexGeneration) and the concurrent serve reindex (ForceRebuildGeneration).
-//
-// The live-reader check is the core safety property: when a co-located process has
-// this generation memory-mapped (generationHasLiveReader), the drop is SKIPPED so
-// the holder's shard files are never yanked — on Windows an mmap-held file cannot be
-// deleted at all, and on unix deleting it would corrupt the holder's view. A skipped
-// (or failed) drop is deliberately non-fatal: the BuildGeneration call that follows
-// then no-ops on the still-READY gensig, so the existing generation simply keeps
-// serving. Forcing a genuine rebuild in that case requires stopping the other
-// servers on this dump first.
-func forceDropGeneration(genDir, gensig string) {
-	if _, err := os.Stat(genDir); os.IsNotExist(err) {
-		return // nothing built yet — a cold --reindex has nothing to drop
+func (input generationInput) checkPublication() error {
+	if input.ctx != nil {
+		if err := input.ctx.Err(); err != nil {
+			return err
+		}
 	}
-	// Goes through the same claim-by-rename removal GCGenerations uses, so a
-	// --reindex can no more yank a generation a co-located process claimed
-	// mid-drop than a background GC can.
-	dropped, err := removeUnheldGeneration(filepath.Dir(genDir), filepath.Base(genDir), true)
-	if err != nil {
-		slog.Error("reindex: refusing to drop the current generation before a rebuild; "+
-			"BuildGeneration will reuse it if it is still adoptable", "gen", gensig, "error", err)
-		return
+	return input.source.checkCurrentRoot()
+}
+
+func restorePreviousGeneration(previous, genDir string, err error) error {
+	if previous != "" {
+		if restoreErr := os.Rename(previous, genDir); restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("restoring prior generation from %s: %w", previous, restoreErr))
+		}
 	}
-	if !dropped {
-		slog.Warn("reindex: a live reader holds the current generation; serving the "+
-			"existing generation WITHOUT an in-place rebuild (stop other servers on this "+
-			"dump to force a full rebuild)", "gen", gensig)
+	return err
+}
+
+func removeReplacedGeneration(previous string) {
+	if previous != "" {
+		if err := os.RemoveAll(previous); err != nil {
+			slog.Warn("reindex: could not remove the replaced generation", "path", previous, "error", err)
+		}
 	}
 }
 
-// ForceRebuildGeneration forces a COLD rebuild of the immutable generation for
-// gensig and returns once a fresh generation is READY (or a live reader made the
-// drop a no-op — see below). It is the concurrent serve path's equivalent of the
-// legacy reindexGeneration force-rebuild: `serve --reindex` must rebuild even when
-// the dump content is unchanged (the operator is recovering a suspected-corrupt
-// cache), but a plain BuildGeneration is content-addressed and no-ops on an
-// already-READY gensig. This drops the current generation first (via
-// forceDropGeneration, which respects live readers) and then rebuilds it.
-//
-// Concurrency: when another co-located process is actively serving this exact
-// gensig, forceDropGeneration skips the drop and the subsequent build no-ops, so
-// the in-use generation is preserved and this caller serves it as-is rather than
-// yanking it from the other process.
-//
-// IT PUBLISHES AN UNCLAIMED GENERATION; see AdoptFlatGeneration for why a caller
-// that intends to serve the result must use PrepareServeGeneration instead.
+func reuseProtectedGeneration(genDir string, input generationInput, claim buildClaim, reason error) (*readerRegistration, error) {
+	if input.protected != nil {
+		*input.protected = true
+	}
+	if reason != nil {
+		slog.Error("reindex: refusing to drop the current generation before a rebuild; "+
+			"reusing the existing generation", "gen", input.sig, "error", reason)
+	} else {
+		slog.Warn("reindex: a live reader holds the current generation; serving the "+
+			"existing generation WITHOUT an in-place rebuild (stop other servers on this "+
+			"dump to force a full rebuild)", "gen", input.sig)
+	}
+	return claimBuiltGeneration(genDir, claim)
+}
+
+func verifyGenerationDocuments(shards []bleve.Index, names []string) error {
+	missing := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		missing[name] = struct{}{}
+	}
+	for i, shard := range shards {
+		if len(missing) == 0 {
+			break
+		}
+		if err := verifyShardDocuments(shard, missing); err != nil {
+			return fmt.Errorf("reading document IDs from shard %d: %w", i, err)
+		}
+	}
+	if len(missing) != 0 {
+		return fmt.Errorf("индекс неполный: в шардах отсутствует %d из %d модулей манифеста. Перестройте индекс или выберите другой кеш", len(missing), len(names))
+	}
+	return nil
+}
+
+func verifyShardDocuments(shard bleve.Index, missing map[string]struct{}) error {
+	index, err := shard.Advanced()
+	if err != nil {
+		return err
+	}
+	reader, err := index.Reader()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	ids, err := reader.DocIDReaderAll()
+	if err != nil {
+		return err
+	}
+	defer ids.Close()
+	for len(missing) != 0 {
+		id, err := ids.Next()
+		if err != nil || id == nil {
+			return err
+		}
+		name, err := reader.ExternalID(id)
+		if err != nil {
+			return err
+		}
+		delete(missing, NFC(name))
+	}
+	return nil
+}
+
+func validateStagedGeneration(dir, genDir string, sourceHasModules bool) error {
+	shards, err := openGenerationShards(genDir)
+	if err != nil {
+		return err
+	}
+	names, _, _, err := readGenerationNames(dir, genDir, shards, sourceHasModules)
+	if err == nil {
+		err = verifyGenerationDocuments(shards, names)
+	}
+	return errors.Join(err, closeCachedShards(shards))
+}
+
+// ForceRebuildGeneration builds a fresh copy for the current signature and
+// replaces the old copy only when no live reader holds it. If the existing
+// generation is protected, it remains usable and this call succeeds as before.
+// Call PrepareServeGeneration when a reader claim must travel with the result.
 func ForceRebuildGeneration(dir, cacheDir, gensig string) error {
 	cpath, err := cachePath(dir, cacheDir)
 	if err != nil {
@@ -1726,28 +1869,9 @@ func ForceRebuildGeneration(dir, cacheDir, gensig string) error {
 	return err
 }
 
-// forceRebuildGeneration is ForceRebuildGeneration plus the option to come away
-// HOLDING the rebuilt generation. It returns a live registration only for
-// withClaim, and only on success; the caller owns it and must Close it.
-//
-// The drop-then-build shape means the claim can come from either of two places.
-// A drop that went through leaves nothing behind, so the build produces the
-// generation and claims it inside its own temp dir — no window. A drop that was
-// SKIPPED (a co-located process still holds this exact generation) leaves the
-// existing generation in place, the build no-ops on it, and the claim is then the
-// ordinary post-adopt one on a generation that was already published. Both cases
-// come back through buildGeneration, which picks the right one.
 func (opts IndexOptions) forceRebuildGeneration(dir, cpath string, input generationInput, claim buildClaim) (*readerRegistration, error) {
-	gensig := input.sig
-	if err := input.context().Err(); err != nil {
-		return nil, err
-	}
-	forceDropGeneration(generationDir(cpath, gensig), gensig)
-	reg, err := opts.buildGeneration(dir, cpath, input, claim)
-	if err != nil {
-		return nil, fmt.Errorf("force-rebuild: building generation %q: %w", gensig, err)
-	}
-	return reg, nil
+	input.force = true
+	return opts.buildGeneration(dir, cpath, input, claim)
 }
 
 var buildFullGeneration = IndexOptions.buildSampledGenerationInto
@@ -1759,6 +1883,7 @@ func (opts IndexOptions) buildSampledGenerationInto(input generationInput, dumpD
 	defer cancel()
 	idx := &Index{
 		dir:           dumpDir,
+		progress:      input.progress,
 		options:       opts,
 		alias:         bleve.NewIndexAlias(),
 		contentByName: make(map[string]cachedModule),
@@ -1796,7 +1921,12 @@ func (opts IndexOptions) buildSampledGenerationInto(input generationInput, dumpD
 			ids[file.rel] = entry.DocID
 		}
 		idx.installBSLPaths(dumpDir, paths, ids)
-		idx.buildLoadedShards(targetDir, true, source, false)
+		idx.buildLoadedShards(targetDir, true, source, false, input.source)
+	} else if input.source != nil {
+		if err := idx.loadBSLPathsWithSource(dumpDir, input.source); err != nil {
+			return nil, generationSourceError{err}
+		}
+		idx.buildLoadedShards(targetDir, true, nil, true, input.source)
 	} else {
 		idx.buildShards(targetDir, true, false)
 	}
@@ -1815,6 +1945,9 @@ func (opts IndexOptions) buildSampledGenerationInto(input generationInput, dumpD
 		if err := s.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	if input.source != nil && len(idx.names) != input.source.modules {
+		return nil, errors.Join(firstErr, errors.New("состав модулей изменился во время индексации. Повторите операцию"))
 	}
 	if firstErr != nil || manifest == nil || len(manifest.Files) == 0 {
 		return nil, firstErr

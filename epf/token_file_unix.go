@@ -4,8 +4,10 @@ package epf
 
 import (
 	"errors"
-	"golang.org/x/sys/unix"
 	"os"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func openPrivateToken(path string) (*os.File, error) {
@@ -30,7 +32,7 @@ func openCodeFile(path string) (*os.File, bool, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	created := err == nil
 	if os.IsExist(err) {
-		f, err = os.OpenFile(path, os.O_RDWR, 0)
+		f, err = os.OpenFile(path, os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	}
 	if err != nil {
 		return nil, false, codeFileError()
@@ -43,13 +45,18 @@ func openCodeFile(path string) (*os.File, bool, error) {
 }
 
 func validateCodeFile(f *os.File, path string) error {
-	expected, err := os.Lstat(path)
-	if err != nil || !expected.Mode().IsRegular() || expected.Mode().Perm() != 0600 {
+	actual, err := f.Stat()
+	if err != nil || !privateCodeFileInfo(actual) || !privateCodeFileACL(int(f.Fd())) {
 		return codeFileError()
 	}
-	actual, err := f.Stat()
-	if err != nil || !actual.Mode().IsRegular() || actual.Mode().Perm() != 0600 || !os.SameFile(expected, actual) {
+	expected, err := os.Lstat(path)
+	if err != nil || !expected.Mode().IsRegular() || !os.SameFile(expected, actual) {
 		return codeFileError()
 	}
 	return nil
+}
+
+func privateCodeFileInfo(info os.FileInfo) bool {
+	stat := info.Sys().(*syscall.Stat_t)
+	return info.Mode().IsRegular() && info.Mode().Perm() == 0600 && int(stat.Uid) == os.Geteuid() && stat.Nlink == 1
 }

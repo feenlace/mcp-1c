@@ -55,8 +55,13 @@ func boolPtr(b bool) *bool { return &b }
 // state is read after the reload, so the notice describes the generation the call
 // leaves attached. See index_notice.go.
 func NewReloadDumpHandler(index *dump.Index) mcp.ToolHandler {
+	return NewObservedReloadDumpHandler(index, index.ReloadContext)
+}
+
+// NewObservedReloadDumpHandler uses the owner of the served index for reloads.
+func NewObservedReloadDumpHandler(index *dump.Index, reload func(context.Context) (dump.ReloadReport, error)) mcp.ToolHandler {
 	return withIndexProtectionNotice(index, WithToolErrors(headingReload, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		rep, err := index.ReloadContext(ctx)
+		rep, err := reload(ctx)
 		if err != nil {
 			// The Russian prefix this used to carry is now the heading, so
 			// repeating it here would print the same sentence twice.

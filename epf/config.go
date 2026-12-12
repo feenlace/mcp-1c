@@ -22,6 +22,18 @@ type Connection struct {
 	Legacy                                       bool
 }
 
+// WebOriginError identifies the rejected origin while preserving its diagnostic.
+type WebOriginError struct{ Err error }
+
+func (e WebOriginError) Error() string { return e.Err.Error() }
+func (e WebOriginError) Unwrap() error { return e.Err }
+
+// CodeFileError identifies an unavailable code path while preserving its diagnostic.
+type CodeFileError struct{ Err error }
+
+func (e CodeFileError) Error() string { return e.Err.Error() }
+func (e CodeFileError) Unwrap() error { return e.Err }
+
 func configurationError() error {
 	return errors.New("epf_configuration_invalid: use one unnamed --epf-listen/--epf-token-file pair, or repeat both as NAME=VALUE with unique lowercase names, loopback ports and dedicated private files; name each optional --epf-web-origin too; do not mix named and unnamed flags")
 }
@@ -37,6 +49,9 @@ func validName(s string) bool {
 	}
 	return true
 }
+
+// ValidName reports whether name can identify a named EPF connection.
+func ValidName(name string) bool { return validName(name) }
 
 // Connections validates the entire configuration before any file is reserved.
 func Connections(listens, files, origins ConnectionFlags) ([]Connection, error) {
@@ -109,7 +124,7 @@ func Connections(listens, files, origins ConnectionFlags) ([]Connection, error) 
 		}
 		addresses[listen] = true
 		if err := validateWebOrigin(om[name]); err != nil {
-			return nil, err
+			return nil, WebOriginError{Err: err}
 		}
 		abs, err := filepath.Abs(file)
 		if err != nil {
@@ -117,7 +132,7 @@ func Connections(listens, files, origins ConnectionFlags) ([]Connection, error) 
 		}
 		parent, err := filepath.EvalSymlinks(filepath.Dir(abs))
 		if err != nil {
-			return nil, codeFileError()
+			return nil, CodeFileError{Err: codeFileError()}
 		}
 		canonical := filepath.Join(parent, filepath.Base(abs))
 		if paths[canonical] {
@@ -132,7 +147,7 @@ func Connections(listens, files, origins ConnectionFlags) ([]Connection, error) 
 			}
 			infos = append(infos, info)
 		} else if !os.IsNotExist(err) {
-			return nil, codeFileError()
+			return nil, CodeFileError{Err: codeFileError()}
 		}
 		endpoint := "epf://" + name
 		if !named {

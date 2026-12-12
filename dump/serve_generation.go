@@ -38,6 +38,8 @@ type ServeGeneration struct {
 	options          IndexOptions
 	layout           extensionLayout
 	sourceHasModules bool
+	source           *dumpSourceProbe
+	cacheUse         CacheDisposition
 	reg              *readerRegistration
 }
 
@@ -112,10 +114,24 @@ func PrepareServeGeneration(ctx context.Context, dumpDir, cacheDir string, reind
 
 // PrepareServeGeneration claims a generation from the selected cache directory.
 func (opts IndexOptions) PrepareServeGeneration(ctx context.Context, dumpDir, cacheDir string, reindex bool) (*ServeGeneration, error) {
-	input, err := opts.observeGenerationContext(ctx, dumpDir)
+	return opts.prepareServeGeneration(ctx, dumpDir, cacheDir, reindex, nil, nil)
+}
+
+func (opts IndexOptions) prepareServeGeneration(ctx context.Context, dumpDir, cacheDir string, reindex bool, progress *IndexProgress, probe *dumpSourceProbe) (*ServeGeneration, error) {
+	progress.begin(IndexWalking, 0)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	input, err := opts.observeSelectedGeneration(ctx, dumpDir, probe)
 	if err != nil {
+		if probe != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("computing dump signature for %s: %w", dumpDir, err)
 	}
+	input.progress = progress
+	var published, protected bool
+	input.published, input.protected = &published, &protected
 
 	gensig := input.sig
 	cpath, err := opts.CacheDir(dumpDir, cacheDir)
@@ -163,25 +179,16 @@ func (opts IndexOptions) PrepareServeGeneration(ctx context.Context, dumpDir, ca
 	}
 
 	slog.Info("serve index: building generation", "dump", dumpDir, "gensig", gensig, "reindex", reindex)
+	var reg *readerRegistration
 	if reindex {
-		// A reindex must FORCE a cold rebuild of the current signature even when the
-		// dump content is unchanged (the operator is recovering a suspected-corrupt
-		// cache). A plain build is content-addressed and no-ops on an already-READY
-		// gensig, so it would rebuild nothing. forceRebuildGeneration drops the current
-		// generation first — but only when no co-located process is still serving this
-		// exact generation, so a concurrent reader is never yanked (in that case the
-		// drop is skipped and the build no-ops, preserving the in-use generation).
-		reg, rErr := opts.forceRebuildGeneration(dumpDir, cpath, input, withClaim)
-		if rErr != nil {
-			return nil, fmt.Errorf("force-rebuilding dump generation for %s: %w", dumpDir, rErr)
+		reg, err = opts.forceRebuildGeneration(dumpDir, cpath, input, withClaim)
+	} else {
+		var seed string
+		if input.regular && len(input.files) != 0 {
+			seed = latestGenerationSeed(cpath, gensig)
 		}
-		return opts.heldGeneration(cpath, input, reg)
+		reg, _, err = opts.produceGeneration(dumpDir, cpath, input, seed, withClaim)
 	}
-	var seed string
-	if input.regular && len(input.files) != 0 {
-		seed = latestGenerationSeed(cpath, gensig)
-	}
-	reg, _, err := opts.produceGeneration(dumpDir, cpath, input, seed, withClaim)
 	if err != nil {
 		return nil, fmt.Errorf("building dump generation for %s: %w", dumpDir, err)
 	}
@@ -227,5 +234,15 @@ func (opts IndexOptions) heldGeneration(cpath string, input generationInput, reg
 		return nil, fmt.Errorf("the prepared generation %s carries no reader claim, so it cannot be served",
 			gensig)
 	}
-	return &ServeGeneration{gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, sourceHasModules: input.hasIndexableModule, reg: reg}, nil
+	use := CacheReused
+	switch {
+	case input.published != nil && *input.published:
+		use = CacheBuilt
+	case input.protected != nil && *input.protected:
+		use = CacheKept
+	}
+	return &ServeGeneration{
+		gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, sourceHasModules: input.hasIndexableModule,
+		reg: reg, source: input.source, cacheUse: use,
+	}, nil
 }

@@ -1,0 +1,502 @@
+const disconnectedMessage = "Окно потеряло связь со службой. Откройте настройки заново.";
+const theme = document.querySelector("#theme");
+const csrf = document.querySelector('meta[name="csrf-token"]').content;
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+let chosenTheme = document.documentElement.dataset.theme;
+
+const toastHost = document.getElementById("action-toasts");
+const toastCounter = toastHost?.querySelector("#toast-queue-count");
+const toastList = toastHost?.querySelector("#toast-list") ?? toastHost;
+const counterReserve = toastCounter ? parseFloat(getComputedStyle(toastCounter).height) + parseFloat(getComputedStyle(toastHost).rowGap) : 0;
+const minimumToastHeight = 34;
+const shownToasts = [];
+const toastQueue = [];
+const motion = matchMedia("(prefers-reduced-motion: no-preference)");
+const narrow = matchMedia("(max-width: 760px)");
+let nextToastOrder = 0;
+let toastBudget = 0;
+let toastAnimation;
+
+const urgent = kind => kind === "error" || kind === "warning";
+const toastExpanded = () => toastCounter?.getAttribute("aria-expanded") === "true";
+const compactToastLimit = () => narrow.matches ? 2 : 3;
+
+function renderToastControl(overflow) {
+  if (!toastCounter) return;
+  const expanded = toastExpanded();
+  toastCounter.hidden = !expanded && !overflow;
+  if (toastCounter.hidden) return;
+  const count = `${shownToasts.length} из ${shownToasts.length + toastQueue.length}`;
+  toastCounter.textContent = expanded ? "Свернуть" : count;
+  toastCounter.setAttribute("aria-label", expanded ? "Свернуть уведомления" : `${count} уведомлений. Показать очередь`);
+}
+
+function pauseToast(item) {
+  clearTimeout(item.timer);
+  item.timer = undefined;
+  if (item.deadline) item.remaining = Math.max(0, item.deadline - performance.now());
+  item.deadline = 0;
+}
+
+function updateToastTimer(item) {
+  pauseToast(item);
+  if (toastExpanded() || !item.node.isConnected || item.closing || item.node.matches(":hover") || item.node.contains(document.activeElement)) return;
+  item.deadline = performance.now() + item.remaining;
+  const timer = setTimeout(() => {
+    if (item.timer === timer) closeToast(item);
+  }, item.remaining);
+  item.timer = timer;
+}
+
+function focusAfterToast(index, trigger, scrollToTrigger = false) {
+  const neighbor = shownToasts.slice(index).find(item => !item.closing) ?? shownToasts.slice(0, index).reverse().find(item => !item.closing);
+  if (neighbor) neighbor.button.focus({preventScroll: !toastExpanded()});
+  else if (trigger !== document.body && trigger?.getClientRects().length && !trigger.matches(":disabled")) {
+    trigger.focus({preventScroll: !scrollToTrigger});
+  } else {
+    document.querySelector("main > section:not([hidden]) h1")?.focus({preventScroll: !scrollToTrigger});
+  }
+}
+
+function detachToast(item) {
+  pauseToast(item);
+  clearTimeout(item.exitTimer);
+  const index = shownToasts.indexOf(item);
+  shownToasts.splice(index, 1);
+  item.node.remove();
+  delete item.node.dataset.shown;
+  item.announcement?.remove();
+  return index;
+}
+
+function closeToast(item, scrollToTrigger = false) {
+  if (!shownToasts.includes(item) || item.closing) return;
+  pauseToast(item);
+  item.closing = true;
+  const finish = () => {
+    const focused = item.node.contains(document.activeElement);
+    const index = detachToast(item);
+    fillToasts();
+    if (focused) focusAfterToast(index, item.trigger, scrollToTrigger);
+  };
+  if (motion.matches) {
+    item.node.dataset.closing = "true";
+    item.exitTimer = setTimeout(finish, 150);
+  } else {
+    finish();
+  }
+}
+
+function makeToast(item) {
+  const node = document.createElement("div");
+  node.className = "action-toast";
+  node.dataset.kind = item.kind;
+  const text = document.createElement("span");
+  text.textContent = item.text;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "toast-dismiss";
+  button.setAttribute("aria-label", "Закрыть уведомление");
+  button.textContent = "×";
+  node.append(text, button);
+  item.node = node;
+  item.button = button;
+  const updateTimer = () => updateToastTimer(item);
+  button.addEventListener("click", event => closeToast(item, event.isTrusted && event.detail === 0));
+  for (const event of ["pointerenter", "pointerleave", "focusin"]) node.addEventListener(event, updateTimer);
+  node.addEventListener("focusout", () => queueMicrotask(updateTimer));
+}
+
+function showToast(item) {
+  if (!item.node) makeToast(item);
+  let index = 0;
+  while (index < shownToasts.length && shownToasts[index].order > item.order) index++;
+  toastList.insertBefore(item.node, shownToasts[index]?.node ?? null);
+  shownToasts.splice(index, 0, item);
+  item.node.dataset.shown = "true";
+}
+
+function fitShownToasts(height) {
+  toastHost.style.setProperty("--toast-budget", `${height}px`);
+  if (toastExpanded()) return;
+  let focus;
+  const active = document.activeElement;
+  while (shownToasts.length && (shownToasts.length > compactToastLimit() || toastList.getBoundingClientRect().height > height)) {
+    const oldest = shownToasts.at(-1);
+    // Keep the focused close button when there is room for it below the newest toast.
+    const item = shownToasts.length > 2 && oldest.node.contains(active) ? shownToasts.at(-2) : oldest;
+    const focused = item.node.contains(active);
+    const index = detachToast(item);
+    if (!item.closing) toastQueue.unshift(item);
+    if (focused) focus = {item, index};
+  }
+  return focus;
+}
+
+function announceVisibleToasts() {
+  const expanded = toastExpanded();
+  const top = toastList.scrollTop;
+  const bottom = top + toastList.clientHeight;
+  for (const item of shownToasts) {
+    if (item.announced || item.closing) continue;
+    if (expanded) {
+      const rowTop = item.node.offsetTop;
+      const visible = Math.min(bottom, rowTop + item.node.offsetHeight) - Math.max(top, rowTop);
+      if (visible < Math.min(item.node.offsetHeight, toastList.clientHeight)) continue;
+    }
+    const region = toastHost.querySelector(urgent(item.kind) ? '[data-announcement="assertive"]' : '[data-announcement="polite"]');
+    item.announcement = document.createTextNode(item.text);
+    region.replaceChildren(item.announcement);
+    item.announced = true;
+  }
+}
+
+function fillToasts({deferAnnouncements = false} = {}) {
+  toastAnimation?.cancel();
+  toastAnimation = undefined;
+  const controlFocused = toastCounter && document.activeElement === toastCounter;
+  const canShowControl = toastBudget >= minimumToastHeight + counterReserve;
+  if (toastExpanded() && (!canShowControl || (!shownToasts.length && !toastQueue.length))) {
+    toastCounter.setAttribute("aria-expanded", "false");
+  }
+  const expanded = toastExpanded();
+  let focus = fitShownToasts(expanded ? toastBudget - counterReserve : toastBudget);
+  toastQueue.sort((a, b) => b.order - a.order);
+  while (toastQueue.length && toastBudget >= minimumToastHeight && (expanded || shownToasts.length < compactToastLimit())) {
+    const item = toastQueue[0];
+    showToast(item);
+    if (!expanded && toastList.getBoundingClientRect().height > toastBudget) {
+      detachToast(item);
+      break;
+    }
+    toastQueue.shift();
+  }
+  // Give cards the full space until there is overflow. Keep a card on screen when the row cannot fit with it.
+  const overflow = Boolean(toastCounter && toastQueue.length && canShowControl);
+  if (!expanded && overflow) {
+    focus = fitShownToasts(toastBudget - counterReserve) ?? focus;
+  }
+  if (expanded) {
+    // Limit the viewport to five rows even when messages wrap to different heights.
+    let height = toastBudget - counterReserve;
+    for (let i = 4; i < shownToasts.length; i++) {
+      const last = shownToasts[i].node;
+      height = Math.min(height, last.offsetTop + last.offsetHeight - shownToasts[i - 4].node.offsetTop);
+    }
+    toastList.style.setProperty("--toast-page-height", height + "px");
+  }
+  renderToastControl(overflow);
+  // Only cards that survive layout start or resume their visible lifetime.
+  for (const item of shownToasts) {
+    if (expanded) pauseToast(item);
+    else if (item.timer === undefined) updateToastTimer(item);
+  }
+  if (!deferAnnouncements) announceVisibleToasts();
+  if (focus) focusAfterToast(focus.index, focus.item.trigger);
+  else if (controlFocused && toastCounter.hidden) focusAfterToast(0, shownToasts[0]?.trigger);
+}
+
+if (toastCounter) {
+  toastList.addEventListener("scroll", announceVisibleToasts);
+  toastCounter.addEventListener("click", () => {
+    const from = toastList.getBoundingClientRect().height;
+    const expand = !toastExpanded();
+    const animate = motion.matches;
+    const deferAnnouncements = expand && animate;
+    toastCounter.setAttribute("aria-expanded", String(expand));
+    toastList.scrollTop = 0;
+    fillToasts({deferAnnouncements});
+    const to = toastList.getBoundingClientRect().height;
+    if (animate && from !== to) {
+      const animation = toastList.animate([{height: `${from}px`}, {height: `${to}px`}], {duration: 180, easing: "ease-out"});
+      toastAnimation = animation;
+      if (deferAnnouncements) {
+        animation.addEventListener("finish", () => {
+          if (toastAnimation === animation && toastExpanded()) announceVisibleToasts();
+        }, {once: true});
+      }
+    } else if (deferAnnouncements) {
+      announceVisibleToasts();
+    }
+  });
+}
+
+export function refreshToastLayout() {
+  if (!toastHost) return;
+  const viewport = window.visualViewport;
+  const height = viewport?.height ?? innerHeight;
+  const space = height + (viewport?.offsetTop ?? 0) - toastHost.getBoundingClientRect().top - 12;
+  toastBudget = Math.max(0, Math.min(height / 3, space));
+  fillToasts();
+}
+
+if (toastHost) {
+  addEventListener("resize", refreshToastLayout);
+  window.visualViewport?.addEventListener("resize", refreshToastLayout);
+  refreshToastLayout();
+}
+
+// Actions pass fixed copy and indicate when an existing live region or focused field speaks for it.
+export function notifyAction(kind, text, {key, announced = false} = {}) {
+  if (!toastHost) return;
+  const item = {kind, text, key, announced, order: nextToastOrder++, remaining: urgent(kind) ? 10000 : 4500, trigger: document.activeElement};
+  let replaceFocus = false;
+  if (key !== undefined) {
+    const queued = toastQueue.findIndex(row => row.key === key);
+    if (queued >= 0) toastQueue.splice(queued, 1);
+    const previous = shownToasts.find(row => row.key === key);
+    if (previous) {
+      replaceFocus = previous.node.contains(document.activeElement);
+      item.trigger = previous.trigger;
+      detachToast(previous);
+    }
+  }
+  showToast(item);
+  if (replaceFocus) item.button.focus({preventScroll: !toastExpanded()});
+  fillToasts();
+}
+
+export function clearActionNotice(key) {
+  const queued = toastQueue.findIndex(row => row.key === key);
+  if (queued >= 0) toastQueue.splice(queued, 1);
+  const shown = shownToasts.find(row => row.key === key);
+  if (shown) closeToast(shown);
+  else if (queued >= 0) fillToasts();
+}
+
+const copyAttempts = new WeakMap();
+
+export async function copyDisplayed({text, target, trigger, status, isCurrent, success, failure}) {
+  if (!isCurrent()) return;
+  const attempt = {};
+  copyAttempts.set(trigger, attempt);
+  const current = () => copyAttempts.get(trigger) === attempt && isCurrent();
+  clearActionNotice(trigger);
+  status.textContent = "";
+  status.hidden = true;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    if (!current()) return;
+    if (document.activeElement === trigger) {
+      if (typeof target.select === "function") {
+        target.focus({preventScroll: true});
+        target.select();
+      } else {
+        const range = document.createRange();
+        range.selectNodeContents(target);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+    }
+    status.textContent = failure;
+    status.hidden = false;
+    return;
+  }
+  if (current()) notifyAction("success", success, {key: trigger});
+}
+
+export function notifyFailure(failure, text, options) {
+  notifyAction(failure.response ? "error" : "warning",
+    failure.response ? text : "Исход действия не подтверждён. Проверьте состояние в настройках.", options);
+}
+
+export function notifyInvalidForm(form, message) {
+  let pending = false;
+  form.addEventListener("invalid", () => {
+    if (pending) return;
+    pending = true;
+    setTimeout(() => {
+      pending = false;
+      // The browser keeps its own validation message and focuses the field.
+      notifyAction("error", message, {announced: true});
+    }, 0);
+  }, true);
+}
+
+const menu = document.querySelector("#menu");
+const sidebar = document.querySelector(".sidebar");
+const sections = [...document.querySelectorAll("main > section")];
+const navLinks = [...document.querySelectorAll("#sections a")];
+
+function showMenu(open) {
+  menu.setAttribute("aria-expanded", String(open));
+  sidebar.dataset.open = String(open);
+}
+export function fragmentID(hash) {
+  try {
+    return decodeURIComponent(hash.slice(1));
+  } catch {
+    return "";
+  }
+}
+const settingsRoot = document.querySelector('meta[name="mcp-settings-routes"]')?.content;
+let displayedAddress;
+
+export function settingsHref(section, fragment = "") {
+  return settingsRoot ? settingsRoot + section + fragment : fragment || "#" + section;
+}
+
+export function plainSettingsClick(event) {
+  return !event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+}
+
+function sectionAtPath(path) {
+  return sections.find(section => settingsHref(section.id) === path);
+}
+
+function showSection(focus) {
+  const id = fragmentID(location.hash);
+  const anchor = document.getElementById(id);
+  const sourceChoice = settingsRoot && id === "source-choices-title" && !anchor
+    ? document.getElementById("start-title") : null;
+  const sectionTarget = anchor?.matches("[data-section-target]") ? anchor : sourceChoice;
+  const home = sectionTarget?.closest("[data-section-home]")?.dataset.sectionHome;
+  const pathSection = settingsRoot ? sectionAtPath(location.pathname) : null;
+  const hashSection = sections.find(section => section.id === id);
+  const activeSection = sections.find(section => section.id === home) ?? sectionTarget?.closest("main > section") ??
+    hashSection ?? pathSection ?? sections[0];
+  if (settingsRoot && (hashSection || sectionTarget && activeSection !== pathSection || !pathSection && location.pathname !== "/")) {
+    const canonical = hashSection ? settingsHref(activeSection.id)
+      : sectionTarget ? settingsHref(activeSection.id, location.hash) : "/";
+    history.replaceState(history.state, "", canonical);
+  }
+
+  showMenu(false);
+  if (!settingsRoot || displayedAddress !== location.href) {
+    displayedAddress = location.href;
+    for (const section of sections) section.hidden = section !== activeSection;
+    for (const link of navLinks) {
+      const current = settingsRoot ? link.pathname === settingsHref(activeSection.id) : fragmentID(link.hash) === activeSection.id;
+      if (current) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    dispatchEvent(new CustomEvent("settings-section-change", {detail: {section: activeSection, target: sectionTarget, fragment: id}}));
+  }
+  for (let details = sectionTarget?.closest("details"); details; details = details.parentElement.closest("details")) details.open = true;
+  if (focus) (sectionTarget ?? document.getElementById(activeSection.getAttribute("aria-labelledby"))).focus();
+}
+
+export function navigateSettings(href, focus = true) {
+  const target = new URL(href, location.href);
+  if (target.href !== location.href) history.pushState(history.state, "", target);
+  showSection(focus);
+}
+
+menu.addEventListener("click", () => showMenu(menu.getAttribute("aria-expanded") !== "true"));
+addEventListener("focusin", event => {
+  if (menu.getAttribute("aria-expanded") === "true" && event.target.closest("main, .workspace > footer, #action-toasts")) {
+    showMenu(false);
+  }
+});
+addEventListener("keydown", event => {
+  if (menu.getAttribute("aria-expanded") !== "true") return;
+  if (event.key === "Escape") {
+    showMenu(false);
+    menu.focus();
+    return;
+  }
+  if (event.key !== "Tab" || !toastList?.firstElementChild) return;
+  const first = navLinks[0];
+  const previous = theme.disabled ? menu : theme;
+  const next = event.target === previous && !event.shiftKey ? first
+    : event.target === first && event.shiftKey ? previous : null;
+  if (next) {
+    event.preventDefault();
+    next.focus();
+  }
+});
+if (settingsRoot) {
+  document.addEventListener("click", event => {
+    if (!plainSettingsClick(event)) return;
+    const link = event.target.closest("a[href]:not([target]):not([download])");
+    if (!link || link.origin !== location.origin || link.search || !sectionAtPath(link.pathname)) return;
+    event.preventDefault();
+    navigateSettings(link.href);
+  });
+  addEventListener("popstate", () => showSection(true));
+} else {
+  for (const link of navLinks) {
+    link.addEventListener("click", event => {
+      if (fragmentID(location.hash) === fragmentID(link.hash)) {
+        event.preventDefault();
+        showSection(true);
+      }
+    });
+  }
+}
+addEventListener("hashchange", () => showSection(true));
+showSection(false);
+
+function setTheme() {
+  const selected = chosenTheme || (systemTheme.matches ? "dark" : "light");
+  document.documentElement.dataset.theme = selected;
+  theme.setAttribute("aria-pressed", String(selected === "dark"));
+}
+export let editorStopped = false;
+
+export function confirmEditorStop() {
+  editorStopped = true;
+  document.documentElement.dataset.editorStopped = "true";
+  window.dispatchEvent(new Event("editor-stopped"));
+}
+
+export function lockEditorControls(root) {
+  for (const control of root.querySelectorAll("button, input, select, textarea")) control.disabled = true;
+}
+
+export function fetchEditor(action, options) {
+  if (editorStopped) throw new TypeError("Служба остановлена.");
+  if (settingsRoot !== "/chat/") return fetch(action, options);
+  const tab = history.state?.settingsTab;
+  const address = new URL(action, location.href);
+  if (!/^[A-Z2-7]{26}$/.test(tab ?? "") || address.origin !== location.origin || !address.pathname.startsWith(settingsRoot)) {
+    throw new TypeError("Откройте настройки заново из чата или ярлыка.");
+  }
+  const headers = new Headers(options?.headers);
+  headers.set("X-MCP-Settings-Tab", tab);
+  return fetch(action, {...options, headers, redirect: "error"});
+}
+
+// Post to a relative action and preserve the JSON error details for its caller.
+export async function post(action, fields, signal) {
+  const result = await fetchEditor(action, {
+    method: "POST",
+    headers: {"X-CSRF-Token": csrf},
+    body: new URLSearchParams(fields),
+    signal,
+  });
+  let resultData;
+  try { resultData = await result.json(); }
+  catch { throw new Error("Не удалось прочитать ответ. Откройте настройки заново."); }
+  if (!result.ok) {
+    const failure = new Error(resultData.Error);
+    failure.response = resultData;
+    throw failure;
+  }
+  return resultData;
+}
+
+const themeError = document.querySelector("#theme-error");
+setTheme();
+systemTheme.addEventListener("change", setTheme);
+addEventListener("editor-stopped", () => { theme.disabled = true; });
+theme.addEventListener("click", async () => {
+  if (editorStopped) return;
+  theme.disabled = true;
+  themeError.hidden = true;
+  try {
+    const next = theme.getAttribute("aria-pressed") === "true" ? "light" : "dark";
+    const data = await post("theme", {theme: next});
+    chosenTheme = data.Theme;
+    setTheme();
+    if (chosenTheme !== next) notifyAction("warning", "Сохранение темы не подтверждено.");
+  } catch (failure) {
+    themeError.textContent = failure instanceof TypeError ? disconnectedMessage : failure.message;
+    themeError.hidden = false;
+    notifyFailure(failure, "Не удалось сохранить тему.", {announced: true});
+  } finally {
+    theme.disabled = editorStopped;
+  }
+});

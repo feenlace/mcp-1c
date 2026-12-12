@@ -131,7 +131,16 @@ func (idx *Index) Reload() (ReloadReport, error) {
 
 // ReloadContext allows the caller to stop waiting for a service-owned refresh.
 // An operation already admitted by the index is owned by the index lifetime.
-func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err error) {
+func (idx *Index) ReloadContext(ctx context.Context) (ReloadReport, error) {
+	return idx.reloadWithProgress(ctx, nil)
+}
+
+// ReloadWithProgress runs the same reload and reports its own build phases.
+func (idx *Index) ReloadWithProgress(progress *IndexProgress) (ReloadReport, error) {
+	return idx.reloadWithProgress(context.Background(), progress)
+}
+
+func (idx *Index) reloadWithProgress(ctx context.Context, progress *IndexProgress) (report ReloadReport, err error) {
 	start := time.Now()
 
 	idx.reloadState.Lock()
@@ -204,6 +213,7 @@ func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err e
 	idx.mu.RLock()
 	sigBefore, cacheDir, before := idx.gensig, idx.cacheDir, len(idx.names)
 	notice := idx.attachmentNotice
+	selected := idx.source.Root != ""
 	idx.mu.RUnlock()
 	rep := ReloadReport{ModulesBefore: before, ModulesAfter: before, SigBefore: sigBefore}
 
@@ -216,11 +226,22 @@ func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err e
 		report.Elapsed = time.Since(start)
 		return report, joined.err
 	}
-	input, err := idx.options.observeGenerationContext(idx.ctx, idx.dir)
+	progress.begin(IndexWalking, 0)
+	var probe *dumpSourceProbe
+	if selected {
+		probe, err = idx.options.inspectDumpSource(idx.ctx, idx.dir)
+		if err != nil {
+			rep.Elapsed = time.Since(start)
+			return rep, err
+		}
+		defer probe.root.Close()
+	}
+	input, err := idx.options.observeSelectedGeneration(idx.ctx, idx.dir, probe)
 	if err != nil {
 		rep.Elapsed = time.Since(start)
 		return rep, fmt.Errorf("dump: reading the dump directory: %w", err)
 	}
+	input.progress = progress
 	rep.SigAfter = input.sig
 	if shareResult && input.sig == joined.target {
 		report := joined.report
@@ -233,7 +254,14 @@ func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err e
 
 	if sigBefore != "" && input.sig == sigBefore {
 		rep.Elapsed = time.Since(start)
-		notice.status.Store(uint32(SearchCurrent))
+		if notice != nil {
+			notice.status.Store(uint32(SearchCurrent))
+		}
+		if probe != nil {
+			idx.mu.Lock()
+			idx.source = probe.source
+			idx.mu.Unlock()
+		}
 		idx.writeReloadMapping(cacheDir, before, rep.Elapsed)
 		return rep, nil
 	}
@@ -326,6 +354,7 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 	// Build the replacement state off to the side. Nothing below this point has
 	// touched the live index yet, so every failure returns with the old index
 	// intact and serving.
+	input.progress.begin(IndexOpening, 0)
 	shards, err := openGenerationShards(genDir)
 	if err != nil {
 		reg.Close()
@@ -355,8 +384,21 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 			idx.dir, before), closeErr)
 	}
 
+	if input.source != nil {
+		if len(names) != input.source.modules {
+			err = errors.New("число модулей выгрузки не совпадает с открытым индексом. Перестройте индекс или выберите другой кеш")
+		}
+		if err == nil {
+			err = errors.Join(verifyGenerationDocuments(shards, names), input.source.checkCurrentRoot())
+		}
+		if err != nil {
+			reg.Close()
+			rep.Elapsed = time.Since(start)
+			return rep, errors.Join(err, closeCachedShards(shards))
+		}
+	}
 	oldShards, oldReg, activeCount, err := idx.swapGeneration(input.context(), automatic, sigAfter, shards, reg,
-		names, pathByName, pathToDocID, NewPathIndexWithFiles(names, pathByName), input.layout)
+		names, pathByName, pathToDocID, NewPathIndexWithFiles(names, pathByName), input.layout, input.source)
 	if err != nil {
 		for _, shard := range shards {
 			_ = shard.Close()
@@ -429,6 +471,7 @@ func (idx *Index) swapGeneration(
 	pathByName, pathToDocID map[string]string,
 	pathIndex *PathIndex,
 	layout extensionLayout,
+	probe *dumpSourceProbe,
 ) (oldShards []bleve.Index, oldReg *readerRegistration, activeCount int, err error) {
 	idx.mu.Lock()
 	if err := ctx.Err(); err != nil {
@@ -438,6 +481,9 @@ func (idx *Index) swapGeneration(
 	if automatic && (!protectedRegistration(idx.readerReg) || !protectedRegistration(reg)) {
 		idx.mu.Unlock()
 		return nil, nil, 0, errAutomaticPromotion
+	}
+	if probe != nil {
+		idx.source = probe.source
 	}
 	oldShards = idx.shards
 	oldReg = idx.readerReg
