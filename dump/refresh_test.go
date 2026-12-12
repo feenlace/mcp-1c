@@ -480,6 +480,104 @@ func TestColdGenerationConfirmsMovementAfterFinalSourceReadError(t *testing.T) {
 	}
 }
 
+func TestRefreshManualJoinAfterStoppingMaintenance(t *testing.T) {
+	for _, reason := range []string{"maintenance", "source error", "signal", "close"} {
+		t.Run(reason, func(t *testing.T) {
+			dir, cache := t.TempDir(), t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Original/Ext/Module.bsl", "Процедура OriginalMarker() Экспорт\nКонецПроцедуры\n")
+			gen, err := PrepareServeGeneration(t.Context(), dir, cache, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			idx := NewServePlaceholder(dir)
+			idx.FinishServeOpen(cache, gen, nil)
+			closeIndex := sync.OnceValue(idx.Close)
+			t.Cleanup(func() { _ = closeIndex() })
+			if !idx.Ready() {
+				t.Fatal(idx.BuildError())
+			}
+			before := idx.gensig
+			mkBSLFile(t, dir, "CommonModules/Added/Ext/Module.bsl", "Процедура "+refreshMarker+"() Экспорт\nКонецПроцедуры\n")
+			target := mustGenSig(t, dir)
+			original := observeGenerationForVerification
+			var verifications int
+			observeGenerationForVerification = func(opts IndexOptions, ctx context.Context, path string) (generationInput, error) {
+				verifications++
+				if reason == "source error" && verifications == 1 {
+					return generationInput{}, fs.ErrPermission
+				}
+				return original(opts, ctx, path)
+			}
+			t.Cleanup(func() { observeGenerationForVerification = original })
+			held, release := holdGenerationSourceCheck(t, dir)
+			serveCtx, signal := context.WithCancel(t.Context())
+			stopRefresh := idx.StartRefresh(serveCtx, 5*time.Millisecond)
+			var closed chan error
+			var manualDone chan struct{}
+			t.Cleanup(func() {
+				signal()
+				stopRefresh()
+				release()
+				waitRefreshTest(t, idx.refreshDone)
+				if manualDone != nil {
+					waitRefreshTest(t, manualDone)
+				}
+				if closed != nil {
+					waitRefreshTest(t, closed)
+				}
+			})
+			waitRefreshTest(t, held)
+			refreshSearch(t, idx, SearchModeSmart, 0, SearchRefreshing)
+			var report ReloadReport
+			var reloadErr error
+			manualDone = make(chan struct{})
+			go func() {
+				defer close(manualDone)
+				report, reloadErr = idx.ReloadContext(t.Context())
+			}()
+			waitForReloadJoin(t, idx)
+			switch reason {
+			case "maintenance":
+				stopRefresh()
+			case "signal":
+				signal()
+				waitRefreshTest(t, idx.ctx.Done())
+			case "close":
+				closed = make(chan error, 1)
+				go func() { closed <- closeIndex() }()
+				waitRefreshTest(t, idx.ctx.Done())
+			}
+			release()
+			waitRefreshTest(t, manualDone)
+			if closed != nil {
+				if err := waitRefreshTest(t, closed); err != nil {
+					t.Error(err)
+				}
+				closed = nil
+			}
+			switch reason {
+			case "maintenance":
+				if reloadErr != nil || !report.Changed || !report.Rebuilt || report.SigBefore != before || report.SigAfter != target || verifications != 2 {
+					t.Fatalf("live manual reload did not publish the target after one cancelled attempt: %+v, %v, verifications=%d", report, reloadErr, verifications)
+				}
+				refreshSearch(t, idx, SearchModeSmart, 1, SearchCurrent)
+			case "source error":
+				if !errors.Is(reloadErr, fs.ErrPermission) || report.Changed || verifications != 1 {
+					t.Fatalf("ordinary failure was not shared: %+v, %v, verifications=%d", report, reloadErr, verifications)
+				}
+				refreshSearch(t, idx, SearchModeSmart, 0, SearchStale)
+			case "signal", "close":
+				if !errors.Is(reloadErr, context.Canceled) && !errors.Is(reloadErr, ErrReloadClosed) {
+					t.Fatalf("shutdown did not stop the joined reload: %+v, %v", report, reloadErr)
+				}
+			}
+			if want := reason == "maintenance"; GenerationReady(dir, cache, target) != want {
+				t.Fatalf("target READY state differs from %t", want)
+			}
+		})
+	}
+}
+
 func TestRefreshStoppingMaintenanceCancelsBeforePublicationAndKeepsIndexOpen(t *testing.T) {
 	idx, dir, cacheDir := refreshFixture(t)
 	mkBSLFile(t, dir, "CommonModules/Added/Ext/Module.bsl", "Процедура "+refreshMarker+"() Экспорт\nКонецПроцедуры\n")

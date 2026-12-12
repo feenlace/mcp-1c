@@ -33,11 +33,12 @@ import (
 // A nil *ServeGeneration is usable: Gensig returns "" and Release does nothing, so
 // the failure paths that have no generation need no special case.
 type ServeGeneration struct {
-	gensig    string
-	cachePath string
-	options   IndexOptions
-	layout    extensionLayout
-	reg       *readerRegistration
+	gensig           string
+	cachePath        string
+	options          IndexOptions
+	layout           extensionLayout
+	sourceHasModules bool
+	reg              *readerRegistration
 }
 
 // Gensig returns the signature of the prepared generation, or "" for a nil handle.
@@ -79,9 +80,9 @@ func (g *ServeGeneration) Release() {
 // Order: compute GenSig -> reap abandoned .building-* temp dirs (best-effort) -> if
 // a READY generation already exists (and no reindex) claim and use it -> else adopt
 // an existing legacy flat cache by rename (no rebuild), or when nothing is
-// adoptable — or reindex forces it — build a fresh generation. ctx is honoured
-// between steps so shutdown aborts before starting heavy work; GenSig and the build
-// are themselves synchronous and cannot be interrupted mid-flight.
+// adoptable — or reindex forces it — build a fresh generation. The source walk
+// and build check ctx during their work. An in-flight filesystem call must still
+// return on its own.
 //
 // EVERY BRANCH THAT PRODUCES THE GENERATION CLAIMS IT BEFORE PUBLISHING IT. The
 // build, the flat-cache adopt and the reindex rebuild all write their claim into
@@ -226,5 +227,5 @@ func (opts IndexOptions) heldGeneration(cpath string, input generationInput, reg
 		return nil, fmt.Errorf("the prepared generation %s carries no reader claim, so it cannot be served",
 			gensig)
 	}
-	return &ServeGeneration{gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, reg: reg}, nil
+	return &ServeGeneration{gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, sourceHasModules: input.hasIndexableModule, reg: reg}, nil
 }

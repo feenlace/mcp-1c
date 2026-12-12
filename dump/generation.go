@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
@@ -111,6 +112,8 @@ const (
 const (
 	// genSigVersion versions the gensig derivation. See BUMP PROTOCOL above.
 	genSigVersion = 2
+	// Linked trees also sign the resolved revision, while other trees retain v2.
+	genSigVersionLinked = 3
 
 	// dumpIndexSchemaVersion versions the logical index schema. See BUMP PROTOCOL.
 	//
@@ -324,13 +327,15 @@ var ErrGenerationSourceMoved = errors.New("dump changed while preparing the inde
 
 // Keep the ownership observation with the signature through build and attach.
 type generationInput struct {
-	sig        string
-	files      []generationFile
-	regular    bool
-	layout     extensionLayout
-	ctx        context.Context
-	observedAt time.Time
-	verifiedAt *time.Time
+	sig                string
+	files              []generationFile
+	links              map[string]generationLink
+	regular            bool
+	hasIndexableModule bool
+	layout             extensionLayout
+	ctx                context.Context
+	observedAt         time.Time
+	verifiedAt         *time.Time
 }
 
 func (input generationInput) context() context.Context {
@@ -405,12 +410,36 @@ type generationFile struct {
 	mod, size int64
 }
 
+type generationLink struct {
+	target string // Slash-separated and relative to the resolved dump root.
+	stamp  fileStamp
+}
+
+func observeGenerationLink(rootReal, path string) (generationLink, error) {
+	real, ok := resolveReal(path)
+	if !ok || !withinResolvedRoot(rootReal, real) {
+		return generationLink{}, nil
+	}
+	relative, err := filepath.Rel(rootReal, real)
+	if err != nil {
+		return generationLink{}, err
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return generationLink{}, err
+	}
+	return generationLink{target: filepath.ToSlash(relative), stamp: stampOf(info)}, nil
+}
+
 func signGenerationContext(ctx context.Context, dir string, layout extensionLayout, schemaVer, zapVer int, observed *generationInput) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	var files []generationFile
+	var links map[string]generationLink
+	var rootReal string
 	regular := true
+	hasIndexableModule := false
 	err := visitBSLFiles(ctx, dir, readDumpDir, func(f bslFile) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -420,7 +449,25 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 			return err
 		}
 		files = append(files, generationFile{f.rel, info.ModTime().UnixMilli(), info.Size()})
-		regular = regular && info.Mode().IsRegular()
+		mode := info.Mode()
+		regular = regular && mode.IsRegular()
+		if mode&fs.ModeSymlink != 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if links == nil {
+				links = make(map[string]generationLink)
+				rootReal, _ = resolveReal(dir)
+			}
+			link, err := observeGenerationLink(rootReal, f.path)
+			if err != nil {
+				return fmt.Errorf("observing linked BSL %q: %w", f.rel, err)
+			}
+			links[f.rel] = link
+			hasIndexableModule = hasIndexableModule || link.target != ""
+		} else {
+			hasIndexableModule = true
+		}
 		return nil
 	})
 	if err != nil {
@@ -432,7 +479,11 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	h := sha256.New()
 	// The version header folds the derivation, schema, and on-disk format versions
 	// into the signature so a bump of any one yields a distinct gensig.
-	fmt.Fprintf(h, "gensig-v%d schema-v%d zap-v%d\n", genSigVersion, schemaVer, zapVer)
+	version := genSigVersion
+	if len(links) != 0 {
+		version = genSigVersionLinked
+	}
+	fmt.Fprintf(h, "gensig-v%d schema-v%d zap-v%d\n", version, schemaVer, zapVer)
 	fmt.Fprintf(h, "self %q\n", NFC(layout.self))
 	for _, roots := range []map[string]string{layout.byDir, layout.byPrefix} {
 		fmt.Fprintf(h, "roots %d\n", len(roots))
@@ -442,13 +493,18 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	}
 	for _, f := range files {
 		fmt.Fprintf(h, "%s\x00%d\x00%d\n", f.rel, f.mod, f.size)
+		if len(links) != 0 {
+			if link, ok := links[f.rel]; ok {
+				fmt.Fprintf(h, "link\x00%q\x00%d\x00%d\n", link.target, link.stamp.modTime, link.stamp.size)
+			}
+		}
 	}
 	sig := hex.EncodeToString(h.Sum(nil))[:16]
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if observed != nil {
-		observed.files, observed.regular = files, regular
+		observed.files, observed.links, observed.regular, observed.hasIndexableModule = files, links, regular, hasIndexableModule
 	}
 	return sig, nil
 }
@@ -494,10 +550,10 @@ func OpenGenerationReadOnly(dir, cacheDir, gensig string) (*Index, error) {
 // held is a claim the caller already took on genDir, or nil; see
 // attachReadOnlyShards, which owns it from here on either way.
 func openReadOnlyFrom(dumpDir, cacheDir, genDir string, held *readerRegistration) (*Index, error) {
-	return openReadOnlyWithLayout(dumpDir, cacheDir, genDir, held, detectExtensionLayout(dumpDir))
+	return openReadOnlyWithLayout(dumpDir, cacheDir, genDir, held, detectExtensionLayout(dumpDir), false)
 }
 
-func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegistration, layout extensionLayout) (*Index, error) {
+func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegistration, layout extensionLayout, sourceHasModules bool) (*Index, error) {
 	start := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	idx := &Index{
@@ -529,7 +585,7 @@ func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegist
 
 	go func() {
 		defer close(idx.done)
-		if err := idx.loadNamesReadOnly(genDir); err != nil {
+		if err := idx.loadNamesReadOnly(genDir, sourceHasModules); err != nil {
 			idx.setBuildErr(err)
 			return
 		}
@@ -699,7 +755,7 @@ func (idx *Index) FinishServeOpen(cacheDir string, gen *ServeGeneration, prepErr
 		return
 	}
 	idx.reloadLayout.Store(&gen.layout)
-	if err := idx.loadNamesReadOnly(genDir); err != nil {
+	if err := idx.loadNamesReadOnly(genDir, gen.sourceHasModules); err != nil {
 		idx.setBuildErr(err)
 		return
 	}
@@ -761,23 +817,12 @@ func (idx *Index) attachReadOnlyShards(genDir string, held *readerRegistration) 
 	// claim LOST later reach the same tool response a claim never taken reaches.
 	idx.adoptClaim(reg)
 
-	shardDirs := cacheShardDirs(genDir)
-	// A reaper renames the entire directory, including READY. A genuine
-	// empty-dump generation has no shards and still carries its sentinel.
-	if len(shardDirs) == 0 && !generationReadyDir(genDir) {
-		// Close FIRST and outside mu (dropClaim takes it): Close waits for the
-		// heartbeat goroutine, and the heartbeat takes mu to report a lost claim.
-		reg.Close()
-		idx.dropClaim()
-		return fmt.Errorf("generation %s has no shards and no %s sentinel, so it was removed while this "+
-			"open was resolving it; refusing to serve an index with nothing in it",
-			filepath.Base(genDir), readySentinelName)
-	}
-	shards, err := openCachedShards(shardDirs, true, defaultBoltTimeout)
+	shards, err := openGenerationShards(genDir)
 	if err != nil {
+		// Close outside mu because the heartbeat can report a lost claim.
 		reg.Close()
 		idx.dropClaim()
-		return fmt.Errorf("opening read-only generation shards: %w", err)
+		return err
 	}
 	idx.readOnly = true
 	idx.shards = shards
@@ -789,6 +834,28 @@ func (idx *Index) attachReadOnlyShards(genDir string, held *readerRegistration) 
 	idx.attachmentNotice = &attachmentNotice{}
 	idx.alias.Add(shards...)
 	return nil
+}
+
+func openGenerationShards(genDir string) ([]bleve.Index, error) {
+	shardDirs, err := canonicalCacheShardDirs(genDir)
+	if err != nil {
+		return nil, generationAttachmentError(genDir, fmt.Errorf("listing generation shards: %w", err))
+	}
+	// A reaper renames the entire directory, including READY. A genuine
+	// empty-dump generation has no shards and still carries its sentinel.
+	if len(shardDirs) == 0 && !generationReadyDir(genDir) {
+		return nil, generationAttachmentError(genDir, fmt.Errorf("no shards and no %s sentinel", readySentinelName))
+	}
+	shards, err := openCachedShards(shardDirs, true, defaultBoltTimeout)
+	if err != nil {
+		return nil, generationAttachmentError(genDir, fmt.Errorf("opening read-only generation shards: %w", err))
+	}
+	return shards, nil
+}
+
+func generationAttachmentError(genDir string, err error) error {
+	return fmt.Errorf("cannot open index generation %s: %w. Stop processes using this cache, then restart with --reindex, or use a separate writable --cache-dir",
+		filepath.Base(genDir), err)
 }
 
 // GCGenerations removes old immutable generations that are safe to delete: any
@@ -1279,46 +1346,47 @@ func buildDirStale(tmpDir string, cutoff time.Time) bool {
 
 // loadNamesReadOnly installs the stored document IDs without consulting the
 // live dump for names or running the warm-start diff.
-func (idx *Index) loadNamesReadOnly(genDir string) error {
-	names, pathByName, pathToDocID, err := readGenerationNames(idx.dir, genDir)
+func (idx *Index) loadNamesReadOnly(genDir string, sourceHasModules bool) (err error) {
+	loaded := false
+	defer func() {
+		if loaded {
+			return
+		}
+		idx.alias.Remove(idx.shards...)
+		err = errors.Join(err, closeCachedShards(idx.shards))
+		idx.shards = nil
+		idx.mu.Lock()
+		idx.gensig = ""
+		idx.attachmentNotice = nil
+		reg := idx.readerReg
+		idx.mu.Unlock()
+		reg.Close()
+		idx.dropClaim()
+	}()
+
+	names, pathByName, pathToDocID, err := readGenerationNames(idx.dir, genDir, idx.shards, sourceHasModules)
 	if err != nil {
 		return err
 	}
 	idx.mu.Lock()
-	// pathToDocID is not pre-initialized on every Index-creation path (NewIndex's
-	// reindex path reuses its own idx, which leaves it nil); init it lazily, as
-	// loadBSLPaths does, so this shared helper is safe regardless of caller.
-	if idx.pathToDocID == nil {
-		idx.pathToDocID = make(map[string]string, len(pathToDocID))
-	}
-	idx.names = append(idx.names, names...)
-	for docID, absPath := range pathByName {
-		idx.pathByName[docID] = absPath
-	}
-	for relPath, docID := range pathToDocID {
-		idx.pathToDocID[relPath] = docID
-	}
-	slices.Sort(idx.names)
-	idx.noteCollapsedKeys(idx.names)
+	idx.names, idx.pathByName, idx.pathToDocID = names, pathByName, pathToDocID
+	idx.noteCollapsedKeys(names)
 	idx.mu.Unlock()
+	loaded = true
 	return nil
 }
 
-// readGenerationNames reads a generation's manifest and returns the three name /
-// path collections it implies, WITHOUT touching any Index. It is the pure core of
-// loadNamesReadOnly: the read-only open assigns the result into a fresh Index,
-// while Reload builds the replacement state off to the side and only then swaps it
-// in, so a failure here can never leave a live index half-updated.
-//
-// Empty-dump generations have neither a manifest nor shards.
-func readGenerationNames(dumpDir, genDir string) (names []string, pathByName, pathToDocID map[string]string, err error) {
+// readGenerationNames validates the already-opened shards against the same
+// manifest that supplies the inventory. Opening a generation at an arbitrary
+// old signature has no observation of the original dump's module count.
+func readGenerationNames(dumpDir, genDir string, shards []bleve.Index, sourceHasModules bool) (names []string, pathByName, pathToDocID map[string]string, err error) {
 	manifest, err := LoadManifest(genDir)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("loading generation manifest: %w", err)
+		return nil, nil, nil, generationAttachmentError(genDir, fmt.Errorf("loading generation manifest: %w", err))
 	}
 	if manifest == nil {
-		if len(cacheShardDirs(genDir)) != 0 {
-			return nil, nil, nil, fmt.Errorf("generation manifest missing or incompatible")
+		if len(shards) != 0 || sourceHasModules {
+			return nil, nil, nil, generationAttachmentError(genDir, fmt.Errorf("generation manifest missing or incompatible"))
 		}
 		return nil, map[string]string{}, map[string]string{}, nil
 	}
@@ -1326,21 +1394,27 @@ func readGenerationNames(dumpDir, genDir string) (names []string, pathByName, pa
 	names = make([]string, 0, len(manifest.Files))
 	pathByName = make(map[string]string, len(manifest.Files))
 	pathToDocID = make(map[string]string, len(manifest.Files))
+	counts := make([]uint64, len(shards))
 	for relPath, entry := range manifest.Files {
-		absPath := filepath.Join(dumpDir, filepath.FromSlash(relPath))
-		// Defensive NFC at the manifest chokepoint, mirroring bslPathToModuleName and
-		// loadFromManifestAndDiff. A generation is gensig-keyed (the schema version is
-		// folded into the signature), so a binary only ever opens a generation whose
-		// manifest it wrote itself with NFC keys — but normalising here keeps this
-		// read-only load correct by construction instead of relying on that argument,
-		// and is an allocation-free no-op on already-NFC keys.
 		docID := NFC(entry.DocID)
 		if _, duplicate := pathByName[docID]; duplicate {
-			return nil, nil, nil, fmt.Errorf("generation manifest contains duplicate document ID %q", docID)
+			return nil, nil, nil, generationAttachmentError(genDir, fmt.Errorf("generation manifest contains duplicate document ID %q", docID))
 		}
 		names = append(names, docID)
-		pathByName[docID] = absPath
+		pathByName[docID] = filepath.Join(dumpDir, filepath.FromSlash(relPath))
 		pathToDocID[relPath] = docID
+		if len(counts) != 0 {
+			counts[shardForID(docID, len(counts))]++
+		}
+	}
+	if (sourceHasModules || len(names) != 0) && len(shards) == 0 {
+		return nil, nil, nil, generationAttachmentError(genDir, fmt.Errorf("nonempty generation contains no shards"))
+	}
+	if sourceHasModules && len(names) == 0 {
+		return nil, nil, nil, generationAttachmentError(genDir, fmt.Errorf("nonempty dump has an empty generation manifest"))
+	}
+	if err := verifyShardCounts(shards, counts); err != nil {
+		return nil, nil, nil, generationAttachmentError(genDir, err)
 	}
 	slices.Sort(names)
 	return names, pathByName, pathToDocID, nil
@@ -1438,12 +1512,12 @@ func (opts IndexOptions) produceGeneration(dir, cpath string, input generationIn
 
 	gensDir := generationsDir(cpath)
 	if err := os.MkdirAll(gensDir, 0o755); err != nil {
-		return nil, generationReused, fmt.Errorf("creating generations dir: %w", err)
+		return nil, generationReused, input.generationWriteError(fmt.Errorf("creating generations dir: %w", err))
 	}
 
 	tmpDir, err := os.MkdirTemp(gensDir, buildTmpPrefix+gensig+"-")
 	if err != nil {
-		return nil, generationReused, fmt.Errorf("creating generation temp dir: %w", err)
+		return nil, generationReused, input.generationWriteError(fmt.Errorf("creating generation temp dir: %w", err))
 	}
 	committed := false
 	defer func() {
@@ -1511,7 +1585,11 @@ func (opts IndexOptions) produceGeneration(dir, cpath string, input generationIn
 	// Write the READY sentinel LAST, into the temp dir, BEFORE the atomic adopt.
 	// The final generation dir therefore appears (via rename) already containing
 	// READY and is never visible in a half-written, READY-less state.
-	if err := writeGenerationReady(tmpDir, gensig, cert); err != nil {
+	version := genSigVersion
+	if len(input.links) != 0 {
+		version = genSigVersionLinked
+	}
+	if err := writeGenerationReady(tmpDir, gensig, version, cert); err != nil {
 		return nil, generationReused, fmt.Errorf("writing READY sentinel: %w", err)
 	}
 
@@ -1545,6 +1623,16 @@ func (opts IndexOptions) produceGeneration(dir, cpath string, input generationIn
 	reg.start()
 	slog.Info("Built and adopted index generation", "gen", gensig, "dir", genDir, "incremental", kind == generationIncremental)
 	return reg, kind, nil
+}
+
+func (input generationInput) generationWriteError(err error) error {
+	if len(input.links) != 0 && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS)) {
+		return fmt.Errorf("cannot prepare the current index for a dump with linked BSL files: %w. "+
+			"Start this version of the server once with write access to this cache and the same --dump and traversal options. "+
+			"Wait until search_code is ready, stop the server normally, then restore read-only access. "+
+			"Alternatively, choose a separate writable --cache-dir.", err)
+	}
+	return err
 }
 
 // claimBuiltGeneration takes an ordinary post-adopt claim on an already-published
@@ -1651,6 +1739,9 @@ func ForceRebuildGeneration(dir, cacheDir, gensig string) error {
 // come back through buildGeneration, which picks the right one.
 func (opts IndexOptions) forceRebuildGeneration(dir, cpath string, input generationInput, claim buildClaim) (*readerRegistration, error) {
 	gensig := input.sig
+	if err := input.context().Err(); err != nil {
+		return nil, err
+	}
 	forceDropGeneration(generationDir(cpath, gensig), gensig)
 	reg, err := opts.buildGeneration(dir, cpath, input, claim)
 	if err != nil {
@@ -1680,26 +1771,34 @@ func (opts IndexOptions) buildSampledGenerationInto(input generationInput, dumpD
 
 	idx.reloadLayout.Store(&input.layout)
 	var manifest *Manifest
-	var source *certifiedGenerationSource
-	if input.regular && len(input.files) != 0 {
+	var source *sampledGenerationSource
+	if (input.regular || len(input.links) != 0) && len(input.files) != 0 {
 		root, err := os.OpenRoot(dumpDir)
 		if err != nil {
 			return nil, generationSourceError{err}
 		}
 		defer root.Close()
 		manifest = input.generationManifest()
-		source = &certifiedGenerationSource{root: root, modules: make(map[string]*certifiedModule, len(input.files))}
-		paths := make([]string, len(input.files))
-		ids := make(map[string]string, len(input.files))
-		for i, file := range input.files {
-			id := manifest.Files[file.rel].DocID
-			source.modules[id] = &certifiedModule{rel: file.rel, size: file.size}
-			paths[i], ids[file.rel] = file.rel, id
+		source = &sampledGenerationSource{root: root, modules: make(map[string]*sampledGenerationModule, len(manifest.Files)), certify: input.regular}
+		paths := make([]string, 0, len(manifest.Files))
+		ids := make(map[string]string, len(manifest.Files))
+		for _, file := range input.files {
+			entry, indexed := manifest.Files[file.rel]
+			if !indexed {
+				continue
+			}
+			readPath := file.rel
+			if link, ok := input.links[file.rel]; ok {
+				readPath = link.target
+			}
+			source.modules[entry.DocID] = &sampledGenerationModule{rel: readPath, stamp: fileStamp{modTime: entry.ModTime, size: entry.Size}}
+			paths = append(paths, file.rel)
+			ids[file.rel] = entry.DocID
 		}
 		idx.installBSLPaths(dumpDir, paths, ids)
-		idx.buildLoadedShards(targetDir, true, source)
+		idx.buildLoadedShards(targetDir, true, source, false)
 	} else {
-		idx.buildShards(targetDir, true)
+		idx.buildShards(targetDir, true, false)
 	}
 	if err := idx.BuildError(); err != nil {
 		return nil, err
@@ -1717,11 +1816,14 @@ func (opts IndexOptions) buildSampledGenerationInto(input generationInput, dumpD
 			firstErr = err
 		}
 	}
-	if firstErr != nil || manifest == nil {
+	if firstErr != nil || manifest == nil || len(manifest.Files) == 0 {
 		return nil, firstErr
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if !source.certify {
+		return nil, manifest.Save(targetDir)
 	}
 	for rel, entry := range manifest.Files {
 		entry.SHA256 = source.modules[entry.DocID].digest
@@ -1734,12 +1836,12 @@ func (opts IndexOptions) buildSampledGenerationInto(input generationInput, dumpD
 // is the authority that a generation is complete and adoptable; its contents are
 // advisory (gensig + build timestamp + derivation version) for debugging.
 func writeReadySentinel(genDir, gensig string) error {
-	return writeGenerationReady(genDir, gensig, nil)
+	return writeGenerationReady(genDir, gensig, genSigVersion, nil)
 }
 
-func writeGenerationReady(genDir, gensig string, cert *generationCertificate) error {
+func writeGenerationReady(genDir, gensig string, version int, cert *generationCertificate) error {
 	body := fmt.Sprintf("gensig=%s\ngensig_version=%d\nschema_version=%d\nzap_version=%d\nbuilt=%s\n",
-		gensig, genSigVersion, dumpIndexSchemaVersion, zapSegmentVersion,
+		gensig, version, dumpIndexSchemaVersion, zapSegmentVersion,
 		time.Now().UTC().Format(time.RFC3339))
 	if cert != nil {
 		body += fmt.Sprintf("seed_version=%d\ndelta_depth=%d\nmanifest_sha256=%s\n", generationSeedVersion, cert.depth, cert.manifest)
@@ -1753,13 +1855,12 @@ func writeGenerationReady(genDir, gensig string, cert *generationCertificate) er
 // LEGACY flat cache exists, it is migrated to the generation layout in place
 // (migrateFlatToGeneration — adopt the existing shards, or one-time build if
 // adoption is unsafe) and the resulting generation is opened read-only. Only when
-// neither a generation nor a flat cache is present (or migration fails) does it
-// fall back to the legacy flat NewIndex behavior (backward-compat read/build).
+// neither a generation nor a flat cache is present does it fall back to the
+// legacy flat NewIndex behavior. If migration fails after finding a flat cache,
+// it can build a temporary in-memory index and leave the flat cache in place.
 //
-// This is the foundational read path. It does NOT build a missing generation FROM
-// AN EMPTY CACHE or elect a build leader — that orchestration (build-on-miss,
-// async readiness, leader election) is the deferred advanced layer; a first-ever
-// open with no cache still degrades to the single-writer flat build.
+// Dumps containing BSL links need the current linked-generation signature.
+// They build a generation when it is missing, independent of legacy flat data.
 func OpenForServe(dir, cacheDir string) (*Index, error) {
 	opts := IndexOptions{}
 	input, err := opts.observeGeneration(dir)
@@ -1774,17 +1875,35 @@ func OpenForServe(dir, cacheDir string) (*Index, error) {
 	}
 	genDir := generationDir(cpath, input.sig)
 	if generationReadyDir(genDir) {
-		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout)
+		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout, input.hasIndexableModule)
+	}
+	if len(input.links) != 0 {
+		reg, err := opts.buildGeneration(dir, cpath, input, withClaim)
+		if err != nil {
+			return nil, err
+		}
+		return openClaimedGeneration(dir, cacheDir, input, reg)
 	}
 	_, reg, migrated, mErr := opts.migrateFlatToGeneration(dir, cpath, input, withClaim)
 	var rollbackErr flatMigrationRollbackError
-	if errors.As(mErr, &rollbackErr) {
+	var sourceErr generationSourceError
+	if errors.As(mErr, &rollbackErr) || errors.As(mErr, &sourceErr) {
 		return nil, mErr
 	}
 	if mErr != nil {
-		slog.Warn("dump: flat→generation migration failed; using legacy flat cache",
+		slog.Warn("dump: flat→generation migration failed; building a temporary index in memory",
 			"dir", dir, "error", mErr)
-	} else if migrated {
+		idx := opts.newIndexState(dir, cacheDir)
+		go func() {
+			defer close(idx.done)
+			idx.buildShards("", false, true)
+			if err := idx.BuildError(); err != nil {
+				idx.setBuildErr(fmt.Errorf("building an in-memory index: %w", errors.Join(err, mErr)))
+			}
+		}()
+		return idx, nil
+	}
+	if migrated {
 		return openClaimedGeneration(dir, cacheDir, input, reg)
 	}
 	return NewIndex(dir, cacheDir, false)
@@ -1806,7 +1925,7 @@ func openClaimedGeneration(dir, cacheDir string, input generationInput, reg *rea
 		return nil, fmt.Errorf("generation %q is not ready (no %s sentinel at %s)",
 			gensig, readySentinelName, genDir)
 	}
-	return openReadOnlyWithLayout(dir, cacheDir, genDir, reg, input.layout)
+	return openReadOnlyWithLayout(dir, cacheDir, genDir, reg, input.layout, input.hasIndexableModule)
 }
 
 // migrateFlatToGeneration migrates an existing LEGACY flat cache (shard_* directly
@@ -1862,12 +1981,32 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 		reg, err := claimBuiltGeneration(genDir, claim)
 		return reg, flatGenerationReady, err
 	}
-	shardDirs := cacheShardDirs(cpath)
+	shardDirs, err := canonicalCacheShardDirs(cpath)
+	if err != nil {
+		if errors.Is(err, errShardSetMismatch) {
+			slog.Info("Legacy flat cache not safely adoptable; leaving it in place", "gen", input.sig, "reason", err)
+			return nil, flatGenerationIneligible, nil
+		}
+		return nil, flatGenerationIneligible, fmt.Errorf("listing flat shards: %w", err)
+	}
 	if len(shardDirs) == 0 {
+		manifest, err := LoadManifest(cpath)
+		if err == nil && manifest != nil && len(manifest.Files) != 0 {
+			return nil, flatGenerationIneligible, nil
+		}
 		return nil, flatGenerationAbsent, nil
 	}
 
-	manifest, reason := flatCacheAdoptable(cpath, dir, input.layout)
+	if len(input.links) != 0 {
+		// A legacy flat stamp has no evidence about the linked target that
+		// supplied the cached text, even when both stat tuples match.
+		return nil, flatGenerationIneligible, nil
+	}
+
+	manifest, reason, err := flatCacheAdoptable(cpath, dir, input.layout)
+	if err != nil {
+		return nil, flatGenerationIneligible, err
+	}
 	if manifest != nil {
 		if err := verifyFlatShards(shardDirs, manifest); err != nil {
 			manifest, reason = nil, fmt.Sprintf("flat shards do not match the manifest: %v", err)
@@ -1951,56 +2090,60 @@ func AdoptFlatGeneration(dir, cacheDir string) (gensig string, migrated bool, er
 // other process holds the flat cache open, a version-compatible manifest is
 // present, the manifest's schema+zap versions match the running binary, and the
 // flat cache has not drifted from the current dump content.
-func flatCacheAdoptable(cpath, dir string, layout extensionLayout) (*Manifest, string) {
+func flatCacheAdoptable(cpath, dir string, layout extensionLayout) (*Manifest, string, error) {
 	// A foreign process serving the flat cache (serve.lock) must not have its
 	// shard files moved out from under it; build a separate generation instead. A
 	// stale lock conservatively forces the (safe) build fallback rather than risk
 	// corrupting a live process — at worst a one-time rebuild.
 	if pid, present := readCacheLock(cpath); present && pid != os.Getpid() {
-		return nil, fmt.Sprintf("flat cache is in use (serve.lock pid=%d)", pid)
+		return nil, fmt.Sprintf("flat cache is in use (serve.lock pid=%d)", pid), nil
 	}
 
 	m, err := LoadManifest(cpath)
 	if err != nil {
-		return nil, fmt.Sprintf("flat manifest unreadable: %v", err)
+		return nil, fmt.Sprintf("flat manifest unreadable: %v", err), nil
 	}
 	if m == nil {
 		// No manifest (or an incompatible manifest version): cannot verify the flat
 		// shards match the current dump+schema, so adopting them under this gensig
 		// would be unfounded. Rebuild instead.
-		return nil, "flat manifest missing or incompatible version"
+		return nil, "flat manifest missing or incompatible version", nil
 	}
 	if m.schemaVersion() != dumpIndexSchemaVersion || m.zapVersion() != zapSegmentVersion {
 		return nil, fmt.Sprintf("flat cache schema/format mismatch (cache schema=%d zap=%d; current schema=%d zap=%d)",
-			m.schemaVersion(), m.zapVersion(), dumpIndexSchemaVersion, zapSegmentVersion)
+			m.schemaVersion(), m.zapVersion(), dumpIndexSchemaVersion, zapSegmentVersion), nil
 	}
 	diff, paths, err := m.diffAndPaths(dir)
 	if err != nil {
-		return nil, fmt.Sprintf("flat cache drift check failed: %v", err)
+		return nil, "", generationSourceError{fmt.Errorf("checking the source before flat cache migration: %w", err)}
 	}
 	if !diff.Empty() {
 		return nil, fmt.Sprintf("flat cache is stale (added=%d modified=%d deleted=%d)",
-			len(diff.Added), len(diff.Modified), len(diff.Deleted))
+			len(diff.Added), len(diff.Modified), len(diff.Deleted)), nil
 	}
 	for path, id := range assignBSLDocIDs(paths, layout) {
 		if m.Files[path].DocID != id {
-			return nil, "flat cache document IDs differ from current extension ownership"
+			return nil, "flat cache document IDs differ from current extension ownership", nil
 		}
 	}
-	return m, ""
+	return m, "", nil
 }
 
-// checkFlatShards reports whether each opened flat shard holds the manifest
-// documents shardForID routes to it for the number of shards found. The flat
-// cache routes every update by that number, so with a shard missing the cache
-// would be served, and adopted as a generation, without that shard's modules in
-// smart search and with later updates sent to the wrong shards. A cache built on
-// disk holds every manifest document: the offline builder fails the whole build
-// on a module it cannot read.
+// checkFlatShards compares per-shard document counts with the manifest's
+// expected distribution across the shards present. It detects a missing
+// nonempty shard, but cannot prove document identity or detect a missing empty
+// tail when the remaining counts happen to match.
 func checkFlatShards(shards []bleve.Index, manifest *Manifest) error {
-	for i, count := range generationShardCounts(manifest, len(shards)) {
+	if len(shards) == 0 && len(manifest.Files) != 0 {
+		return fmt.Errorf("%w: all shards are missing", errShardSetMismatch)
+	}
+	return verifyShardCounts(shards, generationShardCounts(manifest, len(shards)))
+}
+
+func verifyShardCounts(shards []bleve.Index, counts []uint64) error {
+	for i, count := range counts {
 		if err := validateShardCount(shards[i], count); err != nil {
-			return fmt.Errorf("flat shard %d: %w", i, err)
+			return fmt.Errorf("shard %d: %w", i, err)
 		}
 	}
 	return nil
@@ -2012,11 +2155,7 @@ func verifyFlatShards(shardDirs []string, manifest *Manifest) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		for _, shard := range shards {
-			err = errors.Join(err, shard.Close())
-		}
-	}()
+	defer func() { err = errors.Join(err, closeCachedShards(shards)) }()
 	return checkFlatShards(shards, manifest)
 }
 
@@ -2138,6 +2277,13 @@ func restoreFlatCache(cpath string, shardDirs []string, originalShards []fs.File
 }
 
 func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifest, claim buildClaim) (reg *readerRegistration, published bool, err error) {
+	currentShards, err := canonicalCacheShardDirs(cpath)
+	if err != nil {
+		return nil, false, err
+	}
+	if !slices.Equal(currentShards, shardDirs) {
+		return nil, false, fmt.Errorf("flat shard paths changed after admission")
+	}
 	originalShards := make([]fs.FileInfo, len(shardDirs))
 	for i, path := range shardDirs {
 		// File.Stat captures the identity now on Windows as well as Unix.

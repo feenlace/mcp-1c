@@ -2,8 +2,12 @@ package dump
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -48,4 +52,92 @@ func TestMetadataSummarySelectsANameTypedDecomposed(t *testing.T) {
 			t.Errorf("%s %+q: read %q, want %q", sel.Kind, sel.Name, got.Name, composed)
 		}
 	}
+}
+
+func TestMetadataSummarySubsystemUnicodeSources(t *testing.T) {
+	const top, topNFD = "Район", "Раи\u0306он"
+	const parent, parentNFD = "Семей", "Семеи\u0306"
+	const child, childNFD = "Край", "Краи\u0306"
+	write := func(t *testing.T, root, rel, xml string) {
+		t.Helper()
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(xml), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	xml := func(name, children string) string {
+		return "<Subsystem><Properties><Name>" + name + "</Name></Properties><ChildObjects>" + children + "</ChildObjects></Subsystem>"
+	}
+	selectSource := func(t *testing.T, root, rel, body, name, fullName string) {
+		t.Helper()
+		for _, kind := range []string{"subsystem", "object"} {
+			for _, input := range []string{name, fullName} {
+				got, err := ReadMetadataSummary(context.Background(), root,
+					MetadataSelection{Kind: kind, ObjectType: "Subsystem", Name: input})
+				wantSHA := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+				if err != nil || len(got.Sources) != 1 || got.Sources[0].Path != filepath.ToSlash(rel) || got.Sources[0].SHA256 != wantSHA {
+					t.Errorf("%s %q: source %+v, error %v; want %q and %s", kind, input, got.Sources, err, rel, wantSHA)
+				}
+			}
+		}
+	}
+	for _, names := range []struct {
+		label, xmlStem, dirStem string
+	}{
+		{label: "NFC parent XML, NFD directory", xmlStem: parent, dirStem: parentNFD},
+		{label: "NFD parent XML, NFC directory", xmlStem: parentNFD, dirStem: parent},
+	} {
+		t.Run(names.label, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, "Configuration.xml", "<MetaDataObject><Configuration><Properties><Name>UnicodeFixture</Name></Properties></Configuration></MetaDataObject>")
+			topRel := filepath.Join("Subsystems", topNFD+".xml")
+			topXML := "<MetaDataObject>" + xml(top, "") + "</MetaDataObject>"
+			write(t, root, topRel, topXML)
+			childRel := filepath.Join("Subsystems", names.dirStem, "Subsystems", childNFD+".xml")
+			childXML := "<MetaDataObject>" + xml(child, "") + "</MetaDataObject>"
+			write(t, root, filepath.Join("Subsystems", names.xmlStem+".xml"), "<MetaDataObject>"+xml(parent, "")+"</MetaDataObject>")
+			write(t, root, childRel, childXML)
+			selectSource(t, root, topRel, topXML, top, "Подсистема."+top)
+			selectSource(t, root, childRel, childXML, child, "Подсистема."+parent+"."+child)
+		})
+	}
+	t.Run("legacy and decomposed XML", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "Configuration.xml", "<MetaDataObject><Configuration><Properties><Name>UnicodeFixture</Name></Properties></Configuration></MetaDataObject>")
+		rel := filepath.Join("Subsystems", parentNFD, "Ext", "Subsystem.xml")
+		body := "<MetaDataObject>" + xml(parent, xml(childNFD, "")) + "</MetaDataObject>"
+		write(t, root, rel, body)
+		selectSource(t, root, rel, body, childNFD, "Подсистема."+parent+"."+childNFD)
+		_, err := ReadMetadataSummary(context.Background(), root, MetadataSelection{Kind: "subsystem", Name: strings.ToLower(child)})
+		if err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("selection should retain exact case, got %v", err)
+		}
+	})
+	t.Run("separate aliases are ambiguous", func(t *testing.T) {
+		root := t.TempDir()
+		write(t, root, "Configuration.xml", "<MetaDataObject><Configuration><Properties><Name>UnicodeFixture</Name></Properties></Configuration></MetaDataObject>")
+		rel := filepath.Join("Subsystems", topNFD+".xml")
+		alternate := filepath.Join("Subsystems", top+".xml")
+		body := "<MetaDataObject>" + xml(top, "") + "</MetaDataObject>"
+		write(t, root, rel, body)
+		if _, err := os.Lstat(filepath.Join(root, alternate)); !errors.Is(err, os.ErrNotExist) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Skip("filesystem treats the aliases as one entry")
+		}
+		// The second alias has a different XML identity. Tree matching alone sees only one Район.
+		write(t, root, alternate, "<MetaDataObject>"+xml("Другой", "")+"</MetaDataObject>")
+		_, err := ReadMetadataSummary(context.Background(), root, MetadataSelection{Kind: "subsystem", Name: top})
+		if err == nil || !strings.Contains(err.Error(), "ambiguous") {
+			t.Errorf("both physical aliases must make the chosen source ambiguous, got %v", err)
+		}
+		if err := os.Remove(filepath.Join(root, alternate)); err != nil {
+			t.Fatal(err)
+		}
+		selectSource(t, root, rel, body, top, "Подсистема."+top)
+	})
 }

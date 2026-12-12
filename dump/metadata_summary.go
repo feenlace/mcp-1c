@@ -428,8 +428,9 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			continue
 		}
 		if p.name == "Type" {
-			result.Types = summaryTypes(p)
-			if len(result.Types) == 0 {
+			values, unsupported := summaryList(p, "Type", "TypeSet", "NumberQualifiers", "StringQualifiers", "DateQualifiers")
+			result.Types = values
+			if unsupported || len(values) == 0 {
 				result.Warnings = append(result.Warnings, "unsupported complex property: "+p.name)
 			}
 			continue
@@ -770,8 +771,9 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	var walk func([]Subsystem, bool)
 	walk = func(nodes []Subsystem, validAncestors bool) {
 		for _, s := range nodes {
-			valid := validAncestors && summaryIdentifier(s.Name)
-			if s.Name == sel.Name || s.Path == sel.Name {
+			name := NFC(s.Name)
+			valid := validAncestors && summaryIdentifier(name)
+			if name == sel.Name || NFC(s.Path) == sel.Name {
 				matches = append(matches, match{node: s, validIdentifiers: valid})
 			}
 			walk(s.Children, valid)
@@ -780,6 +782,11 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	short := summaryIdentifier(sel.Name)
 	walk(subs, short)
 	if len(matches) == 0 {
+		for _, warning := range warnings {
+			if strings.HasSuffix(warning, ": "+ambiguousSubsystemDirectory) {
+				return result, errSubsystemSummarySource
+			}
+		}
 		return result, errors.New("selected subsystem was not found")
 	}
 	if len(matches) > 1 {
@@ -788,7 +795,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 			counts := make(map[string]int, len(matches))
 			for _, m := range matches {
 				if m.validIdentifiers && strings.HasPrefix(m.node.Path, "Подсистема.") {
-					counts[m.node.Path] = 0
+					counts[NFC(m.node.Path)] = 0
 				}
 			}
 			if len(counts) > 0 {
@@ -796,11 +803,12 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 				var count func([]Subsystem)
 				count = func(nodes []Subsystem) {
 					for _, s := range nodes {
-						if n, ok := counts[s.Path]; ok {
-							counts[s.Path] = n + 1
+						path, name := NFC(s.Path), NFC(s.Name)
+						if n, ok := counts[path]; ok {
+							counts[path] = n + 1
 						}
-						if n, ok := counts[s.Name]; ok && s.Name != s.Path {
-							counts[s.Name] = n + 1
+						if n, ok := counts[name]; ok && name != path {
+							counts[name] = n + 1
 						}
 						count(s.Children)
 					}
@@ -821,31 +829,33 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 		return result, errors.New(message)
 	}
 	selected := matches[0].node
-	names := strings.Split(strings.TrimPrefix(selected.Path, "Подсистема."), ".")
+	names := strings.Split(strings.TrimPrefix(NFC(selected.Path), "Подсистема."), ".")
 	for _, n := range names {
 		if !summaryIdentifier(n) {
 			return result, errors.New("unsupported subsystem identity")
 		}
 	}
-	hierarchical := filepath.Join(prefix, "Subsystems")
-	for i, n := range names {
-		if i == len(names)-1 {
-			hierarchical = filepath.Join(hierarchical, n+".xml")
-		} else {
-			hierarchical = filepath.Join(hierarchical, n, "Subsystems")
-		}
+	hierarchicalParts := []string{"Subsystems"}
+	for _, name := range names[:len(names)-1] {
+		hierarchicalParts = append(hierarchicalParts, name, "Subsystems")
 	}
-	candidates := []string{hierarchical, filepath.Join(prefix, "Subsystems", names[0], "Ext", "Subsystem.xml")}
-	var paths []string
-	for _, p := range candidates {
-		if _, e := root.Lstat(p); e == nil {
-			paths = append(paths, p)
-		}
+	hierarchicalParts = append(hierarchicalParts, names[len(names)-1]+".xml")
+	hierarchical, err := summarySubsystemPath(root, prefix, hierarchicalParts...)
+	if err != nil {
+		return result, err
 	}
-	if len(paths) != 1 {
-		return result, errors.New("selected subsystem source is missing or ambiguous")
+	legacy, err := summarySubsystemPath(root, prefix, "Subsystems", names[0], "Ext", "Subsystem.xml")
+	if err != nil {
+		return result, err
 	}
-	obj, source, err := summaryRead(ctx, root, paths[0])
+	if (hierarchical == "") == (legacy == "") {
+		return result, errSubsystemSummarySource
+	}
+	path, expected := hierarchical, NFC(selected.Name)
+	if path == "" {
+		path, expected = legacy, names[0]
+	}
+	obj, source, err := summaryRead(ctx, root, path)
 	if err != nil {
 		return result, err
 	}
@@ -853,11 +863,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	if err != nil {
 		return result, err
 	}
-	expected := selected.Name
-	if paths[0] != hierarchical {
-		expected = names[0]
-	}
-	if obj.child("Properties").value("Name") != expected {
+	if NFC(obj.child("Properties").value("Name")) != expected {
 		return result, errors.New("subsystem source identity does not match selection")
 	}
 	result.Name = selected.Name
@@ -867,4 +873,51 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 		result.Children = append(result.Children, child.Path)
 	}
 	return result, nil
+}
+
+var errSubsystemSummarySource = errors.New("selected subsystem source is missing or ambiguous")
+
+// Resolve the real spelling of every component, without arbitrarily choosing an NFC alias.
+func summarySubsystemPath(root *os.Root, parent string, parts ...string) (string, error) {
+	parent = filepath.Join(parent, ".")
+	for i, part := range parts {
+		entries, err := readDirInRoot(root, parent)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, errNotDirectory) {
+				return "", nil
+			}
+			return "", errSubsystemSummarySource
+		}
+		var found os.DirEntry
+		for _, entry := range entries {
+			if NFC(entry.Name()) != part {
+				continue
+			}
+			if found != nil {
+				return "", errSubsystemSummarySource
+			}
+			found = entry
+		}
+		if found == nil {
+			// A case alias is accepted only when the filesystem resolves the old literal lookup.
+			info, err := root.Lstat(filepath.Join(parent, part))
+			if err != nil {
+				return "", nil
+			}
+			for _, entry := range entries {
+				if !SameName(entry.Name(), part) {
+					continue
+				}
+				if listed, err := root.Lstat(filepath.Join(parent, entry.Name())); err == nil && os.SameFile(info, listed) {
+					found = entry
+					break
+				}
+			}
+		}
+		if found == nil || i < len(parts)-1 && !found.IsDir() {
+			return "", nil
+		}
+		parent = filepath.Join(parent, found.Name())
+	}
+	return parent, nil
 }

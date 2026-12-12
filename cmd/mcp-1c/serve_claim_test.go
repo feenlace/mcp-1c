@@ -237,7 +237,8 @@ func TestServeReapHelperProcess(t *testing.T) {
 		if _, err := os.Stat(stopFile); err == nil {
 			break
 		}
-		if _, err := os.Stat(filepath.Join(signalDir, fmt.Sprintf("retired-%d", round))); err == nil {
+		retired := filepath.Join(signalDir, fmt.Sprintf("retired-%d", round))
+		if _, err := os.Stat(retired); err == nil {
 			round++
 			continue
 		}
@@ -252,9 +253,13 @@ func TestServeReapHelperProcess(t *testing.T) {
 		if !dump.GenerationReady(dumpDir, cacheDir, target) {
 			continue
 		}
-		passes++
+		if _, err := os.Stat(retired); err == nil {
+			round++
+			continue
+		}
 		gone, gcErr := dump.GCGenerations(dumpDir, cacheDir, serveReapForeignGensig)
-		if gcErr == nil && len(gone) > 0 {
+		if gcErr == nil {
+			passes++
 			removals += len(gone)
 			removed = append(removed, gone...)
 		}

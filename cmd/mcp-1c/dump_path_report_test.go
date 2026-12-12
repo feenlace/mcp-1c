@@ -77,12 +77,15 @@ func TestBadDumpIsReportedOnEveryStart(t *testing.T) {
 		bad := filepath.Join(t.TempDir(), "no-such-dump")
 
 		run := runChildWithStdin(t, nil,
-			"--base", "http://127.0.0.1:19899/hs/mcp-1c",
+			"--project-root", filepath.Dir(cacheDir),
 			"--dump", bad, "--cache-dir", cacheDir)
 
 		if run.exit != 0 {
 			t.Fatalf("premise broken: a bad --dump exited %d; the policy under test is that it "+
 				"stays non-fatal.\nstderr: %s", run.exit, run.stderr)
+		}
+		if len(run.stderr) != 0 {
+			t.Errorf("a bad dump in pipe mode wrote to fd 2: %q", run.stderr)
 		}
 		// fd 1 carries JSON-RPC and must stay free of prose whatever is reported.
 		assertStdoutIsProtocolOnly(t, run.stdout)
@@ -107,7 +110,7 @@ func TestGoodDumpIsNotReported(t *testing.T) {
 	good := t.TempDir()
 
 	run := runChildWithStdin(t, nil,
-		"--base", "http://127.0.0.1:19899/hs/mcp-1c",
+		"--project-root", filepath.Dir(cacheDir),
 		"--dump", good, "--cache-dir", cacheDir)
 
 	if run.exit != 0 {
@@ -128,7 +131,7 @@ func TestBadDumpReachesTheTerminalToo(t *testing.T) {
 	bad := filepath.Join(t.TempDir(), "no-such-dump")
 
 	run := runChildWithStdin(t, nil,
-		"--base", "http://127.0.0.1:19899/hs/mcp-1c",
+		"--project-root", filepath.Dir(cacheDir),
 		"--dump", bad, "--cache-dir", cacheDir, "--verbose")
 
 	t.Logf("EXIT=%d  stdout=%d bytes  stderr=%d bytes", run.exit, len(run.stdout), len(run.stderr))

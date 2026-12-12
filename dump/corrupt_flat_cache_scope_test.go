@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -356,12 +357,19 @@ func TestFailedColdBuildDoesNotDestroyTheGenerationsArena(t *testing.T) {
 		t.Fatalf("NewIndex: %v", err)
 	}
 	<-idx.Done()
-	idx.Close()
-
-	if idx.BuildError() == nil {
-		t.Fatalf("premise broken: the cold build succeeded, so the failure-cleanup branch " +
-			"was never reached")
+	buildErr := idx.BuildError()
+	if buildErr == nil {
+		t.Error("the cold flat build succeeded despite the scratch-path failure")
+	} else if _, err := idx.Reload(); !errors.Is(err, buildErr) {
+		t.Errorf("cold build failure was lost on reload: got %v, want %v", err, buildErr)
 	}
+	if err := idx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.Reload(); !errors.Is(err, ErrReloadClosed) {
+		t.Errorf("reload after Close: got %v, want %v", err, ErrReloadClosed)
+	}
+
 	if !GenerationReady(dumpDir, cacheDir, gensig) {
 		t.Fatalf("a failed cold build destroyed the generations arena: g/%s is gone from %s "+
 			"(what is left: %v)", gensig, cpath, flatCacheArtefacts(t, cpath))
@@ -388,7 +396,7 @@ func TestRecoveryDoesNotAnnounceARemovalItDidNotMake(t *testing.T) {
 	}
 
 	rec := captureLogs(t)
-	if !dropFlatCacheForRecovery(cpath, "test") {
+	if cleared, err := dropFlatCacheForRecovery(cpath, "test"); err != nil || !cleared {
 		t.Fatal("the recovery refused a cache directory nothing else holds")
 	}
 
@@ -431,7 +439,7 @@ func TestRecoveryStillAnnouncesARemovalItDidMake(t *testing.T) {
 	}
 
 	rec := captureLogs(t)
-	if !dropFlatCacheForRecovery(cpath, "test") {
+	if cleared, err := dropFlatCacheForRecovery(cpath, "test"); err != nil || !cleared {
 		t.Fatal("the recovery refused a cache directory nothing else holds")
 	}
 	msgs := strings.Join(rec.atLevel(slog.LevelError), "\n")
@@ -476,7 +484,7 @@ func TestRecoveryCannotReachTheLogsBecauseTheyAreOneLevelUp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !dropFlatCacheForRecovery(cpath, "test") {
+	if cleared, err := dropFlatCacheForRecovery(cpath, "test"); err != nil || !cleared {
 		t.Fatal("the recovery refused a cache directory nothing else holds")
 	}
 	// PREMISE: the recovery really did run and really did remove something, or the

@@ -21,37 +21,15 @@ const bslWalkWorkers = 4
 // Keep a small prefix of listings ready to visit while reading deeper branches.
 const bslWalkLookahead = 32
 
-// bslFile is one .bsl file found by walkBSLFiles.
+// bslFile is one .bsl file found by visitBSLFiles.
 type bslFile struct {
 	path  string      // root joined with the names, as filepath.WalkDir builds it
 	rel   string      // slash-separated path relative to root
 	entry fs.DirEntry // from the parent directory's read, as WalkDir passes it
 }
 
-// walkBSLFiles lists modules in filepath.WalkDir order. On error it returns no files.
-func walkBSLFiles(ctx context.Context, root string) ([]bslFile, error) {
-	files, err := walkBSLFilesWith(ctx, root, readDumpDir)
-	if err != nil {
-		return nil, err
-	}
-	return files, nil
-}
-
 // readDumpDir reads directories for the BSL walk. A walk captures it once.
 var readDumpDir = os.ReadDir
-
-// walkBSLFilesWith retains the ordered prefix on a filesystem error.
-func walkBSLFilesWith(ctx context.Context, root string, readDir func(string) ([]fs.DirEntry, error)) ([]bslFile, error) {
-	var files []bslFile
-	err := visitBSLFiles(ctx, root, readDir, func(file bslFile) error {
-		files = append(files, file)
-		return nil
-	})
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return files, err
-}
 
 // visitBSLFiles reads directories ahead but calls visit in filepath.WalkDir
 // order. On a decisive error it stops issuing reads and returns immediately.
@@ -334,6 +312,11 @@ func (w *bslWalk) read(dir *bslWalkDir) error {
 			}
 			admitted, released := w.capacity.admit(dir, dir, true)
 			if admitted {
+				// Remove the next demanded child before dispatch. A full
+				// lookahead window skips the regular heap cleanup.
+				if len(w.pending) != 0 && w.pending[0] == dir {
+					heap.Pop(&w.pending)
+				}
 				w.start(dir)
 				break
 			}

@@ -169,7 +169,9 @@ func (m *Manifest) diff(dumpDir string, include func(rel, path string, entry fs.
 			return nil
 		}
 
-		if existing.ModTime != info.ModTime().UnixMilli() || existing.Size != info.Size() {
+		// No persisted flat stamp proves the identity of a link's previous
+		// target. Re-read admitted links when updating a legacy flat index.
+		if info.Mode()&fs.ModeSymlink != 0 || existing.ModTime != info.ModTime().UnixMilli() || existing.Size != info.Size() {
 			result.Modified = append(result.Modified, rel)
 		}
 
@@ -194,7 +196,7 @@ func (m *Manifest) diff(dumpDir string, include func(rel, path string, entry fs.
 func (m *Manifest) diffAndPaths(dir string) (*DiffResult, []string, error) {
 	var paths []string
 	diff, err := m.diff(dir, func(rel, path string, entry fs.DirEntry) bool {
-		if !indexableBSLPath(dir, path, entry) {
+		if !indexableBSLPath(dir, path, entry.Type()) {
 			return false
 		}
 		paths = append(paths, rel)
@@ -208,9 +210,9 @@ func (m *Manifest) sameRevision(prior *Manifest) bool {
 		m.ZapVersion == prior.ZapVersion && maps.Equal(m.Files, prior.Files)
 }
 
-// buildManifest creates a new manifest from the current filesystem state.
-// pathToDocID maps relative paths (forward-slash) to their document IDs (module names).
-func buildManifest(ctx context.Context, dumpDir string, pathToDocID map[string]string) (*Manifest, error) {
+// buildManifest compares current file metadata with readStamps when provided.
+// pathToDocID maps relative paths (forward-slash) to their document IDs.
+func buildManifest(ctx context.Context, dumpDir string, pathToDocID map[string]string, readStamps map[string]*fileStamp) (*Manifest, error) {
 	m := &Manifest{
 		Version:       manifestVersion,
 		SchemaVersion: dumpIndexSchemaVersion,
@@ -225,13 +227,20 @@ func buildManifest(ctx context.Context, dumpDir string, pathToDocID map[string]s
 		absPath := filepath.Join(dumpDir, filepath.FromSlash(relPath))
 		info, err := os.Stat(absPath)
 		if err != nil {
+			if readStamps != nil && os.IsNotExist(err) {
+				return nil, fmt.Errorf("%w: stat %q: %w", ErrGenerationSourceMoved, relPath, err)
+			}
 			return nil, fmt.Errorf("stat %q: %w", relPath, err)
 		}
-		m.Files[relPath] = FileEntry{
-			ModTime: info.ModTime().UnixMilli(),
-			Size:    info.Size(),
-			DocID:   docID,
+		stamp := stampOf(info)
+		if readStamps != nil {
+			readStamp := readStamps[docID]
+			if readStamp == nil || *readStamp != stamp {
+				return nil, fmt.Errorf("%w: %q changed after indexing", ErrGenerationSourceMoved, relPath)
+			}
+			stamp = *readStamp
 		}
+		m.Files[relPath] = FileEntry{ModTime: stamp.modTime, Size: stamp.size, DocID: docID}
 	}
 
 	return m, nil

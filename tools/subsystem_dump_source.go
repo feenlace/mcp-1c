@@ -140,6 +140,7 @@ func convertDumpNodes(subs []dump.Subsystem) []onec.SubsystemNode {
 // the one that failed to parse). handled is always true: the offline path owns the
 // Subsystem type end to end.
 func resolveDumpSubsystemStruct(nodes []onec.SubsystemNode, objectName string, warnings []string) (onec.ObjectStructure, bool, error) {
+	objectName = dump.NFC(objectName)
 	byPath := strings.Contains(objectName, ".")
 
 	var matches []onec.SubsystemNode
@@ -147,10 +148,10 @@ func resolveDumpSubsystemStruct(nodes []onec.SubsystemNode, objectName string, w
 	walk = func(ns []onec.SubsystemNode) {
 		for _, n := range ns {
 			if byPath {
-				if n.FullName == objectName {
+				if dump.NFC(n.FullName) == objectName {
 					matches = append(matches, n)
 				}
-			} else if n.Name == objectName {
+			} else if dump.NFC(n.Name) == objectName {
 				matches = append(matches, n)
 			}
 			walk(n.Subsystems)

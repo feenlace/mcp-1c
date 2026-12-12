@@ -24,6 +24,7 @@ import (
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/feenlace/mcp-1c/server"
 	"github.com/feenlace/mcp-1c/tools"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/term"
 )
@@ -284,16 +285,32 @@ func main() {
 		reportStartupFailure(realStderr, err)
 		os.Exit(1)
 	}
+	if len(connections) > 0 && (*baseURL != "" || os.Getenv("MCP_1C_BASE_URL") != "" || cfg.User != "" || cfg.Password != "") {
+		reportStartupFailure(realStderr, errors.New("use EPF flags without HTTP base/user/password settings"))
+		os.Exit(1)
+	}
+
+	localOptions := localToolOptions(version, *dumpDir, *projectRoot, *baseURL != "" || os.Getenv("MCP_1C_BASE_URL") != "")
+	if *nativeCheckPlatform != "" || *nativeCheckFileDB != "" || *nativeCheckOutputRoot != "" {
+		if *nativeCheckPlatform == "" || *nativeCheckFileDB == "" || *nativeCheckOutputRoot == "" {
+			reportStartupFailure(realStderr, fmt.Errorf("native help check requires all three explicit options: --native-check-platform, --native-check-file-db, --native-check-output-root"))
+			os.Exit(1)
+		}
+		localOptions.HelpCheck = &tools.HelpCheckConfig{PlatformExecutable: *nativeCheckPlatform, TargetFileDatabase: *nativeCheckFileDB, OutputRoot: *nativeCheckOutputRoot}
+	}
+	if *projectRoot != "" {
+		if err := dumpPathFault(*projectRoot); err != nil {
+			reportStartupFailure(realStderr, fmt.Errorf("--project-root requires an existing directory"))
+			os.Exit(1)
+		}
+	}
+
 	clientBase := cfg.BaseURL
 	if len(connections) > 0 {
 		clientBase = connections[0].Endpoint
 	}
 	client := onec.NewClient(clientBase, cfg.User, cfg.Password, onec.WithMaxResponseSize(cfg.MaxResponseSizeMiB), onec.WithRequestTimeout(cfg.RequestTimeout))
 	if len(connections) > 0 {
-		if *baseURL != "" || os.Getenv("MCP_1C_BASE_URL") != "" || cfg.User != "" || cfg.Password != "" {
-			reportStartupFailure(realStderr, errors.New("use EPF flags without HTTP base/user/password settings"))
-			os.Exit(1)
-		}
 		bridge, err := epf.NewConnection(connections[0], nil)
 		if err != nil {
 			reportStartupFailure(realStderr, err)
@@ -311,29 +328,14 @@ func main() {
 		}
 		defer stop()
 		client.HTTPClient.Transport = bridge
-	}
-
-	localOptions := localToolOptions(version, *dumpDir, *projectRoot, *baseURL != "" || os.Getenv("MCP_1C_BASE_URL") != "")
-	if len(connections) > 0 {
 		localOptions.Passport.Mode = tools.ModeLive
 		localOptions.Passport.Transport = "epf"
-	}
-	if *nativeCheckPlatform != "" || *nativeCheckFileDB != "" || *nativeCheckOutputRoot != "" {
-		if *nativeCheckPlatform == "" || *nativeCheckFileDB == "" || *nativeCheckOutputRoot == "" {
-			reportStartupFailure(realStderr, fmt.Errorf("native help check requires all three explicit options: --native-check-platform, --native-check-file-db, --native-check-output-root"))
-			return
-		}
-		localOptions.HelpCheck = &tools.HelpCheckConfig{PlatformExecutable: *nativeCheckPlatform, TargetFileDatabase: *nativeCheckFileDB, OutputRoot: *nativeCheckOutputRoot}
-	}
-	if *projectRoot != "" {
-		if err := dumpPathFault(*projectRoot); err != nil {
-			reportStartupFailure(realStderr, fmt.Errorf("--project-root requires an existing directory"))
-			return
-		}
 	}
 
 	serveCtx, stopServing := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopServing()
+	// A second signal can interrupt the SDK while it drains an admitted request.
+	stopSignalRestore := context.AfterFunc(serveCtx, stopServing)
 
 	var dumpIndex *dump.Index
 	if *dumpDir != "" {
@@ -434,6 +436,7 @@ func main() {
 	}
 	runErr := s.Run(serveCtx, transport)
 	interrupted := serveCtx.Err() != nil && errors.Is(runErr, context.Canceled)
+	stopSignalRestore()
 	stopServing()
 	if dumpIndex != nil {
 		if err := dumpIndex.Close(); err != nil {
@@ -465,7 +468,7 @@ func main() {
 	}
 	versionCancel()
 
-	if runErr != nil && !interrupted {
+	if runErr != nil && !interrupted && !isStdioClientEOF(runErr) {
 		// Reached by any byte on stdin the JSON-RPC transport cannot decode, so
 		// this is an everyday exit, not an exotic one. Same delivery as the startup
 		// refusal and for the same reason: os.Stderr has been the log file since the
@@ -475,6 +478,14 @@ func main() {
 		reportStartupFailure(realStderr, fmt.Errorf("mcp-1c error: %w", runErr))
 		os.Exit(1)
 	}
+}
+
+// SDK v1.4.0 wraps the JSON-RPC closing error when it refuses a write after
+// reading EOF. The EOF itself is formatted as text and is absent from the chain.
+func isStdioClientEOF(runErr error) bool {
+	closing, ok := errors.Unwrap(runErr).(*jsonrpc.Error)
+	return ok && closing.Code == -32004 && closing.Message == "server is closing" &&
+		runErr.Error() == "server is closing: EOF"
 }
 
 // localToolOptions keeps explicit source selection independent of the code index.

@@ -1,14 +1,19 @@
 package dump
 
 import (
+	"context"
 	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
@@ -285,40 +290,217 @@ func TestReindexDiscardsTheFlatCacheItWasAskedToDiscard(t *testing.T) {
 	}
 }
 
-// TestReindexLeavesAForeignFlatCacheAlone is the guard on the same change. A flat
-// cache another live process has memory-mapped must not be deleted under it; that
-// is the whole reason the reindex stopped doing os.RemoveAll(cpath) in the first
-// place, and a fix that reintroduced the unlink would be the older, worse bug.
-func TestReindexLeavesAForeignFlatCacheAlone(t *testing.T) {
-	dumpDir := t.TempDir()
-	cacheDir := t.TempDir()
-	migWriteModule(t, dumpDir, "CommonModules/Общий/Ext/Module.bsl", "Процедура Тест()\nКонецПроцедуры\n")
-	if err := BuildCache(dumpDir, cacheDir, false); err != nil {
-		t.Fatalf("BuildCache: %v", err)
-	}
-	cpath := migCachePath(t, dumpDir, cacheDir)
-
-	// A serve lock naming a pid that is not ours: another process holds this cache.
-	if err := os.WriteFile(filepath.Join(cpath, serveLockName), []byte("999999"), 0o644); err != nil {
+func TestReindexClosePreservesFlatAndReadyCaches(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	migWriteModule(t, dir, "CommonModules/A/Ext/Module.bsl", "// existing module\n")
+	if err := BuildCache(dir, cache, false); err != nil {
 		t.Fatal(err)
 	}
-	// CONTROL: the lock is seen as foreign.
-	if pid, present := readCacheLock(cpath); !present || pid == os.Getpid() {
-		t.Fatalf("control failed: the lock is not read as another process's (pid=%d present=%v)", pid, present)
+	oldSignature := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cache, oldSignature); err != nil {
+		t.Fatal(err)
 	}
+	path := migCachePath(t, dir, cache)
+	before := snapshotFlatMigrationTree(t, path)
+	migWriteModule(t, dir, "CommonModules/B/Ext/Module.bsl", "// new module\n")
+	newSignature := mustGenSig(t, dir)
 
-	shardsBefore := cacheShardDirs(cpath)
-	if len(shardsBefore) == 0 {
-		t.Fatal("control failed: no flat shards to protect")
+	synctest.Test(t, func(t *testing.T) {
+		original := readDumpDir
+		defer func() { readDumpDir = original }()
+		started, release, completed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var reads atomic.Int32
+		readDumpDir = func(name string) ([]fs.DirEntry, error) {
+			if reads.Add(1) == 1 {
+				close(started)
+				<-release
+				defer close(completed)
+			}
+			return original(name)
+		}
+		idx, err := NewIndex(dir, cache, true)
+		if err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		<-started
+		closed := make(chan error, 1)
+		go func() { closed <- idx.Close() }()
+		synctest.Wait()
+		select {
+		case err = <-closed:
+		default:
+			t.Error("Close waited for the held reindex read")
+			close(release)
+			<-completed
+			<-closed
+			synctest.Wait()
+			return
+		}
+		if err != nil || idx.Ready() || !errors.Is(idx.BuildError(), context.Canceled) {
+			t.Errorf("close error=%v, ready=%t, build error=%v", err, idx.Ready(), idx.BuildError())
+		}
+		if !maps.Equal(before, snapshotFlatMigrationTree(t, path)) {
+			t.Error("Close changed the flat cache or the existing READY generation")
+		}
+		close(release)
+		<-completed
+		synctest.Wait()
+		if got := reads.Load(); got != 1 {
+			t.Errorf("reindex read %d directories after admitting only the held read", got)
+		}
+	})
+	if !maps.Equal(before, snapshotFlatMigrationTree(t, path)) ||
+		!GenerationReady(dir, cache, oldSignature) || GenerationReady(dir, cache, newSignature) {
+		t.Fatal("the cancelled reindex changed an existing cache or published the new signature")
 	}
+}
 
-	idx := migOpen(t, dumpDir, cacheDir, true)
+func TestReindexRetainsFlatFallbackAfterTransientSignatureError(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	migWriteModule(t, dir, "CommonModules/Original/Ext/Module.bsl", "// existing module\n")
+	if err := BuildCache(dir, cache, false); err != nil {
+		t.Fatal(err)
+	}
+	oldSignature := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cache, oldSignature); err != nil {
+		t.Fatal(err)
+	}
+	migWriteModule(t, dir, "CommonModules/Next/Ext/Module.bsl", "// FlatFallbackMarker\n")
+	read := readDumpDir
+	defer func() { readDumpDir = read }()
+	var failed atomic.Bool
+	readDumpDir = func(path string) ([]fs.DirEntry, error) {
+		if path == dir && failed.CompareAndSwap(false, true) {
+			return nil, fs.ErrPermission
+		}
+		return read(path)
+	}
+	idx := migOpen(t, dir, cache, true)
 	defer idx.Close()
-
-	if got := cacheShardDirs(cpath); len(got) != len(shardsBefore) {
-		t.Errorf("the reindex removed %d of %d flat shard dirs while another process holds "+
-			"the cache lock", len(shardsBefore)-len(got), len(shardsBefore))
+	cpath := migCachePath(t, dir, cache)
+	if !failed.Load() || !idx.Ready() || idx.readOnly || idx.lockDir != cpath || !GenerationReady(dir, cache, oldSignature) {
+		t.Fatal("an ordinary signature error did not rebuild the unoccupied flat cache beside the former generation")
 	}
+	manifest, err := LoadManifest(cpath)
+	if err != nil || manifest == nil || len(manifest.Files) != 2 {
+		t.Fatalf("the fallback did not persist both modules: %v", err)
+	}
+	requireModuleHits(t, idx, "FlatFallbackMarker", "", "", map[string]string{
+		"ОбщийМодуль.Next.Модуль": "// FlatFallbackMarker\n",
+	})
+}
+
+// TestReindexLeavesAForeignFlatCacheAlone keeps the owning index open in the
+// parent while another process runs both reindex paths against its flat cache.
+func TestReindexLeavesAForeignFlatCacheAlone(t *testing.T) {
+	const childFlag = "MCP_1C_REINDEX_TEST_DUMP"
+	if dir := os.Getenv(childFlag); dir != "" {
+		idx, err := NewIndex(dir, os.Getenv("MCP_1C_REINDEX_TEST_CACHE"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-idx.Done()
+		if os.Getenv("MCP_1C_REINDEX_TEST_MISSING") == "1" {
+			if buildErr := idx.BuildError(); idx.Ready() || !errors.Is(buildErr, os.ErrNotExist) || !strings.Contains(buildErr.Error(), dir) {
+				t.Errorf("missing dump gave ready=%t, error=%v", idx.Ready(), buildErr)
+			}
+		} else if !idx.Ready() || idx.BuildError() != nil {
+			t.Errorf("normal reindex gave ready=%t, error=%v", idx.Ready(), idx.BuildError())
+		}
+		if err := idx.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	root, cacheDir := t.TempDir(), t.TempDir()
+	dumpDir := filepath.Join(root, "dump")
+	const module = "ОбщийМодуль.Original.Модуль"
+	const content = "// ForeignFlatOwnerMarker\n"
+	migWriteModule(t, dumpDir, "CommonModules/Original/Ext/Module.bsl", content)
+	if err := BuildCache(dumpDir, cacheDir, false); err != nil {
+		t.Fatal(err)
+	}
+	owner := migOpen(t, dumpDir, cacheDir, false)
+	closeOwner := sync.OnceValue(owner.Close)
+	t.Cleanup(func() { _ = closeOwner() })
+	cpath := migCachePath(t, dumpDir, cacheDir)
+	assertOwned := func(t *testing.T) {
+		t.Helper()
+		if pid, present := readCacheLock(cpath); !present || pid != os.Getpid() {
+			t.Errorf("the living owner lost its cache lock: present=%t pid=%d", present, pid)
+		}
+		requireModuleHits(t, owner, "ForeignFlatOwnerMarker", "", "", map[string]string{module: content})
+	}
+	assertOwned(t)
+	dirs := cacheShardDirs(cpath)
+	if len(dirs) != 1 {
+		t.Fatalf("expected one live flat shard, got %v", dirs)
+	}
+	bolt := filepath.Join(dirs[0], "store", "root.bolt")
+	boltInfo, err := os.Stat(bolt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The owner's open Bolt file can change its mtime during normal persistence.
+	boltKey := filepath.Base(dirs[0]) + "/store/root.bolt"
+	before := snapshotShardTree(t, dirs)
+	delete(before, boltKey)
+	manifest := readFlatFixtureFile(t, manifestPath(cpath))
+
+	for _, source := range []string{"present", "missing"} {
+		t.Run(source, func(t *testing.T) {
+			cmdCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(cmdCtx, os.Args[0], "-test.run=^TestReindexLeavesAForeignFlatCacheAlone$")
+			cmd.Env = append(os.Environ(), childFlag+"="+dumpDir, "MCP_1C_REINDEX_TEST_CACHE="+cacheDir, "MCP_1C_REINDEX_TEST_MISSING=0")
+			restore := func() error { return nil }
+			if source == "missing" {
+				moved := filepath.Join(root, "temporarily-moved")
+				if err := os.Rename(dumpDir, moved); err != nil {
+					t.Fatal(err)
+				}
+				restore = sync.OnceValue(func() error { return os.Rename(moved, dumpDir) })
+				t.Cleanup(func() { _ = restore() })
+				if _, err := os.Stat(dumpDir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("test dump still exists: %v", err)
+				}
+				cmd.Env = append(cmd.Env, "MCP_1C_REINDEX_TEST_MISSING=1")
+			}
+			out, err := cmd.CombinedOutput()
+			if restoreErr := restore(); restoreErr != nil {
+				t.Fatal(restoreErr)
+			}
+			if err != nil {
+				t.Errorf("child reindex failed its assertions: %v\n%s", err, out)
+			}
+			assertOwned(t)
+			observed := snapshotShardTree(t, cacheShardDirs(cpath))
+			delete(observed, boltKey)
+			if !sameSnapshot(before, observed) {
+				t.Errorf("the living owner's immutable shard files changed: before=%v after=%v", before, observed)
+			}
+			if current, err := os.Stat(bolt); err != nil || !os.SameFile(boltInfo, current) {
+				t.Errorf("the living owner's Bolt file was removed or replaced: %v", err)
+			}
+			if restored := readFlatFixtureFile(t, manifestPath(cpath)); string(restored) != string(manifest) {
+				t.Error("the live owner's flat manifest changed")
+			}
+		})
+	}
+	if t.Failed() {
+		return
+	}
+	if err := closeOwner(); err != nil {
+		t.Fatal(err)
+	}
+	if pid, present := readCacheLock(cpath); present {
+		t.Fatalf("closed owner left the flat cache locked with PID %d", pid)
+	}
+	reopened := migOpen(t, dumpDir, cacheDir, false)
+	defer reopened.Close()
+	requireModuleHits(t, reopened, "ForeignFlatOwnerMarker", "", "", map[string]string{module: content})
 }
 
 // migHasName reports whether the index knows a module by exactly this name.
@@ -465,7 +647,10 @@ func TestFlatAdoptionAndIncrementalMutationRequireAdmittedManifest(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			admitted, reason := flatCacheAdoptable(cpath, root, input.layout)
+			admitted, reason, err := flatCacheAdoptable(cpath, root, input.layout)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if admitted == nil {
 				t.Fatalf("intact flat cache refused: %s", reason)
 			}
@@ -517,36 +702,54 @@ func TestFlatAdoptionAndIncrementalMutationRequireAdmittedManifest(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Scorch rewrites root.bolt of shards opened for write in the
-			// background, so that file's time says nothing about this call. A
-			// write through bleve goes through a batch; any other change shows
-			// in the rest of the shard files.
-			shards := idx.shards
-			opened := snapshotShardTree(t, dirs)
-			batches := shardBatchCount(t, shards)
-			err = idx.loadFromManifestAndDiff(cpath, admitted, update)
-			if !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("missing writer stamp did not stop before mutation: %v", err)
-			}
-			if after := shardBatchCount(t, shards); after != batches {
-				t.Fatalf("the fenced update applied %d batches to the shards", after-batches)
-			}
-			if after := snapshotShardTree(t, dirs); !sameSnapshot(withoutRootBolt(after), withoutRootBolt(opened)) {
-				t.Fatalf("the fenced update changed the shard files: %v, want %v", after, opened)
-			}
-			// The count has to move on a write, or the batch check proves nothing.
-			if err := shards[0].Delete("batch-count-control"); err != nil {
+			// A writable Scorch can persist its loaded snapshot without
+			// applying a batch. Keep checking the other files and Bolt's
+			// identity, but measure successful writes here by applied batches.
+			boltPath := filepath.Join(dirs[0], "store", "root.bolt")
+			boltBefore, err := os.Stat(boltPath)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if shardBatchCount(t, shards) == batches {
-				t.Fatal("a delete did not change the shard batch count")
+			opened := snapshotShardTree(t, dirs)
+			batches := shardBatchCount(t, idx.shards)
+			err = idx.loadFromManifestAndDiff(cpath, admitted, update)
+			var pathErr *os.PathError
+			if !errors.Is(err, os.ErrNotExist) || !errors.As(err, &pathErr) || pathErr.Path != manifestPath(cpath) {
+				t.Fatalf("missing writer stamp did not stop before mutation: %v", err)
+			}
+			if _, err := os.Stat(manifestPath(cpath)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("missing writer stamp was republished: %v", err)
+			}
+			if after := shardBatchCount(t, idx.shards); after != batches {
+				t.Fatalf("the fenced update changed the shard batch count from %d to %d", batches, after)
+			}
+			if after := snapshotShardTree(t, dirs); !maps.Equal(withoutRootBoltStamps(after), withoutRootBoltStamps(opened)) {
+				t.Fatalf("the fenced update changed the shard files: %v, want %v", after, opened)
+			}
+			boltAfter, err := os.Stat(boltPath)
+			if err != nil || boltAfter.Size() == 0 || !os.SameFile(boltBefore, boltAfter) {
+				t.Fatalf("the fenced update removed, emptied or replaced %s: %v", boltPath, err)
+			}
+
+			// Prove that the live Scorch counter counts both write paths.
+			const control = "batch-count-control"
+			if err := idx.shards[0].Index(control, bslDocumentFor(parseModuleName(control), "// batch control\n")); err != nil {
+				t.Fatal(err)
+			}
+			if got := shardBatchCount(t, idx.shards); got != batches+1 {
+				t.Fatalf("Index changed the batch count from %d to %d, want +1", batches, got)
+			}
+			if err := idx.shards[0].Delete(control); err != nil {
+				t.Fatal(err)
+			}
+			if got := shardBatchCount(t, idx.shards); got != batches+2 {
+				t.Fatalf("Delete left the batch count at %d, want %d", got, batches+2)
 			}
 		})
 	}
 }
 
-// shardBatchCount returns the number of batches the shards have applied since
-// they were opened.
+// shardBatchCount returns the number of batches applied since the shards opened.
 func shardBatchCount(t *testing.T, shards []bleve.Index) uint64 {
 	t.Helper()
 	var total uint64
@@ -554,25 +757,22 @@ func shardBatchCount(t *testing.T, shards []bleve.Index) uint64 {
 		stats, _ := shard.StatsMap()["index"].(map[string]any)
 		n, ok := stats["TotBatches"].(uint64)
 		if !ok {
-			t.Fatalf("shard stats carry no batch count: %v", shard.StatsMap())
+			t.Fatalf("shard stats carry no batch count: %v", stats)
 		}
 		total += n
 	}
 	return total
 }
 
-// withoutRootBolt keeps the store/root.bolt entries of a shard snapshot but not
-// their time and size, which scorch changes on its own while a shard is open
-// for write.
-func withoutRootBolt(snap map[string]string) map[string]string {
-	out := make(map[string]string, len(snap))
-	for name, stamp := range snap {
+// withoutRootBoltStamps retains the file keys and the stamps of other files.
+func withoutRootBoltStamps(snapshot map[string]string) map[string]string {
+	normalized := maps.Clone(snapshot)
+	for name := range normalized {
 		if strings.HasSuffix(name, "/store/root.bolt") {
-			stamp = ""
+			normalized[name] = ""
 		}
-		out[name] = stamp
 	}
-	return out
+	return normalized
 }
 
 func TestFlatMigrationIncompleteRollbackStopsStartup(t *testing.T) {

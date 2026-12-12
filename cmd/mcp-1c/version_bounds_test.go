@@ -101,14 +101,14 @@ func TestVersionProbe_LogsABoundedValue(t *testing.T) {
 			"so an answer of this class makes the NEXT start truncate the file and take the "+
 			"operator's history with it", answerBytes, len(got), logRollAtBytes)
 	}
-	if !hasError(got) {
-		t.Errorf("the oversized answer was not reported as a fault at all:\n%.500s", got)
+	if status := slogAttrValue(got, "status"); !hasError(got) || status != "invalid_version" {
+		t.Errorf("oversized answer should produce ERROR status=invalid_version, got %q:\n%.500s", status, got)
 	}
 
 	// CONTROL: a version that fits is still shown WHOLE. A bound that hid the
 	// value in every case would pass the assertion above and lose the diagnostic.
-	small := versionAnswer(t, "0.0.1")
-	if !strings.Contains(small, "0.0.1") {
+	small := versionAnswer(t, expectedExtensionVersion)
+	if !strings.Contains(small, "Extension version verified") || slogAttrValue(small, "got") != expectedExtensionVersion {
 		t.Errorf("an ordinary version stopped being named in the log:\n%s", small)
 	}
 	if strings.Contains(small, "truncated") {
@@ -132,7 +132,10 @@ func TestVersionProbe_OversizedAnswerCannotRollTheLog(t *testing.T) {
 
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 	run := runChildWithStdin(t, nil, "--base", url, "--cache-dir", cacheDir)
-	logged, _ := os.ReadFile(filepath.Join(cacheDir, "stderr.log"))
+	logged, err := os.ReadFile(filepath.Join(cacheDir, "stderr.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	t.Logf("answer %d bytes -> exit=%d log=%d bytes requests=%d roll threshold=%d",
 		len(body), run.exit, len(logged), hits.Load(), logRollAtBytes)
@@ -144,8 +147,7 @@ func TestVersionProbe_OversizedAnswerCannotRollTheLog(t *testing.T) {
 		t.Errorf("one answer wrote %d bytes into the log, at or past the %d byte threshold at "+
 			"which the next start truncates it", len(logged), logRollAtBytes)
 	}
-	if len(logged) == 0 {
-		t.Error("the oversized answer produced no log line at all, so this run cannot tell a " +
-			"bound from a silence")
+	if status := slogAttrValue(string(logged), "status"); status != "invalid_version" {
+		t.Errorf("CLI oversized answer should produce status=invalid_version, got %q:\n%.500s", status, logged)
 	}
 }

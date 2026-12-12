@@ -46,9 +46,11 @@ func generationDigest(data []byte) string {
 }
 
 func (input generationInput) generationManifest() *Manifest {
-	paths := make([]string, len(input.files))
-	for i, file := range input.files {
-		paths[i] = file.rel
+	paths := make([]string, 0, len(input.files))
+	for _, file := range input.files {
+		if link, ok := input.links[file.rel]; !ok || link.target != "" {
+			paths = append(paths, file.rel)
+		}
 	}
 	ids := assignBSLDocIDs(paths, input.layout)
 	manifest := &Manifest{
@@ -56,35 +58,43 @@ func (input generationInput) generationManifest() *Manifest {
 		Files: make(map[string]FileEntry, len(paths)),
 	}
 	for _, file := range input.files {
-		manifest.Files[file.rel] = FileEntry{ModTime: file.mod, Size: file.size, DocID: ids[file.rel]}
+		id, ok := ids[file.rel]
+		if !ok {
+			continue
+		}
+		stamp := fileStamp{modTime: file.mod, size: file.size}
+		if link, ok := input.links[file.rel]; ok {
+			stamp = link.stamp
+		}
+		manifest.Files[file.rel] = FileEntry{ModTime: stamp.modTime, Size: stamp.size, DocID: id}
 	}
 	return manifest
 }
 
 // Every shard reads its own documents, so each digest has exactly one writer.
-type certifiedModule struct {
+type sampledGenerationModule struct {
 	rel    string
-	size   int64
+	stamp  fileStamp
 	digest string
 }
 
-type certifiedGenerationSource struct {
+type sampledGenerationSource struct {
 	root    *os.Root
-	modules map[string]*certifiedModule
+	modules map[string]*sampledGenerationModule
+	certify bool
 }
 
-func (s *certifiedGenerationSource) read(id string) (string, error) {
+func (s *sampledGenerationSource) read(id string) (string, error) {
 	module := s.modules[id]
 	path := filepath.FromSlash(module.rel)
-	data, err := retryModuleRead(path, func() ([]byte, error) { return s.root.ReadFile(path) })
+	sampled, err := readStampedModule(path, s.root.Open, &module.stamp)
 	if err != nil {
 		return "", err
 	}
-	if int64(len(data)) != module.size {
-		return "", fmt.Errorf("%w: size of %q changed during indexing", ErrGenerationSourceMoved, module.rel)
+	if s.certify {
+		module.digest = generationDigest(sampled.data)
 	}
-	module.digest = generationDigest(data)
-	return stripBOM(string(data)), nil
+	return stripBOM(string(sampled.data)), nil
 }
 
 func validGenerationHex(value string, length int) bool {
@@ -248,7 +258,7 @@ func planGenerationEdits(input generationInput, dumpDir string, old, target *Man
 		prior := old.Files[f.rel]
 		path := filepath.FromSlash(f.rel)
 		entry.SHA256, err = retryModuleRead(path, func() (string, error) {
-			return fingerprintModule(root, path, entry.Size, buf)
+			return fingerprintModule(root, path, fileStamp{modTime: entry.ModTime, size: entry.Size}, buf)
 		})
 		if err != nil {
 			return nil, generationSourceError{err}
@@ -275,19 +285,23 @@ func planGenerationEdits(input generationInput, dumpDir string, old, target *Man
 	return edits, nil
 }
 
-func fingerprintModule(root *os.Root, path string, size int64, buf []byte) (string, error) {
+func fingerprintModule(root *os.Root, path string, expected fileStamp, buf []byte) (string, error) {
 	file, err := root.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
+	stamp, err := moduleReadStamp(file, &expected)
+	if err != nil {
+		return "", err
+	}
 	digest := sha256.New()
-	n, err := io.CopyBuffer(digest, io.LimitReader(file, size), buf)
+	n, err := io.CopyBuffer(digest, io.LimitReader(file, stamp.size), buf)
 	if err != nil {
 		return "", err
 	}
 	var extra [1]byte
-	if count, err := file.Read(extra[:]); count != 0 || n != size {
+	if count, err := file.Read(extra[:]); count != 0 || n != stamp.size {
 		return "", fmt.Errorf("%w: size of %q changed during fingerprinting", ErrGenerationSourceMoved, path)
 	} else if err != io.EOF {
 		return "", err
@@ -311,22 +325,11 @@ func numericGenerationShards(dir string, count int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	paths := make([]string, count)
-	for _, entry := range entries {
-		suffix, ok := strings.CutPrefix(entry.Name(), "shard_")
-		if !ok {
-			continue
-		}
-		num, err := strconv.Atoi(suffix)
-		if err != nil || num < 0 || num >= count || strconv.Itoa(num) != suffix || !entry.IsDir() {
-			return nil, fmt.Errorf("invalid seed shard %q", entry.Name())
-		}
-		paths[num] = filepath.Join(dir, entry.Name())
+	paths, err := numberedShardPaths(dir, entries, count)
+	if err != nil {
+		return nil, err
 	}
 	for i, path := range paths {
-		if path == "" {
-			return nil, fmt.Errorf("missing seed shard %d", i)
-		}
 		meta, err := os.Lstat(filepath.Join(path, "index_meta.json"))
 		if err != nil || !meta.Mode().IsRegular() {
 			return nil, fmt.Errorf("invalid metadata for seed shard %d", i)
@@ -363,7 +366,7 @@ func validateShardCount(shard bleve.Index, expected uint64) error {
 		return err
 	}
 	if actual != expected {
-		return fmt.Errorf("document count %d does not match manifest count %d", actual, expected)
+		return fmt.Errorf("%w: document count %d does not match manifest count %d", errShardSetMismatch, actual, expected)
 	}
 	return nil
 }

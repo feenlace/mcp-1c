@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/feenlace/mcp-1c/onec"
@@ -81,7 +83,7 @@ func (s *syncBuffer) String() string {
 // The capturing handler sits at LevelInfo DELIBERATELY, so an assertion can see
 // a confirmation logged below ERROR. Which level each outcome deserves is then
 // asserted from the captured text, not assumed by the capture.
-func captureProbeLogAgainst(t *testing.T, baseURL string) string {
+func captureProbeLogForClient(t *testing.T, client *onec.Client) string {
 	t.Helper()
 
 	var out syncBuffer
@@ -89,7 +91,7 @@ func captureProbeLogAgainst(t *testing.T, baseURL string) string {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	checkExtensionVersion(context.Background(), onec.NewClient(baseURL, "", ""), &out)
+	checkExtensionVersion(context.Background(), client, &out)
 	return out.String()
 }
 
@@ -98,7 +100,11 @@ func captureProbeLog(t *testing.T, status int, contentType, body string) string 
 	t.Helper()
 
 	ln := loopbackListenerInRange(t)
+	var hits atomic.Int64
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/version" {
+			hits.Add(1)
+		}
 		w.Header().Set("Content-Type", contentType)
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
@@ -108,7 +114,11 @@ func captureProbeLog(t *testing.T, status int, contentType, body string) string 
 	srv.Start()
 	defer srv.Close()
 
-	return captureProbeLogAgainst(t, srv.URL)
+	got := captureProbeLogForClient(t, onec.NewClient(srv.URL, "", ""))
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("canned responder received %d GET /version requests, want 1; probe result: %.500s", n, got)
+	}
+	return got
 }
 
 // versionAnswer is the ordinary success shape: HTTP 200 with a JSON version.
@@ -252,20 +262,29 @@ func TestVersionProbe_UnreachableIsNotSilent(t *testing.T) {
 		})
 	}
 
-	t.Run("nothing listening at all", func(t *testing.T) {
-		ln := loopbackListenerInRange(t)
-		addr := ln.Addr().String()
-		_ = ln.Close()
-
-		got := captureProbeLogAgainst(t, "http://"+addr+"/hs/mcp-1c")
-		if strings.TrimSpace(got) == "" {
-			t.Errorf("a base nothing listens on logged NOTHING, identical to a healthy start")
-			return
-		}
-		if !hasError(got) {
-			t.Errorf("an unreachable base was reported below ERROR.\ngot: %s", got)
+	t.Run("connection refused", func(t *testing.T) {
+		// Supply the actual dial error shape without depending on an unowned TCP port.
+		client := onec.NewClient("http://127.0.0.1/hs/mcp-1c", "", "")
+		calls := 0
+		client.HTTPClient.Transport = probeRoundTripper(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if req.Method != http.MethodGet || req.URL.Path != "/hs/mcp-1c/version" {
+				t.Errorf("expected the extension version request, got %s %s", req.Method, req.URL.Path)
+			}
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+		})
+		got := captureProbeLogForClient(t, client)
+		if calls != 1 || !hasError(got) || slogAttrValue(got, "status") != "unavailable" ||
+			!strings.Contains(got, "the publication path is wrong") || strings.Contains(got, "did not finish") {
+			t.Errorf("requests=%d, expected the connection refusal and publication advice:\n%s", calls, got)
 		}
 	})
+}
+
+type probeRoundTripper func(*http.Request) (*http.Response, error)
+
+func (probe probeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return probe(req)
 }
 
 // TestVersionProbe_ConfirmedMatchIsDistinguishable is the other side of the

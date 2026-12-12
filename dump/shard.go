@@ -87,10 +87,7 @@ func buildShard(path string, names []string, getContent func(name string) (strin
 	if path != "" {
 		return buildShardOffline(path, names, getContent, shardID, totalShards, bslMapping, progress)
 	}
-	return buildShardInMemory(names, func(name string) string {
-		content, _ := getContent(name)
-		return content
-	}, shardID, totalShards, bslMapping, progress)
+	return buildShardInMemory(names, getContent, shardID, totalShards, bslMapping, progress)
 }
 
 // coLocateBuildScratch returns a scratch-directory prefix on the SAME filesystem
@@ -186,7 +183,7 @@ func buildShardOffline(path string, names []string, getContent func(name string)
 // buildShardInMemory builds a shard as an in-memory scorch index. Used only when
 // no persistent cache directory is available; memory is NOT bounded here, but
 // this path runs only with the cache disabled.
-func buildShardInMemory(names []string, getContent func(name string) string, shardID, totalShards int, bslMapping *mapping.IndexMappingImpl, progress *atomic.Int64) (bleve.Index, error) {
+func buildShardInMemory(names []string, getContent func(name string) (string, error), shardID, totalShards int, bslMapping *mapping.IndexMappingImpl, progress *atomic.Int64) (bleve.Index, error) {
 	blevIdx, err := bleve.NewUsing("", bslMapping, "scorch", "scorch", map[string]any{
 		"unsafe_batch":           true,
 		"scorchPersisterOptions": scorchPersisterCfg(),
@@ -199,7 +196,12 @@ func buildShardInMemory(names []string, getContent func(name string) string, sha
 	batch := blevIdx.NewBatch()
 	for i, name := range names {
 		parts := parseModuleName(name)
-		doc := bslDocumentFor(parts, getContent(name))
+		content, err := getContent(name)
+		if err != nil {
+			blevIdx.Close()
+			return nil, fmt.Errorf("shard %d reading module %q: %w", shardID, name, err)
+		}
+		doc := bslDocumentFor(parts, content)
 		batch.Index(name, doc)
 		progress.Add(1)
 

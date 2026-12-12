@@ -132,6 +132,26 @@ func TestMetadataSummaryIssue79OtherProperties(t *testing.T) {
 	}
 }
 
+func TestMetadataSummaryIssue79TopLevelTypePreservesKnownValues(t *testing.T) {
+	const types = `<v8:Type>xs:string</v8:Type><v8:TypeSet>cfg:DefinedType.Documents</v8:TypeSet><v8:StringQualifiers><v8:Length>10</v8:Length></v8:StringQualifiers>`
+	root := summaryFixture(t)
+	for _, tc := range []struct {
+		name, extra string
+		warnings    []string
+	}{
+		{name: "KnownChildren"},
+		{name: "UnknownChild", extra: `<v8:Future>value</v8:Future>`, warnings: []string{"unsupported complex property: Type"}},
+		{name: "EmptyChild", extra: `<v8:Type/>`, warnings: []string{"unsupported complex property: Type"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := issue79Object(t, root, "DefinedType", tc.name, "<Type>"+types+tc.extra+"</Type>", "")
+			if !reflect.DeepEqual(got.Types, []string{"xs:string", "cfg:DefinedType.Documents"}) || !reflect.DeepEqual(got.Warnings, tc.warnings) {
+				t.Fatalf("types %v, warnings %v; want both known types and warnings %v", got.Types, got.Warnings, tc.warnings)
+			}
+		})
+	}
+}
+
 func TestMetadataSummaryIssue79TypeQualifiers(t *testing.T) {
 	root := summaryFixture(t)
 	for _, tc := range []struct{ name, typ, qualifier string }{

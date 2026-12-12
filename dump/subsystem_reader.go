@@ -595,6 +595,8 @@ func (w *subsystemWalker) walkExt(relRoot string) ([]Subsystem, error) {
 	return out, nil
 }
 
+const ambiguousSubsystemDirectory = "неоднозначное имя вложенного каталога подсистем, ветка пропущена"
+
 // walkHierarchical walks Subsystems/<Name>.xml then recursively
 // Subsystems/<Name>/Subsystems/<Child>.xml. relRoot is the path relative to the
 // dump root (read through the walker's os.Root, which confines every component so a
@@ -637,6 +639,19 @@ func (w *subsystemWalker) walkHierarchical(relRoot, parentPath string, depth int
 		w.warn(parentPath, "каталог подсистемы недоступен и пропущен")
 		return nil, nil
 	}
+	// One lookup per XML uses the entries already read for this level.
+	childDirs := make(map[string]string)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		key := NFC(entry.Name())
+		if _, exists := childDirs[key]; exists {
+			childDirs[key] = ""
+		} else {
+			childDirs[key] = entry.Name()
+		}
+	}
 	out := make([]Subsystem, 0, len(entries))
 	for _, e := range entries {
 		if e.IsDir() {
@@ -663,11 +678,20 @@ func (w *subsystemWalker) walkHierarchical(relRoot, parentPath string, depth int
 			continue
 		}
 		w.nodes++
-		children, cerr := w.walkHierarchical(filepath.Join(relRoot, stem, "Subsystems"), s.Path, depth+1)
-		if cerr != nil {
-			return nil, cerr // ctx cancellation propagates and aborts the walk
+		childDir, found := childDirs[NFC(stem)]
+		if found && childDir == "" {
+			w.warn(s.Path, ambiguousSubsystemDirectory)
+		} else {
+			if !found {
+				// Preserve filesystem case aliases and diagnostics for the literal path.
+				childDir = stem
+			}
+			children, err := w.walkHierarchical(filepath.Join(relRoot, childDir, "Subsystems"), s.Path, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			s.Children = children
 		}
-		s.Children = children
 		out = append(out, s)
 	}
 	return out, nil

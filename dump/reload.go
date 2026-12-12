@@ -161,6 +161,14 @@ func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err e
 		idx.reloadState.Unlock()
 		return ReloadReport{Elapsed: time.Since(start)}, err
 	}
+	// A failed initial build can cancel its workers before storing its cause.
+	if err := idx.ctx.Err(); err != nil && (idx.ready.Load() || idx.closed.Load()) {
+		idx.reloadState.Unlock()
+		if idx.closed.Load() {
+			return ReloadReport{Elapsed: time.Since(start)}, ErrReloadClosed
+		}
+		return ReloadReport{Elapsed: time.Since(start)}, err
+	}
 	if !idx.reloadMu.TryLock() {
 		idx.reloadState.Unlock()
 		return ReloadReport{Elapsed: time.Since(start)}, ErrReloadInProgress
@@ -200,9 +208,9 @@ func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err e
 	rep := ReloadReport{ModulesBefore: before, ModulesAfter: before, SigBefore: sigBefore}
 
 	// A recently verified common result belongs to both calls. A sample older
-	// than this request needs one reconciliation. Automatic-only refusals always
-	// fall through to the explicit registration policy.
-	shareResult := joined != nil && !errors.Is(joined.err, errAutomaticPromotion)
+	// than this request needs one reconciliation. Maintenance cancellation and
+	// automatic-only refusals fall through to the manual reload path.
+	shareResult := joined != nil && !errors.Is(joined.err, errAutomaticPromotion) && !errors.Is(joined.err, context.Canceled)
 	if shareResult && !joined.verifiedAt.Before(start) {
 		report := joined.report
 		report.Elapsed = time.Since(start)
@@ -318,11 +326,18 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 	// Build the replacement state off to the side. Nothing below this point has
 	// touched the live index yet, so every failure returns with the old index
 	// intact and serving.
-	names, pathByName, pathToDocID, err := readGenerationNames(idx.dir, genDir)
+	shards, err := openGenerationShards(genDir)
 	if err != nil {
 		reg.Close()
 		rep.Elapsed = time.Since(start)
-		return rep, fmt.Errorf("dump: reading the new generation's manifest: %w", err)
+		return rep, err
+	}
+	names, pathByName, pathToDocID, err := readGenerationNames(idx.dir, genDir, shards, input.hasIndexableModule)
+	if err != nil {
+		closeErr := closeCachedShards(shards)
+		reg.Close()
+		rep.Elapsed = time.Since(start)
+		return rep, errors.Join(err, closeErr)
 	}
 	// Emptiness guard. A dump directory that momentarily reads as empty — an
 	// unmounted share, a dump interrupted halfway, a wrong --dump path that now
@@ -332,28 +347,12 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 	// must never produce. Refuse and keep serving; an operator who really did
 	// empty the dump can restart.
 	if len(names) == 0 && before > 0 {
+		closeErr := closeCachedShards(shards)
 		reg.Close()
 		rep.Elapsed = time.Since(start)
-		return rep, fmt.Errorf("dump: the new state of %s has no .bsl modules while the "+
+		return rep, errors.Join(fmt.Errorf("dump: the new state of %s has no .bsl modules while the "+
 			"current index has %d; refusing to replace a working index with an empty one",
-			idx.dir, before)
-	}
-
-	shards, err := openCachedShards(cacheShardDirs(genDir), true, defaultBoltTimeout)
-	if err != nil {
-		reg.Close()
-		rep.Elapsed = time.Since(start)
-		return rep, fmt.Errorf("dump: opening the new generation's shards: %w", err)
-	}
-	// A generation whose manifest lists modules but whose directory holds no shard
-	// to open is not a generation. openCachedShards cannot say so, because an empty
-	// input list is not an error to it — which is how a reaped generation became a
-	// live index that reported success and then answered nothing.
-	if len(shards) == 0 && len(names) > 0 {
-		reg.Close()
-		rep.Elapsed = time.Since(start)
-		return rep, fmt.Errorf("dump: the new generation %s lists %d modules but contains no shards to open; "+
-			"refusing to replace a working index with it", sigAfter, len(names))
+			idx.dir, before), closeErr)
 	}
 
 	oldShards, oldReg, activeCount, err := idx.swapGeneration(input.context(), automatic, sigAfter, shards, reg,
@@ -511,11 +510,11 @@ func (idx *Index) swapGeneration(
 	return oldShards, oldReg, activeCount, nil
 }
 
-// writeTarget snapshots, under mu, the two fields a runtime write needs: whether
-// the base is read-only and which shards it would write to. Reload replaces both
-// together, so reading them separately and unlocked would race the swap.
-func (idx *Index) writeTarget() (readOnly bool, shards []bleve.Index) {
+// writeTarget snapshots the writable shards and whether the key belongs to a
+// file under the same lock. Reload replaces that state together.
+func (idx *Index) writeTarget(id string) (readOnly bool, shards []bleve.Index, fileKey bool) {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
-	return idx.readOnly, idx.shards
+	_, fileKey = idx.pathByName[id]
+	return idx.readOnly, idx.shards, fileKey
 }
