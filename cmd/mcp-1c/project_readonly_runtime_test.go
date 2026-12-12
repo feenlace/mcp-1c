@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -105,7 +106,11 @@ func TestStdioProjectReadOnlyRuntime(t *testing.T) {
 			cmd := isolatedCommand(binary, home, append(test.args, "--cache-dir", cache)...)
 			session := runtimeConnect(t, &mcp.CommandTransport{Command: cmd}, test.name)
 			runtimeExpectTool(t, session, "metadata_summary", metadata, "DumpA", false)
-			runtimeExpectTool(t, session, "execute_query", map[string]any{"query": readonlyQuery}, "Только выгрузка", true)
+			// The plain legacy case exercises local writes here. Its live tools use
+			// the default address and are exercised against the owned fixture below.
+			if slices.Contains(test.args, "--stdio") {
+				runtimeExpectTool(t, session, "execute_query", map[string]any{"query": readonlyQuery}, "Только выгрузка", true)
+			}
 			if test.readOnly {
 				expectReadOnlySearch(t, session)
 				runtimeExpectTool(t, session, "register_schema", register, "select an existing project directory", true)
@@ -203,47 +208,74 @@ func TestStdioProjectSourceKeepsDeclaredHTTPRuntime(t *testing.T) {
 	}
 }
 
-// Catch regressions between the original CLI and an explicitly autonomous stdio entry.
+// The child redirects the historical localhost destination to its own HTTP fixture.
 func TestCLIDumpKeepsLegacyDefaultAlongsideAutonomousStdio(t *testing.T) {
 	home, root, cache := t.TempDir(), t.TempDir(), t.TempDir()
 	writeProjectMetadata(t, root, "SyntheticConfig")
-	var queries atomic.Int64
+	form := filepath.Join(root, "Catalogs", "Goods", "Forms", "Item", "Ext")
+	if err := os.MkdirAll(form, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(form, "Form.xml"), []byte(`<Form><ChildItems><InputField name="Quantity" id="1"/></ChildItems>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int64
 	legacy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/hs/mcp-1c/query" {
-			http.NotFound(w, r)
-			return
-		}
-		queries.Add(1)
+		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"columns":["TestValue"],"rows":[["LegacyDefaultMarker"]],"total":1}`)
+		switch r.Method + " " + r.URL.Path {
+		case "GET /hs/mcp-1c/form/Catalog/Goods":
+			fmt.Fprint(w, `{"name":"Item","title":"LegacyHTTPFormMarker"}`)
+		case "POST /hs/mcp-1c/query":
+			fmt.Fprint(w, `{"columns":["TestValue"],"rows":[["LegacyDefaultMarker"]],"total":1}`)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer legacy.Close()
-	for _, tc := range []struct {
-		name, want string
-		autonomous bool
-	}{
-		{"plain dump retains the default publication", "LegacyDefaultMarker", false},
-		{"explicit stdio uses only the dump", "Только выгрузка", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"-test.run=^TestMarketplaceDefaultRouteChild$", "--", "--dump", root, "--cache-dir", cache}
-			if tc.autonomous {
-				args = append(args, "--stdio", "--no-mcp-env")
-			}
-			cmd := isolatedCommand(os.Args[0], home, args...)
-			cmd.Env = append(cmd.Env, "MCP_TEST_LEGACY_LISTENER="+legacy.Listener.Addr().String())
-			session := runtimeConnect(t, &mcp.CommandTransport{Command: cmd}, tc.name)
-			defer session.Close()
-			before := queries.Load()
-			runtimeExpectTool(t, session, "metadata_summary", map[string]any{"kind": "configuration"}, "SyntheticConfig", false)
-			runtimeExpectTool(t, session, "execute_query", map[string]any{"query": readonlyQuery}, tc.want, tc.autonomous)
-			want := int64(1)
-			if tc.autonomous {
-				want = 0
-			}
-			if got := queries.Load() - before; got != want {
-				t.Fatalf("legacy publication received %d queries, want %d", got, want)
-			}
-		})
+	for _, flag := range []string{"--dump", "--project-root"} {
+		for _, tc := range []struct {
+			name  string
+			flags []string
+		}{
+			{"plain", nil},
+			{"explicit stdio", []string{"--stdio"}},
+			{"exported stdio", []string{"--stdio", "--no-mcp-env"}},
+		} {
+			t.Run(flag+"/"+tc.name, func(t *testing.T) {
+				args := []string{"-test.run=^TestMarketplaceDefaultRouteChild$", "--", flag, root, "--cache-dir", cache}
+				cmd := isolatedCommand(os.Args[0], home, append(args, tc.flags...)...)
+				cmd.Env = append(cmd.Env, "MCP_TEST_LEGACY_LISTENER="+legacy.Listener.Addr().String())
+				before := requests.Load()
+				session := runtimeConnect(t, &mcp.CommandTransport{Command: cmd}, tc.name)
+				defer session.Close()
+				runtimeExpectTool(t, session, "metadata_summary", map[string]any{"kind": "configuration"}, "SyntheticConfig", false)
+				autonomous := len(tc.flags) != 0
+				query, wantRequests := "LegacyDefaultMarker", int64(1)
+				if autonomous {
+					query, wantRequests = "Только выгрузка", 0
+				}
+				if flag == "--dump" {
+					text, failed, err := runtimeTool(t.Context(), session, "get_form_structure", map[string]any{"object_type": "Catalog", "object_name": "Goods"})
+					if err != nil || failed || !strings.Contains(text, "Quantity") {
+						t.Fatalf("expected the local form field, got %q (failed %v, error %v)", text, failed, err)
+					}
+					if autonomous {
+						if !strings.Contains(text, "XML-выгрузка") || strings.Contains(text, "HTTP") {
+							t.Fatalf("expected the form from XML alone, got %q", text)
+						}
+					} else {
+						wantRequests++
+						if !strings.Contains(text, "LegacyHTTPFormMarker") {
+							t.Fatalf("expected the default publication to contribute to the form, got %q", text)
+						}
+					}
+				}
+				runtimeExpectTool(t, session, "execute_query", map[string]any{"query": readonlyQuery}, query, autonomous)
+				if got := requests.Load() - before; got != wantRequests {
+					t.Fatalf("default publication received %d HTTP requests, want %d", got, wantRequests)
+				}
+			})
+		}
 	}
 }

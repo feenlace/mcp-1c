@@ -9688,16 +9688,18 @@ test("dump applies offline, HTTP and unpaired EPF, then restores EPF", async ({p
       await rename(savedModule, modulesDir);
     }
 
-    for (const args of [["--dump", source], ["--stdio", "--dump", source]]) {
-      const structure = await stdioDumpCall(home, [...args, "--cache-dir", cache], "get_form_structure", {object_type: "Catalog", object_name: "Goods"});
-      const text = structure.content.map(part => part.text).join("\n");
-      expect(text).toContain("Quantity");
-      expect(text).toContain("XML-выгрузка");
-      expect(text).not.toContain("HTTP");
-      const query = await stdioDumpCall(home, [...args, "--cache-dir", cache], "execute_query", {query: "ВЫБРАТЬ 1"});
-      expect(query.isError).toBe(true);
-      expect(query.content[0].text).toContain("Только выгрузка");
-    }
+    // The implicit CLI HTTP fallback is tested against an owned fixture in
+    // TestCLIDumpKeepsLegacyDefaultAlongsideAutonomousStdio.
+    const offlineArgs = ["--stdio", "--dump", source, "--cache-dir", cache];
+    const structure = await stdioDumpCall(home, offlineArgs, "get_form_structure", {object_type: "Catalog", object_name: "Goods"});
+    expect(structure.isError).toBeFalsy();
+    const text = structure.content.map(part => part.text).join("\n");
+    expect(text).toContain("Quantity");
+    expect(text).toContain("XML-выгрузка");
+    expect(text).not.toContain("HTTP");
+    const query = await stdioDumpCall(home, offlineArgs, "execute_query", {query: "ВЫБРАТЬ 1"});
+    expect(query.isError).toBe(true);
+    expect(query.content[0].text).toContain("Только выгрузка");
 
     await path.fill(httpSource);
     await mode.selectOption("http");
