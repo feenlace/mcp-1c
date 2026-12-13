@@ -93,8 +93,12 @@ func TestClaudeDirectPreservesJSONAndLegacyState(t *testing.T) {
 	const original = "{\r\n \"unknown\":9007199254740993,\n \"mcpServers\" : { \"neighbor\":{\"type\":\"stdio\",\"command\":\"test\"} },\n \"projects\":{\"/p\":{\"mcpServers\":{\"fixture\":{\"url\":\"http://local.invalid\"}}}} }\n"
 	path := filepath.Join(home, ".claude.json")
 	writeClaudeFixture(t, path, original)
+	expectedPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.action = "status"
-	if view := r.runClaude(home, "", true); view.Removable || view.Suitable || view.Matched || !view.Absent || view.Outcome != "checked" || view.ConfigPath != path || view.Notice == "" {
+	if view := r.runClaude(home, "", true); view.Removable || view.Suitable || view.Matched || !view.Absent || view.Outcome != "checked" || view.ConfigPath != expectedPath || view.Notice == "" {
 		t.Fatal("a legacy plugin was treated as a direct record or reported without its notice")
 	}
 	requireClaudeFixture(t, path, original)
