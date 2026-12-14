@@ -268,6 +268,14 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
   body:has(#start) #sections { position: static; }
   body:has(#start) main { grid-column: 2; }
 }
+select.form-input, button.select-trigger {
+  width: min(100%, var(--choice-width, 18rem));
+  height: auto;
+  min-height: 40px;
+  line-height: 20px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 660px) {
   :root { --work-gap: 16px; }
   .topbar-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; }
@@ -423,14 +431,6 @@ main .button.action-icon { flex: none; width: 40px; height: 40px; padding: 0; }
 .connection-advanced-body { padding: 12px; }
 .connection-advanced-body .limits { margin-top: 0; }
 .form-input:disabled { background-color: var(--muted); cursor: not-allowed; }
-select.form-input, button.select-trigger {
-  width: min(100%, var(--choice-width, 18rem));
-  height: auto;
-  min-height: 40px;
-  line-height: 20px;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 select.form-input {
   appearance: none;
   padding-right: 34px;

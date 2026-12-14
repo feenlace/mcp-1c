@@ -4989,6 +4989,7 @@ test("select menus open gently and generated stdio stays readable", async ({page
         // The menu has a 1px border and 4px of padding before the first item.
         expect(Math.abs(Math.max(above, below) - 5 - 4)).toBeLessThanOrEqual(1);
         expect(field.width).toBeLessThanOrEqual(288);
+        expect(field.height).toBe(width === 390 ? 44 : 40);
         expect(Math.abs((await select.boundingBox()).width - originalWidth)).toBeLessThan(1);
         for (const box of bounds.options) {
           expect(box.left).toBeGreaterThanOrEqual(0);
@@ -6005,6 +6006,7 @@ test("fallback select menus share styling and keep the form values in every sect
       await expect(original).toBeHidden();
       await expect(control).toBeEnabled();
       await control.scrollIntoViewIfNeeded();
+      if (page.viewportSize().width <= 660) expect((await control.boundingBox()).height).toBeGreaterThanOrEqual(44);
       const before = await original.inputValue();
       await control.focus();
       const focused = await paint(control);
