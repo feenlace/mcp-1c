@@ -397,11 +397,30 @@ const workspace = document.querySelector(".workspace");
 const mobileNotices = matchMedia("(max-width: 760px)");
 const desktopNoticeBand = matchMedia("(760px < width < 1920px)");
 let workspaceBounds = workspace.getBoundingClientRect();
+let lastScroll = workspace.scrollTop;
+let contentTop = workspaceBounds.top - lastScroll;
+workspace.addEventListener("scroll", () => {
+  // Only a new scroll changes the anchor. Keep fractional pixels across animation frames.
+  if (!mobileNotices.matches || workspace.scrollTop === lastScroll ||
+      workspace.getBoundingClientRect().top !== workspaceBounds.top) return;
+  lastScroll = workspace.scrollTop;
+  contentTop = workspaceBounds.top - lastScroll;
+}, {passive: true});
 new ResizeObserver(() => {
   const previous = workspaceBounds;
   workspaceBounds = workspace.getBoundingClientRect();
   const desktop = Boolean(quickStart) && desktopNoticeBand.matches;
-  if (mobileNotices.matches || desktop) updateWorkspaceLayout(workspace, previous, workspaceBounds, desktop);
+  const mobile = mobileNotices.matches;
+  if (mobile && workspaceBounds.top < previous.top && workspace.contains(document.activeElement)) {
+    // Keep the keyboard focus return. Only the new scroll limit can move the page without it.
+    const clamped = Math.min(lastScroll, workspace.scrollHeight - workspace.clientHeight);
+    if (Math.abs(workspace.scrollTop - clamped) > 1) contentTop = workspaceBounds.top - workspace.scrollTop;
+  }
+  if (mobile || desktop) updateWorkspaceLayout(workspace, previous, workspaceBounds, desktop, mobile ? contentTop : undefined);
+  lastScroll = workspace.scrollTop;
+  if (!mobile || previous.width !== workspaceBounds.width || previous.bottom !== workspaceBounds.bottom) {
+    contentTop = workspaceBounds.top - lastScroll;
+  }
 }).observe(workspace);
 let startMethod = quickStart?.dataset.source;
 let startClient = "codex";

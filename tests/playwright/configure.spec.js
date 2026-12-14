@@ -5214,7 +5214,12 @@ test("mobile notices reserve a row above the active workspace", async ({page}, t
       expect.soft(exposed, "active action receives pointer hits").toBe(true);
       await expect(install).toBeFocused();
     };
+    // Let the programmatic scroll reach the workspace before measuring the first user action.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const installTop = () => install.evaluate(node => node.getBoundingClientRect().top);
+    const initialTop = await installTop();
     await push("same", "Первая проверка.");
+    await expect.poll(async () => Math.abs(await installTop() - initialTop)).toBeLessThanOrEqual(1);
     await check();
     await checkDarkBackdrop();
     const before = await bounds();
@@ -5301,16 +5306,17 @@ test("mobile notices reserve a row above the active workspace", async ({page}, t
     await page.mouse.wheel(0, 500);
     await expect.poll(scrollTop).toBeGreaterThan(previous + 300);
     await expect(name).toBeFocused();
-    const manuallyScrolled = await scrollTop();
+    // The workspace moves with the notice row. The field must stay at the user's chosen screen position.
+    const fieldTop = () => name.evaluate(node => node.getBoundingClientRect().top);
+    const manuallyScrolled = await fieldTop();
+    const displacement = async () => Math.abs(await fieldTop() - manuallyScrolled);
     await page.clock.fastForward(10_001);
     await expect(rows).toHaveCount(0);
-    const max = await workspace.evaluate(node => node.scrollHeight - node.clientHeight);
-    await expect.poll(scrollTop).toBeCloseTo(Math.min(manuallyScrolled, max), 0);
+    await expect.poll(displacement).toBeLessThanOrEqual(1);
     await expect(name).toBeFocused();
-    const beforeNext = await scrollTop();
     await push("scroll-down-next", "Исход действия не подтверждён.");
     await expect(rows).toHaveCount(1);
-    await expect.poll(scrollTop).toBeCloseTo(beforeNext, 0);
+    await expect.poll(displacement).toBeLessThanOrEqual(1);
     await expect(name).toBeFocused();
 
     const manuallyHidden = () => name.evaluate(node =>
@@ -11512,6 +11518,80 @@ test("corrected project and cache actions replace their own failure notices", as
   }
 });
 
+async function prepareStdioRecord(page) {
+  await page.locator("#name").fill("Учебная база");
+  await page.locator("#base").fill("http://127.0.0.1:1/test/hs/mcp");
+  await page.locator("#no-password").check();
+  await save(page);
+  await expect(page.locator("#summary")).toContainText("Связь с 1С не проверена");
+  await openSection(page, "clients");
+  await page.locator("#stdio-export summary").click();
+  await page.locator("#stdio-client").selectOption("claude");
+  await page.getByRole("button", {name: "Подготовить запись stdio"}).click();
+}
+
+test("mobile notices preserve repeated copy clicks and return keyboard focus to the visible action", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-copy-position-"));
+  let editor;
+  try {
+    editor = await startEditor(home);
+    await page.emulateMedia({reducedMotion: "reduce"});
+    await openEditor(page, editor.launcher, editor.app);
+    await prepareStdioRecord(page);
+    const copy = page.locator("#stdio-copy");
+    const dismiss = page.locator("#toast-list .toast-dismiss");
+    await expect(copy).toBeVisible();
+    while (await dismiss.count()) await dismiss.first().click();
+    await page.evaluate(() => {
+      window.copies = 0;
+      Object.defineProperty(navigator, "clipboard", {value: {writeText: async () => { window.copies++; }}});
+    });
+
+    const action = () => copy.evaluate(async button => {
+      // Measure the settled layout while the notice is still present, before its timer can hide a shift.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const rect = button.getBoundingClientRect();
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      return {x, y, visible: rect.bottom <= innerHeight && button.contains(document.elementFromPoint(x, y))};
+    });
+    let count = 0;
+    for (const [width, height, key] of [[320, 568, "Enter"], [390, 844, "Space"]]) {
+      await page.setViewportSize({width, height});
+      await copy.evaluate(button => {
+        const workspace = button.closest(".workspace");
+        workspace.scrollTop = workspace.scrollHeight;
+      });
+      const {x, y, visible} = await action();
+      expect(visible).toBe(true);
+      for (let press = 0; press < 2; press++) {
+        await page.mouse.click(x, y);
+        await expect.poll(() => page.evaluate(() => window.copies)).toBe(++count);
+        await expect(dismiss).toHaveCount(1);
+        expect(Math.abs((await action()).y - y)).toBeLessThanOrEqual(1);
+      }
+      await dismiss.click();
+      await expect(dismiss).toHaveCount(0);
+      expect(Math.abs((await action()).y - y)).toBeLessThanOrEqual(1);
+      await expect(copy).toBeFocused();
+
+      await page.keyboard.press("Enter");
+      await expect.poll(() => page.evaluate(() => window.copies)).toBe(++count);
+      for (let i = 0; i < 32 && !await dismiss.evaluate(button => button === document.activeElement); i++) {
+        await page.keyboard.press("Shift+Tab");
+      }
+      await expect(dismiss).toBeFocused();
+      expect((await action()).visible).toBe(false);
+      await page.keyboard.press(key);
+      await expect(dismiss).toHaveCount(0);
+      await expect(copy).toBeFocused();
+      expect((await action()).visible).toBe(true);
+    }
+  } finally {
+    if (editor) await stopEditor(editor.app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
 test("stdio and project SHA copy the displayed value and ignore replaced results", async ({page}) => {
   const home = await mkdtemp(join(tmpdir(), "mcp-value-copy-"));
   let editor;
@@ -11523,15 +11603,7 @@ test("stdio and project SHA copy the displayed value and ignore replaced results
     editor = await startEditor(home);
     await openEditor(page, editor.launcher, editor.app);
     await page.emulateMedia({reducedMotion: "reduce"});
-    await page.locator("#name").fill("Учебная база");
-    await page.locator("#base").fill("http://127.0.0.1:1/test/hs/mcp");
-    await page.locator("#no-password").check();
-    await save(page);
-    await expect(page.locator("#summary")).toContainText("Связь с 1С не проверена");
-    await openSection(page, "clients");
-    await page.locator("#stdio-export summary").click();
-    await page.locator("#stdio-client").selectOption("claude");
-    await page.getByRole("button", {name: "Подготовить запись stdio"}).click();
+    await prepareStdioRecord(page);
     const config = page.locator("#stdio-config");
     await expect(config).toBeVisible();
     const displayed = await config.inputValue();

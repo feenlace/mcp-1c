@@ -134,6 +134,8 @@ function fitShownToasts(height) {
 }
 
 function announceVisibleToasts() {
+  // Measuring an empty list between two notices can clamp the workspace before the next frame.
+  if (!shownToasts.length) return;
   const expanded = toastExpanded();
   const top = toastList.scrollTop;
   const bottom = top + toastList.clientHeight;
