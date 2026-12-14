@@ -338,10 +338,73 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
 .epf-value dd { margin: 0; overflow-wrap: anywhere; }
 .epf-value code { user-select: all; }
 .epf-code-panel { margin-block-start: 12px; }
-.epf-code-panel .epf-value { margin: 0 0 8px; }
+.epf-code-panel .epf-value { margin: 0; }
 .epf-code-panel [role="status"] { margin: 8px 0 0; }
 .epf-code-panel [role="status"]:empty { margin: 0; }
 .epf-instructions .hint { margin-top: 10px; }
+
+.epf-code-line { display: flex; align-items: center; gap: 10px; }
+.epf-code-line code { min-width: 0; overflow-wrap: anywhere; }
+main .button.action-icon { flex: none; width: 40px; height: 40px; padding: 0; }
+@media (max-width: 660px) {
+  main .button.action-icon { width: 44px; height: 44px; }
+}
+.hint.field-help.action-tip {
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 6px 10px;
+  border-radius: 7px;
+  color: var(--surface);
+  background: var(--ink);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.field-caption {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+}
+.field .field-caption label { margin-bottom: 0; }
+.help-trigger {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  background: var(--surface);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  padding: 0;
+  cursor: pointer;
+}
+.help-trigger:hover, .help-trigger[aria-expanded=true] {
+  color: var(--brand-text);
+  border-color: currentColor;
+}
+.hint.field-help {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(332px, calc(100vw - 24px));
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.hint.field-help[role="tooltip"] { user-select: text; -webkit-user-select: text; }
 .epf-instructions a { color: var(--brand-text); }
 .support-body { padding: 12px; }
 .support-body > p:first-child { margin-block-start: 0; }

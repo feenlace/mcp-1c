@@ -764,7 +764,8 @@ test("quick start runs EPF and dump operations with confirmation and a private c
     await start.getByRole("button", {name: "Получить код", exact: true}).click();
     const copy = start.getByRole("button", {name: "Скопировать код", exact: true});
     const status = start.locator("#epf-copy-code-status");
-    await expect(copy).toHaveClass(/button-primary/);
+    await expect(copy).toHaveClass(/button-secondary action-icon/);
+    await expect(copy).toHaveAccessibleName("Скопировать код");
     await expect(start.locator("#epf-deadline")).toHaveAttribute("datetime", /^\d{4}-/);
     const code = start.locator("#epf-code-row");
     await expectGap(code, "dt:first-of-type", "dd:first-of-type", 8);
@@ -968,6 +969,17 @@ url = "${endpoint}"`;
     await expect(start.locator("[data-first-chat]")).toContainText("новый чат в Codex");
     await expect(start.locator("#start-passport")).toHaveText("Ответ по файлам проверяйте в чате приложения.");
     const copy = start.getByRole("button", {name: "Скопировать вопрос"});
+    await expect(copy).toHaveText("Скопировать вопрос");
+    await expect(copy.locator("svg")).toHaveCount(0);
+    await copy.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(copy).toBeFocused();
+    expect(await copy.evaluate(el => {
+      const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+      const outline = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+      return outline > 0 && r.left >= outline && r.right + outline <= innerWidth;
+    })).toBe(true);
     await copy.click();
     await expectCopyNotice(page, start.locator("[data-copy-prompt-status]"), "Вопрос скопирован.");
     expect(await page.evaluate(() => window.stageClipboard)).toBe(await prompt.textContent());
@@ -1394,7 +1406,9 @@ async function expectCaptionHits(page, selector) {
     const control = node.control.getBoundingClientRect();
     const labelBox = node.getBoundingClientRect();
     const parent = node.parentElement.getBoundingClientRect();
-    return {lines, right: Math.min(parent.right, innerWidth), top: control.top, bottom: control.bottom,
+    const help = node.parentElement.querySelector(".help-trigger");
+    const right = help ? help.getBoundingClientRect().left : parent.right;
+    return {lines, right: Math.min(right, innerWidth), top: control.top, bottom: control.bottom,
       controlRight: control.right, labelBottom: labelBox.bottom, type: node.control.type};
   });
   const {lines, right, type} = boxes;
@@ -1439,6 +1453,23 @@ async function expectCaptionHits(page, selector) {
   await field.focus();
   await page.keyboard.press("Shift+Tab");
   await expect(field).not.toBeFocused();
+  if (await field.getAttribute("data-help")) {
+    const button = page.getByRole("button", {name: "Пояснение к полю «" + await label.textContent() + "»", exact: true});
+    await expect(button).toBeFocused();
+    await expect(button).toHaveCSS("outline-style", "solid");
+    await button.press("Enter");
+    const tip = page.locator(selector + "-help");
+    await expect(tip).toBeVisible();
+    expect(await tip.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight &&
+        node.scrollWidth <= node.clientWidth;
+    })).toBe(true);
+    expect(await engaged()).toBe(false);
+    await page.keyboard.press("Escape");
+    await expect(button).toBeFocused();
+    await expect(tip).toBeHidden();
+  }
   if (type === "checkbox") await field.setChecked(wasChecked);
 }
 
@@ -5126,21 +5157,32 @@ test("field captions activate their rendered text but leave blanks inert", async
       await openSection(page, "connection");
       for (const field of ["#name", "#extension-base-type", "#extension-folder", "#extension-user",
         "#extension-password", "#use-in-marketplace"]) await verify(field);
+      const options = page.locator("#extension-options");
+      if (!(await options.evaluate(node => node.open))) await options.locator(":scope > summary").click();
+      await verify("#extension-format-version");
       const advanced = page.locator("#connection-advanced");
       if (!(await advanced.evaluate(node => node.open))) await advanced.locator(":scope > summary").click();
       await verify("#max-response");
       await openSection(page, "dump");
       await verify("#dump-path");
       await verify("#dump-mode");
+      const dump = page.locator("#dump-advanced");
+      if (!(await dump.evaluate(node => node.open))) await dump.locator(":scope > summary").click();
+      await verify("#dump-deep-scan");
       await openSection(page, "epf");
       const epf = page.locator("#epf-expert");
       if (!(await epf.evaluate(node => node.open))) await epf.locator(":scope > summary").click();
       await verify("#epf-mode");
+      await page.locator("#epf-mode").selectOption("file");
+      await verify("#epf-web-origin");
       await openSection(page, "clients");
       await verify("#client-codex");
       const stdio = page.locator("#stdio-export");
       if (!(await stdio.evaluate(node => node.open))) await stdio.locator(":scope > summary").click();
       await verify("#stdio-source");
+      await verify("#stdio-client");
+      await page.locator("#stdio-source").selectOption("epf");
+      await verify("#stdio-epf-origin");
       await openSection(page, "service");
       await verify("#diagnostics-debug");
     }
@@ -6383,6 +6425,95 @@ test("keep standalone settings surfaces inset and aligned", async ({page}, testI
   }
 });
 
+test("field help supports keyboard, touch and selecting text without closing or submitting", async ({browser}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-field-help-"));
+  const context = await browser.newContext({hasTouch: true});
+  let editor;
+  try {
+    editor = await startEditor(home);
+    const page = await context.newPage();
+    await openEditor(page, editor.launcher, editor.app);
+    await openSection(page, "epf");
+    await page.locator("#epf-expert > summary").click();
+    await page.locator("#epf-mode").selectOption("file");
+    const button = page.getByRole("button", {name: "Пояснение к полю «Origin веб-клиента 1С»"});
+    const tip = page.locator("#epf-web-origin-help");
+    await expect(button).toHaveAttribute("aria-controls", "epf-web-origin-help");
+    await expect(button).toHaveAttribute("type", "button");
+    await expect(page.locator(".help-trigger")).toHaveCount(5);
+    const toggle = async (key, opening, reduced = false) => {
+      await button.evaluate(button => {
+        const tip = document.getElementById(button.getAttribute("aria-controls"));
+        window.helpFrames = new Promise(resolve => button.addEventListener("click", () => {
+          const frames = [];
+          function sample() {
+            frames.push(tip.matches(":popover-open") ? Number(getComputedStyle(tip).opacity) : 0);
+            if (tip.getAnimations().some(a => a.playState === "running")) requestAnimationFrame(sample);
+            else resolve(frames);
+          }
+          sample();
+        }, {once: true}));
+      });
+      await button.press(key);
+      const frames = await page.evaluate(() => window.helpFrames);
+      if (reduced) expect(frames).toEqual([Number(opening)]);
+      else expect(frames.some(value => value > 0 && value < 1)).toBe(true);
+      await expect(tip).toBeVisible({visible: opening});
+    };
+    await page.evaluate(() => {
+      document.addEventListener("copy", event => {
+        event.preventDefault();
+        window.copiedFieldHelp = getSelection().toString();
+      });
+    });
+    for (const width of [1180, 320]) {
+      await page.setViewportSize({width, height: 680});
+      if (width === 320) await page.getByRole("button", {name: "Тёмная тема"}).click();
+      await page.evaluate(() => { window.copiedFieldHelp = ""; });
+      await button.tap();
+      await expect(tip).toBeVisible();
+      await expect(button).toHaveAttribute("aria-expanded", "true");
+      const {x, y, end, selected} = await tip.evaluate(element => {
+        const range = document.createRange();
+        range.setStart(element.firstChild, 0);
+        range.setEnd(element.firstChild, 12);
+        const box = range.getBoundingClientRect();
+        return {x: box.left, y: box.top + box.height / 2, end: box.right, selected: range.toString()};
+      });
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(end, y, {steps: 10});
+      await page.mouse.up();
+      await expect(tip).toBeVisible();
+      expect(await page.evaluate(() => getSelection().toString())).toBe(selected);
+      await page.keyboard.press("ControlOrMeta+c");
+      expect(await page.evaluate(() => window.copiedFieldHelp)).toBe(selected);
+      await expect(tip).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(tip).toBeHidden();
+      await expect(button).toBeFocused();
+      await toggle("Space", true);
+      await toggle("Enter", false);
+      await page.emulateMedia({reducedMotion: "reduce"});
+      await toggle("Enter", true, true);
+      await toggle("Space", false, true);
+      await page.emulateMedia({reducedMotion: "no-preference"});
+      await button.click();
+      await button.click();
+      await expect(tip).toBeHidden();
+      await button.click();
+      await expect(tip).toBeVisible();
+      await page.locator("#epf-web-origin").click();
+      await expect(tip).toBeHidden();
+      await expect(button).toHaveAttribute("aria-expanded", "false");
+    }
+  } finally {
+    await context.close();
+    if (editor) await stopEditor(editor.app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
 test("space EPF and service groups in real local states", async ({page}, testInfo) => {
   test.skip(process.platform !== "darwin", "The local SQLite fixture uses macOS paths.");
   const home = await mkdtemp(join(tmpdir(), "mcp-1c-spacing-test-"));
@@ -6679,7 +6810,7 @@ test("space EPF and service groups in real local states", async ({page}, testInf
   }
 });
 
-test("switch EPF in two tabs and display only a current one-time code", async ({page, context, request}) => {
+test("switch EPF in two tabs and display only a current one-time code", async ({page, context, request}, testInfo) => {
   test.skip(process.platform === "win32", "The browser launch test uses a controlled Unix PATH.");
   const home = await mkdtemp(join(tmpdir(), "mcp-1c-epf-web-test-"));
   let editor;
@@ -6756,6 +6887,7 @@ test("switch EPF in two tabs and display only a current one-time code", async ({
     const {PairingCode: issued} = await response.json();
     expect(/^[a-f0-9]{64}$/.test(issued.Value)).toBe(true);
     expect(await codeNode(page).textContent() === issued.Value && await codeNode(other).textContent() === issued.Value).toBe(true);
+    await expect(copy.locator('svg[aria-hidden="true"]')).toHaveCount(1);
     const deadline = page.locator("#epf-deadline");
     await expect(deadline).toHaveAttribute("datetime", issued.ExpiresAt);
     const localExpiry = await page.evaluate(expires => new Date(expires).toLocaleTimeString("ru-RU"), issued.ExpiresAt);
@@ -6763,7 +6895,7 @@ test("switch EPF in two tabs and display only a current one-time code", async ({
     expect(Date.parse(issued.ExpiresAt) - Date.now()).toBeGreaterThan(270_000);
     for (const dark of [false, true]) {
       if ((await page.locator("#theme").getAttribute("aria-pressed")) !== String(dark)) await page.locator("#theme").click();
-      for (const [width, height] of [[2560, 1440], [1920, 1080], [1180, 900], [390, 844]]) {
+      for (const [width, height] of [[2560, 1440], [1920, 1080], [1180, 900], [390, 844], [320, 568]]) {
         await page.setViewportSize({width, height});
         expect(await panel.evaluate(panel => {
           const box = panel.getBoundingClientRect();
@@ -6771,8 +6903,16 @@ test("switch EPF in two tabs and display only a current one-time code", async ({
           const button = panel.querySelector("#epf-copy-code").getBoundingClientRect();
           return document.documentElement.scrollWidth <= document.documentElement.clientWidth &&
             code.width > 0 && code.left >= box.left && code.right <= box.right &&
-            button.left >= box.left && button.right <= box.right && button.top > code.bottom;
+            button.left > code.right && button.right <= box.right && button.width >= 40 &&
+            button.width === button.height && Math.abs(button.top + button.height / 2 - code.top - code.height / 2) <= 1;
         })).toBe(true);
+        if ((width === 320 && dark) || (width === 1920 && !dark)) {
+          // A screenshot stylesheet is blocked by the settings page. Keep the text out of the evidence.
+          await codeNode(page).evaluate(el => { el.style.color = "transparent"; el.style.backgroundColor = "var(--hairline)"; });
+          await expect(codeNode(page)).toHaveCSS("color", "rgba(0, 0, 0, 0)");
+          await panel.screenshot({path: testInfo.outputPath("epf-copy-" + width + ".png")});
+          await codeNode(page).evaluate(el => { el.style.color = ""; el.style.backgroundColor = ""; });
+        }
       }
     }
     expect(await page.evaluate(() => window.epfCopyReceipt.calls)).toBe(0);
@@ -6780,6 +6920,15 @@ test("switch EPF in two tabs and display only a current one-time code", async ({
     await page.keyboard.press("Tab");
     await expect(copy).toBeFocused();
     await expect(copy).toHaveCSS("outline-style", "solid");
+    await expect(copy.locator(".action-tip")).toBeInViewport({ratio:1});
+    expect(await copy.evaluate(el => {
+      const tip = el.querySelector(".action-tip").getBoundingClientRect();
+      const code = document.querySelector("#epf-code").getBoundingClientRect();
+      return tip.bottom <= code.top || tip.top >= code.bottom || tip.left >= code.right || tip.right <= code.left;
+    })).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(copy.locator(".action-tip")).toBeHidden();
+    await expect(copy).toBeFocused();
     await page.keyboard.press("Enter");
     await expectCopyNotice(page, copyStatus, "Код скопирован");
     expect(await page.evaluate(() => ({calls: window.epfCopyReceipt.calls, same: window.epfCopyReceipt.same})))
@@ -6787,6 +6936,7 @@ test("switch EPF in two tabs and display only a current one-time code", async ({
     await page.evaluate(() => { window.epfCopyReceipt.mode = "reject"; });
     await copy.click();
     await expect(copyStatus).toHaveText("Скопируйте код вручную.");
+    expect(await page.locator(".action-toast").filter({hasText: "Код скопирован"}).count()).toBe(0);
     expect(await page.evaluate(() => getSelection().toString() === document.getElementById("epf-code").textContent)).toBe(true);
     await page.evaluate(() => { window.epfCopyReceipt.mode = "ok"; });
     await copy.click();
@@ -10423,6 +10573,7 @@ test("toast queue counts visible and waiting notifications across desktop and mo
         ["warning", "5"], ["success", "6"], ["info", "7"]]) notifyAction(kind, message);
     });
     const messages = rows.locator("span");
+    await expect(dismiss.first().locator('svg[aria-hidden="true"]')).toBeVisible();
     await expect(messages).toHaveText(["7", "6", "5"]);
     await expect(counter).toHaveText("3 из 7");
     await counter.click();

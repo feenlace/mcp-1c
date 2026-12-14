@@ -317,6 +317,9 @@ fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .action-toast[data-kind="warning"] { --toast-ink: var(--warning); --toast-bg: var(--warning-bg); }
 .action-toast[data-kind="error"] { --toast-ink: var(--error); --toast-bg: var(--error-bg); }
 .toast-dismiss {
+  display: grid;
+  place-items: center;
+  padding: 0;
   flex: none;
   width: 32px;
   height: 32px;
@@ -324,7 +327,6 @@ fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
   border-radius: 6px;
   background: transparent;
   color: inherit;
-  font-size: 20px;
   cursor: pointer;
 }
 .toast-dismiss:hover { background: color-mix(in srgb, currentColor 12%, transparent); }

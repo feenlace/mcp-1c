@@ -382,7 +382,7 @@
             </div>
             <div class="field">
               <label for="extension-format-version"><span class="label-text">Версия для формата XML</span></label>
-              <input id="extension-format-version" class="form-input" spellcheck="false" placeholder="Автоматически" aria-describedby="extension-format-version-hint" data-normalize="token">
+              <input id="extension-format-version" data-help="Если нужен более ранний формат XML, укажите версию платформы, например 8.3.20. Допустимы версии от 8.3.14 до версии выбранного Конфигуратора." class="form-input" spellcheck="false" placeholder="Автоматически" aria-describedby="extension-format-version-hint" data-normalize="token">
               <p id="extension-format-version-hint" class="hint">Оставьте пустым, чтобы использовать формат выбранного Конфигуратора.</p>
               <p id="extension-format-version-error" class="field-error" hidden></p>
             </div>
@@ -494,11 +494,10 @@
           <div id="epf-code-row" class="status-block epf-code-panel" hidden>
             <dl class="epf-value fact-pair">
               <dt>Код подключения</dt>
-              <dd><code id="epf-code"></code></dd>
+              <dd class="epf-code-line"><code id="epf-code"></code><button id="epf-copy-code" class="button button-secondary action-icon" type="button" aria-label="Скопировать код" disabled>{{template "icon-copy" .}}</button></dd>
               <dt>Действует до</dt>
               <dd><time id="epf-deadline"></time></dd>
             </dl>
-            <button id="epf-copy-code" class="button button-primary" type="button" disabled>Скопировать код</button>
             <p id="epf-copy-code-status" class="hint" role="status" hidden></p>
           </div>
           <p id="epf-recovery" class="hint" hidden>Чтобы получить новый код здесь, нажмите «Остановить» в обработке 1С. Если обработка закрылась, а сопряжение осталось, в разделе <a href="{{if $.ChatRoute}}/chat{{end}}/service">«Служба MCP»</a> завершите службу, откройте настройки заново и получите новый код.</p>
@@ -543,7 +542,7 @@
               </div>
               <div class="field">
                 <label for="epf-web-origin"><span class="label-text">Origin веб-клиента 1С</span></label>
-                <input id="epf-web-origin" class="form-input" name="web-origin" value="{{.WebOrigin}}" autocomplete="off" spellcheck="false" aria-describedby="epf-origin-hint" data-normalize="token">
+                <input id="epf-web-origin" data-help='{{template "epf-origin-help" .}}' class="form-input" name="web-origin" value="{{.WebOrigin}}" autocomplete="off" spellcheck="false" aria-describedby="epf-origin-hint" data-normalize="token">
                 <p id="epf-web-origin-error" class="field-error" hidden></p>
                 <p id="epf-origin-hint" class="hint">Укажите схему, адрес и порт без пути. Оставьте пустым для настольной 1С.</p>
               </div>
@@ -855,7 +854,7 @@
               <input type="hidden" name="project-revision" value="{{.Project.Saved.Revision}}">
               <div class="field">
                 <label for="stdio-client"><span class="label-text">Формат записи stdio</span></label>
-                <select id="stdio-client" class="form-input" name="client">
+                <select id="stdio-client" data-help="При подключении по stdio приложение запускает отдельный процесс MCP. Выберите приложение, в которое хотите добавить сервер. Для Codex вы получите запись в формате TOML, для Claude Code — в формате JSON." class="form-input" name="client">
                   <option value="codex">Codex (TOML)</option>
                   <option value="claude">Claude Code (JSON)</option>
                 </select>
@@ -902,7 +901,7 @@
                 </div>
                 <div class="field">
                   <label for="stdio-epf-origin"><span class="label-text">Origin веб-клиента отдельного EPF</span></label>
-                  <input id="stdio-epf-origin" class="form-input" name="epf-origin" autocomplete="off" data-normalize="token">
+                  <input id="stdio-epf-origin" data-help='{{template "epf-origin-help" .}}' class="form-input" name="epf-origin" autocomplete="off" data-normalize="token">
                   <p id="stdio-epf-origin-error" class="field-error" hidden></p>
                 </div>
                 <div class="field">
@@ -1065,7 +1064,7 @@
             <div class="dump-index-options">
               <div class="field">
                 <label for="dump-deep-scan"><span class="label-text">Лимит глубокого обхода расширений</span></label>
-                <input id="dump-deep-scan" form="dump-form" class="form-input" name="deep-scan" type="number" min="1" step="1" value="{{.Dump.Choice.DeepScan}}">
+                <input id="dump-deep-scan" data-help="После быстрого поиска MCP дополнительно проверяет папки на наличие файла описания расширения. Лимит задаёт число таких проверок, по умолчанию 64. Увеличьте его, если расширение не нашлось в большой выгрузке." form="dump-form" class="form-input" name="deep-scan" type="number" min="1" step="1" value="{{.Dump.Choice.DeepScan}}">
                 <p id="dump-deep-scan-error" class="field-error" hidden></p>
               </div>
               <div class="dump-actions">

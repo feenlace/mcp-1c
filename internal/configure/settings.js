@@ -5,9 +5,10 @@ import {firstChat} from "./first_chat.js";
 import {dumpAccessReady, waitForDumpAfterEPF} from "./dump.js";
 import {installInputNormalization, normalizeFields, showFieldError, focusFieldError, revealField, followAction,
   confirmSource, settingsContentVisible, installDisclosureMotion, openDisclosure, installSelectChoices, setSelectValue,
-  updateWorkspaceLayout} from "./inputs.js";
+  updateWorkspaceLayout, installFieldHelp} from "./inputs.js";
 
 installInputNormalization(document);
+installFieldHelp(document);
 installDisclosureMotion(document);
 installSelectChoices(document);
 

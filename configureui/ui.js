@@ -87,6 +87,23 @@ function closeToast(item, scrollToTrigger = false) {
   }
 }
 
+function addCloseIcon(button) {
+  const ns = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(ns, "svg");
+  icon.setAttribute("width", "16");
+  icon.setAttribute("height", "16");
+  icon.setAttribute("aria-hidden", "true");
+  const cross = document.createElementNS(ns, "path");
+  cross.setAttribute("d", "M4 4L12 12M12 4L4 12");
+  cross.setAttribute("stroke", "currentColor");
+  cross.setAttribute("stroke-width", "2.25");
+  cross.setAttribute("stroke-linecap", "round");
+  icon.append(cross);
+  button.append(icon);
+}
+
+document.querySelectorAll("button[data-close-icon]").forEach(addCloseIcon);
+
 function makeToast(item) {
   const node = document.createElement("div");
   node.className = "action-toast";
@@ -97,7 +114,7 @@ function makeToast(item) {
   button.type = "button";
   button.className = "toast-dismiss";
   button.setAttribute("aria-label", "Закрыть уведомление");
-  button.textContent = "×";
+  addCloseIcon(button);
   node.append(text, button);
   item.node = node;
   item.button = button;
@@ -258,10 +275,15 @@ export function notifyAction(kind, text, {key, announced = false} = {}) {
   fillToasts();
 }
 
-export function clearActionNotice(key) {
+export function clearActionNotice(key, immediate = false) {
   const queued = toastQueue.findIndex(row => row.key === key);
   if (queued >= 0) toastQueue.splice(queued, 1);
   const shown = shownToasts.find(row => row.key === key);
+  if (shown && immediate) {
+    detachToast(shown);
+    fillToasts();
+    return;
+  }
   if (shown) closeToast(shown);
   else if (queued >= 0) fillToasts();
 }
@@ -273,7 +295,7 @@ export async function copyDisplayed({text, target, trigger, status, isCurrent, s
   const attempt = {};
   copyAttempts.set(trigger, attempt);
   const current = () => copyAttempts.get(trigger) === attempt && isCurrent();
-  clearActionNotice(trigger);
+  clearActionNotice(trigger, true);
   status.textContent = "";
   status.hidden = true;
   try {
