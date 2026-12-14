@@ -423,6 +423,14 @@ main .button.action-icon { flex: none; width: 40px; height: 40px; padding: 0; }
 .connection-advanced-body { padding: 12px; }
 .connection-advanced-body .limits { margin-top: 0; }
 .form-input:disabled { background-color: var(--muted); cursor: not-allowed; }
+select.form-input, button.select-trigger {
+  width: min(100%, var(--choice-width, 18rem));
+  height: auto;
+  min-height: 40px;
+  line-height: 20px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 select.form-input {
   appearance: none;
   padding-right: 34px;
@@ -444,7 +452,9 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
     background-image: none;
   }
   select.form-input::picker(select) {
-    max-height: 240px;
+    margin-block: 4px;
+    max-inline-size: anchor-size(width);
+    max-height: min(240px, calc((100dvh - anchor-size(height)) / 2 - 8px));
     padding: 4px;
     border: 1px solid var(--input-border);
     border-radius: 10px;
@@ -453,10 +463,16 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
     box-shadow: var(--shadow);
   }
   @media (prefers-reduced-motion: no-preference) {
-    select.form-input::picker(select) { opacity: 1; transition: opacity 160ms ease-out; }
-    @starting-style { select.form-input::picker(select) { opacity: 0; } }
+    select.form-input::picker(select) {
+      opacity: 0;
+      transition: opacity 150ms ease, display 150ms allow-discrete, overlay 150ms allow-discrete;
+    }
+    select.form-input:open::picker(select) { opacity: 1; }
+    @starting-style { select.form-input:open::picker(select) { opacity: 0; } }
   }
   select.form-input option {
+    white-space: normal;
+    overflow-wrap: anywhere;
     min-height: 34px;
     padding: 7px 8px;
     border-radius: 6px;
@@ -526,7 +542,8 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .select-panel [data-active] { background: var(--brand-soft); }
 .select-panel [data-active] { outline: 2px solid var(--focus); outline-offset: -2px; }
 @media (prefers-reduced-motion: no-preference) {
-  .select-panel:popover-open { opacity: 1; transition: opacity 160ms ease-out; }
+  .select-panel:popover-open { opacity: 1; transition: opacity 150ms ease; }
+  .select-panel:popover-open[inert] { opacity: 0; }
   @starting-style { .select-panel:popover-open { opacity: 0; } }
 }
 @media (forced-colors: active) {

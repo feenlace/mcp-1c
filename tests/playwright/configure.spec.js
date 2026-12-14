@@ -4983,6 +4983,12 @@ test("select menus open gently and generated stdio stays readable", async ({page
           }), viewport: {width: innerWidth, height: innerHeight}};
         });
         expect(Math.max(...bounds.widths) - Math.min(...bounds.widths)).toBeLessThan(1);
+        const field = await select.boundingBox();
+        const above = field.y - bounds.options.at(-1).bottom;
+        const below = bounds.options[0].top - field.y - field.height;
+        // The menu has a 1px border and 4px of padding before the first item.
+        expect(Math.abs(Math.max(above, below) - 5 - 4)).toBeLessThanOrEqual(1);
+        expect(field.width).toBeLessThanOrEqual(288);
         expect(Math.abs((await select.boundingBox()).width - originalWidth)).toBeLessThan(1);
         for (const box of bounds.options) {
           expect(box.left).toBeGreaterThanOrEqual(0);
@@ -4992,7 +4998,18 @@ test("select menus open gently and generated stdio stays readable", async ({page
         }
         if ((width === 1920 && !dark) || (width === 390 && dark))
           await page.screenshot({path: testInfo.outputPath(`select-${width}-${dark ? "dark" : "light"}.png`)});
+        await select.evaluate(node => {
+          window.closingSamples = [];
+          function sample() {
+            const opacity = Number(getComputedStyle(node, "::picker(select)").opacity);
+            if (!node.matches(":open")) window.closingSamples.push(opacity);
+            if (!window.closingSamples.includes(0)) requestAnimationFrame(sample);
+          }
+          requestAnimationFrame(sample);
+        });
         await page.keyboard.press("Escape");
+        await page.waitForFunction(() => window.closingSamples.includes(0));
+        expect(await page.evaluate(() => window.closingSamples.some(n => n > 0 && n < 1))).toBe(true);
         await expect(select).toBeFocused();
         await expect(select).toHaveValue(original);
       }
@@ -5030,7 +5047,7 @@ test("select menus open gently and generated stdio stays readable", async ({page
     await openSection(page, "clients");
     await page.locator("#stdio-export summary").click();
     await expect(page.locator("#stdio-name")).toBeEnabled();
-    await page.getByLabel("Формат записи stdio").selectOption("claude");
+    await page.getByLabel("Формат записи stdio", {exact: true}).selectOption("claude");
     await page.getByRole("button", {name: "Подготовить запись stdio"}).click();
     const output = page.getByLabel("Готовая запись");
     await expect(output).toBeVisible();
@@ -9074,7 +9091,7 @@ test("owner copies runnable stdio entries for HTTP, an offline dump, and separat
     };
     const call = (selected, tool, args) => stdioDumpCall(clientHome, selected.args, tool, args, {command: selected.command, env: inherited});
     await stdioName.fill("fixture-stdio");
-    await page.getByLabel("Формат записи stdio").selectOption("claude");
+    await page.getByLabel("Формат записи stdio", {exact: true}).selectOption("claude");
     await expect(page.locator("#stdio-destination")).toHaveText("Проектный файл .mcp.json Claude Code.");
     await page.getByLabel("Подробный файловый журнал этого процесса").check();
     await page.getByLabel("Сообщения отдельного процесса").selectOption("verbose");
@@ -9188,7 +9205,7 @@ test("owner copies runnable stdio entries for HTTP, an offline dump, and separat
     await page.getByLabel("Порт отдельного EPF").fill(String(port));
     await page.getByRole("textbox", {name: "Файл кода отдельного EPF", exact: true}).fill(codeFile);
     await page.getByLabel("Имя отдельного EPF").fill("export_fixture");
-    await page.getByLabel("Origin веб-клиента отдельного EPF").fill(`http://127.0.0.1:${live.address().port}`);
+    await page.getByLabel("Origin веб-клиента отдельного EPF", {exact: true}).fill(`http://127.0.0.1:${live.address().port}`);
     await page.getByLabel("Ожидание отдельного EPF, секунды").fill("2");
     await page.getByLabel("Предел ответа отдельного EPF, МБ").fill("1");
     await page.getByLabel("Сообщения отдельного процесса").selectOption("default");
@@ -9212,7 +9229,7 @@ test("owner copies runnable stdio entries for HTTP, an offline dump, and separat
     expect((await call(mixedEPF, "metadata_summary", {kind: "configuration"})).content[0].text).toContain("ExportedOfflineFixture");
     for (const file of journalNames) expect(await readFile(join(inheritedCache, file), "utf8")).toBe("unchanged inherited file");
 
-    await page.getByLabel("Формат записи stdio").selectOption("codex");
+    await page.getByLabel("Формат записи stdio", {exact: true}).selectOption("codex");
     await submit.click();
     await expect(page.getByLabel("Готовая запись")).toHaveValue(/^\[mcp_servers\.fixture-stdio\]\n/);
   } finally {

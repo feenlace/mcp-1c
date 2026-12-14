@@ -95,7 +95,7 @@ function createSelectChoice(select) {
   panel.id = `${select.id}-choices`;
   panel.className = "select-panel";
   panel.setAttribute("role", "listbox");
-  panel.setAttribute("popover", "auto");
+  panel.setAttribute("popover", "manual");
   panel.setAttribute("aria-labelledby", trigger.getAttribute("aria-labelledby"));
   trigger.setAttribute("aria-controls", panel.id);
   trigger.setAttribute("popovertarget", panel.id);
@@ -117,7 +117,7 @@ function createSelectChoice(select) {
   let lastTyped = 0;
   const usable = index => items[index] && !select.options[index].disabled && !select.options[index].hidden;
   const available = () => !trigger.hidden && !select.matches(":disabled") && settingsContentVisible(trigger);
-  const choice = {select, trigger, sync, close, closeIfMoved, reposition, showNative};
+  const choice = {select, trigger, panel, sync, close, closeIfMoved, reposition, showNative};
 
   function setActive(index) {
     items[active]?.removeAttribute("data-active");
@@ -151,7 +151,15 @@ function createSelectChoice(select) {
 
   function close(restoreFocus = false) {
     clearOpenState();
-    if (panel.matches(":popover-open")) panel.hidePopover();
+    if (panel.matches(":popover-open")) {
+      // Removing a popover from the top layer cuts the exit short in Firefox and WebKit.
+      panel.inert = true;
+      const fade = available() && panel.getAnimations()[0];
+      if (fade) fade.finished.then(() => {
+        if (panel.inert && panel.matches(":popover-open")) panel.hidePopover();
+      }, () => {});
+      else panel.hidePopover();
+    }
     if (restoreFocus && available()) trigger.focus({preventScroll: true});
   }
 
@@ -230,7 +238,8 @@ function createSelectChoice(select) {
     if (!available()) return;
     openChoice?.close();
     trigger.focus({preventScroll: true});
-    panel.showPopover();
+    panel.inert = false;
+    if (!panel.matches(":popover-open")) panel.showPopover();
     if (!reposition()) return;
     openChoice = choice;
     trigger.setAttribute("aria-expanded", "true");
@@ -318,7 +327,7 @@ function createSelectChoice(select) {
 }
 
 export function installSelectChoices(doc) {
-  if ((CSS.supports("appearance: base-select") && CSS.supports("selector(::picker(select))")) ||
+  if ((CSS.supports("appearance: base-select") && CSS.supports("selector(::picker(select))") && CSS.supports("overlay: auto")) ||
       !HTMLElement.prototype.showPopover || !HTMLElement.prototype.hidePopover) return;
   const choices = [...doc.querySelectorAll("select.form-input:not([multiple])")].filter(select => select.size <= 1 && select.labels.length)
     .map(select => {
@@ -343,6 +352,9 @@ export function installSelectChoices(doc) {
   for (const event of ["settings-section-change", "start-panel-change", "editor-stopped", "resize", "pagehide"]) {
     addEventListener(event, () => openChoice?.close());
   }
+  for (const type of ["pointerdown", "focusin"]) doc.addEventListener(type, event => {
+    if (openChoice && !openChoice.trigger.contains(event.target) && !openChoice.panel.contains(event.target)) openChoice.close();
+  }, true);
   doc.addEventListener("scroll", () => openChoice?.closeIfMoved(), true);
 }
 
