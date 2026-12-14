@@ -396,12 +396,13 @@ const connectionAdvanced = document.querySelector("#connection-advanced");
 const workspace = document.querySelector(".workspace");
 const mobileNotices = matchMedia("(max-width: 760px)");
 const desktopNoticeBand = matchMedia("(760px < width < 1920px)");
+const noticesInFlow = () => mobileNotices.matches || (quickStart && desktopNoticeBand.matches);
 let workspaceBounds = workspace.getBoundingClientRect();
 let lastScroll = workspace.scrollTop;
 let contentTop = workspaceBounds.top - lastScroll;
 workspace.addEventListener("scroll", () => {
   // Only a new scroll changes the anchor. Keep fractional pixels across animation frames.
-  if (!mobileNotices.matches || workspace.scrollTop === lastScroll ||
+  if (!noticesInFlow() || workspace.scrollTop === lastScroll ||
       workspace.getBoundingClientRect().top !== workspaceBounds.top) return;
   lastScroll = workspace.scrollTop;
   contentTop = workspaceBounds.top - lastScroll;
@@ -409,16 +410,20 @@ workspace.addEventListener("scroll", () => {
 new ResizeObserver(() => {
   const previous = workspaceBounds;
   workspaceBounds = workspace.getBoundingClientRect();
-  const desktop = Boolean(quickStart) && desktopNoticeBand.matches;
-  const mobile = mobileNotices.matches;
-  if (mobile && workspaceBounds.top < previous.top && workspace.contains(document.activeElement)) {
+  const inFlow = noticesInFlow();
+  const desktop = inFlow && desktopNoticeBand.matches;
+  if (desktop && workspaceBounds.top > previous.top && workspace.scrollTop !== lastScroll) {
+    // A new scroll position can precede its scroll event.
+    contentTop = previous.top - workspace.scrollTop;
+  }
+  if (inFlow && workspaceBounds.top < previous.top && workspace.contains(document.activeElement)) {
     // Keep the keyboard focus return. Only the new scroll limit can move the page without it.
     const clamped = Math.min(lastScroll, workspace.scrollHeight - workspace.clientHeight);
     if (Math.abs(workspace.scrollTop - clamped) > 1) contentTop = workspaceBounds.top - workspace.scrollTop;
   }
-  if (mobile || desktop) updateWorkspaceLayout(workspace, previous, workspaceBounds, desktop, mobile ? contentTop : undefined);
+  if (inFlow) updateWorkspaceLayout(workspace, previous, workspaceBounds, contentTop, desktop);
   lastScroll = workspace.scrollTop;
-  if (!mobile || previous.width !== workspaceBounds.width || previous.bottom !== workspaceBounds.bottom) {
+  if (!inFlow || (desktop && !lastScroll) || previous.width !== workspaceBounds.width || previous.bottom !== workspaceBounds.bottom) {
     contentTop = workspaceBounds.top - lastScroll;
   }
 }).observe(workspace);

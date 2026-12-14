@@ -5342,9 +5342,13 @@ test("mobile notices reserve a row above the active workspace", async ({page}, t
 
     await rows.first().getByRole("button").click();
     await expect(rows).toHaveCount(0);
+    // Finish the previous notice layout before placing the action for a separate viewport change.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await focusAtWorkspaceBottom(saveOnly);
     await expect.poll(inLowerViewport).toBe(true);
     const tall = await workspace.boundingBox();
+    const atBottom = await saveOnly.boundingBox();
+    expect(atBottom.y + atBottom.height).toBeCloseTo(tall.y + tall.height - 2, 0);
     await page.setViewportSize({width: 390, height: 640});
     const short = await workspace.boundingBox();
     expect(short.y).toBeCloseTo(tall.y, 0);
@@ -11530,13 +11534,14 @@ async function prepareStdioRecord(page) {
   await page.getByRole("button", {name: "Подготовить запись stdio"}).click();
 }
 
-test("mobile notices preserve repeated copy clicks and return keyboard focus to the visible action", async ({page}) => {
+async function checkStdioCopyPosition(page, startPage, sizes) {
   const home = await mkdtemp(join(tmpdir(), "mcp-copy-position-"));
   let editor;
   try {
     editor = await startEditor(home);
     await page.emulateMedia({reducedMotion: "reduce"});
-    await openEditor(page, editor.launcher, editor.app);
+    await openEditor(page, editor.launcher, editor.app, startPage);
+    if (startPage) await openSection(page, "connection");
     await prepareStdioRecord(page);
     const copy = page.locator("#stdio-copy");
     const dismiss = page.locator("#toast-list .toast-dismiss");
@@ -11555,24 +11560,26 @@ test("mobile notices preserve repeated copy clicks and return keyboard focus to 
       return {x, y, visible: rect.bottom <= innerHeight && button.contains(document.elementFromPoint(x, y))};
     });
     let count = 0;
-    for (const [width, height, key] of [[320, 568, "Enter"], [390, 844, "Space"]]) {
+    for (const [width, height, key, gap = 0] of sizes) {
       await page.setViewportSize({width, height});
-      await copy.evaluate(button => {
+      await copy.evaluate((button, gap) => {
         const workspace = button.closest(".workspace");
-        workspace.scrollTop = workspace.scrollHeight;
-      });
+        workspace.scrollTop = workspace.scrollHeight - workspace.clientHeight - gap;
+      }, gap);
       const {x, y, visible} = await action();
       expect(visible).toBe(true);
-      for (let press = 0; press < 2; press++) {
+      for (let press = 1; press <= 3; press++) {
         await page.mouse.click(x, y);
         await expect.poll(() => page.evaluate(() => window.copies)).toBe(++count);
         await expect(dismiss).toHaveCount(1);
         expect(Math.abs((await action()).y - y)).toBeLessThanOrEqual(1);
+        if (press === 1) continue;
+        // The third press must reach the same action after the previous notice is gone.
+        await dismiss.click();
+        await expect(dismiss).toHaveCount(0);
+        expect(Math.abs((await action()).y - y)).toBeLessThanOrEqual(1);
+        await expect(copy).toBeFocused();
       }
-      await dismiss.click();
-      await expect(dismiss).toHaveCount(0);
-      expect(Math.abs((await action()).y - y)).toBeLessThanOrEqual(1);
-      await expect(copy).toBeFocused();
 
       await page.keyboard.press("Enter");
       await expect.poll(() => page.evaluate(() => window.copies)).toBe(++count);
@@ -11590,6 +11597,15 @@ test("mobile notices preserve repeated copy clicks and return keyboard focus to 
     if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
   }
+}
+
+test("mobile notices preserve repeated copy clicks and return keyboard focus to the visible action", async ({page}) => {
+  await checkStdioCopyPosition(page, false, [[320, 568, "Enter"], [390, 844, "Space"]]);
+});
+
+test("desktop notices preserve the next copy click near the scroll limit", async ({page}) => {
+  // Closing the notice can clamp scrollTop before the workspace observer runs.
+  await checkStdioCopyPosition(page, true, [[1180, 800, "Enter", 36], [944, 640, "Space", 36]]);
 });
 
 test("stdio and project SHA copy the displayed value and ignore replaced results", async ({page}) => {

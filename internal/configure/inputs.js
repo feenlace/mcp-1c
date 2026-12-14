@@ -434,7 +434,7 @@ export function revealRange(first, last = first) {
   else if (end > bottom) workspace.scrollTop += end - bottom;
 }
 
-export function updateWorkspaceLayout(workspace, previous, current, keepScrolledPosition = false, contentTop) {
+export function updateWorkspaceLayout(workspace, previous, current, contentTop, desktop) {
   const shift = current.top - previous.top;
   const focused = workspace.ownerDocument.activeElement;
   const active = focused?.closest("select") ?? focused;
@@ -445,14 +445,11 @@ export function updateWorkspaceLayout(workspace, previous, current, keepScrolled
     const previousTop = previous.top + (Number.parseFloat(getComputedStyle(workspace).scrollPaddingTop) || 8);
     focusedWasVisible = box.bottom - shift > previousTop && box.top - shift < previous.bottom;
   }
-  if (shift && previous.width === current.width && previous.bottom === current.bottom) {
-    if (contentTop !== undefined) {
-      // The browser may already have clamped scrollTop while the notice was closing.
-      workspace.scrollTop = current.top - contentTop;
-    } else if (keepScrolledPosition && initialScroll >= Math.abs(shift)) {
-      const atBottom = initialScroll >= workspace.scrollHeight - workspace.clientHeight - 1;
-      if (shift > 0 || !atBottom) workspace.scrollTop = initialScroll + shift;
-    }
+  // Keep the beginning of a desktop page visible when focus is elsewhere.
+  const keepStart = desktop && !initialScroll && !focusedWasVisible;
+  if (!keepStart && shift && previous.width === current.width && previous.bottom === current.bottom) {
+    // The browser may already have clamped scrollTop while the notice was closing.
+    workspace.scrollTop = current.top - contentTop;
   }
   if (focusedWasVisible) revealRange(active);
   if (workspace.scrollTop !== initialScroll) {
