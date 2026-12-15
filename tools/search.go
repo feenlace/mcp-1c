@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/feenlace/mcp-1c/dump"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -94,6 +95,41 @@ const emptyIndexMessage = "Индекс пуст: в каталоге, указ�
 	"1. Указан ли в --dump путь к каталогу выгрузки конфигурации.\n" +
 	"2. Выполнена ли сама выгрузка: Конфигуратор, Конфигурация -> Выгрузить конфигурацию в файлы."
 
+type indexOpening struct {
+	waited time.Duration
+}
+
+func (e *indexOpening) Error() string {
+	msg := "После запуска сервер ещё готовит индекс. Поиск по выгрузке пока не отвечает."
+	if e.waited > 0 {
+		msg += fmt.Sprintf(" Время ожидания: %.0f с.", e.waited.Seconds())
+	}
+	return msg + " Повторите вызов через несколько секунд."
+}
+
+func waitForInitialIndex(ctx context.Context, index *dump.Index) error {
+	if index.Ready() || index.BuildError() != nil {
+		return nil
+	}
+	start := time.Now()
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-index.Done():
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The timer may fire alongside Done. Let SearchWithSelection report a
+	// completed build failure or use the newly attached generation.
+	if !index.Ready() && index.BuildError() == nil {
+		return &indexOpening{waited: time.Since(start)}
+	}
+	return nil
+}
+
 // NewSearchCodeHandler returns a ToolHandler that searches BSL code in a local dump.
 //
 // The handler is wrapped so every answer it gives carries the index-protection
@@ -132,6 +168,9 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 			return nil, fmt.Errorf("unknown namespace: %q (allowed: %s)", input.Namespace, extNamespaceValue)
 		}
 
+		if err := waitForInitialIndex(ctx, index); err != nil {
+			return nil, err
+		}
 		matches, stats, selection, err := index.SearchWithSelection(dump.SearchParams{
 			Query:     input.Query,
 			Namespace: input.Namespace,

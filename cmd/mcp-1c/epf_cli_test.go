@@ -79,31 +79,6 @@ func testEPFCLIConfigurationTool(t *testing.T, named bool) {
 		data, e := io.ReadAll(response.Body)
 		return response.StatusCode, data, e
 	}
-	var session string
-	for range 200 {
-		raw, _ := os.ReadFile(tokenFile)
-		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-		if len(lines) == 2 {
-			secret = lines[1]
-		}
-		status, data, e := call("/pair", secret, `{"protocol":1,"identity":"synthetic-native"}`)
-		if e == nil && status == 200 {
-			var p struct {
-				Session string `json:"session"`
-			}
-			_ = json.Unmarshal(data, &p)
-			session = p.Session
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("EPF listener did not start")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-	if session == "" {
-		t.Fatal("EPF pair unavailable")
-	}
 	encoder, decoder := json.NewEncoder(in), json.NewDecoder(out)
 	send := func(v any) {
 		t.Helper()
@@ -136,6 +111,38 @@ func testEPFCLIConfigurationTool(t *testing.T, named bool) {
 	_ = readResponse("1")
 	send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
 	send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "get_configuration_info", "arguments": map[string]any{}}})
+	refusal := readResponse("2")
+	var failed struct{ Result struct{ IsError bool } }
+	if json.Unmarshal(refusal, &failed) != nil || !failed.Result.IsError || !bytes.Contains(refusal, []byte("сопряжение")) ||
+		bytes.Contains(refusal, []byte("--base")) || bytes.Contains(refusal, []byte("веб-сервер")) {
+		t.Fatal("unpaired EPF needs pairing advice without HTTP settings")
+	}
+	var session string
+	for range 200 {
+		raw, _ := os.ReadFile(tokenFile)
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) == 2 {
+			secret = lines[1]
+		}
+		status, data, e := call("/pair", secret, `{"protocol":1,"identity":"synthetic-native"}`)
+		if e == nil && status == 200 {
+			var p struct {
+				Session string `json:"session"`
+			}
+			_ = json.Unmarshal(data, &p)
+			session = p.Session
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("EPF listener did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if session == "" {
+		t.Fatal("EPF pair unavailable")
+	}
+	send(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "get_configuration_info", "arguments": map[string]any{}}})
 	var task struct{ ID, Capability, Path string }
 	for range 200 {
 		status, data, e := call("/poll", session, `{"identity":"synthetic-native"}`)
@@ -156,7 +163,7 @@ func testEPFCLIConfigurationTool(t *testing.T, named bool) {
 	if e != nil || status != 204 {
 		t.Fatal("result refused", status)
 	}
-	result := readResponse("2")
+	result := readResponse("3")
 	if !bytes.Contains(result, []byte("SyntheticConfiguration")) || bytes.Contains(result, []byte(secret)) || bytes.Contains(result, []byte(session)) {
 		var shape struct {
 			Method string          `json:"method"`

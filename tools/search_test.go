@@ -3,11 +3,13 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/feenlace/mcp-1c/dump"
@@ -930,6 +932,88 @@ func TestNewSearchCodeHandler_ExtensionNamedLikeAModule(t *testing.T) {
 					t.Errorf("module %q: %s in the answer = %v, want %v:\n%s", tt.module, name, got, want, text)
 				}
 			}
+		}
+	})
+}
+
+func TestSearchCodeInitialWaitTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		index := placeholderIndex(t)
+		start := time.Now()
+		res, err := drive(t, NewSearchCodeHandler(index), `{"query":"Цена"}`)
+		text := failureText(t, res, err)
+		if elapsed := time.Since(start); elapsed != 10*time.Second {
+			t.Fatalf("waited %v, want 10s", elapsed)
+		}
+		if !strings.HasPrefix(text, "## "+headingSearch) || !strings.Contains(text, "10 с") ||
+			!strings.Contains(text, "Повторите вызов через несколько секунд") ||
+			strings.Contains(text, lineGeneric) || strings.Contains(text, "building") {
+			t.Fatal(text)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		start = time.Now()
+		res, err = NewSearchCodeHandler(index)(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(`{"query":"Цена"}`)}})
+		text = failureText(t, res, err)
+		if time.Since(start) != time.Second || !strings.Contains(text, context.DeadlineExceeded.Error()) || strings.Contains(text, "Повторите") {
+			t.Fatal(text)
+		}
+	})
+}
+
+func TestSearchCodeInitialWaitFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		index := placeholderIndex(t)
+		time.AfterFunc(time.Second, func() { index.FinishServeOpen("", nil, errors.New("bad cache")) })
+		start := time.Now()
+		for _, handler := range []mcp.ToolHandler{NewSearchCodeHandler(index), NewSearchCodeHandler(index), NewReloadDumpHandler(index)} {
+			res, err := drive(t, handler, `{"query":"Цена"}`)
+			text := failureText(t, res, err)
+			if time.Since(start) != time.Second || !strings.Contains(text, "bad cache") || strings.Contains(text, "Повторите") {
+				t.Fatal(text)
+			}
+		}
+	})
+}
+
+func TestSearchCodeInitialWaitCancelOne(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	mkBSL(t, dir, "CommonModules/Маркер/Ext/Module.bsl", "// Цена")
+	gen, err := dump.PrepareServeGeneration(t.Context(), dir, cache, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		index := dump.NewServePlaceholder(dir)
+		handler := NewSearchCodeHandler(index)
+		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(`{"query":"Цена"}`)}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			synctest.Wait()
+			cancel()
+		}()
+		result := make(chan *mcp.CallToolResult, 1)
+		go func() {
+			res, err := handler(t.Context(), req)
+			if err != nil {
+				t.Error(err)
+			}
+			result <- res
+		}()
+		start := time.Now()
+		res, err := handler(ctx, req)
+		text := failureText(t, res, err)
+		if !strings.Contains(text, context.Canceled.Error()) || strings.Contains(text, "Повторите") {
+			t.Error(text)
+		}
+		time.Sleep(10*time.Second - time.Nanosecond)
+		index.FinishServeOpen(cache, gen, nil)
+		defer index.Close()
+		res = <-result
+		if res == nil || res.IsError || !strings.Contains(resultText(t, res), "Маркер") || time.Since(start) >= 10*time.Second {
+			t.Fatalf("other waiter did not find the marker on initial open: %+v", res)
 		}
 	})
 }

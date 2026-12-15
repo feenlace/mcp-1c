@@ -4,13 +4,16 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/feenlace/mcp-1c/onec"
 )
 
 // Config holds the MCP server configuration.
 type Config struct {
-	BaseURL  string
-	User     string
-	Password string
+	BaseURL    string
+	BaseSource onec.BaseSource
+	User       string
+	Password   string
 
 	// MaxResponseSizeMiB — лимит размера ответа 1С в мебибайтах (MiB).
 	// Ответ крупнее отбрасывается с понятной ошибкой вместо OOM или
@@ -23,6 +26,8 @@ type Config struct {
 	RequestTimeoutExplicit bool
 }
 
+const DefaultBaseURL = "http://localhost:8080/hs/mcp-1c"
+
 // DefaultMaxResponseSizeMiB — лимит размера ответа 1С по умолчанию (MiB).
 const DefaultMaxResponseSizeMiB = 128
 
@@ -34,13 +39,15 @@ const DefaultRequestTimeout = 5 * time.Minute
 // Environment variables override any values already set in the Config.
 func Load() *Config {
 	cfg := &Config{
-		BaseURL:            "http://localhost:8080/hs/mcp-1c",
+		BaseURL:            DefaultBaseURL,
+		BaseSource:         onec.BaseDefault,
 		MaxResponseSizeMiB: DefaultMaxResponseSizeMiB,
 		RequestTimeout:     DefaultRequestTimeout,
 	}
 
 	if v := os.Getenv("MCP_1C_BASE_URL"); v != "" {
 		cfg.BaseURL = v
+		cfg.BaseSource = onec.BaseEnvironment
 	}
 	if v := os.Getenv("MCP_1C_USER"); v != "" {
 		cfg.User = v

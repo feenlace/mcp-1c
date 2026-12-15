@@ -69,11 +69,12 @@ const (
 	// plus one for the empty event LIST it refuses there too,
 	// plus the two refusals get_form_structure gives for a kind only the dump can
 	// answer: a server without --dump, and a dump that did not supply the form.
-	wantSites = 59
+	// Initial index preparation adds operational refusals for search and reload.
+	wantSites = 63
 
 	// wantProtocolSites: 8 decode failures plus the 2 recovered-panic marks. The
 	// eighth decode failure is metadata's, which used to be discarded.
-	wantProtocolSites = 17
+	wantProtocolSites = 18
 
 	// wantOperationalSites: wantSites - wantProtocolSites. Four were added for
 	// the same reason: get_event_log refusing a level outside its declared enum,
@@ -84,18 +85,18 @@ const (
 	// caller can only fix from text it can read. Two more are get_form_structure's
 	// refusals for a kind only the dump can answer, which the caller fixes the
 	// same way: by starting the server with --dump or by correcting the name.
-	wantOperationalSites = 42
+	wantOperationalSites = 45
 
 	// wantToolHandlerFuncs is every top-level func in the package returning
 	// mcp.ToolHandler, INCLUDING the two wrappers that are not constructors. It is
 	// pinned because the enclosing-declaration rule below excludes exactly those
 	// two by name, and a third wrapper appearing without anyone noticing would
 	// silently change what the census counts.
-	wantToolHandlerFuncs = 22
+	wantToolHandlerFuncs = 23
 
 	// wantConstructors is the exported New* subset: the public surface an importer
 	// such as the paid edition registers for itself.
-	wantConstructors = 20
+	wantConstructors = 21
 
 	// wantDelegating: NewAnalyzeSubsystemsHandler and NewObjectStructureHandler
 	// forward to their WithSource twin and must NOT wrap again.
@@ -103,7 +104,7 @@ const (
 
 	// wantDecorated: the remaining constructors, each of which must terminate in
 	// WithToolErrors, alone or inside withIndexProtectionNotice.
-	wantDecorated = 18
+	wantDecorated = 19
 )
 
 // wantPerConstructor is (protocol, operational) per constructor. It is compared
@@ -116,6 +117,7 @@ var wantPerConstructor = map[string]siteClasses{
 	"NewImageGridHandler":                   {protocol: 1, operational: 1},
 	"NewRecordCountHandler":                 {protocol: 1, operational: 1},
 	"NewMetadataSummaryHandler":             {protocol: 1, operational: 2},
+	"NewFindEventSubscriptionsHandler":      {protocol: 1, operational: 1},
 	"NewEnvironmentPassportHandler":         {protocol: 0, operational: 1},
 	"NewAnalyzeSubsystemsHandlerWithSource": {protocol: 2, operational: 5},
 	"NewConfigurationInfoHandler":           {protocol: 0, operational: 1},
@@ -124,8 +126,8 @@ var wantPerConstructor = map[string]siteClasses{
 	"NewMetadataHandler":                    {protocol: 1, operational: 1},
 	"NewObjectStructureHandlerWithSource":   {protocol: 2, operational: 3},
 	"NewQueryHandler":                       {protocol: 1, operational: 3},
-	"NewReloadDumpHandler":                  {protocol: 0, operational: 1},
-	"NewSearchCodeHandler":                  {protocol: 1, operational: 4},
+	"NewReloadDumpHandler":                  {protocol: 0, operational: 2},
+	"NewSearchCodeHandler":                  {protocol: 1, operational: 5},
 	"NewStorageStructureHandler":            {protocol: 1, operational: 2},
 	"NewValidateQueryHandler":               {protocol: 1, operational: 2},
 }

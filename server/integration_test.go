@@ -571,7 +571,7 @@ func TestIntegration_ListTools(t *testing.T) {
 		"get_metadata_tree", "get_object_structure", "execute_query",
 		"search_code", "reload_dump", "get_form_structure", "validate_query",
 		"get_event_log", "get_configuration_info", "bsl_syntax_help",
-		"analyze_subsystems", "get_storage_structure", "count_records", "metadata_summary", "environment_passport",
+		"analyze_subsystems", "get_storage_structure", "count_records", "metadata_summary", "find_event_subscriptions", "environment_passport",
 		"form_patterns", "register_schema", "image_grid", "help_add",
 	}
 	for _, want := range expected {
@@ -582,6 +582,50 @@ func TestIntegration_ListTools(t *testing.T) {
 
 	if len(result.Tools) != len(expected) {
 		t.Errorf("expected %d tools, got %d: %v", len(expected), len(result.Tools), toolNames)
+	}
+}
+
+func TestIntegration_FindEventSubscriptions(t *testing.T) {
+	root := t.TempDir()
+	fixtures := map[string]string{
+		"Configuration.xml":            `<Configuration><Properties><Name>Fixture</Name></Properties><ChildObjects><Document>Orders</Document><EventSubscription>Write</EventSubscription></ChildObjects></Configuration>`,
+		"Documents/Orders.xml":         `<Document><Properties><Name>Orders</Name></Properties></Document>`,
+		"EventSubscriptions/Write.xml": `<EventSubscription xmlns:v8="urn:v8"><Properties><Name>Write</Name><Event>OnWrite</Event><Handler>CommonModule.Events.OnWrite</Handler><Source><v8:Type>cfg:DocumentObject.Orders</v8:Type></Source></Properties></EventSubscription>`,
+	}
+	for rel, data := range fixtures {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := NewWithOptions("test", nil, nil, Options{SourceRoot: root})
+	session, _, cleanup := connectLoggedSession(t, server, func() {})
+	defer cleanup()
+	got, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "find_event_subscriptions", Arguments: map[string]string{"name": "Orders"},
+	})
+	if err != nil || got.IsError || len(got.Content) != 1 {
+		t.Fatalf("tool result: %+v, %v", got, err)
+	}
+	text, ok := got.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("unexpected result content %T", got.Content[0])
+	}
+	_, data, _ := strings.Cut(text.Text, "```json\n")
+	data, _, _ = strings.Cut(data, "\n```")
+	var result dump.EventSubscriptions
+	if err := json.Unmarshal([]byte(data), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Count != 1 || len(result.Subscriptions) != 1 {
+		t.Fatalf("subscription response: %+v", result)
+	}
+	sub := result.Subscriptions[0]
+	if sub.Name != "Write" || sub.CommonModule != "Events" || sub.Procedure != "OnWrite" || sub.Source.Path != "EventSubscriptions/Write.xml" || len(sub.Matches) != 1 || sub.Matches[0].Kind != "direct" || strings.Contains(text.Text, root) {
+		t.Fatalf("subscription response: %+v", sub)
 	}
 }
 
@@ -868,6 +912,9 @@ func TestIntegration_SearchCode(t *testing.T) {
 	}
 
 	text := result.Content[0].(*mcp.TextContent).Text
+	if result.IsError {
+		t.Fatal(text)
+	}
 	for _, want := range []string{
 		"ОбработкаПроведения",
 		"Документ.РеализацияТоваровУслуг.МодульОбъекта",

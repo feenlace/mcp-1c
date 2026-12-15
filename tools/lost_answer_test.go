@@ -256,7 +256,7 @@ func TestClusterTwoStringsCarryNoDash(t *testing.T) {
 		unknownKeyNotice,
 		emptyTreeNotice,
 		fmt.Sprintf(emptyCategoryNotice, "Справочники"),
-		formServiceCallFailedNote(errStubForDashCheck{}),
+		formServiceCallFailedNote(onec.BaseUnspecified, errStubForDashCheck{}),
 		fmt.Sprintf("неизвестный уровень важности %q (допустимо: %s)",
 			"Критическая", strings.Join(eventLogLevels, ", ")),
 		remedyForeignBody,

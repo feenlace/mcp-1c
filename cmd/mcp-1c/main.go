@@ -77,7 +77,7 @@ func main() {
 	deepScanLimit := flag.Int("extension-deep-scan-limit", dump.DefaultExtensionDeepScanLimit, "Positive limit on deep extension directory manifest probes across the dump after shallow discovery")
 	cacheDir := flag.String("cache-dir", "", "Directory for index cache and logs (default: platform cache dir)")
 	reindex := flag.Bool("reindex", false, "Force rebuild of search index cache")
-	buildIndex := flag.Bool("build-index", false, "Build (or refresh) the search index cache for --dump and exit. Pre-warms the on-disk cache so a later start opens it instantly instead of doing an in-memory cold build. Requires --dump and a writable cache dir (--cache-dir or MCP_1C_CACHE_DIR).")
+	buildIndex := flag.Bool("build-index", false, "Build (or refresh) the search index cache for --dump and exit. On later starts, the server checks the dump and opens a compatible, up-to-date cache in the background without rebuilding it. Search may wait for the index to open. Requires --dump and a writable cache dir (--cache-dir or MCP_1C_CACHE_DIR).")
 	installDB := flag.String("install", "", "Install extension into 1C database at given path")
 	serverMode := flag.Bool("server", false, `Treat --install value as server connection string (server\database)`)
 	platformPath := flag.String("platform", "", "Path to 1C platform executable (auto-detected if omitted)")
@@ -239,6 +239,7 @@ func main() {
 	// CLI flags take highest priority (override env vars).
 	if *baseURL != "" {
 		cfg.BaseURL = *baseURL
+		cfg.BaseSource = onec.BaseFlag
 	}
 	if *user != "" {
 		cfg.User = *user
@@ -285,12 +286,13 @@ func main() {
 		reportStartupFailure(realStderr, err)
 		os.Exit(1)
 	}
-	if len(connections) > 0 && (*baseURL != "" || os.Getenv("MCP_1C_BASE_URL") != "" || cfg.User != "" || cfg.Password != "") {
+	httpDeclared := cfg.BaseSource != onec.BaseDefault
+	if len(connections) > 0 && (httpDeclared || cfg.User != "" || cfg.Password != "") {
 		reportStartupFailure(realStderr, errors.New("use EPF flags without HTTP base/user/password settings"))
 		os.Exit(1)
 	}
 
-	localOptions := localToolOptions(version, *dumpDir, *projectRoot, *baseURL != "" || os.Getenv("MCP_1C_BASE_URL") != "")
+	localOptions := localToolOptions(version, *dumpDir, *projectRoot, httpDeclared)
 	if *nativeCheckPlatform != "" || *nativeCheckFileDB != "" || *nativeCheckOutputRoot != "" {
 		if *nativeCheckPlatform == "" || *nativeCheckFileDB == "" || *nativeCheckOutputRoot == "" {
 			reportStartupFailure(realStderr, fmt.Errorf("native help check requires all three explicit options: --native-check-platform, --native-check-file-db, --native-check-output-root"))
@@ -305,11 +307,12 @@ func main() {
 		}
 	}
 
-	clientBase := cfg.BaseURL
+	clientBase, source := cfg.BaseURL, cfg.BaseSource
 	if len(connections) > 0 {
-		clientBase = connections[0].Endpoint
+		clientBase, source = connections[0].Endpoint, onec.BaseEPF
 	}
-	client := onec.NewClient(clientBase, cfg.User, cfg.Password, onec.WithMaxResponseSize(cfg.MaxResponseSizeMiB), onec.WithRequestTimeout(cfg.RequestTimeout))
+	client := onec.NewClient(clientBase, cfg.User, cfg.Password, onec.WithBaseSource(source),
+		onec.WithMaxResponseSize(cfg.MaxResponseSizeMiB), onec.WithRequestTimeout(cfg.RequestTimeout))
 	if len(connections) > 0 {
 		bridge, err := epf.NewConnection(connections[0], nil)
 		if err != nil {

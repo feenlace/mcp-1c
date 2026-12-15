@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/feenlace/mcp-1c/epf"
+	"github.com/feenlace/mcp-1c/internal/config"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -222,8 +223,8 @@ const (
 	// to name: displayBase is built from Scheme and Host only, so a value net/url
 	// parses without a host leaves it empty, and printing an empty slot would
 	// read as a bug rather than as a fact.
-	lineTransportNoBase = "❌ Ответ от 1С не получен: обращение по адресу из `--base` не состоялось."
-	lineRequest         = "❌ Обращение к 1С не состоялось: значение `--base` не является корректным адресом."
+	lineTransportNoBase = "❌ Ответ от 1С не получен: обращение по указанному адресу не состоялось."
+	lineRequest         = "❌ Обращение к 1С не состоялось: некорректный адрес подключения."
 	lineGeneric         = "❌ Операция не выполнена."
 	// lineTransportDeadline is the transport failure that is THIS server's own
 	// wait limit rather than 1С being out of reach.
@@ -372,10 +373,10 @@ const remedyQueryBodyRejected = "Так отвечает расширение, �
 	"отправлено.\n\n" +
 	"Проверьте:\n" +
 	"1. Перенаправления на пути к публикации. По кодам 301, 302 и 303 запрос повторяется методом " +
-	"GET и тело POST при этом теряется целиком, а перенаправление в пределах адреса из `--base` " +
+	"GET и тело POST при этом теряется целиком, а перенаправление в пределах заданного адреса " +
 	"клиент проходит молча. Так выглядит веб-сервер, который поправляет путь: лишний слэш, " +
 	"регистр, добавленный или убранный завершающий слэш.\n" +
-	"2. Значение `--base`: запишите в него конечный адрес публикации, тот, на который веб-сервер " +
+	"2. Адрес подключения. Укажите конечный адрес публикации, тот, на который веб-сервер " +
 	"уводит, чтобы перенаправления не было вовсе.\n" +
 	"3. Промежуточные звенья: прокси, брандмауэр приложений или шлюз могут обрезать тело POST " +
 	"или изменить его.\n" +
@@ -467,9 +468,7 @@ const remedyEventLogNoRight = "Это отказ по правам учётно�
 	"регистрации читается только с правом Администрирование, и без него не выдаётся ни одна " +
 	"запись: в ответе нет ни записей, ни их количества.\n\n" +
 	"Проверьте:\n" +
-	"1. Учётную запись, под которой инструмент обращается к 1С. При EPF это текущий пользователь " +
-	"открытого сеанса 1С. При HTTP её задают флаги `--user` и `--password`, а если они не заданы, " +
-	"логин и пароль берутся из адреса в `--base`.\n" +
+	"1. Учётную запись, под которой инструмент обращается к 1С.%s\n" +
 	"2. Выдано ли этой учётной записи право Администрирование. Права выдаёт администратор " +
 	"информационной базы средствами самой 1С.\n" +
 	"3. Повторять вызов без отбора бесполезно: без права журнал не читается ни с отбором, ни " +
@@ -626,7 +625,7 @@ const remedyDenialEnvelope = "Тело ответа разобралось и т
 	"2. Текст ошибки выше: это всё, что о причине известно, и выбрала его та сторона.\n" +
 	"3. Промежуточные звенья на пути к публикации. Код ответа выбрали тоже они, поэтому сверять " +
 	"его с кодами расширения бесполезно.\n" +
-	"4. Адрес в `--base`: он должен указывать на публикацию базы, а не на шлюз или на корень " +
+	"4. Адрес подключения. Он должен указывать на публикацию базы, а не на шлюз или на корень " +
 	"веб-сервера.\n"
 
 // remedyForeignBody deliberately does not show the body. On an on prem IIS a page
@@ -684,7 +683,7 @@ const remedyForeignBody = "Так отвечает либо промежуточ
 	"4. Права учётной записи на саму операцию: чтение журнала регистрации, доступ к метаданным и " +
 	"выполнение запроса требуют разных прав, и нехватка любого из них прерывает уже начатый " +
 	"обработчик.\n" +
-	"5. Адрес в `--base`: он должен указывать на публикацию базы, а не на корень веб-сервера.\n"
+	"5. Адрес подключения. Он должен указывать на публикацию базы, а не на корень веб-сервера.\n"
 
 // remedyForeignBodyTruncated is shown when the read cap cut the body, and it
 // ASSERTS NO CAUSE, because the cut is what removed the evidence a cause would
@@ -726,18 +725,18 @@ const remedyForeignBodyTruncated = "Обрезанный конверт расш
 	"доходит. Отклонить может и веб-сервер, и сама платформа 1С.\n"
 
 // remedyRedirect объясняет ровно то, что произошло: onec.Client переходит по
-// перенаправлению только в пределах адреса из `--base` (см. onec/client.go,
+// перенаправлению только в пределах заданного адреса (см. onec/client.go,
 // checkRedirectSameOrigin), поэтому ответ 30x доехал сюда как ответ, а не как
 // начало второго запроса. Адрес назначения не назван намеренно, по той же
 // причине, по которой не показывается тело: его выбрала та сторона.
 //
 // Customer-facing RU: no тире.
 const remedyRedirect = "Клиент дальше по перенаправлению не пошёл. Он идёт по нему только в пределах " +
-	"адреса из `--base`, иначе логин и пароль ушли бы на хост или порт, которого никто не задавал, " +
+	"заданного адреса, иначе логин и пароль ушли бы на хост или порт, которого никто не задавал, " +
 	"и не более десяти переходов подряд. Адрес назначения не показан: его выбрала та сторона.\n\n" +
 	"Проверьте:\n" +
-	"1. Значение `--base`: запишите в него конечный адрес публикации, а не тот, с которого веб-сервер уводит.\n" +
-	"2. Схему адреса: если веб-сервер переводит http в https, укажите в `--base` сразу https.\n" +
+	"1. Адрес подключения. Укажите конечный адрес публикации.\n" +
+	"2. Схему адреса: если веб-сервер переводит http в https, сразу укажите https.\n" +
 	"3. Не зациклено ли перенаправление на самой публикации: цепочка внутри одного адреса тоже " +
 	"обрывается, когда переходов становится слишком много.\n"
 
@@ -759,7 +758,7 @@ const remedyUnreachable = "До 1С не удалось достучаться, 
 	"не с чем сравнивать. Учётные данные тут ни при чём: неверный логин или пароль дали бы ответ " +
 	"с кодом 401, а его не было.\n\n" +
 	"Проверьте:\n" +
-	"1. Адрес в `--base`: он должен вести на публикацию базы, например " +
+	"1. Адрес подключения. Он должен вести на публикацию базы, например " +
 	"`http://server/base/hs/mcp-1c`.\n" +
 	"2. Запущен ли веб-сервер и слушает ли он тот порт, который указан в адресе.\n" +
 	"3. Сеть между этой машиной и веб-сервером: имя хоста, маршрут, брандмауэр.\n" +
@@ -857,6 +856,43 @@ const maxDetailRunes = 1200
 // not buy.
 const maxContentTypeRunes = onec.MaxContentTypeRunes
 
+const remedyEPF = "Проверьте, открыта ли обработка EPF в нужном сеансе 1С и выполнено ли сопряжение с этим сервером MCP."
+
+// Only the caller knows where the address came from. Never interpolate its raw value.
+func baseHint(source onec.BaseSource) string {
+	switch source {
+	case onec.BaseFlag:
+		return "Адрес задан флагом `--base`."
+	case onec.BaseEnvironment:
+		return "Адрес взят из переменной окружения `MCP_1C_BASE_URL`."
+	case onec.BaseDefault:
+		return "Адрес не задан. Использован адрес по умолчанию `" + config.DefaultBaseURL + "`."
+	default:
+		return ""
+	}
+}
+
+func (p *paragraphs) connectionAdvice(source onec.BaseSource, httpAdvice string) {
+	if source == onec.BaseEPF {
+		p.add(remedyEPF)
+		return
+	}
+	p.add(baseHint(source))
+	p.add(httpAdvice)
+}
+
+func eventLogAccount(source onec.BaseSource) string {
+	if source == onec.BaseEPF {
+		return " При EPF это текущий пользователь открытого сеанса 1С."
+	}
+	if hint := baseHint(source); hint != "" {
+		return " " + hint + " Непустой `--user` заменяет `MCP_1C_USER`, а непустой `--password` независимо заменяет `MCP_1C_PASSWORD`. " +
+			"Если итоговый логин непустой, используется итоговый пароль, даже пустой. " +
+			"Иначе логин и пароль берутся из адреса подключения, если они там указаны."
+	}
+	return ""
+}
+
 // renderFailure builds the failure body for one error.
 //
 // The class is decided with errors.As on the typed onec errors rather than by
@@ -874,7 +910,10 @@ func renderFailure(heading string, err error) string {
 	var we *epf.WaitTimeoutError
 	var unknown *epf.UnknownOutcome
 	var dumpOnly *formDumpOnlyRefusal
+	var opening *indexOpening
 	switch {
+	case errors.As(err, &opening):
+		p.add(opening.Error())
 	case errors.As(err, &dumpOnly):
 		p.add(lineFormDumpOnly)
 		if dumpOnly.noDump {
@@ -901,6 +940,12 @@ func renderFailure(heading string, err error) string {
 		// announce that as our own limit.
 		// Both http.Client.Timeout and context.WithTimeout satisfy the Is form.
 		deadline := errors.Is(te, context.DeadlineExceeded)
+		if deadline && te.Source == onec.BaseEPF {
+			// Before enqueue the bridge can return a bare deadline without a wait budget.
+			p.add("❌ Истёк срок вызова 1С через EPF. Проверьте, сколько времени клиент и сервер MCP отводят на вызов.")
+			addQuoted(&p, captionCause, errText(te.Err))
+			break
+		}
 		switch {
 		case deadline && te.Timeout > 0:
 			p.add(fmt.Sprintf(lineTransportDeadline, te.Timeout))
@@ -915,12 +960,12 @@ func renderFailure(heading string, err error) string {
 		if deadline {
 			p.add(remedyOwnDeadline)
 		} else {
-			p.add(remedyUnreachable)
+			p.connectionAdvice(te.Source, remedyUnreachable)
 		}
 	case errors.As(err, &re):
 		p.add(lineRequest)
 		addQuoted(&p, captionNetwork, errText(re.Err))
-		p.add(remedyUnreachable)
+		p.connectionAdvice(re.Source, remedyUnreachable)
 	default:
 		p.add(lineGeneric)
 		addQuoted(&p, captionCause, errText(err))
@@ -945,7 +990,7 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
 	// shown here at all: neither the body nor the Location header.
 	if isRedirectStatus(se.StatusCode) {
 		p.add(fmt.Sprintf(lineStatusRedirect, se.StatusCode))
-		p.add(remedyRedirect)
+		p.connectionAdvice(se.Source, remedyRedirect)
 		return
 	}
 
@@ -973,7 +1018,7 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
 		if heading == headingQuery {
 			p.add(queryReadOnlyReassurance)
 		}
-		p.add(remedyDenialEnvelope)
+		p.connectionAdvice(se.Source, remedyDenialEnvelope)
 		return
 	}
 
@@ -1006,7 +1051,11 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
 			// the whole of the diagnostic without carrying any of the bytes.
 			p.add(lineForeignContentTypeUnusable)
 		}
-		p.add(remedy)
+		if se.Truncated && se.Source != onec.BaseEPF {
+			p.add(remedy)
+		} else {
+			p.connectionAdvice(se.Source, remedy)
+		}
 		return
 	}
 
@@ -1039,7 +1088,7 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
 	if heading == headingEventLog && se.StatusCode == eventLogRefusalStatus {
 		switch {
 		case isEventLogRightsRefusal(se.Detail):
-			p.add(remedyEventLogNoRight)
+			p.add(fmt.Sprintf(remedyEventLogNoRight, eventLogAccount(se.Source)))
 		case isEventLogUserFilterRefusal(se.Detail):
 			p.add(remedyEventLogUserFilterUnresolved)
 		case isEventLogEventFilterRefusal(se.Detail):
@@ -1051,7 +1100,11 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
 		// before Выполнить is reached, and a query rejection is refused by it.
 		p.add(queryReadOnlyReassurance)
 		if isQueryBodyFault(se.Detail) {
-			p.add(remedyQueryBodyRejected)
+			if se.Source == onec.BaseEPF {
+				p.add("Обработка EPF не получила пригодный текст запроса. Проверьте версию обработки и текст ошибки выше.")
+			} else {
+				p.connectionAdvice(se.Source, remedyQueryBodyRejected)
+			}
 		} else {
 			p.add(remedyQueryRejected)
 		}

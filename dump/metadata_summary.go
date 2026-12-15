@@ -649,9 +649,9 @@ func summaryFixedDir(root *os.Root, parent, name string, entries []os.DirEntry) 
 	return "", errMetadataSource
 }
 
-func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind, name string) (primary, legacy []string, err error) {
+func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (primary, legacy []string, err error) {
 	prefix = filepath.Join(prefix, ".")
-	layout, err := readDirInRoot(root, prefix)
+	layout, err := readDir(prefix)
 	if err != nil {
 		return nil, nil, errMetadataSource
 	}
@@ -671,7 +671,7 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 		if parent == "" {
 			continue
 		}
-		entries, err := readDirInRoot(root, parent)
+		entries, err := readDir(parent)
 		if err != nil {
 			return nil, nil, errMetadataSource
 		}
@@ -689,7 +689,7 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 				return nil, nil, errMetadataSource
 			}
 			objectDir := filepath.Join(parent, entry.Name())
-			children, err := readDirInRoot(root, objectDir)
+			children, err := readDir(objectDir)
 			if err != nil {
 				return nil, nil, errMetadataSource
 			}
@@ -700,7 +700,7 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 			if ext == "" {
 				continue
 			}
-			files, err := readDirInRoot(root, ext)
+			files, err := readDir(ext)
 			if err != nil {
 				return nil, nil, errMetadataSource
 			}
@@ -715,7 +715,13 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 }
 
 func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folder, kind, name string) (*summaryXML, MetadataSource, error) {
-	primary, legacy, err := summaryObjectPaths(ctx, root, prefix, folder, kind, name)
+	return readSummarySelectedObjectWithListing(ctx, root, prefix, folder, kind, name, func(dir string) ([]os.DirEntry, error) {
+		return readDirInRoot(root, dir)
+	})
+}
+
+func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (*summaryXML, MetadataSource, error) {
+	primary, legacy, err := summaryObjectPaths(ctx, root, prefix, folder, kind, name, readDir)
 	if err != nil {
 		return nil, MetadataSource{}, err
 	}
@@ -754,6 +760,7 @@ func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folde
 	if selected == nil {
 		return nil, MetadataSource{}, errMetadataMatch
 	}
+	selected.outsideText = selectedOutsideText
 	return selected, source, nil
 }
 

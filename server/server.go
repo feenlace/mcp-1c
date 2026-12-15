@@ -75,6 +75,7 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 	s.AddTool(tools.StorageStructureTool(), tools.NewStorageStructureHandler(onecClient))
 	s.AddTool(tools.RecordCountTool(), tools.NewRecordCountHandler(onecClient))
 	s.AddTool(tools.MetadataSummaryTool(), tools.NewMetadataSummaryHandler(opts.SourceRoot))
+	s.AddTool(tools.FindEventSubscriptionsTool(), tools.NewFindEventSubscriptionsHandler(opts.SourceRoot))
 	passport := opts.Passport
 	if passport.Mode == "" {
 		passport.Mode = tools.ModeLive

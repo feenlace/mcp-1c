@@ -57,6 +57,9 @@ func boolPtr(b bool) *bool { return &b }
 func NewReloadDumpHandler(index *dump.Index) mcp.ToolHandler {
 	return withIndexProtectionNotice(index, WithToolErrors(headingReload, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		rep, err := index.ReloadContext(ctx)
+		if err == dump.ErrReloadNotReady {
+			return nil, &indexOpening{}
+		}
 		if err != nil {
 			// The Russian prefix this used to carry is now the heading, so
 			// repeating it here would print the same sentence twice.

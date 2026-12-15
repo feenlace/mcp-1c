@@ -57,6 +57,13 @@ func placeholderIndex(t *testing.T) *dump.Index {
 	return dump.NewServePlaceholder(t.TempDir())
 }
 
+func failedIndex(t *testing.T) *dump.Index {
+	t.Helper()
+	index := placeholderIndex(t)
+	index.FinishServeOpen("", nil, errors.New("bad cache"))
+	return index
+}
+
 // drive runs one handler with raw arguments, exactly as Server.callTool does.
 func drive(t *testing.T, h mcp.ToolHandler, args string) (*mcp.CallToolResult, error) {
 	t.Helper()
@@ -105,6 +112,7 @@ func operationalSites() []operationalSite {
 		{name: "count operation refusal", site: `record_count.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewRecordCountHandler(nil) }, args: `{}`, heading: "Количество доступных записей не получено", wants: []string{"Catalog"}},
 		{name: "metadata summary kind required", site: `metadata_summary.go "kind must be"`, build: func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, args: `{}`, heading: "Сводка XML метаданных не получена", wants: []string{"kind must be"}},
 		{name: "metadata summary source failure", site: `metadata_summary.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, args: `{"kind":"configuration"}`, heading: "Сводка XML метаданных не получена", wants: []string{"source unavailable"}},
+		{name: "subscriptions source failure", site: `event_subscriptions.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewFindEventSubscriptionsHandler("") }, args: `{"name":"Orders"}`, heading: "Подписки на события не получены", wants: []string{"--dump", "--project-root"}},
 		{name: "passport mode refusal", site: `environment_passport.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler {
 			return NewEnvironmentPassportHandler(nil, PassportContext{Mode: "bad"})
 		}, args: `{}`, heading: "Паспорт среды не получен", wants: []string{"mode must be"}},
@@ -314,10 +322,16 @@ func operationalSites() []operationalSite {
 			heading: headingQuery, wants: []string{oops, untrustedTextNotice, remedyQueryRejected},
 		},
 		{
-			name: "reload_dump", site: `reload_dump.go "%w.%s"`,
+			name: "reload initial open", site: `reload_dump.go &indexOpening{}`,
 			build:   func(t *testing.T) mcp.ToolHandler { return NewReloadDumpHandler(placeholderIndex(t)) },
 			args:    `{}`,
-			heading: headingReload, wants: []string{},
+			heading: headingReload, wants: []string{"Повторите вызов через несколько секунд"},
+		},
+		{
+			name: "reload_dump", site: `reload_dump.go "%w.%s"`,
+			build:   func(t *testing.T) mcp.ToolHandler { return NewReloadDumpHandler(failedIndex(t)) },
+			args:    `{}`,
+			heading: headingReload, wants: []string{"bad cache"},
 		},
 		{
 			name: "search query required", site: `search.go "query is required"`,
@@ -338,10 +352,23 @@ func operationalSites() []operationalSite {
 			heading: headingSearch, wants: []string{`unknown namespace: "bogus"`},
 		},
 		{
+			name: "search cancelled while opening", site: `search.go waitForInitialIndex`,
+			build: func(t *testing.T) mcp.ToolHandler {
+				h := NewSearchCodeHandler(placeholderIndex(t))
+				return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					ctx, cancel := context.WithCancel(ctx)
+					cancel()
+					return h(ctx, req)
+				}
+			},
+			args:    `{"query":"Цена"}`,
+			heading: headingSearch, wants: []string{context.Canceled.Error()},
+		},
+		{
 			name: "search engine", site: `search.go "search: %w"`,
-			build:   func(t *testing.T) mcp.ToolHandler { return NewSearchCodeHandler(placeholderIndex(t)) },
+			build:   func(t *testing.T) mcp.ToolHandler { return NewSearchCodeHandler(failedIndex(t)) },
 			args:    `{"query":"Функция","mode":"regex"}`,
-			heading: headingSearch, wants: []string{},
+			heading: headingSearch, wants: []string{"bad cache"},
 		},
 		{
 			name: "validate_query required", site: `validate_query.go "query is required"`,
@@ -461,6 +488,7 @@ func protocolSites() []protocolSite {
 		{"grid decode", `image_grid.go "parsing input"`, func(t *testing.T) mcp.ToolHandler { return NewImageGridHandler("") }, `not json`, jsonrpc.CodeInvalidParams},
 		{"help decode", `help_add.go "parsing input"`, func(t *testing.T) mcp.ToolHandler { return NewHelpAddHandler("", nil) }, `not json`, jsonrpc.CodeInvalidParams},
 		{"count decode", `record_count.go "parsing input"`, func(t *testing.T) mcp.ToolHandler { return NewRecordCountHandler(nil) }, `not json`, jsonrpc.CodeInvalidParams},
+		{"subscriptions decode", `event_subscriptions.go "parsing input"`, func(t *testing.T) mcp.ToolHandler { return NewFindEventSubscriptionsHandler("") }, `not json`, jsonrpc.CodeInvalidParams},
 		{"metadata summary decode", `metadata_summary.go "parsing input"`, func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, `not json`, jsonrpc.CodeInvalidParams},
 		{"analyze_subsystems decode", `analyze_subsystems.go "parsing input"`,
 			func(t *testing.T) mcp.ToolHandler { return NewAnalyzeSubsystemsHandler(envelope1C(t, 500, oops)) },

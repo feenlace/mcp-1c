@@ -1,0 +1,37 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+
+	"github.com/feenlace/mcp-1c/dump"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func FindEventSubscriptionsTool() *mcp.Tool {
+	return &mcp.Tool{
+		Name:        "find_event_subscriptions",
+		Title:       "Подписки на события по объекту",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+		Description: "Найти в выбранной XML-выгрузке подписки на события объекта. Раскрывает определяемые типы и наборы по виду объекта. Возвращает событие, обработчик и основания совпадения. Индекс кода и подключение к базе не требуются.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"Имя объекта метаданных в XML"},"object_type":{"type":"string","description":"Вид объекта, например Document, Документ или InformationRegister. Укажите его, если у нескольких объектов одинаковое имя."}},"required":["name"]}`),
+	}
+}
+
+func NewFindEventSubscriptionsHandler(root string) mcp.ToolHandler {
+	return WithToolErrors("Подписки на события не получены", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var selection dump.EventSubscriptionSelection
+		decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&selection); err != nil {
+			return nil, InvalidParams(argumentDecodeError(err))
+		}
+		result, err := dump.ReadEventSubscriptions(ctx, root, selection)
+		if err != nil {
+			return nil, err
+		}
+		data, _ := json.MarshalIndent(result, "", "  ")
+		return textResult("# Подписки на события по объекту\n\nИсточник: XML-выгрузка.\n\n```json\n" + string(data) + "\n```"), nil
+	})
+}

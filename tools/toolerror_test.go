@@ -699,3 +699,42 @@ func dashViolations(s string) []string {
 	}
 	return out
 }
+
+func TestRenderFailure_BaseSource(t *testing.T) {
+	for _, tc := range []struct {
+		source onec.BaseSource
+		want   string
+	}{{onec.BaseFlag, "--base"}, {onec.BaseEnvironment, "MCP_1C_BASE_URL"}, {onec.BaseDefault, "http://localhost:8080/hs/mcp-1c"}, {onec.BaseEPF, "EPF"}, {onec.BaseUnspecified, ""}} {
+		source := tc.source
+		for branch, text := range map[string]string{
+			"request":     renderFailure(headingMetadata, &onec.RequestError{Source: source, Err: errors.New("bad address")}),
+			"no host":     renderFailure(headingMetadata, &onec.TransportError{Source: source, Err: errors.New("no host")}),
+			"unreachable": renderFailure(headingQuery, &onec.TransportError{Source: source, Base: "http://host", Err: errors.New("refused")}),
+			"body":        renderFailure(headingQuery, &onec.StatusError{Source: source, StatusCode: 400, BodyKind: onec.BodyKindExtension, Detail: "query is required"}),
+			"account":     renderFailure(headingEventLog, &onec.StatusError{Source: source, StatusCode: 403, BodyKind: onec.BodyKindExtension, Detail: eventLogRightsRefusalPrefix}),
+			"denial":      renderFailure(headingMetadata, &onec.StatusError{Source: source, StatusCode: 403, BodyKind: onec.BodyKindDenial, Detail: "denied"}),
+			"foreign":     renderFailure(headingMetadata, &onec.StatusError{Source: source, StatusCode: 500, BodyKind: onec.BodyKindForeign}),
+			"redirect":    renderFailure(headingMetadata, &onec.StatusError{Source: source, StatusCode: 302}),
+			"form":        formServiceCallFailedNote(source, &onec.DecodeError{Err: errors.New("invalid JSON")}),
+		} {
+			for _, label := range []string{"--base", "MCP_1C_BASE_URL", "http://localhost:8080/hs/mcp-1c", "EPF"} {
+				if strings.Contains(text, label) != (label == tc.want) {
+					t.Errorf("%s source %d: unexpected attribution for %q", branch, source, label)
+				}
+			}
+			if source == onec.BaseEPF {
+				for _, wrong := range []string{"веб-сервер", "публикаци", "--user", "MCP_1C_USER", "HTTP-сервису"} {
+					if strings.Contains(text, wrong) {
+						t.Errorf("%s: EPF advice mentions %q", branch, wrong)
+					}
+				}
+				if branch == "account" && !strings.Contains(text, "текущий пользователь открытого сеанса") {
+					t.Error("wrong EPF account")
+				}
+			}
+			if violations := dashViolations(text); len(violations) > 0 {
+				t.Errorf("%s: %v", branch, violations)
+			}
+		}
+	}
+}
