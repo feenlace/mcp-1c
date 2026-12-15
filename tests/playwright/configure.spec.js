@@ -5925,6 +5925,13 @@ test("fallback database type changes only on confirmation and keeps the original
     await expect(control).toBeVisible();
     expect(await page.evaluate(() => window.choiceEvents)).toEqual(["input", "change"]);
     await page.emulateMedia({reducedMotion: "reduce"});
+    // The test clock advances timers, but not the browser's scroll, resize or layout delivery.
+    const rendered = () => control.evaluate(node => new Promise(resolve => {
+      new ResizeObserver((_, observer) => {
+        observer.disconnect();
+        resolve();
+      }).observe(node.closest(".workspace"));
+    }));
     await page.clock.install();
     await page.evaluate(async () => {
       const {notifyAction} = await import(new URL("ui.js", location.href));
@@ -5932,32 +5939,42 @@ test("fallback database type changes only on confirmation and keeps the original
     });
     const row = page.locator("#toast-list .action-toast");
     await expect(row).toHaveCount(1);
+    await rendered();
     await control.evaluate(node => node.scrollIntoView({block: "center", behavior: "instant"}));
     await openFromLabel();
     await page.keyboard.press("Home");
     const option = await active();
+    expect(option).toBe(await menu.getByRole("option").first().getAttribute("id"));
     const placement = () => control.evaluate(node => {
+      const area = node.closest(".workspace");
       const field = node.getBoundingClientRect();
       const menu = document.getElementById(node.getAttribute("aria-controls")).getBoundingClientRect();
-      return {fieldTop: field.top, menuTop: menu.top,
+      return {fieldTop: field.top, areaTop: area.getBoundingClientRect().top, scroll: area.scrollTop,
         gap: menu.top >= field.bottom ? menu.top - field.bottom : field.top - menu.bottom};
     });
     const before = await placement();
     expect(before.gap).toBeCloseTo(4, 0);
     await page.clock.fastForward(10_001);
     await expect(row).toHaveCount(0);
+    await rendered();
     await expect(menu).toBeVisible();
+    await expect(control).toBeFocused();
     await expect(control).toHaveAttribute("aria-expanded", "true");
     await expect.poll(async () => (await placement()).gap).toBeCloseTo(4, 0);
     const after = await placement();
-    expect(Math.abs(after.fieldTop - before.fieldTop)).toBeGreaterThan(30);
+    const shift = before.areaTop - after.areaTop;
+    expect(shift).toBeGreaterThan(30);
+    expect(Math.abs(before.scroll - after.scroll - shift)).toBeLessThanOrEqual(1);
+    expect(Math.abs(after.fieldTop - before.fieldTop)).toBeLessThanOrEqual(1);
     expect(after.gap).toBeCloseTo(4, 0);
     expect(await active()).toBe(option);
     await expect(field).toHaveValue("server");
     expect(await page.evaluate(() => window.choiceEvents)).toEqual(["input", "change"]);
+    expect(writes).toHaveLength(2);
 
     await page.keyboard.press("Escape");
     await page.setViewportSize({width: 390, height: 800});
+    await rendered();
     await focusAtWorkspaceBottom(control);
     await page.keyboard.press("ArrowDown");
     await expect(menu).toBeVisible();
@@ -5970,6 +5987,7 @@ test("fallback database type changes only on confirmation and keeps the original
     }), {message: "the focused fallback select fits after its picker closes on shrink"}).toBe(true);
     await expect(field).toHaveValue("server");
     expect(await page.evaluate(() => window.choiceEvents)).toEqual(["input", "change"]);
+    expect(writes).toHaveLength(2);
   } finally {
     if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
