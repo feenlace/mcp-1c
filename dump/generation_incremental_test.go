@@ -7,9 +7,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -732,4 +734,93 @@ func TestGenerationDeltaObservedMovementSkipsPublicationAndFallback(t *testing.T
 	if s, r, e := countAllModes(t, idx, "ExportChangedAfterObservationMarker"); s != 1 || r != 1 || e != 1 {
 		t.Fatalf("stable retry did not expose the new source: %d/%d/%d", s, r, e)
 	}
+}
+
+func TestGenerationDeltaFingerprintBatch(t *testing.T) {
+	previous := runtime.GOMAXPROCS(2)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
+
+	t.Run("movement takes priority over an ordinary read error", func(t *testing.T) {
+		dir := t.TempDir()
+		writeGenerationDeltaFixture(t, dir, 2)
+		input, err := (IndexOptions{}).observeGenerationContext(t.Context(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(dir, input.files[0].rel)); err != nil {
+			t.Fatal(err)
+		}
+		mkBSLFile(t, dir, input.files[1].rel, "// source moved after observation\n")
+		old, target := input.generationManifest(), input.generationManifest()
+		if _, err := planGenerationEdits(input, dir, old, target, 2); !errors.Is(err, ErrGenerationSourceMoved) {
+			t.Fatalf("batch hid observed source movement: %v", err)
+		}
+		if !maps.Equal(old.Files, target.Files) {
+			t.Fatal("applied fingerprints from a failed batch")
+		}
+	})
+
+	t.Run("cancellation during the batch", func(t *testing.T) {
+		dir := t.TempDir()
+		writeGenerationDeltaFixture(t, dir, 2)
+		input, err := (IndexOptions{}).observeGenerationContext(t.Context(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		batch := &generationBatchContext{
+			Context: ctx,
+			entered: make(chan struct{}, 2),
+			release: make(chan struct{}),
+		}
+		release := sync.OnceFunc(func() { close(batch.release) })
+		defer release()
+		input.ctx = batch
+		old, target := input.generationManifest(), input.generationManifest()
+		finished := make(chan error, 1)
+		go func() {
+			_, err := planGenerationEdits(input, dir, old, target, 2)
+			finished <- err
+		}()
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		for range 2 {
+			select {
+			case <-batch.entered:
+			case <-deadline.C:
+				t.Fatal("both batch workers did not reach the read check")
+			}
+		}
+		cancel()
+		release()
+		select {
+		case err := <-finished:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("batch did not return cancellation: %v", err)
+			}
+		case <-deadline.C:
+			t.Fatal("canceled batch did not finish")
+		}
+		if !maps.Equal(old.Files, target.Files) {
+			t.Fatal("applied fingerprints from a canceled batch")
+		}
+	})
+}
+
+type generationBatchContext struct {
+	context.Context
+	checks  atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (ctx *generationBatchContext) Err() error {
+	err := ctx.Context.Err()
+	// Hold both workers at their read checks after the caller has admitted the batch.
+	if n := ctx.checks.Add(1); n == 2 || n == 3 {
+		ctx.entered <- struct{}{}
+		<-ctx.release
+	}
+	return err
 }
