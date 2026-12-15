@@ -8,7 +8,7 @@ const toastHost = document.getElementById("action-toasts");
 const toastCounter = toastHost?.querySelector("#toast-queue-count");
 const toastList = toastHost?.querySelector("#toast-list") ?? toastHost;
 const counterReserve = toastCounter ? parseFloat(getComputedStyle(toastCounter).height) + parseFloat(getComputedStyle(toastHost).rowGap) : 0;
-const minimumToastHeight = 34;
+const minimumToastHeight = 40;
 const shownToasts = [];
 const toastQueue = [];
 const motion = matchMedia("(prefers-reduced-motion: no-preference)");
@@ -113,6 +113,7 @@ function makeToast(item) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "toast-dismiss";
+  button.dataset.closeIcon = "";
   button.setAttribute("aria-label", "Закрыть уведомление");
   addCloseIcon(button);
   node.append(text, button);

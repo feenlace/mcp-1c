@@ -10611,6 +10611,10 @@ test("toast queue counts visible and waiting notifications across desktop and mo
     });
     const messages = rows.locator("span");
     await expect(dismiss.first().locator('svg[aria-hidden="true"]')).toBeVisible();
+    expect(await dismiss.first().evaluate(b => {
+      const box = b.getBoundingClientRect(), icon = b.querySelector("svg").getBoundingClientRect();
+      return [box.width, box.height, icon.x + icon.width / 2 - box.x, icon.y + icon.height / 2 - box.y];
+    })).toEqual([40, 40, 20, 20]);
     await expect(messages).toHaveText(["7", "6", "5"]);
     await expect(counter).toHaveText("3 из 7");
     await counter.click();

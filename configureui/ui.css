@@ -288,10 +288,36 @@ fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
   overscroll-behavior: contain;
   pointer-events: auto;
 }
+button[data-close-icon] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+button[data-close-icon]::before {
+  content: "";
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+button[data-close-icon] svg { position: relative; }
+button[data-close-icon]:is(:hover, :focus-visible) { color: var(--ink); }
+button[data-close-icon]:hover::before { background: var(--muted); }
+button[data-close-icon]:focus-visible { outline: none; }
+button[data-close-icon]:focus-visible::before { outline: 2px solid var(--focus); outline-offset: 1px; }
 .action-toast {
   --toast-ink: var(--brand-text);
   --toast-bg: var(--brand-soft);
-  --toast-padding: clamp(0px, calc((var(--toast-budget, 200px) - 34px) / 2), 9px);
+  --toast-padding: clamp(3px, calc((var(--toast-budget, 200px) - 34px) / 2), 9px);
   display: flex;
   flex: none;
   align-items: center;
@@ -316,20 +342,8 @@ fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .action-toast[data-kind="success"] { --toast-ink: var(--success); --toast-bg: var(--success-bg); }
 .action-toast[data-kind="warning"] { --toast-ink: var(--warning); --toast-bg: var(--warning-bg); }
 .action-toast[data-kind="error"] { --toast-ink: var(--error); --toast-bg: var(--error-bg); }
-.toast-dismiss {
-  display: grid;
-  place-items: center;
-  padding: 0;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-.toast-dismiss:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+/* The 40px target uses 4px of the toast inset on each side. */
+.toast-dismiss { margin: -4px; }
 @media (prefers-reduced-motion: no-preference) {
   .action-toast[data-shown="true"] { animation: toast-enter 180ms ease-out both; }
   .action-toast[data-closing="true"] { animation: toast-exit 150ms ease-in both; }
