@@ -7381,7 +7381,7 @@ test("server installation checks separate target, credentials and expert actions
       await detectedPlatform.click();
     }
     await expect(platform).toHaveValue(detected);
-    await card.getByLabel("Версия для формата XML").fill("8.3.14");
+    await card.getByLabel("Версия для формата XML", {exact: true}).fill("8.3.14");
     for (const colorScheme of ["light", "dark"]) {
       await page.emulateMedia({colorScheme});
       await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
@@ -10060,7 +10060,7 @@ test("dump prepares a shared cache with measured progress and one-shot force", a
     await page.getByRole("button", {name: "Закрыть уведомление"}).click();
     await expect(page.locator(".action-toast")).toHaveCount(0);
     await page.getByRole("link", {name: "Выгрузка", exact: true}).click();
-    await page.getByLabel("Лимит глубокого обхода расширений").fill("3");
+    await page.getByLabel("Лимит глубокого обхода расширений", {exact: true}).fill("3");
     const observer = await page.context().newPage();
     await observer.goto(page.url());
     const command = await page.locator('#dump-form [name="command"]').inputValue();
@@ -11492,14 +11492,14 @@ test("owner applies a fixed EPF port and pairs through its selected browser orig
     await page.getByLabel("Режим EPF").selectOption("file");
     await page.getByLabel("Фиксированный порт EPF").fill(String(port));
     await page.getByRole("textbox", {name: "Выделенный файл кода EPF", exact: true}).fill(file);
-    await page.getByLabel("Origin веб-клиента 1С").fill(`${origin}/wrong-path`);
+    await page.getByLabel("Origin веб-клиента 1С", {exact: true}).fill(`${origin}/wrong-path`);
     await clickSourceAction(page.getByRole("button", {name: "Перезапустить EPF"}));
     await expect(page.locator("#epf-web-origin-error")).toContainText("origin");
     await expect(page.locator("#epf-port")).toHaveText(automatic);
     await expect(stat(file)).rejects.toMatchObject({code: "ENOENT"});
     await new Promise(resolve => reservation.close(resolve));
 
-    await page.getByLabel("Origin веб-клиента 1С").fill(origin);
+    await page.getByLabel("Origin веб-клиента 1С", {exact: true}).fill(origin);
     await page.getByLabel("Имя подключения EPF").fill("chrome_fixture");
     const wait = page.getByLabel("Ожидание EPF, секунды");
     await wait.fill("2");
