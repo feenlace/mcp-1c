@@ -7349,7 +7349,7 @@ test("first installation remains separate from the HTTP form", async ({page}) =>
     await expect(card).toBeHidden();
     terminal = {...installed, Revision: 4, StartRevision: 3, Applied: false,
       Summary: "Загрузка и применение уже запускались. Результат применения требует проверки."};
-    const inconclusive = "Результат неизвестен. Проверьте состояние расширения в базе.";
+    const inconclusive = "Ошибка при работе с расширением. Подробности — в разделе «Установка расширения 1С».";
     const inconclusiveToast = page.locator('.action-toast[data-kind="error"]').filter({hasText: inconclusive});
     await expect(inconclusiveToast).toBeVisible();
     await expect(inconclusiveToast).toHaveCount(1);

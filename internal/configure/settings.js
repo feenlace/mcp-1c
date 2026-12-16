@@ -1683,7 +1683,7 @@ function observeExtensionOperation(operation) {
   const {key, copy} = extensionOwn;
   if (operation.Applied) extensionToast("success", copy[1], key);
   else if (operation.Unchanged) extensionToast("info", "Изменения расширения не потребовались.", key);
-  else extensionToast("error", "Результат неизвестен. Проверьте состояние расширения в базе.", key);
+  else extensionToast("error", "Ошибка при работе с расширением. Подробности — в разделе «Установка расширения 1С».", key);
   extensionOwn = undefined;
 }
 
