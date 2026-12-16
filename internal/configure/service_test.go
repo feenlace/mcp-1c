@@ -83,6 +83,21 @@ func TestProbeSummaryKeepsDistinctOutcomesAndCoalescesTheSameCause(t *testing.T)
 	}
 }
 
+func TestProbeExtensionVersionNotice(t *testing.T) {
+	for _, tc := range []struct{ version, notice string }{
+		{"0.4.9", "устарело"},
+		{"0.4.10", "схемы отчёта"},
+		{"0.4.11", ""},
+		{"0.10.0", ""},
+		{"unknown", ""},
+	} {
+		got := present(profile.Check{Status: "available", VersionStatus: "available", Version: tc.version})
+		if got.Tone != "success" || !strings.Contains(got.Version, tc.notice) || (tc.notice == "" && got.Version != "Расширение "+tc.version) {
+			t.Errorf("unexpected probe result for %q: %+v", tc.version, got)
+		}
+	}
+}
+
 func TestPageShowsUnavailableStoredCheckBeforePolling(t *testing.T) {
 	var body strings.Builder
 	data := pageView{Overview: overview{SavedUnavailable: true, Check: present(profile.Check{})}}

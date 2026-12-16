@@ -8114,14 +8114,14 @@ test("a delayed field refusal does not steal focus after navigation", async ({pa
   }
 });
 
-function firstChatUpstream(isHealthy = () => true) {
+function firstChatUpstream(isHealthy = () => true, version = "0.4.10") {
   return createServer((request, response) => {
     response.setHeader("content-type", "application/json");
     if (!isHealthy()) {
       response.writeHead(503).end("{}");
       return;
     }
-    response.end(JSON.stringify({name: "УчебнаяКонфигурация", version: "0.4.10"}));
+    response.end(JSON.stringify({name: "УчебнаяКонфигурация", version}));
   });
 }
 
@@ -8204,7 +8204,7 @@ test("connection feedback keeps the result, next step and keyboard focus togethe
   test.skip(process.platform === "win32", "The browser launch test uses a controlled Unix PATH.");
   const home = await mkdtemp(join(tmpdir(), "mcp-visible-feedback-"));
   let healthy = true;
-  const upstream = firstChatUpstream(() => healthy);
+  const upstream = firstChatUpstream(() => healthy, "0.4.8");
   let editor, release;
   try {
     upstream.listen(0, "127.0.0.1");
@@ -8252,6 +8252,9 @@ test("connection feedback keeps the result, next step and keyboard focus togethe
     await check();
     await deliver();
     await expect(summary).toContainText("Связь с 1С подтверждена");
+    await expect(page.locator("#version")).toContainText("Расширение 0.4.8 устарело. Можно продолжить");
+    await expect(page.locator("#version")).toContainText("0.4.10");
+    await expect(page.locator("#version")).toBeInViewport({ratio: 1});
     await expect(summary).toBeInViewport({ratio: 1});
     await expect(next).toBeInViewport({ratio: 1});
     await expect(next).toHaveClass(/button-primary/);
@@ -8879,7 +8882,7 @@ test("service card separates the saved connection, its check and its technical s
     await expect(profile.locator("[data-profile-base]")).toHaveText(base);
     await expect(check.locator("[data-check-result]")).toHaveText("Связь с 1С подтверждена");
     await expect(check.locator("[data-check-name]")).toHaveText("УчебнаяКонфигурация");
-    await expect(check.locator("[data-check-version]")).toHaveText("Расширение 0.4.10");
+    await expect(check.locator("[data-check-version]")).toHaveText("Расширение 0.4.10. Для просмотра деталей схемы отчёта обновите HTTP-обработчик до версии 0.4.11.");
     await expect(check.locator("[data-check-timing]")).toContainText(/\d{2}\.\d{2}\.\d{4}.+\d+ мс/);
     const parameters = profile.locator("details");
     await page.keyboard.press("Tab");
@@ -9319,12 +9322,12 @@ test("save and check writes once, retries only the check and stops after a sourc
   const credentials = "demo: пароль с пробелами ";
   const expectedAuth = "Basic " + Buffer.from(credentials).toString("base64");
   const reached = [];
-  let healthy = true;
+  let healthy = true, version = "0.4.10";
   const upstream = createServer((request, response) => {
     reached.push(request.headers.authorization === expectedAuth);
     response.setHeader("content-type", "application/json");
     if (!healthy) response.writeHead(503).end("{}");
-    else response.end(JSON.stringify({name: "УчебнаяКонфигурация", version: "0.4.10"}));
+    else response.end(JSON.stringify({name: "УчебнаяКонфигурация", version: request.url.endsWith("/version") ? version : "1.0.0"}));
   });
   let editor, observer, release;
   try {
@@ -9352,6 +9355,7 @@ test("save and check writes once, retries only the check and stops after a sourc
     await page.locator("#password").fill(" пароль с пробелами ");
     await address.press("Enter");
     await expect(summary).toContainText("Проверка введённых настроек. Связь с 1С подтверждена");
+    await expect(page.locator("#version")).toContainText("схемы отчёта");
     await expect(next).toBeHidden();
     expect(actions).toEqual(["probe"]);
     await expect(page.locator('#settings input[name="revision"]')).toHaveValue("0");
@@ -9370,7 +9374,9 @@ test("save and check writes once, retries only the check and stops after a sourc
     const retry = page.getByRole("button", {name: "Повторить проверку", exact: true});
     await expect(retry).toHaveClass(/button-primary/);
     healthy = true;
+    version = "0.4.11";
     await retry.click();
+    await expect(page.locator("#version")).toHaveText("Расширение 0.4.11");
     await expect(next).toBeVisible();
     expect(actions).toEqual(["probe", "save", "probe", "probe"]);
     await expect(page.locator('#settings input[name="revision"]')).toHaveValue(revision);

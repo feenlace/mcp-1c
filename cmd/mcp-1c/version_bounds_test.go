@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/feenlace/mcp-1c/internal/config"
 )
 
 // version_bounds_test.go bounds what the far side can spend on this side through
@@ -27,7 +29,7 @@ import (
 // amplification arrived with the ordering fix.
 //
 // Those figures are reproducible rather than remembered: delete the
-// maxVersionTextBytes clause from versionComponents and the first case below
+// config.MaxVersionTextBytes clause from versionComponents and the first case below
 // prints the ratio it measured on the way to failing. It reported 32.5x for the
 // 4 MiB input when that was done.
 //
@@ -44,7 +46,7 @@ func TestVersionComponents_RefusesAValueTooLongToBeAVersion(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	out, ok := versionComponents(hostile)
+	out, ok := config.VersionComponents(hostile)
 	runtime.ReadMemStats(&after)
 	spent := after.TotalAlloc - before.TotalAlloc
 	runtime.KeepAlive(out)
@@ -65,7 +67,7 @@ func TestVersionComponents_RefusesAValueTooLongToBeAVersion(t *testing.T) {
 	// CONTROL: the bound must not swallow a version. Without this the assertions
 	// above are satisfied by a parser that refuses everything.
 	for _, good := range []string{"0.4.7", "8.3.27.2130", "0.5.0-beta", "1.0.0"} {
-		if _, ok := versionComponents(good); !ok {
+		if _, ok := config.VersionComponents(good); !ok {
 			t.Errorf("the bound refused %q, which is an ordinary version", good)
 		}
 	}
@@ -73,17 +75,17 @@ func TestVersionComponents_RefusesAValueTooLongToBeAVersion(t *testing.T) {
 	// exactly at the cap still parses, one byte more does not. Components are
 	// single digits deliberately, so the refusal cannot come from Atoi overflowing
 	// on a long one, which is what the first draft of this control measured.
-	atCap := strings.Repeat("1.", maxVersionTextBytes/2)
-	if len(atCap) != maxVersionTextBytes {
-		t.Fatalf("control broken: the fixture is %d bytes, not %d", len(atCap), maxVersionTextBytes)
+	atCap := strings.Repeat("1.", config.MaxVersionTextBytes/2)
+	if len(atCap) != config.MaxVersionTextBytes {
+		t.Fatalf("control broken: the fixture is %d bytes, not %d", len(atCap), config.MaxVersionTextBytes)
 	}
-	if _, ok := versionComponents(atCap); !ok {
+	if _, ok := config.VersionComponents(atCap); !ok {
 		t.Errorf("a %d byte dotted number was refused, but the cap is %d",
-			len(atCap), maxVersionTextBytes)
+			len(atCap), config.MaxVersionTextBytes)
 	}
-	if _, ok := versionComponents(atCap + "1"); ok {
+	if _, ok := config.VersionComponents(atCap + "1"); ok {
 		t.Errorf("a %d byte value was accepted, but the cap is %d",
-			len(atCap)+1, maxVersionTextBytes)
+			len(atCap)+1, config.MaxVersionTextBytes)
 	}
 }
 

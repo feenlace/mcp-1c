@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/feenlace/mcp-1c/internal/config"
 	"github.com/feenlace/mcp-1c/onec"
 )
 
@@ -346,7 +347,7 @@ func TestCompareExtensionVersions(t *testing.T) {
 		{"not-a-version", "0.4.6", 0, false},
 	}
 	for _, tc := range cases {
-		got, ok := compareExtensionVersions(tc.a, tc.b)
+		got, ok := config.CompareExtensionVersions(tc.a, tc.b)
 		if ok != tc.ok {
 			t.Errorf("compareExtensionVersions(%q, %q) ok = %v, want %v", tc.a, tc.b, ok, tc.ok)
 			continue

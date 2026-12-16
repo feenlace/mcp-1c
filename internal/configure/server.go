@@ -982,6 +982,14 @@ func presentCheck(c profile.Check) statusView {
 	if c.VersionStatus == "available" {
 		if c.Version != "" {
 			s.Version = "Расширение " + c.Version
+			if c.Status == "available" {
+				switch config.CheckExtensionVersion(c.Version) {
+				case config.ExtensionTooOld:
+					s.Version += " устарело. Можно продолжить, но часть инструментов может не работать. Минимальная версия — " + config.MinimumExtensionVersion + "."
+				case config.ExtensionBeforeBundle:
+					s.Version += ". Для просмотра деталей схемы отчёта обновите HTTP-обработчик до версии " + config.ExpectedExtensionVersion + "."
+				}
+			}
 		}
 	} else if c.VersionStatus != "" {
 		reason := probeMessage(c.VersionStatus)
