@@ -365,3 +365,90 @@ footer code { color: var(--brand-text); font-size: 13px; overflow-wrap: anywhere
   #theme { grid-column: 2; grid-row: 1; }
   .button-quiet { padding-inline: 9px; }
 }
+
+.field-caption {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+}
+.field .field-caption label { margin-bottom: 0; }
+.help-trigger {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  background: var(--surface);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  padding: 0;
+  cursor: pointer;
+}
+.help-trigger:hover, .help-trigger[aria-expanded=true] {
+  color: var(--brand-text);
+  border-color: currentColor;
+}
+.hint.field-help {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(332px, calc(100vw - 24px));
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.hint.field-help[role="tooltip"] { user-select: text; -webkit-user-select: text; }
+
+select.form-input {
+  appearance: none;
+  padding-right: 34px;
+  background-image:
+    linear-gradient(var(--select-left, 45deg), transparent 38%, var(--ink-muted) 41% 59%, transparent 62%),
+    linear-gradient(var(--select-right, 135deg), transparent 38%, var(--ink-muted) 41% 59%, transparent 62%);
+  background-position: calc(100% - 18px) calc(50% + 1px), calc(100% - 13px) calc(50% + 1px);
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+select.form-input:open { --select-left: 135deg; --select-right: 45deg; }
+/* Unsupported picker pseudo-elements must not invalidate the popover trigger rules. */
+.select-trigger::after {
+  content: "";
+  flex: 0 0 7px;
+  block-size: 7px;
+  margin-inline-end: 2px;
+  border: solid var(--ink-muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.select-trigger[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .select-trigger::after { transition: transform 220ms ease; }
+}
+@supports (appearance: base-select) and selector(::picker(select)) {
+  @media (forced-colors: none) {
+    select.form-input::picker-icon {
+      content: "";
+      flex: 0 0 7px;
+      block-size: 7px;
+      margin-inline: 8px 2px;
+      border: solid var(--ink-muted);
+      border-width: 0 1.5px 1.5px 0;
+      transform: translateY(-2px) rotate(45deg);
+    }
+    select.form-input:open::picker-icon { transform: translateY(2px) rotate(225deg); }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    select.form-input::picker-icon { transition: transform 220ms ease; }
+  }
+}

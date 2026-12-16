@@ -107,7 +107,6 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
 .screen-aside { min-width: 0; }
 .connection-help { display: block; color: var(--ink-muted); font-size: 14px; }
 .connection-help h2, .client-other h2 { margin: 0 0 8px; color: var(--ink); font-size: 15px; }
-.connection-actions-help > .button + p { margin-block-start: 8px; }
 .connection-help > section:not([hidden]) ~ section:not([hidden]) { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--hairline); }
 .connection-help p { margin: 4px 0 0; }
 .connection-help [data-profile-name] { color: var(--ink); font-size: 16px; }
@@ -370,49 +369,6 @@ main .button.action-icon { flex: none; width: 40px; height: 40px; padding: 0; }
   pointer-events: none;
 }
 
-.field-caption {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 6px;
-}
-.field .field-caption label { margin-bottom: 0; }
-.help-trigger {
-  flex: none;
-  width: 26px;
-  height: 26px;
-  background: var(--surface);
-  color: var(--ink-muted);
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 650;
-  padding: 0;
-  cursor: pointer;
-}
-.help-trigger:hover, .help-trigger[aria-expanded=true] {
-  color: var(--brand-text);
-  border-color: currentColor;
-}
-.hint.field-help {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  width: min(332px, calc(100vw - 24px));
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  color: var(--ink);
-  font-size: 14px;
-  line-height: 1.5;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
-.hint.field-help[role="tooltip"] { user-select: text; -webkit-user-select: text; }
 .epf-instructions a { color: var(--brand-text); }
 .support-body { padding: 12px; }
 .support-body > p:first-child { margin-block-start: 0; }
@@ -431,16 +387,6 @@ main .button.action-icon { flex: none; width: 40px; height: 40px; padding: 0; }
 .connection-advanced-body { padding: 12px; }
 .connection-advanced-body .limits { margin-top: 0; }
 .form-input:disabled { background-color: var(--muted); cursor: not-allowed; }
-select.form-input {
-  appearance: none;
-  padding-right: 34px;
-  background-image:
-    linear-gradient(45deg, transparent 50%, var(--ink-muted) 50%),
-    linear-gradient(135deg, var(--ink-muted) 50%, transparent 50%);
-  background-position: calc(100% - 18px) calc(50% + 1px), calc(100% - 13px) calc(50% + 1px);
-  background-size: 5px 5px, 5px 5px;
-  background-repeat: no-repeat;
-}
 select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 @supports (appearance: base-select) and selector(::picker(select)) {
   select.form-input, select.form-input::picker(select) { appearance: base-select; }
@@ -484,8 +430,6 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
   select.form-input option:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
   @media (forced-colors: none) {
     select.form-input:open { border-color: var(--brand-text); background-color: var(--brand-soft); }
-    select.form-input::picker-icon { color: var(--ink-muted); }
-    select.form-input:open::picker-icon { transform: rotate(180deg); }
   }
 }
 .select-trigger {
@@ -498,17 +442,7 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
   cursor: pointer;
 }
 .select-trigger > span { min-width: 0; overflow-wrap: anywhere; }
-.select-trigger::after {
-  content: "";
-  flex: 0 0 7px;
-  block-size: 7px;
-  margin-inline-end: 2px;
-  border: solid var(--ink-muted);
-  border-width: 0 1.5px 1.5px 0;
-  transform: translateY(-2px) rotate(45deg);
-}
 .select-trigger[aria-expanded="true"] { border-color: var(--brand-text); background-color: var(--brand-soft); }
-.select-trigger[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
 .select-panel {
   position: fixed;
   inset: auto;

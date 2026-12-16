@@ -1865,7 +1865,7 @@ test("edit and reuse a connection to a native publication", async ({page, contex
       page.locator("#connection-advanced > summary"),
       page.getByRole("button", {name: "Сохранить и проверить"}),
       page.getByRole("button", {name: "Проверить без сохранения"}), page.getByRole("button", {name: "Только сохранить"}),
-      page.locator(".connection-actions-help > a"), page.locator(".connection-actions-help summary"),
+      page.locator(".connection-actions-help summary"),
     ]) {
       await page.keyboard.press("Tab");
       await expect(locator).toBeFocused();
@@ -4051,7 +4051,6 @@ test("navigate all six sections and keep the HTTP draft and focus", async ({page
     await expect(releaseLink).toHaveAttribute("rel", "noopener noreferrer");
     await context.route(releases, route => route.fulfill({body: "Локальный ответ теста"}), {times: 1});
     expect(githubRequests).toBe(0);
-    await page.locator('.connection-actions-help a[href="/connection#extension-install-title"]').focus();
     const installationTransition = await page.evaluateHandle(() => {
       const state = {observed: false};
       function onSectionChange(event) {
@@ -4084,7 +4083,7 @@ test("navigate all six sections and keep the HTTP draft and focus", async ({page
     let beforeTab;
     let afterTab;
     try {
-      await page.keyboard.press("Enter");
+      await page.goto(new URL("#extension-install-title", page.url()).href);
       await expect.poll(() => installationTransition.evaluate(state => ({
         observed: state.observed, active: document.activeElement?.id,
       })), {timeout: 5000}).toEqual({observed: true, active: "extension-install-title"});
@@ -4932,6 +4931,16 @@ test("disclosure arrows follow the first line across service and nested settings
   }
 });
 
+async function expectSelectChevron(control, open, animated) {
+  const direction = open ? -1 : 1;
+  await expect.poll(() => control.evaluate(node => {
+    const css = getComputedStyle(node, node.matches("select") ? "::picker-icon" : "::after");
+    const matrix = new DOMMatrixReadOnly(css.transform === "none" ? undefined : css.transform);
+    return [css.content, css.borderRightStyle, css.borderBottomStyle, Math.round(matrix.a * 10),
+      Math.round(matrix.b * 10), css.transitionDuration];
+  })).toEqual(['""', "solid", "solid", direction * 7, direction * 7, animated ? "0.22s" : "0s"]);
+}
+
 test("select menus open gently and generated stdio stays readable", async ({page}, testInfo) => {
   test.setTimeout(75_000);
   const home = await mkdtemp(join(tmpdir(), "mcp-select-stdio-"));
@@ -4959,12 +4968,14 @@ test("select menus open gently and generated stdio stays readable", async ({page
         const select = page.locator("#dump-mode");
         const original = await select.inputValue();
         const originalWidth = (await select.boundingBox()).width;
+        await expectSelectChevron(select, false, true);
         await select.evaluate(node => {
           window.pickerSamples = [];
           function sample() {
             if (node.matches(":open")) {
               const style = getComputedStyle(node, "::picker(select)");
-              window.pickerSamples.push({opacity: Number(style.opacity), width: parseFloat(style.width)});
+              const {a, b} = new DOMMatrixReadOnly(getComputedStyle(node, "::picker-icon").transform);
+              window.pickerSamples.push({opacity: Number(style.opacity), width: parseFloat(style.width), turning: Math.abs(a - b) > .05});
             }
             window.pickerFrame = requestAnimationFrame(sample);
           }
@@ -4974,14 +4985,16 @@ test("select menus open gently and generated stdio stays readable", async ({page
         await expect(page.locator("#dump-mode:open")).toBeVisible();
         await page.waitForFunction(() => window.pickerSamples.some(sample => sample.opacity > 0 && sample.opacity < .95));
         await page.waitForFunction(() => window.pickerSamples.some(sample => sample.opacity === 1));
+        await expectSelectChevron(select, true, true);
         const bounds = await select.evaluate(node => {
           cancelAnimationFrame(window.pickerFrame);
           const widths = window.pickerSamples.map(sample => sample.width);
-          return {widths, options: [...node.options].map(option => {
+          return {widths, turned: window.pickerSamples.some(sample => sample.turning), options: [...node.options].map(option => {
             const box = option.getBoundingClientRect();
             return {left: box.left, right: box.right, top: box.top, bottom: box.bottom};
           }), viewport: {width: innerWidth, height: innerHeight}};
         });
+        expect(bounds.turned).toBe(true);
         expect(Math.max(...bounds.widths) - Math.min(...bounds.widths)).toBeLessThan(1);
         const field = await select.boundingBox();
         const above = field.y - bounds.options.at(-1).bottom;
@@ -5001,9 +5014,13 @@ test("select menus open gently and generated stdio stays readable", async ({page
           await page.screenshot({path: testInfo.outputPath(`select-${width}-${dark ? "dark" : "light"}.png`)});
         await select.evaluate(node => {
           window.closingSamples = [];
+          window.closingTurn = false;
           function sample() {
-            const opacity = Number(getComputedStyle(node, "::picker(select)").opacity);
-            if (!node.matches(":open")) window.closingSamples.push(opacity);
+            if (!node.matches(":open")) {
+              const {a, b} = new DOMMatrixReadOnly(getComputedStyle(node, "::picker-icon").transform);
+              window.closingTurn ||= Math.abs(a - b) > .05;
+              window.closingSamples.push(Number(getComputedStyle(node, "::picker(select)").opacity));
+            }
             if (!window.closingSamples.includes(0)) requestAnimationFrame(sample);
           }
           requestAnimationFrame(sample);
@@ -5011,6 +5028,8 @@ test("select menus open gently and generated stdio stays readable", async ({page
         await page.keyboard.press("Escape");
         await page.waitForFunction(() => window.closingSamples.includes(0));
         expect(await page.evaluate(() => window.closingSamples.some(n => n > 0 && n < 1))).toBe(true);
+        expect(await page.evaluate(() => window.closingTurn)).toBe(true);
+        await expectSelectChevron(select, false, true);
         await expect(select).toBeFocused();
         await expect(select).toHaveValue(original);
       }
@@ -5038,7 +5057,9 @@ test("select menus open gently and generated stdio stays readable", async ({page
       const style = getComputedStyle(node, "::picker(select)");
       return [style.opacity, style.transitionDuration];
     })).toEqual(["1", "0s"]);
+    await expectSelectChevron(select, true, false);
     await page.keyboard.press("Escape");
+    await expectSelectChevron(select, false, false);
     await expect(select).toBeFocused();
     await expect(select).toHaveValue("http");
     await page.emulateMedia({forcedColors: "active"});
@@ -5697,10 +5718,9 @@ test("ordinary absent records and a missing dump path use short actionable copy"
     editor = await startEditor(home);
     await page.setViewportSize({width: 390, height: 844});
     await openEditor(page, editor.launcher, editor.app);
-    const install = page.getByRole("link", {name: "Установить расширение для HTTP-сервиса", exact: true});
-    await expectSecondaryActionLink(install, "/connection#extension-install-title");
-    await install.press("Enter");
-    await expect(page.locator("#extension-install-title")).toBeFocused();
+    await expect(page.getByRole("link", {name: "Установить расширение для HTTP-сервиса", exact: true})).toHaveCount(0);
+    await expect(page.locator(".connection-actions-help summary")).toHaveText("Инструкция для специалиста");
+    await expect(page.locator("#connection > #extension-install")).toBeVisible();
     await expect(page.locator("#extension-install > .hint [data-service-address]")).not.toHaveClass(/button/);
     await openSection(page, "clients");
     for (const client of ["codex", "claude"]) {
@@ -6028,11 +6048,29 @@ test("fallback select menus share styling and keep the form values in every sect
       const before = await original.inputValue();
       await control.focus();
       const focused = await paint(control);
+      const animated = id === "dump-mode" && variant === "1920-light";
+      if (animated) {
+        await page.emulateMedia({reducedMotion: "no-preference"});
+        await control.evaluate(node => {
+          const menu = document.getElementById(node.getAttribute("aria-controls"));
+          window.fades = {opening: false, closing: false};
+          function sample() {
+            if (menu.matches(":popover-open")) {
+              const opacity = Number(getComputedStyle(menu).opacity);
+              if (opacity > 0 && opacity < 1) window.fades[menu.inert ? "closing" : "opening"] = true;
+            }
+            window.menuFrame = requestAnimationFrame(sample);
+          }
+          sample();
+        });
+      }
+      await expectSelectChevron(control, false, animated);
       if (keyboard) await page.keyboard.press("ArrowDown");
       else await control.click();
       await expect(control).toHaveAttribute("aria-expanded", "true");
       await expect(panel).toBeVisible();
       await expect(page.locator(".select-panel:popover-open")).toHaveCount(1);
+      await expectSelectChevron(control, true, animated);
       const open = await paint(control);
       expect(open.color, `${variant} ${id} border`).not.toBe(focused.color);
       expect(open.background, `${variant} ${id} background`).not.toBe(focused.background);
@@ -6062,6 +6100,14 @@ test("fallback select menus share styling and keep the form values in every sect
       await expect(control).toBeFocused();
       await expect(control).toHaveAttribute("aria-expanded", "false");
       await expect(control).not.toHaveAttribute("aria-activedescendant", /.+/);
+      await expectSelectChevron(control, false, animated);
+      if (animated) {
+        expect(await page.evaluate(() => {
+          cancelAnimationFrame(window.menuFrame);
+          return window.fades;
+        })).toEqual({opening: true, closing: true});
+        await page.emulateMedia({reducedMotion: "reduce"});
+      }
       expect(await paint(control)).toEqual(focused);
       await expect(original).toHaveValue(before);
     };
@@ -7129,8 +7175,8 @@ test("first installation remains separate from the HTTP form", async ({page}) =>
 
     await page.setViewportSize({width: 390, height: 900});
     const card = page.getByRole("region", {name: "Установка расширения 1С", exact: true});
-    await page.getByRole("link", {name: "Установить расширение для HTTP-сервиса"}).click();
-    await expect(page.locator("#extension-install-title")).toBeFocused();
+    await page.locator("#extension-install-title").scrollIntoViewIfNeeded();
+    await expect(page.locator("#extension-install-title")).toBeInViewport();
     await expect(page.locator("#connection > #extension-install")).toBeVisible();
     expect(await card.evaluate(element => element.closest("form") === null)).toBe(true);
     const folder = card.getByRole("textbox", {name: "Папка базы 1С", exact: true});
@@ -8223,7 +8269,7 @@ test("connection feedback keeps the result, next step and keyboard focus togethe
     await page.keyboard.press("Tab");
     await expect(page.locator('#settings button[value="save"]')).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(page.locator(".connection-actions-help > a")).toBeFocused();
+    await expect(page.locator(".connection-actions-help summary")).toBeFocused();
 
     await check();
     await openSection(page, "clients");

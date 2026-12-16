@@ -1,14 +1,14 @@
-import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, refreshToastLayout,
+import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, refreshToastLayout, installFieldHelp,
   editorStopped, confirmEditorStop, lockEditorControls, fetchEditor, settingsHref, navigateSettings, plainSettingsClick, fragmentID} from "./ui.js";
 import {cancelFolderChoice, setFolderBusy} from "./folder_picker.js";
 import {firstChat} from "./first_chat.js";
 import {dumpAccessReady, waitForDumpAfterEPF} from "./dump.js";
 import {installInputNormalization, normalizeFields, showFieldError, focusFieldError, revealField, followAction,
   confirmSource, settingsContentVisible, installDisclosureMotion, openDisclosure, installSelectChoices, setSelectValue,
-  updateWorkspaceLayout, installFieldHelp} from "./inputs.js";
+  updateWorkspaceLayout, selectControl} from "./inputs.js";
 
 installInputNormalization(document);
-installFieldHelp(document);
+installFieldHelp(document, selectControl);
 installDisclosureMotion(document);
 installSelectChoices(document);
 

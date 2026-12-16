@@ -525,3 +525,149 @@ theme.addEventListener("click", async () => {
     theme.disabled = editorStopped;
   }
 });
+
+export function installFieldHelp(document, selectControl) {
+  let active, closing;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  function finishExit() {
+    if (!closing) return;
+    closing.animation.cancel();
+    closing.tip.hidePopover();
+    closing = null;
+  }
+  const view = window.visualViewport;
+  function hide() {
+    if (!active) return;
+    const panel = active;
+    const {button, tip, input, animation} = panel;
+    active = null;
+    if (!input) return tip.hidePopover();
+    if (animation && !reduced.matches && animation.currentTime > 0) {
+      closing = panel;
+      tip.inert = true;
+      animation.reverse();
+    } else {
+      animation?.cancel();
+      tip.hidePopover();
+    }
+    button.setAttribute("aria-expanded", "false");
+    button.removeAttribute("aria-describedby");
+  }
+  function position() {
+    if (!active) return;
+    const {button, tip, input} = active;
+    active.anchor = button.getBoundingClientRect();
+    const {left, width} = active.anchor;
+    // A wrapped code may be taller than its copy button. Leave all its lines visible.
+    const group = button.closest(".epf-code-line")?.parentElement.getBoundingClientRect() || active.anchor;
+    const top = group.top;
+    const bottom = input ? selectControl(input).getBoundingClientRect().bottom : group.bottom;
+    const x = view.offsetLeft, y = view.offsetTop;
+    const above = top - y - 20, below = y + view.height - bottom - 20;
+    if (input) tip.style.width = Math.min(332, view.width - 24) + "px";
+    tip.style.maxHeight = Math.max(above, below) + "px";
+    const box = tip.getBoundingClientRect();
+    tip.style.left = Math.max(x + 12, Math.min(left + width / 2 - box.width / 2, x + view.width - box.width - 12)) + "px";
+    tip.style.top = (above >= box.height || above >= below ? top - box.height - 8 : bottom + 8) + "px";
+  }
+  for (const button of document.querySelectorAll(".action-icon")) {
+    const tip = document.createElement("span");
+    tip.className = "hint field-help action-tip";
+    tip.textContent = button.getAttribute("aria-label");
+    tip.setAttribute("aria-hidden", "true");
+    tip.popover = "manual";
+    button.append(tip);
+    const show = () => {
+      if (button.disabled || active?.input || active?.button === button) return;
+      hide();
+      finishExit();
+      active = {button, tip};
+      tip.showPopover();
+      position();
+    };
+    const close = () => { if (active?.button === button) hide(); };
+    button.addEventListener("pointerenter", show);
+    button.addEventListener("focus", show);
+    button.addEventListener("pointerleave", () => { if (!button.matches(":focus-visible")) close(); });
+    button.addEventListener("blur", close);
+    button.addEventListener("click", close);
+  }
+  for (const input of document.querySelectorAll("[data-help]")) {
+    const label = input.labels?.[0] || document.getElementById(input.dataset.helpLabel);
+    const caption = document.createElement("div");
+    const button = document.createElement("button");
+    const tip = document.createElement("span");
+    caption.className = "field-caption";
+    label.before(caption);
+    caption.append(label, button, tip);
+    tip.className = "hint field-help";
+    tip.id = input.dataset.helpId || input.id + "-help";
+    tip.textContent = input.dataset.help;
+    tip.popover = "manual";
+    // Keep pointer focus inside the popover when selecting text in a modal dialog.
+    tip.tabIndex = -1;
+    tip.setAttribute("role", "tooltip");
+    button.type = "button";
+    button.className = "help-trigger";
+    button.textContent = "?";
+    button.setAttribute("aria-label", "Пояснение к полю «" + label.textContent + "»");
+    button.setAttribute("aria-controls", tip.id);
+    button.setAttribute("aria-expanded", "false");
+    button.addEventListener("click", () => {
+      const current = active?.button === button;
+      hide();
+      if (current) return;
+      button.setAttribute("aria-expanded", "true");
+      button.setAttribute("aria-describedby", tip.id);
+      tip.inert = false;
+      if (closing?.tip === tip && !reduced.matches) {
+        active = closing;
+        closing = null;
+        active.animation.reverse();
+      } else {
+        finishExit();
+        active = {button, tip, input};
+        tip.showPopover();
+        if (!reduced.matches) {
+          const panel = active;
+          panel.animation = tip.animate([
+            {opacity: 0, transform: "translateY(3px)"},
+            {opacity: 1, transform: "translateY(0)"}
+          ], {duration: 160, easing: "ease-out", fill: "both"});
+          panel.animation.onfinish = () => { if (closing === panel) finishExit(); };
+        }
+      }
+      position();
+    });
+  }
+  document.addEventListener("keydown", event => {
+    if (!active || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const {button, input} = active;
+    hide();
+    if (input) button.focus({preventScroll: true});
+  }, true);
+  for (const type of ["click", "focusin"]) document.addEventListener(type, event => {
+    if (active && event.target !== active.button && !active.tip.contains(event.target)) hide();
+  }, true);
+  document.addEventListener("scroll", event => {
+    if (!active || event.target === active.tip) return;
+    const {left, top} = active.button.getBoundingClientRect();
+    if (left === active.anchor.left && top === active.anchor.top) return;
+    if (!active.input && active.button.matches(":focus-visible")) position();
+    else hide();
+  }, true);
+  view.addEventListener("resize", position);
+  function dismiss() {
+    hide();
+    finishExit();
+  }
+  reduced.addEventListener("change", () => {
+    if (!reduced.matches) return;
+    active?.animation?.finish();
+    finishExit();
+  });
+  window.addEventListener("settings-section-change", dismiss);
+  window.addEventListener("start-panel-change", dismiss);
+}
