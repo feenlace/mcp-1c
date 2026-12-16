@@ -4256,7 +4256,7 @@ test("keep the header mark and sidebar icons readable and keyboard accessible", 
     const links = [["Быстрый старт", "/start"], ["Подключение к 1С", "/connection"], ["Выгрузка", "/dump"], ["Обработка 1С (EPF)", "/epf"], ["Клиенты", "/clients"], ["Служба MCP", "/service"]];
     async function checkHeader() {
       await expect(page.locator('.brand')).toHaveCount(1);
-      await expect(brand).toHaveText("mcp-1c");
+      await expect(brand).toHaveText("MCP-1C");
       await expect(page.locator("header .edition")).toHaveText("Открытая редакция");
       await expect(page.locator('svg[viewBox="0 0 32 32"]').locator("rect")).toHaveCount(3);
       expect(await page.evaluate(() => {
