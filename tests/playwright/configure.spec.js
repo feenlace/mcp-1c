@@ -3984,6 +3984,7 @@ test("navigate all six sections and keep the HTTP draft and focus", async ({page
               await expect(activity.locator("#mcp-endpoint")).toBeVisible();
               await page.setViewportSize({width, height: 360});
               expect(await page.locator(".workspace").evaluate(node => node.scrollHeight - node.clientHeight)).toBeGreaterThan(0);
+              await activity.evaluate(el => Promise.allSettled(el.getAnimations({subtree:true}).map(a => a.finished)));
               await page.locator(".workspace").evaluate(node => { node.scrollTop = node.scrollHeight; });
               expect(await page.locator(".workspace").evaluate(node => node.scrollTop)).toBeGreaterThan(0);
               await checkRail();
