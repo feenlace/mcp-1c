@@ -738,3 +738,29 @@ func TestRenderFailure_BaseSource(t *testing.T) {
 		}
 	}
 }
+
+func TestXMLGuidanceForLiveTools(t *testing.T) {
+	for _, tc := range []struct {
+		tool    *mcp.Tool
+		heading string
+		want    []string
+	}{
+		{ObjectStructureTool(), headingObject, []string{"баз", "Subsystem", "--dump", "metadata_summary", "kind=object", "object_type", "name"}},
+		{MetadataTool(), headingMetadata, []string{"баз", "metadata_summary", "kind=configuration", "object_counts", "без списка имён"}},
+		{ValidateQueryTool(), headingValidateQuery, []string{"баз", "XML", "нельзя"}},
+	} {
+		t.Run(tc.tool.Name, func(t *testing.T) {
+			failure := renderFailure(tc.heading, &onec.TransportError{Source: onec.BaseDefault, Base: "http://localhost:8080", Err: errors.New("refused")})
+			for _, text := range []string{tc.tool.Description, failure} {
+				for _, want := range tc.want {
+					if !strings.Contains(text, want) {
+						t.Errorf("missing %q in %q", want, text)
+					}
+				}
+			}
+			if !strings.Contains(failure, "refused") || !strings.Contains(failure, "http://localhost:8080/hs/mcp-1c") {
+				t.Errorf("lost connection diagnosis: %s", failure)
+			}
+		})
+	}
+}

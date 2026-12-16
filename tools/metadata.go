@@ -74,15 +74,16 @@ const metadataErrorsKey = "errors"
 // thing and the next one must be added in one place.
 var metadataDiagnosticKeys = []string{metadataWarningsKey, metadataErrorsKey}
 
+const metadataSourceHint = "Нужно подключение к базе 1С. По XML-выгрузке metadata_summary с kind=configuration показывает количество объектов по видам (object_counts) без списка имён."
+
 // MetadataTool returns the MCP tool definition for get_metadata_tree.
 func MetadataTool() *mcp.Tool {
 	return &mcp.Tool{
 		Name:        "get_metadata_tree",
 		Title:       "Дерево метаданных конфигурации",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-		Description: "Список всех объектов конфигурации 1С по категориям: справочники, документы, регистры, перечисления, обработки и т.д. " +
-			"Без фильтра: сводка (категории и количество), с filter: полный перечень объектов категории. " +
-			"Используй когда нужно узнать какие объекты есть в базе. " +
+		Description: metadataSourceHint + " " +
+			"get_metadata_tree без filter показывает категории и количество объектов в базе, с filter перечисляет объекты выбранной категории. " +
 			"Имена объектов из результата используются в get_object_structure и в запросах.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",

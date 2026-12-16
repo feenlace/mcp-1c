@@ -881,6 +881,18 @@ func (p *paragraphs) connectionAdvice(source onec.BaseSource, httpAdvice string)
 	p.add(httpAdvice)
 }
 
+func unreachableAdvice(heading string) string {
+	switch heading {
+	case headingObject:
+		return objectSourceHint + "\n\n" + remedyUnreachable
+	case headingMetadata:
+		return metadataSourceHint + "\n\n" + remedyUnreachable
+	case headingValidateQuery:
+		return validateQuerySourceHint + "\n\n" + remedyUnreachable
+	}
+	return remedyUnreachable
+}
+
 func eventLogAccount(source onec.BaseSource) string {
 	if source == onec.BaseEPF {
 		return " При EPF это текущий пользователь открытого сеанса 1С."
@@ -960,12 +972,12 @@ func renderFailure(heading string, err error) string {
 		if deadline {
 			p.add(remedyOwnDeadline)
 		} else {
-			p.connectionAdvice(te.Source, remedyUnreachable)
+			p.connectionAdvice(te.Source, unreachableAdvice(heading))
 		}
 	case errors.As(err, &re):
 		p.add(lineRequest)
 		addQuoted(&p, captionNetwork, errText(re.Err))
-		p.connectionAdvice(re.Source, remedyUnreachable)
+		p.connectionAdvice(re.Source, unreachableAdvice(heading))
 	default:
 		p.add(lineGeneric)
 		addQuoted(&p, captionCause, errText(err))
