@@ -94,10 +94,10 @@ func RunMarketplaceWithCLIEPF(lifetime, request context.Context, version, id str
 	if err != nil {
 		finish(err)
 	}
-	finish(errors.New("Не удалось запустить редактор настроек. Повторите открытие"))
+	finish(errors.New("Не удалось открыть настройки MCP. Повторите попытку"))
 }
 
-var errPrivateSettings = errors.New("Не удалось открыть личные настройки. Восстановите к ним доступ и попросите снова открыть настройки 1С")
+var errPrivateSettings = errors.New("Не удалось открыть настройки MCP. Проверьте доступ к папке настроек и откройте их снова")
 
 func run(ctx, request context.Context, version, role, generation string, cliEPF, preserveSchema bool, chat chatEntry, opened func(string, error)) error {
 	dir, err := profile.Directory(true)
@@ -876,7 +876,7 @@ func (e *editor) connection(w http.ResponseWriter, r *http.Request, action strin
 		// Once the write starts, a closed tab cannot interrupt commit and leave
 		// the service on a different revision than the saved profile.
 		if e.service.closing.Load() || e.service.ctx.Err() != nil {
-			reply(w, http.StatusServiceUnavailable, response{Error: "Редактор завершает работу. Снова откройте настройки и повторите сохранение"})
+			reply(w, http.StatusServiceUnavailable, response{Error: "Настройки закрываются. Откройте их снова и повторите сохранение"})
 			return
 		}
 		p.Revision, err = e.store.SaveFromEditor(context.WithoutCancel(r.Context()), p, chat.ID)

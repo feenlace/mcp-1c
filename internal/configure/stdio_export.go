@@ -243,7 +243,7 @@ func (e *editor) makeStdioExport(ctx context.Context, fields url.Values) (stdioE
 	useDump := fields.Get("use-dump") == "on"
 	if useDump {
 		if stdioDumpUnavailable(choice.Path, refused) {
-			return stdioExportView{}, errors.New("Сначала подключите доступную папку повторно в разделе «Выгрузка»")
+			return stdioExportView{}, errors.New("В разделе «Выгрузка» заново подключите папку с файлами конфигурации")
 		}
 		args = append(args, "--dump", choice.Path, "--extension-deep-scan-limit", strconv.Itoa(choice.DeepScan))
 	}
@@ -298,14 +298,14 @@ func (e *editor) makeStdioExport(ctx context.Context, fields url.Values) (stdioE
 		args = append(args, "--quiet")
 	case profile.ServiceDefault:
 	default:
-		return stdioExportView{}, errors.New("Выберите подробность сообщений")
+		return stdioExportView{}, errors.New("Выберите уровень детализации сообщений")
 	}
 	executable, err := os.Executable()
 	if err != nil || !filepath.IsAbs(executable) {
 		return stdioExportView{}, errors.New("Не удалось определить путь к работающему MCP. Снова откройте настройки из установленного приложения")
 	}
 	if info, err := os.Stat(executable); err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0111 == 0 {
-		return stdioExportView{}, errors.New("Исполняемый файл MCP больше не доступен. Снова откройте настройки из установленного приложения")
+		return stdioExportView{}, errors.New("Файл MCP больше недоступен. Снова откройте настройки из установленного приложения")
 	}
 	entry := stdioEntry{Command: executable, Args: args}
 	view, err := entry.render(kind, name)

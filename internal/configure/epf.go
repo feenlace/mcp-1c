@@ -16,7 +16,7 @@ const sourceEPF = "epf"
 
 var errEPFUnavailable = errors.New("EPF недоступен. Повторите запуск в настройках")
 var errEPFFilePairing = errors.New("В файле нет действующего кода EPF. Повторите запуск с сохранёнными параметрами")
-var errCLIUsesEPF = errors.New("Этот сеанс уже использует обработку EPF. Откройте самостоятельную службу MCP, чтобы включить EPF в настройках")
+var errCLIUsesEPF = errors.New("В этом сеансе EPF уже запущена из командной строки. Для настройки отдельного подключения запустите mcp-1c configure")
 var errServiceUnavailable = errors.New("Служба MCP недоступна. Повторите запуск в настройках")
 
 type guiBridge struct {
@@ -139,7 +139,7 @@ func (s *service) selectEPF(ctx context.Context, store *profile.Store, enabled b
 		(s.dumpRunning.action == "apply" || s.dumpRunning.action == "restore")
 	if choice.Path != "" || s.dumpActive != nil || pending {
 		s.mu.Unlock()
-		return errors.New("Выберите живой источник на странице «Выгрузка»")
+		return errors.New("В разделе «Выгрузка» выберите подключение по HTTP или через EPF")
 	}
 	if s.source == "" || enabled && s.serve == nil || s.closing.Load() || s.ctx.Err() != nil {
 		s.mu.Unlock()
@@ -227,7 +227,7 @@ func (e *editor) configureEPF(w http.ResponseWriter, r *http.Request, action str
 	e.saveMu.Lock()
 	defer e.saveMu.Unlock()
 	if e.service.closing.Load() || e.service.ctx.Err() != nil {
-		reply(w, http.StatusServiceUnavailable, response{Error: "Редактор завершает работу. Снова откройте настройки"})
+		reply(w, http.StatusServiceUnavailable, response{Error: "Настройки закрываются. Откройте их снова"})
 		return
 	}
 	if action == "epf-code" {
@@ -246,7 +246,7 @@ func (e *editor) configureEPF(w http.ResponseWriter, r *http.Request, action str
 			return
 		}
 		if e.service.epf.fileCode {
-			reply(w, http.StatusConflict, response{Error: "В этом режиме код выдаётся в выделенный файл"})
+			reply(w, http.StatusConflict, response{Error: "В этом режиме код записывается в выбранный файл"})
 			return
 		}
 		code, deadline, err := e.service.epf.bridge.PairingCode()

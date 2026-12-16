@@ -204,7 +204,7 @@ func (s *service) startOnPort(store *profile.Store, owner bool, expectedPort int
 		return
 	}
 	if expectedPort != 0 && settings.Port != expectedPort {
-		s.issue = "Сохранённый адрес службы изменился. Откройте настройки выбранной версией снова"
+		s.issue = "Адрес службы изменился. Снова откройте настройки в выбранной версии MCP"
 		return
 	}
 	source := sourceHTTP
@@ -237,7 +237,7 @@ func (s *service) startOnPort(store *profile.Store, owner bool, expectedPort int
 		s.diagnostics.record(profile.ServiceLogEvent{Kind: profile.ServiceStarted, Outcome: profile.ServiceFailed})
 		s.issue = "Не удалось запустить службу. Нажмите «Повторить запуск»."
 		if port != 0 {
-			s.issue = "Не удалось открыть сохранённый адрес службы. Если его использует другая копия MCP, нажмите «Завершить службу» в её настройках, затем «Повторить запуск» здесь. Иначе обратитесь к специалисту."
+			s.issue = "Не удалось открыть сохранённый адрес службы. Проверьте, свободен ли порт. Если его заняла другая копия MCP, нажмите «Завершить службу» в её настройках. Затем нажмите «Повторить запуск» здесь."
 		}
 		return
 	}

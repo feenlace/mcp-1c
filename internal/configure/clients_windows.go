@@ -100,7 +100,7 @@ func (r registration) runPlatform(ctx context.Context) registrationView {
 		}
 	}
 	if err != nil {
-		return configured("failed", "Не удалось открыть личные настройки "+client+". Проверьте права на каталог и его назначение", false)
+		return configured("failed", "Не удалось открыть личные настройки "+client+". Проверьте путь к папке и права доступа", false)
 	}
 	defer dir.Close()
 	identity, err := windowsClientID(dir)

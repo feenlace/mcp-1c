@@ -349,7 +349,7 @@ func (e *editor) observeExtensionInstall(ctx context.Context, intent installer.I
 		e.install.operation.Revision++
 		e.install.operation.Summary = stageSummary
 		if context.Cause(ctx) == context.DeadlineExceeded {
-			e.install.operation.Summary += " Срок наблюдения истёк. Дожидаемся результата этой стадии. Следующие команды записи приостановлены."
+			e.install.operation.Summary += " Время ожидания истекло. Ждём завершения этого шага. До тех пор новые команды записи не отправляем."
 		}
 	}
 	stopObserver := context.AfterFunc(ctx, func() {
@@ -390,7 +390,7 @@ func (e *editor) observeExtensionInstall(ctx context.Context, intent installer.I
 	case intent == installer.InstallRoleIntent:
 		e.install.operation.Summary = "Объявление основной роли изменено. Проверьте доступ пользователей к сервису."
 	default:
-		e.install.operation.Summary = "Расширение применено. Попросите администратора 1С опубликовать сервис и сообщить адрес. Вставьте адрес выше и нажмите «Сохранить и проверить»."
+		e.install.operation.Summary = "Расширение применено. Опубликуйте HTTP-сервис в 1С или попросите об этом администратора 1С. Вставьте адрес сервиса выше и нажмите «Сохранить и проверить»."
 	}
 	close(e.install.done)
 	e.install.done = nil

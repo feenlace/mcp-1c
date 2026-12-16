@@ -265,7 +265,7 @@ func (e *editor) resume(w http.ResponseWriter, r *http.Request) {
 	case openDirect:
 		path, err := e.issueAddress(request.Chat)
 		if err != nil {
-			http.Error(w, "Не удалось создать вход в редактор", http.StatusServiceUnavailable)
+			http.Error(w, "Не удалось открыть настройки MCP", http.StatusServiceUnavailable)
 			return
 		}
 		answer = path
@@ -475,16 +475,16 @@ func launchBrowser(ctx context.Context, address string) error {
 		case ctx.Err() != nil:
 			return errBrowserUnknown
 		case errors.Is(err, os.ErrPermission):
-			return errors.New("Система отклонила открытие браузера. Проверьте разрешения и повторите просьбу в локальном чате")
+			return errors.New("Система отклонила открытие браузера. Проверьте разрешения и повторите запрос в чате на этом компьютере")
 		case errors.Is(err, errNoDesktop):
 			return errNoDesktop
 		default:
-			return errors.New("Системный браузер не принял запрос. Проверьте, что браузер по умолчанию доступен, и повторите просьбу в локальном чате")
+			return errors.New("Системный браузер не принял запрос. Проверьте, что браузер по умолчанию доступен, и повторите запрос в чате на этом компьютере")
 		}
 	case <-ctx.Done():
 		return errBrowserUnknown
 	}
 }
 
-var errBrowserUnknown = errors.New("Результат открытия браузера не получен. Проверьте вкладки и при необходимости повторите просьбу в локальном чате")
-var errNoDesktop = errors.New("Графический сеанс недоступен. Повторите просьбу в локальном чате на компьютере с браузером")
+var errBrowserUnknown = errors.New("Результат открытия браузера не получен. Проверьте вкладки и при необходимости повторите запрос в чате на этом компьютере")
+var errNoDesktop = errors.New("Открыть браузер здесь не удалось. Повторите запрос в чате на компьютере с браузером")

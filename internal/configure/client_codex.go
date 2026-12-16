@@ -226,7 +226,7 @@ func (r registration) writeCodex(ctx context.Context, cli installedCLI, authoriz
 	}
 	_, _, writeErr := cli.call(ctx, true, args...)
 	if errors.Is(writeErr, errCodexConfigPermissions) {
-		return configured("failed", "Не удалось подтвердить, что Codex сохранит владельца и права config.toml. Проверьте права файла и каталога", false)
+		return configured("failed", "Не удалось проверить, сохранятся ли владелец и права config.toml. Проверьте права на файл и папку", false)
 	}
 	after, err := readCodexConfig(cli.dir)
 	newRaw, newPresent := after.servers[r.name]
@@ -260,7 +260,7 @@ func (r registration) writeCodex(ctx context.Context, cli installedCLI, authoriz
 		return absentRegistration(configured("applied", "Пользовательская запись удалена", false))
 	}
 	if err := recordReceipt(receipt, cli.requested, cli.codexReceiptPath(cli.root), stamp); err != nil {
-		view := configured("attention", "Адрес настроен. Не удалось сохранить право удаления в этом окне настроек", false)
+		view := configured("attention", "Адрес настроен, но удалить эту запись из окна настроек не получится", false)
 		if codexHTTPEntry(post, r.endpoint) {
 			view = suitable(view)
 		}

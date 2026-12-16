@@ -236,7 +236,7 @@ func (e *editor) readServiceLog(w http.ResponseWriter, previous bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.sink == nil || d.closed {
-		http.Error(w, "Журнал службы недоступен. Проверьте состояние журнала в настройках", http.StatusServiceUnavailable)
+		http.Error(w, "Журнал службы недоступен. Проверьте путь и права на папку журнала", http.StatusServiceUnavailable)
 		return
 	}
 	data, err := d.sink.Read(previous)
@@ -279,7 +279,7 @@ func (e *editor) saveDiagnostics(w http.ResponseWriter, r *http.Request, action 
 				s.diagnostics.setOptions(settings)
 			}
 		default:
-			err = errors.New("Выберите подробность сообщений")
+			err = errors.New("Выберите уровень детализации сообщений")
 		}
 	case "diagnostics-cache":
 		err = e.applyDiagnosticsCache(ctx, revision, r.PostForm.Get("cache"))

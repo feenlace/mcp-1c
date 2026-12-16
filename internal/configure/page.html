@@ -141,7 +141,7 @@
           <div class="choices" id="start-choices" role="group" aria-label="Способы доступа к 1С">
             <button type="button" class="choice" data-start-source="http">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
-              <span><strong>Есть адрес сервиса 1С</strong><small>Используйте адрес от администратора для доступа к данным базы.</small></span>
+              <span><strong>Есть адрес сервиса 1С</strong><small>Подключитесь к базе по HTTP или HTTPS.</small></span>
             </button>
             <button type="button" class="choice" data-start-source="epf">
               <svg width="22" height="22" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M26 7H15a3 3 0 0 0-3 3v24a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3V13zM26 7v6h6M17 22h10M17 27h7"/></svg>
@@ -210,7 +210,7 @@
             <label for="base"><span class="label-text">Адрес сервиса 1С</span></label>
             <input class="form-input" id="base" name="base" data-section-target type="url" value="{{.Connection.Base}}" spellcheck="false" required aria-describedby="base-hint" placeholder="https://сервер/база/hs/mcp-1c" data-normalize="token">
             <p id="base-error" class="field-error" hidden></p>
-            <p id="base-hint" class="hint">Полный адрес сервиса MCP вашей базы можно запросить у администратора 1С.</p>
+            <p id="base-hint" class="hint">Вставьте полный адрес с http:// или https://. Логин и пароль укажите отдельно.</p>
           </div>
           <div class="auth-fields">
             <div class="field">
@@ -290,8 +290,8 @@
       <aside class="screen-aside connection-help" aria-label="Сведения о подключении">
         <section id="connection-help-start" {{if .Connection.Revision}}hidden{{end}}>
           <h2>Где взять адрес?</h2>
-          <p>Попросите администратора 1С прислать полный адрес сервиса MCP для вашей базы.</p>
-          <p>Если сервис уже опубликован и отвечает, установку расширения можно пропустить.</p>
+          <p>Скопируйте адрес HTTP-сервиса MCP из настроек публикации базы или уточните его у администратора 1С.</p>
+          <p>Если сервис уже отвечает, устанавливать расширение не нужно.</p>
         </section>
         <section id="connection-applied" {{if or (not .Overview.Ready) (not .Overview.Applied)}}hidden{{end}}>
           <h2>Сейчас используется</h2>
@@ -307,14 +307,14 @@
           {{template "check-facts" .Overview}}
         </section>
         <section class="connection-actions-help">
-        <h2>Для администратора</h2>
-        <p>Если сервис базы уже опубликован, укажите его адрес в форме подключения.</p>
+        <h2>Запуск по stdio</h2>
+        <p>Сначала сохраните параметры HTTP-подключения в форме.</p>
         <details class="support disclosure">
-          <summary>Инструкция для специалиста</summary>
+          <summary>Формат адреса и команда запуска</summary>
           <div class="support-body">
-            <p>Адрес сервиса 1С может использовать HTTP или HTTPS. Он должен быть без учётных данных, строки запроса и фрагмента.</p>
+            <p>Укажите адрес HTTP или HTTPS без логина, пароля, параметров запроса и фрагмента.</p>
             <div class="fact-pair">
-              <p>Запуск по stdio с сохранённым подключением</p>
+              <p>Команда для сохранённого подключения</p>
               <code class="displayed-value">{{if .Windows}}mcp-1c.exe{{else}}mcp-1c{{end}} --profile default</code>
             </div>
           </div>
@@ -323,7 +323,7 @@
       </aside>
       <section class="card" id="extension-install" data-section-home="connection" data-tab="{{.ExtensionTab}}" aria-labelledby="extension-install-title">
         <h2 id="extension-install-title" tabindex="-1" data-section-target>Установка расширения 1С</h2>
-        <p class="hint">Подготовьте базу 1С к публикации HTTP-сервиса. <a href="{{if $.ChatRoute}}/chat{{end}}/connection#base" data-service-address>К адресу сервиса 1С</a></p>
+        <p class="hint">После установки опубликуйте HTTP-сервис в 1С. <a href="{{if $.ChatRoute}}/chat{{end}}/connection#base" data-service-address>К адресу сервиса 1С</a></p>
         <div class="field">
           <label for="extension-base-type"><span class="label-text">Тип базы</span></label>
           <select id="extension-base-type" class="form-input">
@@ -376,7 +376,7 @@
                 {{if .CanChooseFolder}}{{template "path-picker" (pathPicker "extension-platform-choice" "Выбрать файл…" "")}}{{end}}
               </div>
               {{with .ExtensionPlatform}}{{if .Path}}<p><button type="button" class="button button-secondary" id="extension-detected-platform" data-path="{{.Path}}">Подставить найденный Конфигуратор{{if .Version}} {{.Version}}{{end}}</button></p>{{end}}{{end}}
-              <p id="extension-platform-choice-hint" class="hint">Укажите полный путь к исполняемому файлу, как в <code>--platform</code>. Пустое поле оставляет автоматический поиск.</p>
+              <p id="extension-platform-choice-hint" class="hint">Укажите полный путь к файлу Конфигуратора, как в <code>--platform</code>, или оставьте поле пустым для автоматического поиска.</p>
               <p id="extension-platform-choice-error" class="field-error" hidden></p>
             </div>
             <div class="field">
@@ -392,11 +392,11 @@
         <details class="disclosure">
           <summary>Установка в Конфигураторе</summary>
           <div class="extension-install-body">
-            <p>Если для базы нужен вход с правами администратора, выберите эту базу в окне запуска 1С, откройте Конфигуратор и войдите в нём.</p>
+            <p>Выберите базу в окне запуска 1С и откройте Конфигуратор. Если нужны права администратора, войдите под учётной записью с этими правами.</p>
             <ol>
               <li>В меню «Конфигурация» выберите «Расширения конфигурации» и проверьте, свободно ли имя MCP_HTTPService.</li>
               <li>Для первой установки выберите «Добавить из файла» и укажите {{with .ReleaseLinks}}<a href="{{.Downloads}}/MCP_HTTPService.cfe" target="_blank" rel="noopener noreferrer">MCP_HTTPService.cfe</a> из <a href="{{.Page}}" target="_blank" rel="noopener noreferrer">выпуска Открытой редакции</a>{{end}}.</li>
-              <li>Примените изменения из строки или окна этого расширения. Если имя занято или в подтверждение попали чужие изменения, отмените действие и проверьте цель с администратором.</li>
+              <li>Примените изменения из строки или окна этого расширения. Если имя занято или в списке есть чужие изменения, отмените действие и проверьте, какую базу и расширение вы выбрали.</li>
             </ol>
             <p class="hint">После публикации HTTP-сервиса перейдите <a href="{{if $.ChatRoute}}/chat{{end}}/connection#base" data-service-address>к адресу сервиса 1С</a> и нажмите «Сохранить и проверить».</p>
           </div>
@@ -474,7 +474,7 @@
               <p id="epf-issue" class="error" {{if not .Overview.EPF.Issue}}hidden{{end}}>{{.Overview.EPF.Issue}}</p>
               <p id="epf-availability" class="status-block" role="status" tabindex="-1" {{if ne .Overview.Source "epf"}}hidden{{end}}>{{if .Overview.EPF.Ready}}{{if .Overview.EPF.Paired}}Обработка сопряжена{{else}}Ожидает подключения из 1С{{end}}{{else if eq .Overview.Source "epf"}}EPF недоступен{{end}}</p>
               <button id="epf-retry" class="button button-primary" type="button" hidden>Повторить запуск</button>
-              <p id="epf-file-owner" class="hint" hidden>Для запуска файлового EPF откройте самостоятельные настройки MCP.</p>
+              <p id="epf-file-owner" class="hint" hidden>Чтобы запустить EPF с кодом в файле, откройте настройки через mcp-1c configure на этом компьютере.</p>
             </li>
             <li id="epf-port-step" data-epf-ready {{if .Overview.EPF.Paired}}class="epf-state" role="presentation"{{end}} {{if not .Overview.EPF.Ready}}hidden{{end}}>
               <span id="epf-port-instruction" {{if .Overview.EPF.Paired}}hidden{{end}}>Введите показанное число в поле «Порт MCP-сервера» обработки.</span>
@@ -500,7 +500,7 @@
             <p id="epf-copy-code-status" class="hint" role="status" hidden></p>
           </div>
           <p id="epf-recovery" class="hint" hidden>Чтобы получить новый код здесь, нажмите «Остановить» в обработке 1С. Если обработка закрылась, а сопряжение осталось, в разделе <a href="{{if $.ChatRoute}}/chat{{end}}/service">«Служба MCP»</a> завершите службу, откройте настройки заново и получите новый код.</p>
-          <p id="epf-file-recovery" class="hint" hidden>Нажмите «Остановить» в обработке 1С, чтобы обновить код в файле. Если несопряжённый код истёк, перезапустите EPF с сохранёнными параметрами.</p>
+          <p id="epf-file-recovery" class="hint" hidden>Нажмите «Остановить» в обработке 1С, чтобы обновить код в файле. Если код истёк до подключения, перезапустите EPF с сохранёнными параметрами.</p>
         </div>
         <p id="epf-first-query" hidden>{{template "first-query-actions" .}}</p>
         <div id="epf-management" {{if ne .Overview.Source "epf"}}hidden{{end}}>
@@ -679,13 +679,13 @@
           </select>
         </div>
         <label class="toggle"><input id="diagnostics-debug" name="debug" type="checkbox" {{if .Diagnostics.Settings.Debug}}checked{{end}}><span><span class="label-text">Подробный файловый журнал</span></span></label>
-        <button class="button button-primary" type="submit">Применить подробность</button>
+        <button class="button button-primary" type="submit">Применить настройки журнала</button>
       </form>
       <p class="hint" id="diagnostics-options-status" role="status" hidden></p>
       <p class="error" id="diagnostics-options-error" role="alert" hidden></p>
       {{with .Diagnostics}}
         {{template "cache-form" (cacheForm "diagnostics-cache" "dump-cache" "" "diagnostics-status" "diagnostics-error"
-          .CacheRoot "Пустое поле использует MCP_1C_CACHE_DIR или системную папку кеша." .CacheRevision)}}
+          .CacheRoot "Если поле пустое, служба использует MCP_1C_CACHE_DIR или системную папку кеша." .CacheRevision)}}
       {{end}}
       </div>
     </details>
@@ -791,7 +791,7 @@
       <div class="client-options">
         {{if .CodexSwitch}}
         <button id="codex-switch" class="button button-secondary" type="button" aria-describedby="codex-switch-hint">Оставить одно подключение 1c в новых чатах Codex</button>
-        <p class="hint action-hint" id="codex-switch-hint">Для обычного профиля Codex вне проектов. Если редактор раньше добавил feenlace-1c для этой же службы, останется только 1c. После переключения перезапустите Codex.</p>
+        <p class="hint action-hint" id="codex-switch-hint">В обычном профиле Codex вне проектов останется 1c. Если вы добавили feenlace-1c для этой же службы через настройки MCP, эта запись будет удалена. Перезапустите Codex после переключения.</p>
         <p id="codex-switch-result" class="hint" role="status" hidden></p>
         {{end}}
         {{if .ClaudeCutover}}
@@ -808,10 +808,10 @@
       </div>
       {{end}}
           <details class="support disclosure service-instructions">
-            <summary>Инструкция для специалиста</summary>
+            <summary>Адрес службы MCP</summary>
             <div class="support-body">
               <div id="mcp-support-endpoint" class="fact-pair" {{if not .Overview.Ready}}hidden{{end}}>
-                <p>Адрес службы MCP для подключения по Streamable HTTP.</p>
+                <p>Для подключения по Streamable HTTP укажите этот адрес в клиенте.</p>
                 <code id="mcp-endpoint">{{if .Overview.Ready}}{{.Overview.Endpoint}}{{end}}</code>
               </div>
               <p id="mcp-support-unavailable" class="hint" {{if .Overview.Ready}}hidden{{end}}>Адрес будет доступен после запуска службы.</p>
@@ -1020,7 +1020,7 @@
             </div>
             <p id="dump-result" class="status-block" role="status" hidden>
               <span id="dump-result-text"></span>
-              <span id="dump-result-attempt" class="fact-pair" hidden><span>Папка попытки:</span> <code id="dump-result-path" class="displayed-value" data-attempt-path></code></span>
+              <span id="dump-result-attempt" class="fact-pair" hidden><span>Выбранная папка:</span> <code id="dump-result-path" class="displayed-value" data-attempt-path></code></span>
               <span id="dump-result-active" hidden></span>
             </p>
             <p id="dump-error" class="error" role="alert" hidden></p>
@@ -1057,7 +1057,7 @@
             <div class="dump-cache-group">
               {{template "cache-form" (cacheForm "diagnostics-cache-dump" "dump-cache-directory" "dump-cache"
                 "diagnostics-cache-dump-status" "diagnostics-cache-dump-error" .CacheRoot
-                "Этот корень используется для индексов и журнала службы. Пустое поле оставляет папку по умолчанию." .CacheRevision)}}
+                "Здесь хранятся индексы и журнал службы. Оставьте поле пустым, чтобы использовать папку по умолчанию." .CacheRevision)}}
             </div>
             {{end}}
             <div class="dump-index-options">
@@ -1107,14 +1107,14 @@
                 {{template "folder-button" "project-root"}}
               </div>
               <p id="project-root-error" class="field-error" hidden></p>
-              <p id="project-root-help" class="hint">Выберите папку исходников для файловых инструментов, например для добавления справки к внешней обработке. При подключённой выгрузке метаданные и поиск по коду читаются из неё. Для подключения к 1С и индексации выгрузки проект необязателен. Сохраните папку проекта перед проверкой исходников.</p>
+              <p id="project-root-help" class="hint">Сохраните папку проекта, чтобы проверить исходники или добавить справку. Для подключения к 1С и индексации проект не нужен. При подключённой выгрузке MCP берёт метаданные и код из неё.</p>
             </div>
             <label class="toggle"><input id="project-shared-write" type="checkbox" name="shared-write" {{if .Saved.SharedWrite}}checked{{end}}><span><span class="label-text">Разрешить общей службе запись в проект</span></span></label>
-            <p class="hint">Разрешение на запись действует для всех клиентов общей службы. Изменения разрешений вступают в силу после перезапуска. У отдельного клиента stdio свой режим доступа.</p>
+            <p class="hint">После перезапуска это разрешение действует для всех клиентов общей службы. У клиента stdio свои настройки доступа.</p>
             <details class="disclosure" id="project-designer-options" {{if .Saved.Platform}}open{{end}}>
               <summary>Проверка сборки обработки или отчёта со справкой</summary>
               <div class="project-body">
-                <p class="hint">Инструмент <code>help_add</code> может добавить справку в исходники без 1С. При явном запросе <code>patch_and_check</code> Конфигуратор собирает проверенную копию в новый файл EPF или ERF. Сохранение путей настраивает проверку. Проверка исходников читает комплект файлов проекта.</p>
+                <p class="hint">Инструмент <code>help_add</code> добавляет справку в исходники без 1С. Только при явном запросе <code>patch_and_check</code> Конфигуратор собирает копию в новый файл EPF или ERF. Сохранение путей и проверка исходников не запускают сборку.</p>
                 <div class="field">
                   <label id="project-platform-label-field" for="project-platform"><span class="label-text">Исполняемый файл Designer</span></label>
                   <div class="folder-field">
@@ -1159,7 +1159,7 @@
             <dd id="project-active-output" data-project-build {{if not .Active.SharedBuild}}hidden{{end}}>{{.Active.OutputRoot}}</dd>
           </dl>
           <p id="project-issue" class="error" {{if not .Issue}}hidden{{end}}>{{.Issue}}</p>
-          <p id="project-pending" class="hint" {{if not .Pending}}hidden{{end}}>Сохранённые разрешения вступят в силу после перезапуска. <a href="{{if $.ChatRoute}}/chat{{end}}/service">Завершите службу</a> и снова откройте настройки. Завершение отключит клиентов и прекратит текущие разрешения.</p>
+          <p id="project-pending" class="hint" {{if not .Pending}}hidden{{end}}>Сохранённые разрешения вступят в силу после перезапуска. <a href="{{if $.ChatRoute}}/chat{{end}}/service">Завершите службу</a> и снова откройте настройки. При остановке клиенты отключатся, а прежние разрешения перестанут действовать.</p>
           <form id="project-inspection">
             <input type="hidden" name="revision" value="{{.Saved.Revision}}">
             <div class="field">

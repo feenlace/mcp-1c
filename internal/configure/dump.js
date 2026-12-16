@@ -38,9 +38,9 @@ const notices = {
   opened: "Индекс готов.",
   unchanged: "Выгрузка проверена. Индекс уже актуален.",
   reloaded: "Индекс обновлён.",
-  built: "Кеш подготовлен. Новая сборка проверена.",
+  built: "Кеш подготовлен. Индекс проверен.",
   reused: "Открыт и проверен готовый кеш.",
-  kept: "Перестройка не выполнена. Действующий кеш пригоден для чтения. Если его удерживает другая сессия, освободите кеш и повторите. Также можно выбрать другую папку кеша.",
+  kept: "Индекс не перестроен. Прежний кеш доступен для чтения. Если его использует другая копия MCP, закройте её и повторите попытку или выберите другую папку кеша.",
   disabled: "Выгрузка отключена.",
 };
 
@@ -75,7 +75,7 @@ function modeExplanation() {
         ? "Для данных базы используется сохранённый HTTP-профиль. Структура и код читаются из файлов."
         : "Структура и код читаются из файлов. Настройте HTTP-подключение, чтобы читать данные базы.";
     case "epf":
-      return active ? "Структура и код читаются из файлов. Для запросов к базе нужна связанная обработка."
+      return active ? "Структура и код читаются из файлов. Для запросов к базе подключите обработку 1С."
         : "После подключения выгрузки структура и код будут читаться из файлов. Для запросов к базе подключите обработку.";
     default:
       return "Запросы к базе будут отключены, даже если папка не подойдёт.";
@@ -98,7 +98,7 @@ const dumpOutcome = {
 
 function dumpUnconfirmed() {
   if (!ownOperation) return;
-  notifyAction("warning", "Исход действия с выгрузкой не подтверждён. Проверьте квитанцию.", {key: ownOperation.id});
+  notifyAction("warning", "Результат неизвестен. Проверьте состояние индекса в разделе «Выгрузка».", {key: ownOperation.id});
   ownOperation = undefined;
 }
 
@@ -201,7 +201,7 @@ function markerText(source) {
   }
   switch (source?.MarkerIssue) {
     case "ambiguous": return "Есть несколько источников. Единой даты файла нет.";
-    case "unusable": return "Файл даты присутствует, но его не удалось прочитать как манифест выгрузки 1С.";
+    case "unusable": return "Не удалось прочитать дату из файла с описанием выгрузки 1С.";
     case "missing": return "В распознанном источнике нет ConfigDumpInfo.xml или Configuration.xml.";
     default: return "Дата пока неизвестна";
   }
@@ -270,7 +270,7 @@ function directSourceAction(view, onlyEPF) {
   const removed = Active.Root ? "Выгрузка отключена." : Choice.Path ? "Выбор папки снят." : "Операция с выгрузкой остановлена.";
   if (source === "epf") {
     const pairing = overview.EPF.Paired ? "Сопряжение с обработкой 1С сохранится."
-      : "Источником базы останется EPF. Для запросов к базе подключите обработку 1С.";
+      : "Для запросов к базе по-прежнему нужен EPF. Подключите обработку в 1С.";
     return {action: "disable", mode: source, label: "Отключить выгрузку и оставить EPF",
       note: `${pairing} ${effects}`, success: removed};
   }
@@ -392,9 +392,9 @@ function render(view, updateFields = false) {
   document.querySelector(".dump-index-path").hidden = !cachePath;
   text("dump-cache-path", cachePath || "");
   const prompt = view.FirstQuery === "code"
-    ? "Попросите клиента найти модуль по имени или найти фразу в коде."
+    ? "В чате попросите найти модуль по имени или фразу в коде."
     : view.FirstQuery === "configuration"
-      ? "Попросите клиента назвать конфигурацию по XML-выгрузке." : "";
+      ? "В чате попросите назвать конфигурацию по XML-выгрузке." : "";
   text("dump-first-prompt", prompt);
   document.getElementById("dump-first-query").hidden = !active.Root || !prompt || Boolean(op?.Running);
   progressBox.hidden = !op?.Running;
@@ -406,14 +406,14 @@ function render(view, updateFields = false) {
     showProgress(`${label}. Папка: ${op.Path}`, step);
   }
   const ambiguity = (active.Root ? active : candidate)?.MetadataAmbiguous
-    ? " XML-сводка требует выбора одной папки конфигурации." : "";
+    ? " Для сводки по XML выберите папку одной конфигурации." : "";
   let result = op?.Error || notices[op?.Result] || "";
   if (op?.Error && !error.hidden && error.textContent === op.Error) result = "";
   if (op?.Error && !sourceResult.hidden && sourceResult.dataset.tone === "error" && sourceResult.textContent === op.Error &&
       (returning || sourceReceipt?.id === op.ID && sourceReceipt?.mode === view.Source)) result = "";
   if (!op?.Error && active.Root && op?.Path === active.Root && op.ID !== feedbackCommand && ["opened", "reloaded", "unchanged"].includes(op.Result)) result = "";
-  if (op?.Action === "force" && op.Result === "reused") result = "Открыт готовый кеш. Текущая команда не опубликовала новую сборку.";
-  if (op?.Result === "built" && op.Action === "force") result = "Индекс перестроен. Новая сборка проверена.";
+  if (op?.Action === "force" && op.Result === "reused") result = "Открыт готовый кеш. Новый индекс не создан.";
+  if (op?.Result === "built" && op.Action === "force") result = "Индекс перестроен и проверен.";
   const countAlreadyShown = (candidate?.Root || op?.Path) === active.Root &&
     op?.CachePath === cachePath && op?.Modules === view.Modules && timeKnown(view.Checked);
   if (!countAlreadyShown && !op?.Error && result && !["disabled", "kept"].includes(op.Result) && Number.isInteger(op.Modules)) result += ` ${moduleCount(op.Modules)}.`;
@@ -516,7 +516,7 @@ form.addEventListener("submit", async event => {
     if (!accepted || editorStopped || pageHidden()) return;
     if (sending || returning || cachePending || fields.revision.value !== originalRevision || fields.mode.value !== originalMode ||
         connectionOverview?.SourceRevision !== overview.SourceRevision) {
-      notifyAction("warning", "Источник или его настройки изменились. Сверьте действующее состояние перед повтором.");
+      notifyAction("warning", "Настройки изменились. Проверьте выбранный источник перед повтором.");
       return;
     }
   }
@@ -552,7 +552,7 @@ form.addEventListener("submit", async event => {
       if (op.Running && !feedbackVisible()) notifyAction("info", dumpStarted[action], {key: op.ID});
       observeDump(response.Dump);
     } else if (response.Started) {
-      notifyAction("warning", "Исход действия с выгрузкой не подтверждён. Проверьте квитанцию.");
+      notifyAction("warning", "Результат неизвестен. Проверьте состояние индекса в разделе «Выгрузка».");
     } else if (!feedbackVisible()) {
       notifyAction("info", op?.Running ? "Работа с выгрузкой уже выполняется." : "Результат действия с выгрузкой уже доступен.");
     }
@@ -629,7 +629,7 @@ async function changeSource(button) {
     if (view.Source !== before.Source || view.Choice.Revision !== before.Choice.Revision || !current ||
         current.action !== target.action || current.mode !== target.mode || current.savedRevision !== target.savedRevision) {
       receipt = view;
-      message = "Источник или его настройки изменились. Сверьте действующее состояние перед повтором.";
+      message = "Настройки изменились. Проверьте выбранный источник перед повтором.";
     } else {
       command = view.Token;
       sourceCommand = command;

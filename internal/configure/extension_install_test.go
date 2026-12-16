@@ -267,7 +267,7 @@ func TestExtensionReceiptGuidesPublicationOnlyAfterFirstInstall(t *testing.T) {
 		applied bool
 		want    string
 	}{
-		{"first", installer.InstallFirstIntent, true, "Попросите администратора 1С опубликовать сервис"},
+		{"first", installer.InstallFirstIntent, true, "Опубликуйте HTTP-сервис в 1С"},
 		{"update", installer.InstallUpdateIntent, true, "Расширение обновлено"},
 		{"role", installer.InstallRoleIntent, true, "Объявление основной роли изменено"},
 		{"unchanged", installer.InstallFirstIntent, false, "Запись не выполнялась"},
@@ -283,7 +283,7 @@ func TestExtensionReceiptGuidesPublicationOnlyAfterFirstInstall(t *testing.T) {
 			if got.Running || got.Applied != tc.applied || !strings.Contains(got.Summary, tc.want) {
 				t.Fatalf("unexpected receipt: %#v", got)
 			}
-			if tc.name != "first" && strings.Contains(got.Summary, "Попросите администратора 1С опубликовать сервис") {
+			if tc.name != "first" && strings.Contains(got.Summary, "Опубликуйте HTTP-сервис в 1С") {
 				t.Fatalf("publication guidance leaked into %s", tc.name)
 			}
 		})
@@ -314,13 +314,13 @@ func TestExtensionObservationSharesExpiredStageUntilOriginalWorkCompletes(t *tes
 	var pending *extensionOperation
 	for end := time.Now().Add(time.Second); time.Now().Before(end); {
 		pending = e.extensionStatus()
-		if pending.Running && strings.Contains(pending.Summary, "Срок наблюдения истёк") {
+		if pending.Running && strings.Contains(pending.Summary, "Время ожидания истекло") {
 			break
 		}
 		time.Sleep(time.Millisecond)
 	}
 	if pending == nil || !pending.Running || pending.Revision <= pending.StartRevision || pending.StartRevision != 1 ||
-		!strings.Contains(pending.Summary, "Загружаем расширение в Конфигуратор. Срок наблюдения истёк") {
+		!strings.Contains(pending.Summary, "Загружаем расширение в Конфигуратор. Время ожидания истекло") {
 		t.Fatal("the active Load did not publish its expired observation")
 	}
 	for _, tab := range []string{"tab-A-123456789012", "tab-B-123456789012"} {

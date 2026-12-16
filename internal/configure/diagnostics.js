@@ -113,7 +113,7 @@ function cacheToast(view, failed, operation) {
 function cacheUnconfirmed() {
   if (!applying || applying.warned) return;
   applying.warned = true;
-  notifyAction("warning", "Применение кеша не подтверждено. Проверьте состояние в настройках.", {key: applying.id});
+  notifyAction("warning", "Не удалось подтвердить смену папки кеша. Проверьте путь в настройках.", {key: applying.id});
 }
 
 function updateCacheButtons() {
@@ -133,7 +133,7 @@ function showCacheValue(view, adoptRevision = false) {
 }
 
 function cacheSuccessStatus() {
-  return cacheDirty ? "Предыдущая заявка выполнена. Для нового пути нажмите «Применить папку кеша»." : "";
+  return cacheDirty ? "Применён предыдущий путь. Для нового нажмите «Применить папку кеша»." : "";
 }
 
 function confirmCache(operation, view) {
@@ -172,7 +172,7 @@ function render(view, adoptOptionsRevision = false) {
     cacheUnconfirmed();
     applying = undefined;
     notifyCachePending(false);
-    showCacheStatus("Применение кеша не подтверждено.");
+    showCacheStatus("Не удалось подтвердить смену папки кеша.");
   } else if (applying && !view.Applying.Running) {
     const operation = applying;
     const failed = view.Applying.Error;
@@ -185,7 +185,7 @@ function render(view, adoptOptionsRevision = false) {
       showCacheStatus("Не удалось применить папку кеша.", operation.form);
       show(cacheViews.get(operation.form).error, failed);
     } else {
-      showCacheStatus(confirmed ? cacheSuccessStatus() : "Применение кеша не подтверждено.");
+      showCacheStatus(confirmed ? cacheSuccessStatus() : "Не удалось подтвердить смену папки кеша.");
     }
   }
   updateCacheButtons();
@@ -290,8 +290,8 @@ for (const form of cacheForms) {
         showCacheStatus(cacheSuccessStatus());
         cacheToast(view, false);
       } else {
-        showCacheStatus("Применение кеша не подтверждено.");
-        notifyAction("warning", "Применение кеша не подтверждено. Проверьте состояние в настройках.", {announced: cacheForms.some(visible)});
+        showCacheStatus("Не удалось подтвердить смену папки кеша.");
+        notifyAction("warning", "Не удалось подтвердить смену папки кеша. Проверьте путь в настройках.", {announced: cacheForms.some(visible)});
       }
       render(view);
     } catch (failure) {
@@ -306,7 +306,7 @@ for (const form of cacheForms) {
         showFieldError(input, fieldError);
         invalidField = input;
       } else if (!fieldError) {
-        show(error, failure instanceof TypeError ? "Применение кеша не подтверждено. Проверьте сохранённую папку перед повтором." : failure.message);
+        show(error, failure instanceof TypeError ? "Не удалось подтвердить смену папки кеша. Проверьте сохранённый путь перед повтором." : failure.message);
       }
       notifyFailure(failure, "Не удалось применить папку кеша.", {
         key: failure.response ? replaceCacheNotice() : undefined, announced: !fieldError && visible(form),
@@ -336,7 +336,7 @@ options.addEventListener("submit", async event => {
   const button = options.querySelector('button[type="submit"]');
   button.disabled = true;
   show(optionsError, "");
-  show(optionsStatus, "Применяем подробность журнала…");
+  show(optionsStatus, "Применяем настройки журнала…");
   clearActionNotice(optionsNoticeKey);
   const request = new FormData(options);
   const submittedEdit = optionsEditVersion;
@@ -345,10 +345,10 @@ options.addEventListener("submit", async event => {
     if (editorStopped) return;
     optionsDirty = submittedEdit !== optionsEditVersion;
     const saved = view.Settings.Revision > Number(request.get("revision"));
-    let message = "Применение подробности журнала не подтверждено.";
+    let message = "Не удалось подтвердить настройки журнала.";
     if (saved) message = optionsDirty
-      ? "Предыдущие параметры журнала применены. Для текущих нажмите «Применить подробность»."
-      : "Подробность журнала применена.";
+      ? "Применены предыдущие настройки. Для новых нажмите «Применить настройки журнала»."
+      : "Настройки журнала применены.";
     show(optionsStatus, saved ? "" : message);
     notifyAction(saved ? "success" : "warning", message, {key: optionsNoticeKey, announced: !saved && visible(optionsStatus)});
     render(view, true);
@@ -359,8 +359,8 @@ options.addEventListener("submit", async event => {
       optionsDirty = submittedEdit !== optionsEditVersion;
       render(failure.response.Diagnostics, true);
     }
-    show(optionsError, failure instanceof TypeError ? "Применение подробности не подтверждено. Проверьте сохранённое значение." : failure.message);
-    notifyFailure(failure, "Не удалось применить подробность журнала.",
+    show(optionsError, failure instanceof TypeError ? "Не удалось подтвердить изменения. Проверьте настройки журнала." : failure.message);
+    notifyFailure(failure, "Не удалось применить настройки журнала.",
       {key: optionsNoticeKey, announced: visible(optionsError)});
   } finally {
     submitting = undefined;

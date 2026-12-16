@@ -837,7 +837,7 @@ test("quick start runs EPF and dump operations with confirmation and a private c
     await expect(mode).toHaveValue("offline");
     await expect(start.locator("#dump-active")).toHaveText(folder);
     await disable.click();
-    await expect(dialog.locator("p")).toHaveText(/Источником базы останется EPF.*Чтение файлов выгрузки прекратится.*Выбор папки снимется.*Файлы останутся/);
+    await expect(dialog.locator("p")).toHaveText(/Для запросов к базе по-прежнему нужен EPF.*Чтение файлов выгрузки прекратится.*Выбор папки снимется.*Файлы останутся/);
     expect(actions.filter(item => item === "dump-action")).toHaveLength(1);
     await dialog.getByRole("button", {name: keepEPF, exact: true}).click();
     await expect(start.locator("#dump-source")).toHaveText("EPF");
@@ -1038,7 +1038,7 @@ url = "${endpoint}"`;
     await expect(page.locator('#clients [data-client="claude"]')).toHaveCount(1);
     await page.locator("#clients .service-instructions summary").click();
     const endpointGuide = page.locator("#mcp-support-endpoint");
-    await expect.soft(endpointGuide.locator("p")).toHaveText(["Адрес службы MCP для подключения по Streamable HTTP."]);
+    await expect.soft(endpointGuide.locator("p")).toHaveText(["Для подключения по Streamable HTTP укажите этот адрес в клиенте."]);
     await expect(endpointGuide.locator("p")).toBeVisible();
     const shownEndpoint = page.locator("#mcp-endpoint");
     await expect(shownEndpoint).toHaveText(endpoint);
@@ -2507,7 +2507,7 @@ test("service journal reports one late setting receipt and keeps the selected se
     const summary = journal.locator(":scope > summary");
     const setting = page.locator("#diagnostics-verbosity");
     const localStatus = page.locator("#diagnostics-options-status");
-    const toast = page.locator(".action-toast").filter({hasText: "Подробность журнала применена."});
+    const toast = page.locator(".action-toast").filter({hasText: "Настройки журнала применены."});
     await expect(page.locator("#diagnostics-events")).toContainText("Запуск службы");
     await expect(page.getByRole("heading", {name: "Источник данных", exact: true})).toBeVisible();
     await expect(page.locator("#service-source-label")).toHaveText("Подключение по HTTP не настроено");
@@ -2529,7 +2529,7 @@ test("service journal reports one late setting receipt and keeps the selected se
     const held = await holdBrowserReply(page, "diagnostics-options");
     try {
       const completed = page.waitForResponse(item => item.request().method() === "POST" && item.url().endsWith("/diagnostics-options"));
-      await page.getByRole("button", {name: "Применить подробность"}).click();
+      await page.getByRole("button", {name: "Применить настройки журнала"}).click();
       expect((await completed).ok()).toBe(true);
       await summary.click();
       await expect(journal).not.toHaveAttribute("open", "");
@@ -2553,7 +2553,7 @@ test("service journal reports one late setting receipt and keeps the selected se
     await expect(toast).toHaveCount(1);
     await expect(setting).toHaveValue("quiet");
     await expect(summary).toBeFocused();
-    const apply = page.getByRole("button", {name: "Применить подробность"});
+    const apply = page.getByRole("button", {name: "Применить настройки журнала"});
     await setting.selectOption("default");
     const delayed = await holdBrowserReply(page, "diagnostics-options");
     try {
@@ -2565,7 +2565,7 @@ test("service journal reports one late setting receipt and keeps the selected se
       await delayed.evaluate(done => done());
       await delayed.dispose();
     }
-    const previous = page.locator('.action-toast[data-kind="success"]').filter({hasText: "Предыдущие параметры журнала применены. Для текущих нажмите «Применить подробность»."});
+    const previous = page.locator('.action-toast[data-kind="success"]').filter({hasText: "Применены предыдущие настройки. Для новых нажмите «Применить настройки журнала»."});
     await expect(previous).toHaveCount(1);
     await expect(toast).toHaveCount(0);
     await expect(localStatus).toBeHidden();
@@ -2770,8 +2770,8 @@ test("return to the running service, retry the same port and keep editor actions
     await openSection(page, "service");
     const retry = page.locator("#retry");
     await expect(retry).toBeVisible();
-    await expect(page.locator("#mcp-issue")).toContainText("«Завершить службу» в её настройках, затем «Повторить запуск» здесь");
-    await expect(page.locator("#mcp-issue")).toContainText("Иначе обратитесь к специалисту");
+    await expect(page.locator("#mcp-issue")).toContainText("«Завершить службу» в её настройках. Затем нажмите «Повторить запуск» здесь");
+    await expect(page.locator("#mcp-issue")).toContainText("Проверьте, свободен ли порт");
     await page.route("**/retry", route => route.abort(), {times: 1});
     await retry.click();
     await expect(page.locator("#retry-error")).toBeVisible();
@@ -2792,7 +2792,7 @@ test("return to the running service, retry the same port and keep editor actions
       const notice = row.locator("[data-client-notice]");
       await expect(notice).toBeVisible();
       if (kind === "claude") {
-        await expect(notice).toHaveText("Прямой записи в личных настройках Claude Code нет. Не найден установленный Claude Code");
+        await expect(notice).toHaveText("Прямой записи в личных настройках Claude Code нет. Claude Code не найден");
       } else {
         await expect(notice).toContainText("Не удалось проверить настройки");
       }
@@ -5726,7 +5726,7 @@ test("ordinary absent records and a missing dump path use short actionable copy"
     await page.setViewportSize({width: 390, height: 844});
     await openEditor(page, editor.launcher, editor.app);
     await expect(page.getByRole("link", {name: "Установить расширение для HTTP-сервиса", exact: true})).toHaveCount(0);
-    await expect(page.locator(".connection-actions-help summary")).toHaveText("Инструкция для специалиста");
+    await expect(page.locator(".connection-actions-help summary")).toHaveText("Формат адреса и команда запуска");
     await expect(page.locator("#connection > #extension-install")).toBeVisible();
     await expect(page.locator("#extension-install > .hint [data-service-address]")).not.toHaveClass(/button/);
     await openSection(page, "clients");
@@ -6336,7 +6336,7 @@ test("native select menus and checkboxes keep keyboard actions in their forms", 
     await expect(debug).toBeChecked();
     await expect(debug).toBeFocused();
     const saved = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/diagnostics-options"));
-    await page.getByRole("button", {name: "Применить подробность"}).click();
+    await page.getByRole("button", {name: "Применить настройки журнала"}).click();
     expect((await saved).ok()).toBe(true);
     await page.reload();
     await expect(debug).toBeChecked();
@@ -7279,7 +7279,7 @@ test("first installation remains separate from the HTTP form", async ({page}) =>
     const lostOverview = page.waitForEvent("requestfailed", request => request.url().endsWith("/overview"));
     await page.route("**/overview", route => route.abort(), {times: 1});
     await lostOverview;
-    await expect(toast.filter({hasText: "Исход действия с расширением не подтверждён."})).toBeVisible();
+    await expect(page.locator('.action-toast[data-kind="warning"]').filter({hasText: "Результат неизвестен. Проверьте состояние расширения в базе."})).toBeVisible();
     terminal = installed;
     await expect.poll(() => terminalReads, {timeout: 15_000}).toBeGreaterThan(0);
     const installedToast = toast.filter({hasText: "Расширение установлено."});
@@ -7349,8 +7349,8 @@ test("first installation remains separate from the HTTP form", async ({page}) =>
     await expect(card).toBeHidden();
     terminal = {...installed, Revision: 4, StartRevision: 3, Applied: false,
       Summary: "Загрузка и применение уже запускались. Результат применения требует проверки."};
-    const inconclusive = "Результат не подтверждён. Проверьте квитанцию.";
-    const inconclusiveToast = toast.filter({hasText: inconclusive});
+    const inconclusive = "Результат неизвестен. Проверьте состояние расширения в базе.";
+    const inconclusiveToast = page.locator('.action-toast[data-kind="error"]').filter({hasText: inconclusive});
     await expect(inconclusiveToast).toBeVisible();
     await expect(inconclusiveToast).toHaveCount(1);
     await expect(page.locator("#extension-announcement")).toHaveText("Началась установка расширения.");
@@ -10249,7 +10249,7 @@ test("dump prepares a shared cache with measured progress and one-shot force", a
     await page.getByRole("button", {name: "Перестроить индекс"}).click();
     const kept = page.locator("#dump-advanced #dump-result");
     await expect(kept).toBeVisible();
-    await expect(kept).toContainText("Перестройка не выполнена. Действующий кеш пригоден для чтения.");
+    await expect(kept).toContainText("Индекс не перестроен. Прежний кеш доступен для чтения.");
     await expect(page.locator('.action-toast[data-kind="warning"]').filter({hasText: "Индекс не перестроен. Прежний кеш доступен."})).toHaveCount(0);
     const other = await dumpFixture(home, "SecondaryCache", 0);
     await page.getByRole("textbox", {name: "Папка выгрузки", exact: true}).fill(other);
@@ -10487,7 +10487,7 @@ test("journal preview stays bounded and follows the selected cache", async ({pag
     await page.getByRole("link", {name: "Служба MCP", exact: true}).click();
     expect(await page.locator("#diagnostics-title").evaluate(el => getComputedStyle(el).marginTop)).toBe("0px");
     await expect(page.getByLabel("Сообщения в окне")).toBeEnabled();
-    await expect(page.getByRole("button", {name: "Применить подробность"})).toHaveClass(/button-primary/);
+    await expect(page.getByRole("button", {name: "Применить настройки журнала"})).toHaveClass(/button-primary/);
     await expect(page.getByRole("button", {name: "Применить папку кеша"})).toHaveClass(/button-primary/);
     await expect(page.getByRole("link", {name: "Открыть журнал"})).toHaveClass(/button-primary/);
     for (const name of ["Обновить журнал", "Скопировать путь"]) {
@@ -10497,7 +10497,7 @@ test("journal preview stays bounded and follows the selected cache", async ({pag
     const update = page.getByRole("button", {name: "Обновить журнал"});
     await expect(page.locator("#diagnostics-events")).toContainText("Запуск службы");
     const verbosity = page.locator("#diagnostics-verbosity");
-    const applyOptions = page.getByRole("button", {name: "Применить подробность"});
+    const applyOptions = page.getByRole("button", {name: "Применить настройки журнала"});
     const optionsRevision = page.locator('#diagnostics-options input[name="revision"]');
     const previousOptions = await optionsRevision.inputValue();
     await verbosity.selectOption("quiet");
@@ -11004,7 +11004,7 @@ test("owner diagnostics retain two MCP clients across reconnect and service rest
     const setVerbosity = async value => {
       await page.getByLabel("Сообщения в окне").selectOption(value);
       const saved = page.waitForResponse(response => response.url().endsWith("/diagnostics-options"));
-      await page.getByRole("button", {name: "Применить подробность"}).click();
+      await page.getByRole("button", {name: "Применить настройки журнала"}).click();
       expect((await saved).ok()).toBe(true);
       await expect(page.locator("#diagnostics-options-status")).toBeHidden();
       await expect(page.getByLabel("Сообщения в окне")).toHaveValue(value);

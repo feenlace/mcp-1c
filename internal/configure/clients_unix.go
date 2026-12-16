@@ -68,14 +68,14 @@ func (r registration) runPlatform(ctx context.Context) registrationView {
 			return absentRegistration(configured("checked", "Записи в пользовательских настройках нет", false))
 		}
 		if errors.Is(err, os.ErrNotExist) && r.action == "remove" {
-			return absentRegistration(configured("checked", "Пользовательская запись отсутствует. Право удаления погашено", false))
+			return absentRegistration(configured("checked", "Записи уже нет. Удаление из этого окна больше недоступно", false))
 		}
 		return r.manual("Не удалось открыть личные настройки клиента", rootName)
 	}
 	rootDir, err := openClientRoot(root)
 	if err != nil {
-		view := r.manual("Нет доступа к личным настройкам клиента. Обратитесь к специалисту", root)
-		view.Details = "Каталог настроек должен принадлежать текущему пользователю и не должен разрешать запись другим пользователям."
+		view := r.manual("Нет доступа к настройкам клиента. Проверьте права на папку настроек", root)
+		view.Details = "Папка настроек должна принадлежать вам. У других пользователей не должно быть прав на запись в неё."
 		return view
 	}
 	defer rootDir.Close()

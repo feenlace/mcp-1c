@@ -517,8 +517,8 @@ function renderStart() {
   if (!active || startStep !== 4) setText("#start-announcement", "");
   const reading = latestOverview?.Clients?.find(client => client.Key === startClient)?.Passport;
   setText("#start-passport", startStep !== 4 ? "" : startMethod === "dump" ? "Ответ по файлам проверяйте в чате приложения."
-    : reading ? `Последнее подтверждённое чтение паспорта для этого источника в категории ${clientName}: ${reading}.`
-      : `Чтение паспорта для этого источника в категории ${clientName} пока не подтверждено.`);
+    : reading ? `Последний ответ на запрос паспорта этого источника из ${clientName} — ${reading}.`
+      : `Пока неизвестно, получил ли ${clientName} паспорт этого источника.`);
   startStepButtons.forEach((button, index) => {
     const step = index + 1;
     const row = button.parentElement;
@@ -1297,7 +1297,7 @@ async function changeEPF(action, values) {
       if (!saved) notifyAction("warning", "Сохранение параметров EPF не подтверждено.");
       else if (!restarting) notifyAction("success", "Параметры EPF сохранены.");
       else if (epfReady) notifyAction("success", "EPF перезапущен. Подключите обработку с новым кодом.");
-      else notifyAction("warning", "Параметры EPF сохранены. Готовность слушателя не подтверждена.");
+      else notifyAction("warning", "Параметры EPF сохранены. Пока неизвестно, принимает ли служба подключения.");
       showEPFOptions(data.EPFOptions, submittedEdit !== epfOptionsEdit);
     }
     const refreshed = await refreshOverview();
@@ -1648,7 +1648,7 @@ function showExtensionPreview(data, selection) {
 
 function showExtensionError(failure) {
   return showExtensionPreview({FieldErrors: failure.response?.FieldErrors,
-    Summary: failure instanceof TypeError ? "Результат действия с расширением не подтверждён. Сверьте квитанцию перед повтором." : failure.message});
+    Summary: failure instanceof TypeError ? "Не удалось получить результат. Перед повтором проверьте состояние расширения в базе." : failure.message});
 }
 
 function extensionToast(kind, message, key) {
@@ -1669,7 +1669,7 @@ function extensionCheckNotice(kind, fieldErrors, fallback) {
 function extensionUnconfirmed() {
   if (!extensionOwn || extensionOwn.warned) return;
   extensionOwn.warned = true;
-  extensionToast("warning", "Исход действия с расширением не подтверждён. Проверьте квитанцию.", extensionOwn.key);
+  extensionToast("warning", "Результат неизвестен. Проверьте состояние расширения в базе.", extensionOwn.key);
 }
 
 function observeExtensionOperation(operation) {
@@ -1683,7 +1683,7 @@ function observeExtensionOperation(operation) {
   const {key, copy} = extensionOwn;
   if (operation.Applied) extensionToast("success", copy[1], key);
   else if (operation.Unchanged) extensionToast("info", "Изменения расширения не потребовались.", key);
-  else extensionToast("error", "Результат не подтверждён. Проверьте квитанцию.", key);
+  else extensionToast("error", "Результат неизвестен. Проверьте состояние расширения в базе.", key);
   extensionOwn = undefined;
 }
 
@@ -1966,9 +1966,9 @@ if (claudeCutover) {
   const buttons = [...claudeCutover.querySelectorAll("[data-claude-action]")];
   const result = claudeCutover.querySelector("[data-claude-result]");
   const messages = {
-    pending: "Переход не завершён. Старое подключение доступно. Перезапустите Claude Code в обычном профиле и попросите прочитать сведения о базе через feenlace-1c.",
+    pending: "Переход не завершён. Прежнее подключение доступно. Перезапустите Claude Code в обычном профиле и запросите в чате сведения о базе через feenlace-1c.",
     "ready-to-retire": "Сведения о базе получены через feenlace-1c. Можно отключить прежнее подключение Marketplace.",
-    "verify-new-chat": "Отключение старого подключения принято. Перезапустите Claude Code в обычном профиле и снова попросите прочитать сведения о базе через feenlace-1c.",
+    "verify-new-chat": "Запрос на отключение прежнего подключения принят. Перезапустите Claude Code в обычном профиле и снова запросите в чате сведения о базе через feenlace-1c.",
     complete: "Переход завершён. Для настроек используйте созданный ярлык.",
     cancelled: "",
     existing: "HTTP-подключение уже отвечает. Существующая запись и прежнее подключение Marketplace сохранены.",

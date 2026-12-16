@@ -385,7 +385,7 @@ func saveClaudeCutover(path string, saved claudeCutoverReceipt) error {
 }
 
 var errClaudeTarget = errors.New("Не удалось подтвердить профиль, настройки или пакет Claude Code")
-var errClaudeExisting = errors.New("HTTP-подключение уже настроено. Оно сохранено. Автоматический переход для этой записи недоступен")
+var errClaudeExisting = errors.New("HTTP-подключение уже настроено и останется без изменений. Для этой записи автоматический переход недоступен")
 var errClaudePending = errors.New("Подключение Claude Code не завершено. Повторите проверку")
 
 type claudeCutoverCLI struct {

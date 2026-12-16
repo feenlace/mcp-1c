@@ -260,7 +260,7 @@ func (r registration) runClaude(home, override string, installed bool) (view reg
 		return nameError(configured("failed", "Имя уже занято в Claude Code. Выберите другое имя", false))
 	case r.action == "status":
 		if !installed && (legacy == "" || legacy == r.endpoint) {
-			return absentRegistration(r.manual("Прямой записи в личных настройках Claude Code нет. Не найден установленный Claude Code", target.path))
+			return absentRegistration(r.manual("Прямой записи в личных настройках Claude Code нет. Claude Code не найден", target.path))
 		}
 		return absentRegistration(r.claudeDirectView("checked", "Прямой записи в личных настройках Claude Code нет", false, legacy))
 	case r.action == "add" && legacy != "" && legacy != r.endpoint:
@@ -268,7 +268,7 @@ func (r registration) runClaude(home, override string, installed bool) (view reg
 	}
 	if r.action == "add" {
 		if !installed {
-			return r.manual("Не найден установленный Claude Code", target.path)
+			return r.manual("Claude Code не найден", target.path)
 		}
 		if !r.listenerReady() {
 			return configured("failed", "Служба недоступна. Проверьте её состояние в этом окне", false)
