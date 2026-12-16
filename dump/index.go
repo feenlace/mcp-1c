@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	stdunicode "unicode"
 
 	"github.com/blevesearch/bleve/v2"
 	"github.com/blevesearch/bleve/v2/analysis/token/lowercase"
@@ -352,6 +353,12 @@ type cachedModule struct {
 	content  string
 	stamp    fileStamp
 	fromFile bool
+	source   moduleFileSource
+}
+
+type moduleFileSource struct {
+	path   string
+	notice *attachmentNotice
 }
 
 // resolveReal returns the absolute, fully symlink-resolved form of p. It returns
@@ -1545,27 +1552,12 @@ func (idx *Index) GetContent(id string) (string, bool) {
 	// from a macOS path) resolves against the NFC-keyed maps. No-op on NFC input.
 	id = NFC(id)
 
-	idx.mu.RLock()
-	path, hasPath := idx.pathByName[id]
-	idx.mu.RUnlock()
-
-	// Fast path: serve the cached copy, but only while it still describes the
-	// file it came from.
-	idx.contentMu.RLock()
-	entry, cached := idx.contentByName[id]
-	idx.contentMu.RUnlock()
-	if cached {
-		if !entry.fromFile || !hasPath {
-			// Runtime-ingested document: nothing on disk to compare against.
-			return entry.content, true
-		}
-		if stamp, ok := statStamp(path); ok && stamp == entry.stamp {
-			return entry.content, true
-		}
-		// The file moved on (or vanished): fall through and re-read it.
+	source, content, found := idx.cachedContent(id)
+	if found {
+		return content, true
 	}
-
-	if !hasPath {
+	path := source.path
+	if path == "" {
 		return "", false
 	}
 
@@ -1608,18 +1600,48 @@ func (idx *Index) GetContent(id string) (string, bool) {
 		}
 		return "", false
 	}
-	content, stamp := stripBOM(string(sampled.data)), sampled.stamp
+	return idx.publishFileContent(id, source, stripBOM(string(sampled.data)), sampled.stamp), true
+}
 
+func (idx *Index) cachedContent(id string) (moduleFileSource, string, bool) {
+	idx.mu.RLock()
+	source := moduleFileSource{path: idx.pathByName[id], notice: idx.attachmentNotice}
+	idx.contentMu.RLock()
+	entry, cached := idx.contentByName[id]
+	idx.contentMu.RUnlock()
+	idx.mu.RUnlock()
+	if cached {
+		if !entry.fromFile {
+			return source, entry.content, true
+		}
+		if source.path != "" && entry.source == source {
+			if stamp, ok := statStamp(source.path); ok && stamp == entry.stamp {
+				return source, entry.content, true
+			}
+		}
+	}
+	return source, "", false
+}
+
+// publishFileContent prevents a read started under a previous attachment from
+// repopulating the current cache after a reload cleared it.
+func (idx *Index) publishFileContent(id string, source moduleFileSource, content string, stamp fileStamp) string {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
 	idx.contentMu.Lock()
 	defer idx.contentMu.Unlock()
-	// Double-check: another goroutine may have populated the cache meanwhile.
-	// Keep what it stored when that entry is a runtime document or already the
-	// same revision; replace it only when it is a superseded file revision.
-	if existing, ok := idx.contentByName[id]; ok && (!existing.fromFile || existing.stamp == stamp) {
-		return existing.content, true
+	entry, cached := idx.contentByName[id]
+	if cached && !entry.fromFile {
+		return entry.content
 	}
-	idx.contentByName[id] = cachedModule{content: content, stamp: stamp, fromFile: true}
-	return content, true
+	if source.path == "" || source.path != idx.pathByName[id] || source.notice != idx.attachmentNotice {
+		return content
+	}
+	if cached && entry.source == source && entry.stamp == stamp {
+		return entry.content
+	}
+	idx.contentByName[id] = cachedModule{content: content, stamp: stamp, fromFile: true, source: source}
+	return content
 }
 
 // loadedModule holds the result of reading a single .bsl file.
@@ -2642,11 +2664,11 @@ func (idx *Index) loadBSLFiles(dir string) error {
 	}
 	for m := range results {
 		idx.names = append(idx.names, m.name)
-		idx.contentByName[m.name] = cachedModule{content: m.content, stamp: m.stamp, fromFile: true}
 		idx.pathToDocID[m.relPath] = m.name
 		// Also store absolute path for lazy-load compatibility.
 		absPath := filepath.Join(dir, filepath.FromSlash(m.relPath))
 		idx.pathByName[m.name] = absPath
+		idx.contentByName[m.name] = cachedModule{content: m.content, stamp: m.stamp, fromFile: true, source: moduleFileSource{path: absPath}}
 	}
 
 	// Workers finish in nondeterministic timing order, so the resulting
@@ -2781,25 +2803,12 @@ func (idx *Index) installBSLPaths(dir string, paths []string, ids map[string]str
 // visits EVERY candidate, so one locked file used to add readRetryDelay to every
 // scan of the whole dump rather than to one lookup.
 func (idx *Index) contentForScan(name string) (string, bool) {
-	idx.mu.RLock()
-	path, hasPath := idx.pathByName[name]
-	idx.mu.RUnlock()
-
-	idx.contentMu.RLock()
-	entry, cached := idx.contentByName[name]
-	idx.contentMu.RUnlock()
-	if cached {
-		if !entry.fromFile || !hasPath {
-			// Runtime-ingested document: nothing on disk to compare against.
-			return entry.content, true
-		}
-		if stamp, ok := statStamp(path); ok && stamp == entry.stamp {
-			return entry.content, true
-		}
-		// Superseded revision: fall through to a fresh read of the file.
+	source, content, found := idx.cachedContent(name)
+	if found {
+		return content, true
 	}
-
-	if !hasPath {
+	path := source.path
+	if path == "" {
 		return "", false
 	}
 
@@ -3193,11 +3202,11 @@ func (idx *Index) DeleteDoc(id string) error {
 		}
 	}
 
+	idx.mu.Lock()
 	idx.contentMu.Lock()
 	delete(idx.contentByName, id)
 	idx.contentMu.Unlock()
 
-	idx.mu.Lock()
 	delete(idx.pathByName, id)
 	delete(idx.overlayMeta, id)
 	if idx.pathIndex != nil {
@@ -3236,6 +3245,68 @@ func (idx *Index) SearchWithSelection(params SearchParams) ([]Match, SearchStats
 	var selection SearchSelection
 	matches, stats, err := idx.searchWithSelection(params, &selection)
 	return matches, stats, selection, err
+}
+
+// SearchResultPaths returns unambiguous dump-relative file paths for shown
+// matches from a search on this index. A retired selection has no paths.
+func (idx *Index) SearchResultPaths(selection SearchSelection, matches []Match) map[string]string {
+	if len(matches) == 0 {
+		return nil
+	}
+	root, err := filepath.Abs(idx.dir)
+	if err != nil {
+		return nil
+	}
+
+	idx.mu.RLock()
+	if selection.notice != idx.attachmentNotice {
+		idx.mu.RUnlock()
+		return nil
+	}
+	idx.contentMu.RLock()
+	paths := make(map[string]string, len(matches))
+	for _, match := range matches {
+		id := match.Module
+		if _, seen := paths[id]; seen {
+			continue
+		}
+		paths[id] = ""
+		path := idx.pathByName[id]
+		if path == "" || idx.KeyMultiplicity(id) != 1 {
+			continue
+		}
+		if entry, ok := idx.contentByName[id]; ok && !entry.fromFile {
+			continue
+		}
+		base := idx.dir
+		if filepath.IsAbs(path) {
+			base = root
+		}
+		rel, err := filepath.Rel(base, path)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		if validSearchResultPath(rel) && idx.pathToDocID[rel] == id {
+			paths[id] = rel
+		}
+	}
+	idx.contentMu.RUnlock()
+	idx.mu.RUnlock()
+
+	for id, rel := range paths {
+		if rel == "" || !pathWithinRoot(root, filepath.Join(root, filepath.FromSlash(rel))) {
+			delete(paths, id)
+		}
+	}
+	return paths
+}
+
+func validSearchResultPath(rel string) bool {
+	// Reject drive spellings even on hosts where filepath treats them as names.
+	drive := len(rel) >= 2 && rel[1] == ':' && ('a' <= rel[0] && rel[0] <= 'z' || 'A' <= rel[0] && rel[0] <= 'Z')
+	return !drive && fs.ValidPath(rel) && isBSLName(rel) && !strings.ContainsAny(rel, "\\\u2028\u2029") &&
+		strings.IndexFunc(rel, stdunicode.IsControl) < 0
 }
 
 func (idx *Index) searchWithSelection(params SearchParams, selection *SearchSelection) ([]Match, SearchStats, error) {
@@ -3980,7 +4051,7 @@ func (idx *Index) loadFromManifestAndDiff(cacheDir string, manifest *Manifest, u
 
 		manifest.Files[file.rel] = FileEntry{ModTime: file.stamp.modTime, Size: file.stamp.size, DocID: docID}
 		idx.contentMu.Lock()
-		idx.contentByName[docID] = cachedModule{content: file.content, stamp: file.stamp, fromFile: true}
+		idx.contentByName[docID] = cachedModule{content: file.content, stamp: file.stamp, fromFile: true, source: moduleFileSource{path: file.path}}
 		idx.contentMu.Unlock()
 	}
 
@@ -4304,7 +4375,7 @@ func (idx *Index) applyIncrementalUpdate(cacheDir string) error {
 		// Pre-warm content cache for recently changed files.
 		idx.contentMu.Lock()
 		if stamped {
-			idx.contentByName[docID] = cachedModule{content: content, stamp: stamp, fromFile: true}
+			idx.contentByName[docID] = cachedModule{content: content, stamp: stamp, fromFile: true, source: moduleFileSource{path: absPath}}
 		} else {
 			// Revision unknown, so this copy could never be revalidated: drop any
 			// cached entry and let the next read go to disk.

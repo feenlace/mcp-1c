@@ -474,6 +474,112 @@ func mkBSL(t *testing.T, base, relPath, content string) {
 	}
 }
 
+func TestSearchCodeIssue99FilePaths(t *testing.T) {
+	root := t.TempDir()
+	mkBSL(t, root, "Configuration.xml", `<MetaDataObject><Configuration><Properties><ScriptVariant>English</ScriptVariant></Properties></Configuration></MetaDataObject>`)
+	const formPath = "BusinessProcesses/Job/Forms/BusinessProcessForm/Ext/Form/Module.bsl"
+	const formID = "БизнесПроцесс.Job.Форма.BusinessProcessForm.МодульФормы"
+	mkBSL(t, root, formPath, strings.Repeat("\n", 47)+"Procedure Refresh()\nEndProcedure\n")
+	const basePath = "Папка ` проекта/CommonModules/Основная/Ext/Module.bsl"
+	const peerPath = "peer/CommonModules/Основная/Ext/Module.bsl"
+	const extPath = "addon/CommonModules/Основная/Ext/Module.bsl"
+	const mixedCasePath = "CommonModules/Маркер/Ext/mOdUlE.bSl"
+	const needle = "Issue99SharedNeedle"
+	mkBSL(t, root, "addon/Configuration.xml", `<MetaDataObject><Configuration><Properties><ObjectBelonging>Adopted</ObjectBelonging><Name>Issue99Extension</Name></Properties></Configuration></MetaDataObject>`)
+	mkBSL(t, root, basePath, "// "+needle+" BaseMarker\n// "+needle+" SecondLine\n")
+	mkBSL(t, root, peerPath, "// "+needle+" PeerMarker\n")
+	mkBSL(t, root, extPath, "// "+needle+" ExtMarker\n")
+	mkBSL(t, root, mixedCasePath, "// Issue99MixedCase\n")
+
+	eachIndexAndMode(t, root, func(t *testing.T, index *dump.Index, mode string) {
+		text := searchCodeText(t, index, map[string]any{"query": "Refresh", "mode": mode})
+		heading := "### `" + formID + "` (строка 48)\n"
+		if !strings.Contains(text, heading) || !strings.Contains(text, "Procedure Refresh()") {
+			t.Fatalf("expected the original module, line and context:\n%s", text)
+		}
+		if !strings.Contains(text, heading+"Файл в выгрузке `"+formPath+"`\n") {
+			t.Errorf("missing the exact path under the original heading:\n%s", text)
+		}
+		mixed := searchCodeText(t, index, map[string]any{"query": "Issue99MixedCase", "mode": mode})
+		if searchRenderedMatches(mixed) != 1 || !strings.Contains(mixed, "Файл в выгрузке `"+mixedCasePath+"`\n") || !strings.Contains(mixed, "// Issue99MixedCase") {
+			t.Fatalf("result did not preserve the file name's case:\n%s", mixed)
+		}
+
+		text = searchCodeText(t, index, map[string]any{"query": needle, "mode": mode})
+		matches, stats, err := index.SearchWithStats(dump.SearchParams{Query: needle, Mode: dump.SearchMode(mode)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantPaths := map[string]string{"BaseMarker": basePath, "PeerMarker": peerPath, "ExtMarker": extPath}
+		wantCount := 4
+		if mode == "smart" {
+			wantCount = 3
+		}
+		if len(matches) != wantCount || searchRenderedMatches(text) != wantCount || !strings.Contains(text, wrappedMarker) {
+			t.Fatalf("expected %d matches with the wrapped-path notice:\n%s", wantCount, text)
+		}
+		if mode == "smart" && !strings.Contains(text, "строк с совпадениями в модуле: 2") {
+			t.Fatalf("missing smart line count:\n%s", text)
+		}
+		var withoutPaths strings.Builder
+		for i, row := range strings.Split(text, "\n### ") {
+			if i == 0 {
+				withoutPaths.WriteString(row)
+				continue
+			}
+			match := matches[i-1]
+			heading, body, _ := strings.Cut(row, "\n")
+			pathLine, source, _ := strings.Cut(body, "\n")
+			wantPath := ""
+			for marker, path := range wantPaths {
+				if strings.Contains(match.Context, marker) && strings.Contains(source, marker) {
+					wantPath = path
+					break
+				}
+			}
+			if wantPath == "" || pathLine != "Файл в выгрузке "+inlineCode(wantPath) {
+				t.Fatalf("wrong path for %s / line %d, want %q:\n%s", match.Module, match.Line, wantPath, row)
+			}
+			if wantPath == basePath && pathLine != "Файл в выгрузке ``"+basePath+"``" {
+				t.Fatalf("backtick in file name escaped its code span: %q", pathLine)
+			}
+			if wantPath == extPath && !strings.HasPrefix(match.Module, "ext.Issue99Extension.") {
+				t.Fatalf("extension key changed: %q", match.Module)
+			}
+			if wantPath != extPath && !strings.Contains(match.Module, "@/") {
+				t.Fatalf("base module lost its collision qualifier: %q", match.Module)
+			}
+			withoutPaths.WriteString("\n### " + heading + "\n" + source)
+		}
+		original := FormatSearchResultWithStats(matches, stats, needle, dump.SearchMode(mode), nil)
+		if !strings.HasSuffix(withoutPaths.String(), original) {
+			t.Fatalf("paths changed the original answer:\n%s", text)
+		}
+
+		filtered := searchCodeText(t, index, map[string]any{
+			"query": needle, "mode": mode, "namespace": "ext", "category": "CommonModule", "module": "Module",
+		})
+		if searchRenderedMatches(filtered) != 1 || !strings.Contains(filtered, "Файл в выгрузке `"+extPath+"`\n") || strings.Contains(filtered, "BaseMarker") || strings.Contains(filtered, "PeerMarker") {
+			t.Fatalf("filter did not keep just the extension and its path:\n%s", filtered)
+		}
+	})
+
+	t.Run("UnlocatedLine", func(t *testing.T) {
+		matches := []dump.Match{{Module: formID}}
+		stats := dump.SearchStats{Total: 1}
+		decorate := func(id string) MatchDisplay { return MatchDisplay{Prefix: "[Тест] ", DisplayName: id} }
+		plain := FormatSearchResultWithStats(matches, stats, "Refresh", dump.SearchModeSmart, decorate)
+		if plain != FormatSearchResult(matches, 1, "Refresh", dump.SearchModeSmart, decorate) || strings.Contains(plain, "Файл в выгрузке") {
+			t.Fatalf("direct formatting changed:\n%s", plain)
+		}
+		withPath := formatSearchResultWithPaths(matches, stats, "Refresh", dump.SearchModeSmart, decorate, map[string]string{formID: formPath})
+		line := "Файл в выгрузке `" + formPath + "`\n"
+		if !strings.Contains(withPath, "(строка не определена)\n"+line) || strings.Replace(withPath, line, "", 1) != plain || strings.Contains(withPath, "```bsl") {
+			t.Fatalf("path changed the unlocated-line result:\n%s", withPath)
+		}
+	})
+}
+
 // searchCodeText runs search_code over index and returns the rendered answer.
 func searchCodeText(t *testing.T, index *dump.Index, args map[string]any) string {
 	t.Helper()

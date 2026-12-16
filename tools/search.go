@@ -36,6 +36,7 @@ func SearchCodeTool() *mcp.Tool {
 			"BSL-синонимы: поиск по английским именам находит русские и наоборот " +
 			"(StrFind -> СтрНайти, Procedure -> Процедура). " +
 			"Работает по локальной выгрузке конфигурации (DumpConfigToFiles). " +
+			"Если для совпадения удалось однозначно определить файл, под именем модуля указан путь относительно каталога --dump с разделителем «/». " +
 			"Режим smart находит модули, где встречается хотя бы одно слово запроса или его BSL-синоним. " +
 			"Регистр не важен, но словоформа должна совпасть, а смысл фразы он не ищет, поэтому в query передавай имена и слова так, как они написаны в коде. " +
 			"Точка между двумя буквами русского или латинского алфавита слово не делит: модуль, где Номенклатура стоит только внутри имён вроде Справочники.Номенклатура.НайтиПоКоду, по запросу Номенклатура этот режим не находит, а такие вхождения находит режим exact.",
@@ -185,7 +186,8 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 
 		body := emptyIndexMessage
 		if stats.Total != 0 || !selection.Empty() {
-			body = FormatSearchResultWithStats(matches, stats, input.Query, mode, nil)
+			paths := index.SearchResultPaths(selection, matches)
+			body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths)
 		}
 		result := textResult(body)
 		if notice := searchFreshnessNotice(selection.Freshness()); notice != "" {
@@ -318,6 +320,10 @@ const smartOneLinePerModuleNote = "> Режим smart ранжирует мод�
 // The fenced module body is the one change that is NOT in this list, because it is
 // byte-identical on a body carrying no backtick; see tools/toolerror.go:fencedAs.
 func FormatSearchResultWithStats(matches []dump.Match, stats dump.SearchStats, query string, mode dump.SearchMode, displayFn MatchDisplayFunc) string {
+	return formatSearchResultWithPaths(matches, stats, query, mode, displayFn, nil)
+}
+
+func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, query string, mode dump.SearchMode, displayFn MatchDisplayFunc, paths map[string]string) string {
 	var b strings.Builder
 	noun := countNoun(stats.Unit, mode)
 
@@ -400,6 +406,9 @@ func FormatSearchResultWithStats(matches []dump.Match, stats dump.SearchStats, q
 		// queries, and on no scale a reader can act on. The ranking it expressed is
 		// still in the answer, as the ORDER of the rows, which is now deterministic.
 		b.WriteString(searchHitHeading(prefix, displayName, lineLabel))
+		if path := paths[m.Module]; path != "" {
+			b.WriteString("Файл в выгрузке " + inlineCode(path) + "\n")
+		}
 
 		if m.Line == 0 {
 			b.WriteString("Модуль найден полнотекстовым поиском, точная строка в текущем содержимом файла не определена.\n\n")
