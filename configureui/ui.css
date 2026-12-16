@@ -1,3 +1,66 @@
+.disclosure { margin-top: 16px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface); }
+.disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--muted);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  list-style: none;
+  cursor: pointer;
+}
+.disclosure > summary::-webkit-details-marker { display: none; }
+.disclosure > summary::before {
+  content: "";
+  flex: 0 0 7px;
+  align-self: flex-start;
+  height: 7px;
+  margin-block-start: calc(.75em - 3.5px);
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(0) rotate(-45deg);
+}
+.disclosure[open] > summary { border-radius: 9px 9px 0 0; }
+.disclosure[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.section-help { position: relative; }
+.section-help:has(> details[hidden]) { display: none; }
+.section-help > .help-trigger { position: absolute; top: 6px; right: 9px; }
+.section-help > details.disclosure > summary { padding-right: 43px; }
+.resizing { overflow: clip; overflow-clip-margin: 4px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .disclosure:not(.instant-reveal) > summary { transition: border-radius 220ms ease; }
+  .disclosure:not(.instant-reveal) > summary::before { transition: transform 220ms ease; }
+  .native-disclosure { interpolate-size: allow-keywords; }
+  .native-disclosure::details-content {
+    block-size: 0;
+    overflow: clip;
+    transition: block-size 220ms ease;
+  }
+  .native-disclosure[open]::details-content { block-size: auto; }
+  .native-disclosure:not([open]) > :not(summary) { interactivity: inert; }
+  .native-disclosure:not([open])::details-content {
+    transition: block-size 220ms ease, content-visibility 220ms allow-discrete;
+  }
+  .grid-disclosure::details-content {
+    display: grid;
+    grid-template-rows: minmax(0, 0fr);
+    content-visibility: visible;
+    visibility: hidden;
+    overflow: clip;
+    transition: grid-template-rows 220ms ease, visibility 220ms;
+  }
+  .grid-disclosure[open]::details-content {
+    grid-template-rows: minmax(0, 1fr);
+    visibility: visible;
+    transition-property: grid-template-rows;
+  }
+  :is(.native-disclosure, .grid-disclosure).instant-reveal::details-content { transition: none; }
+}
+
 :root {
   color-scheme: light;
   --canvas: #f4f5fa;

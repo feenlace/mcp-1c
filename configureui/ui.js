@@ -526,6 +526,104 @@ theme.addEventListener("click", async () => {
   }
 });
 
+const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
+const moving = new Map();
+
+function stopMotion(shell) {
+  const active = moving.get(shell);
+  if (!active) return;
+  moving.delete(shell);
+  active.resize.disconnect();
+  active.size?.cancel();
+  active.fade?.cancel();
+  shell.classList.remove("resizing");
+}
+
+motionPreference.addEventListener("change", () => {
+  if (motionPreference.matches) for (const shell of moving.keys()) stopMotion(shell);
+});
+
+// The content changes immediately. Only its container keeps the previous frame's height.
+export function updateFeedback(shell, render, fresh = false, from = shell.getBoundingClientRect().height) {
+  render();
+  if (motionPreference.matches || !shell.isConnected || shell.closest(".instant-reveal, [hidden], details:not([open]) > :not(summary)")) {
+    stopMotion(shell);
+    return;
+  }
+  const body = shell.lastElementChild;
+  const previous = moving.get(shell);
+  if (previous && !fresh && previous.body === body && previous.height === body.offsetHeight) return;
+  stopMotion(shell);
+  if (!shell.getClientRects().length || shell.parentElement.closest(".resizing")) return;
+  const to = shell.getBoundingClientRect().height;
+  const resize = Math.abs(to - from) > .5;
+  if (!resize && !fresh) return;
+  const active = {body, height: body.offsetHeight};
+  moving.set(shell, active);
+  const finish = () => {
+    if (moving.get(shell) === active) stopMotion(shell);
+  };
+  active.resize = new ResizeObserver(() => {
+    if (moving.get(shell) !== active) return;
+    if (!shell.isConnected) return finish();
+    if (body.offsetHeight !== active.height) updateFeedback(shell, () => {});
+  });
+  active.resize.observe(body);
+  if (fresh) active.fade = body.animate([{opacity: .25}, {opacity: 1}], {duration: 160, easing: "ease-out"});
+  if (resize) {
+    shell.classList.add("resizing");
+    active.size = shell.animate([{height: from + "px"}, {height: to + "px"}], {duration: 220, easing: "ease"});
+  }
+  (active.size || active.fade).onfinish = finish;
+}
+
+// Native toggle can coalesce a close and reopen. A read belongs to one opening only.
+export function watchDisclosure(details, clear, load) {
+  const summary = details.firstElementChild;
+  const body = details.lastElementChild;
+  let from;
+  summary.addEventListener("click", event => {
+    if (event.defaultPrevented) return;
+    from = details.getBoundingClientRect().height;
+    requestAnimationFrame(() => { from = undefined; });
+  });
+  new MutationObserver(records => {
+    if (records.some(record => record.oldValue !== null)) clear();
+    body.inert = !details.open;
+    if (details.open) load();
+    if (from !== undefined) updateFeedback(details, () => {}, false, from);
+    else stopMotion(details);
+    from = undefined;
+  }).observe(details, {attributeFilter: ["open"], attributeOldValue: true});
+  body.inert = !details.open;
+}
+
+export function installDisclosureMotion(root) {
+  if (!CSS.supports("selector(details::details-content)")) return;
+  const native = CSS.supports("interpolate-size: allow-keywords") && CSS.supports("transition-behavior: allow-discrete") &&
+    CSS.supports("interactivity: inert");
+  if (!native && (!CSS.supports("content-visibility: visible") ||
+      !CSS.supports("grid-template-rows: minmax(0, 0fr)") || !("inert" in HTMLElement.prototype))) return;
+  const selector = "details.disclosure, details#connection-method, details[data-animate-disclosure]";
+  for (const details of root.matches?.(selector) ? [root] : root.querySelectorAll(selector)) {
+    if (details.matches(".grid-disclosure, .native-disclosure, [data-dynamic-disclosure]") ||
+        details.firstElementChild?.localName !== "summary") continue;
+    if (native) {
+      details.classList.add("native-disclosure");
+      continue;
+    }
+    if (details.children.length !== 2) continue;
+    const body = details.lastElementChild;
+    const sync = () => {
+      if (!details.open && body.contains(document.activeElement)) details.firstElementChild.focus({preventScroll: true});
+      body.inert = !details.open;
+    };
+    sync();
+    details.classList.add("grid-disclosure");
+    new MutationObserver(sync).observe(details, {attributeFilter: ["open"]});
+  }
+}
+
 export function installFieldHelp(document, selectControl) {
   let active, closing;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -559,9 +657,9 @@ export function installFieldHelp(document, selectControl) {
     active.anchor = button.getBoundingClientRect();
     const {left, width} = active.anchor;
     // A wrapped code may be taller than its copy button. Leave all its lines visible.
-    const group = button.closest(".epf-code-line")?.parentElement.getBoundingClientRect() || active.anchor;
+    const group = input?.matches("summary") ? input.getBoundingClientRect() : button.closest(".epf-code-line")?.parentElement.getBoundingClientRect() || active.anchor;
     const top = group.top;
-    const bottom = input ? selectControl(input).getBoundingClientRect().bottom : group.bottom;
+    const bottom = input && !input.matches("summary") ? selectControl(input).getBoundingClientRect().bottom : group.bottom;
     const x = view.offsetLeft, y = view.offsetTop;
     const above = top - y - 20, below = y + view.height - bottom - 20;
     if (input) tip.style.width = Math.min(332, view.width - 24) + "px";
@@ -593,13 +691,24 @@ export function installFieldHelp(document, selectControl) {
     button.addEventListener("click", close);
   }
   for (const input of document.querySelectorAll("[data-help]")) {
-    const label = input.labels?.[0] || document.getElementById(input.dataset.helpLabel);
+    const section = input.matches("summary");
+    const label = section ? input : input.labels?.[0] || document.getElementById(input.dataset.helpLabel);
     const caption = document.createElement("div");
     const button = document.createElement("button");
     const tip = document.createElement("span");
-    caption.className = "field-caption";
-    label.before(caption);
-    caption.append(label, button, tip);
+    if (section) {
+      const details = input.parentElement;
+      caption.className = "section-help";
+      details.before(caption);
+      caption.append(details, button, tip);
+      details.addEventListener("dismiss-help", () => {
+        if (active?.button === button || closing?.button === button) dismiss();
+      });
+    } else {
+      caption.className = "field-caption";
+      label.before(caption);
+      caption.append(label, button, tip);
+    }
     tip.className = "hint field-help";
     tip.id = input.dataset.helpId || input.id + "-help";
     tip.textContent = input.dataset.help;
@@ -610,7 +719,7 @@ export function installFieldHelp(document, selectControl) {
     button.type = "button";
     button.className = "help-trigger";
     button.textContent = "?";
-    button.setAttribute("aria-label", "Пояснение к полю «" + label.textContent + "»");
+    button.setAttribute("aria-label", section ? "Пояснение к разделу „" + label.textContent + "“" : "Пояснение к полю «" + label.textContent + "»");
     button.setAttribute("aria-controls", tip.id);
     button.setAttribute("aria-expanded", "false");
     button.addEventListener("click", () => {
