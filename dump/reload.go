@@ -226,6 +226,9 @@ func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err e
 		report := joined.report
 		report.Elapsed = time.Since(start)
 		if joined.err == nil {
+			if notice != nil && sigBefore == input.sig && idx.ctx.Err() == nil {
+				notice.recordCheck(input.checkTime())
+			}
 			idx.writeReloadMapping(cacheDir, before, report.Elapsed)
 		}
 		return report, joined.err
@@ -233,6 +236,9 @@ func (idx *Index) ReloadContext(ctx context.Context) (report ReloadReport, err e
 
 	if sigBefore != "" && input.sig == sigBefore {
 		rep.Elapsed = time.Since(start)
+		if idx.ctx.Err() == nil {
+			notice.recordCheck(input.checkTime())
+		}
 		notice.status.Store(uint32(SearchCurrent))
 		idx.writeReloadMapping(cacheDir, before, rep.Elapsed)
 		return rep, nil
@@ -356,7 +362,7 @@ func (idx *Index) activateGeneration(input generationInput, cacheDir string, rep
 	}
 
 	oldShards, oldReg, activeCount, err := idx.swapGeneration(input.context(), automatic, sigAfter, shards, reg,
-		names, pathByName, pathToDocID, NewPathIndexWithFiles(names, pathByName), input.layout)
+		names, pathByName, pathToDocID, NewPathIndexWithFiles(names, pathByName), input.layout, input.checkTime())
 	if err != nil {
 		for _, shard := range shards {
 			_ = shard.Close()
@@ -429,6 +435,7 @@ func (idx *Index) swapGeneration(
 	pathByName, pathToDocID map[string]string,
 	pathIndex *PathIndex,
 	layout extensionLayout,
+	checkedAt time.Time,
 ) (oldShards []bleve.Index, oldReg *readerRegistration, activeCount int, err error) {
 	idx.mu.Lock()
 	if err := ctx.Err(); err != nil {
@@ -460,6 +467,7 @@ func (idx *Index) swapGeneration(
 		idx.attachmentNotice.status.Store(uint32(SearchRetired))
 	}
 	idx.attachmentNotice = &attachmentNotice{}
+	idx.attachmentNotice.recordCheck(checkedAt)
 	idx.gensig = gensig
 	idx.names = names
 	idx.pathByName = pathByName

@@ -189,12 +189,29 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 			paths := index.SearchResultPaths(selection, matches)
 			body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths)
 		}
+		freshness := selection.Freshness()
+		if freshness == dump.SearchCurrent && !selection.Empty() && stats.Total == 0 && len(matches) == 0 && stats.Unreadable == 0 && stats.Unscanned == 0 {
+			age, known := selection.CheckAge()
+			body += "\n" + searchCheckHint(age, known)
+		}
 		result := textResult(body)
-		if notice := searchFreshnessNotice(selection.Freshness()); notice != "" {
+		if notice := searchFreshnessNotice(freshness); notice != "" {
 			result = prependNotice(result, notice)
 		}
 		return result, nil
 	}))
+}
+
+func searchCheckHint(age time.Duration, known bool) string {
+	message := "Время последней сверки индекса с выгрузкой неизвестно."
+	if known {
+		if age < time.Second {
+			message = "Состав выгрузки сверяли с индексом менее секунды назад."
+		} else {
+			message = fmt.Sprintf("Состав выгрузки сверяли с индексом %d с назад.", age/time.Second)
+		}
+	}
+	return message + " Если выгрузку недавно обновили, после завершения выгрузки вызовите reload_dump и повторите поиск.\n"
 }
 
 func searchFreshnessNotice(status dump.SearchFreshness) string {

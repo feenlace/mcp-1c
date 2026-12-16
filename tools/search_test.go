@@ -1123,3 +1123,120 @@ func TestSearchCodeInitialWaitCancelOne(t *testing.T) {
 		}
 	})
 }
+
+func TestSearchCodeNoMatchFreshness(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	const path = "Catalogs/Тест/Ext/ObjectModule.bsl"
+	mkBSL(t, dir, path, "Процедура KnownMarker()\nКонецПроцедуры\n")
+	gen, err := dump.PrepareServeGeneration(t.Context(), dir, cache, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := dump.NewServePlaceholder(dir)
+	defer index.Close()
+	index.FinishServeOpen(cache, gen, nil)
+	if !index.Ready() {
+		t.Fatal(index.BuildError())
+	}
+	call := func(idx *dump.Index, mode, query, category string) string {
+		t.Helper()
+		args, _ := json.Marshal(map[string]any{"query": query, "mode": mode, "category": category, "limit": 1})
+		res, err := NewSearchCodeHandler(idx)(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: args}})
+		if err != nil || res.IsError {
+			t.Fatalf("mode %q: %v, %v", mode, res, err)
+		}
+		return resultText(t, res)
+	}
+	const known = "Состав выгрузки сверяли с индексом"
+	const unknown = "Время последней сверки индекса с выгрузкой неизвестно"
+	for _, mode := range []string{"", "smart", "exact", "regex"} {
+		body := call(index, mode, "MissingMarker", "Справочник")
+		if !strings.Contains(body, "Ничего не найдено.") || !strings.Contains(body, known) || strings.Count(body, "reload_dump") != 1 {
+			t.Errorf("mode %q: missing freshness hint in %q", mode, body)
+		}
+		body = call(index, mode, "KnownMarker", "Справочник")
+		if !strings.Contains(body, path) || strings.Contains(body, known) || strings.Contains(body, unknown) {
+			t.Errorf("mode %q: unexpected positive result %q", mode, body)
+		}
+	}
+	flat := emptyOpen(t, dir)
+	if body := call(flat, "smart", "MissingMarker", "Справочник"); !strings.Contains(body, unknown) || strings.Count(body, "reload_dump") != 1 {
+		t.Errorf("unknown check time: %q", body)
+	}
+	stop := flat.StartRefresh(t.Context(), time.Hour)
+	defer stop()
+	if body := call(flat, "smart", "MissingMarker", "Справочник"); !strings.Contains(body, "автоматическая проверка выгрузки недоступна") || strings.Contains(body, unknown) || strings.Contains(body, known) {
+		t.Errorf("unsigned selection: %q", body)
+	}
+	if body := call(emptyOpen(t, t.TempDir()), "smart", "MissingMarker", ""); !strings.Contains(body, "Индекс пуст") || strings.Contains(body, known) || strings.Contains(body, unknown) {
+		t.Errorf("empty index: %q", body)
+	}
+	if err := os.Remove(filepath.Join(dir, path)); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"exact", "regex"} {
+		_, stats, _, err := index.SearchWithSelection(dump.SearchParams{Query: "MissingMarker", Mode: dump.SearchMode(mode)})
+		if err != nil || stats.Unscanned != 1 || stats.Total != 0 {
+			t.Fatalf("incomplete scan fixture: %+v, %v", stats, err)
+		}
+		if body := call(index, mode, "MissingMarker", "Справочник"); strings.Contains(body, known) || strings.Contains(body, unknown) {
+			t.Errorf("mode %q: hint on incomplete scan: %q", mode, body)
+		}
+	}
+	if body := call(index, "smart", "KnownMarker", "Справочник"); !strings.Contains(body, "Ни одного совпадения показать не удалось") || strings.Contains(body, known) || strings.Contains(body, unknown) {
+		t.Errorf("unreadable indexed match: %q", body)
+	}
+	if _, err := index.Reload(); err == nil {
+		t.Fatal("empty replacement should be refused")
+	}
+	if body := call(index, "smart", "MissingMarker", "Справочник"); !strings.Contains(body, "выгрузка изменилась, а индекс ещё не обновлён") || strings.Contains(body, known) || strings.Contains(body, unknown) || strings.Count(body, "reload_dump") != 1 {
+		t.Errorf("stale selection: %q", body)
+	}
+}
+
+func TestSearchCodeCheckHintUnits(t *testing.T) {
+	for _, tc := range []struct {
+		age   time.Duration
+		known bool
+		want  string
+	}{
+		{0, false, "Время последней сверки индекса с выгрузкой неизвестно."},
+		{999 * time.Millisecond, true, "Состав выгрузки сверяли с индексом менее секунды назад."},
+		{time.Second, true, "Состав выгрузки сверяли с индексом 1 с назад."},
+		{60*time.Second + 999*time.Millisecond, true, "Состав выгрузки сверяли с индексом 60 с назад."},
+		{121 * time.Second, true, "Состав выгрузки сверяли с индексом 121 с назад."},
+	} {
+		if got := searchCheckHint(tc.age, tc.known); !strings.HasPrefix(got, tc.want) {
+			t.Errorf("age=%v, known=%t: %q", tc.age, tc.known, got)
+		}
+	}
+}
+
+func TestSearchCodeFreshnessKeepsIndependentNotices(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		idx  func(*testing.T) *dump.Index
+		want string
+	}{
+		{"protection", func(t *testing.T) *dump.Index { return noticeIndex(t, true) }, noticeMarker},
+		{"structure", func(t *testing.T) *dump.Index {
+			dir := t.TempDir()
+			mkBSL(t, dir, "wrap/Extension/CommonModules/Original/Ext/Module.bsl", "// KnownMarker\n")
+			mkBSL(t, dir, "wrap/Extension/Configuration.xml", "")
+			return collapseIndex(t, dir)
+		}, wrappedMarker},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idx := tc.idx(t)
+			args := json.RawMessage(`{"query":"MissingMarker"}`)
+			res, err := NewSearchCodeHandler(idx)(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: args}})
+			if err != nil || res.IsError {
+				t.Fatalf("search: %v, %v", res, err)
+			}
+			body := resultText(t, res)
+			if !strings.Contains(body, tc.want) || !strings.Contains(body, "Время последней сверки индекса с выгрузкой неизвестно") || strings.Count(body, "Если выгрузку недавно обновили") != 1 {
+				t.Errorf("independent notice lost: %q", body)
+			}
+		})
+	}
+}

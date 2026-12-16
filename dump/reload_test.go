@@ -250,7 +250,9 @@ func TestReload_ReusesExistingGeneration(t *testing.T) {
 		t.Fatal("the pre-built generation is not READY, the reuse path cannot be exercised")
 	}
 
+	reloadStart := time.Now()
 	rep := mustReload(t, idx)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent), reloadStart, time.Now())
 	if !rep.Changed {
 		t.Fatal("reload onto a pre-built generation reported no change")
 	}

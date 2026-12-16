@@ -546,6 +546,7 @@ func TestIndex_Reindex(t *testing.T) {
 	idx2.Close()
 
 	// Reindex — rebuilds.
+	reindexStart := time.Now()
 	idx3, err := NewIndex(dir, cacheDir, true)
 	if err != nil {
 		t.Fatalf("NewIndex (reindex): %v", err)
@@ -554,6 +555,7 @@ func TestIndex_Reindex(t *testing.T) {
 	if idx3.ModuleCount() != 1 {
 		t.Errorf("expected 1 module after reindex, got %d", idx3.ModuleCount())
 	}
+	requireCheckTime(t, refreshSearch(t, idx3, SearchModeSmart, 0, SearchCurrent), reindexStart, time.Now())
 	idx3.Close()
 }
 

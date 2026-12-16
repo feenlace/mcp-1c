@@ -31,6 +31,14 @@ func refreshSearch(t *testing.T, idx *Index, mode SearchMode, total int, freshne
 	return selected
 }
 
+func requireCheckTime(t *testing.T, selected SearchSelection, after, before time.Time) time.Time {
+	t.Helper()
+	if _, ok := selected.CheckAge(); !ok || selected.checkedAt == nil || selected.checkedAt.Before(after) || selected.checkedAt.After(before) {
+		t.Fatalf("selection check time %v outside [%v, %v]", selected.checkedAt, after, before)
+	}
+	return *selected.checkedAt
+}
+
 func waitRefreshTest[T any](t *testing.T, result <-chan T) T {
 	t.Helper()
 	select {
@@ -70,6 +78,12 @@ func TestRefreshNoOpKeepsSelectionAndFencesOldObservation(t *testing.T) {
 	smart := refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent)
 	exact := refreshSearch(t, idx, SearchModeExact, 0, SearchCurrent)
 	regex := refreshSearch(t, idx, SearchModeRegex, 0, SearchCurrent)
+	for _, selected := range []SearchSelection{smart, exact, regex} {
+		if _, known := selected.CheckAge(); known {
+			t.Fatal("an arbitrary signature open was treated as a fresh source check")
+		}
+	}
+	manualStart := time.Now()
 
 	temp := "CommonModules/Temporary/Ext/Module.bsl"
 	mkBSLFile(t, dir, temp, "// transient export\n")
@@ -80,9 +94,19 @@ func TestRefreshNoOpKeepsSelectionAndFencesOldObservation(t *testing.T) {
 	if rep, err := idx.Reload(); err != nil || rep.Changed {
 		t.Fatalf("manual no-op: %+v, %v", rep, err)
 	}
+	manualCheck := requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent), manualStart, time.Now())
 	release()
 	waitRefreshTest(t, done)
-	refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent), manualCheck, manualCheck)
+	probeStart := time.Now()
+	idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
+	probeCheck := requireCheckTime(t, refreshSearch(t, idx, SearchModeRegex, 0, SearchCurrent), probeStart, time.Now())
+	for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
+		requireCheckTime(t, refreshSearch(t, idx, mode, 0, SearchCurrent), probeCheck, probeCheck)
+	}
+	if _, known := smart.CheckAge(); known {
+		t.Fatal("old selection gained a later check time")
+	}
 
 	mkBSLFile(t, dir, "CommonModules/Added/Ext/Module.bsl", "Процедура "+refreshMarker+"() Экспорт\nКонецПроцедуры\n")
 	idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
@@ -92,13 +116,16 @@ func TestRefreshNoOpKeepsSelectionAndFencesOldObservation(t *testing.T) {
 		}
 	}
 	for _, mode := range []SearchMode{SearchModeSmart, SearchModeExact, SearchModeRegex} {
-		refreshSearch(t, idx, mode, 1, SearchCurrent)
+		requireCheckTime(t, refreshSearch(t, idx, mode, 1, SearchCurrent), probeCheck, time.Now())
 	}
 }
 
 func TestRefreshRejectsOldObservationAcrossReturningSignature(t *testing.T) {
 	idx, dir, _ := refreshFixture(t)
 	start := idx.gensig
+	idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
+	oldSelection := refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent)
+	oldCheck := requireCheckTime(t, oldSelection, time.Time{}, time.Now())
 	added := "CommonModules/Added/Ext/Module.bsl"
 	mkBSLFile(t, dir, added, "Процедура "+refreshMarker+"() Экспорт\nКонецПроцедуры\n")
 	release, done := holdRefreshObservation(t, idx)
@@ -108,12 +135,17 @@ func TestRefreshRejectsOldObservationAcrossReturningSignature(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, added)); err != nil {
 		t.Fatal(err)
 	}
+	returnStart := time.Now()
 	if report, err := idx.Reload(); err != nil || !report.Changed || report.SigAfter != start {
 		t.Fatalf("manual B to A: %+v, %v", report, err)
 	}
 	release()
 	waitRefreshTest(t, done)
-	refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent), returnStart, time.Now())
+	if oldSelection.Freshness() != SearchRetired {
+		t.Fatal("returning signature revived a retired attachment")
+	}
+	requireCheckTime(t, oldSelection, oldCheck, oldCheck)
 }
 
 func holdReloadBuild(t *testing.T, hold func(*readerRegistration, error)) {
@@ -193,6 +225,7 @@ func TestRefreshSharesBuildWithManualAndAllowsWaiterCancellation(t *testing.T) {
 	}
 
 	manual := make(chan error, 1)
+	manualStart := time.Now()
 	go func() {
 		rep, err := idx.ReloadContext(t.Context())
 		if err == nil && (!rep.Changed || !rep.Rebuilt) {
@@ -209,7 +242,7 @@ func TestRefreshSharesBuildWithManualAndAllowsWaiterCancellation(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("built the same target %d times", calls)
 	}
-	refreshSearch(t, idx, SearchModeExact, 1, SearchCurrent)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeExact, 1, SearchCurrent), manualStart, time.Now())
 }
 
 func TestRefreshManualUsesNormalPolicyAfterAutomaticClaimRefusal(t *testing.T) {
@@ -292,6 +325,8 @@ func holdGenerationSourceCheck(t *testing.T, dir string) (held <-chan struct{}, 
 
 func TestRefreshDoesNotPublishGenerationWhenExportMovesDuringBuild(t *testing.T) {
 	idx, dir, cacheDir := refreshFixture(t)
+	idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
+	previousCheck := requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent), time.Time{}, time.Now())
 	module := "CommonModules/Added/Ext/Module.bsl"
 	mkBSLFile(t, dir, module, "// B version while exporting\n")
 	before := mustGenSig(t, dir)
@@ -322,9 +357,9 @@ func TestRefreshDoesNotPublishGenerationWhenExportMovesDuringBuild(t *testing.T)
 			t.Fatal("private build left behind after confirmed source movement")
 		}
 	}
-	refreshSearch(t, idx, SearchModeSmart, 0, SearchStale)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchStale), previousCheck, previousCheck)
 	idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
-	refreshSearch(t, idx, SearchModeSmart, 1, SearchCurrent)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 1, SearchCurrent), previousCheck, time.Now())
 }
 
 func mustReadRefreshDir(t *testing.T, path string) []fs.DirEntry {
@@ -338,11 +373,13 @@ func mustReadRefreshDir(t *testing.T, path string) []fs.DirEntry {
 
 func TestRefreshKeepsKnownStateOnUnreadableOrEmptySourceAndRecovers(t *testing.T) {
 	idx, dir, _ := refreshFixture(t)
+	idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
+	previousCheck := requireCheckTime(t, refreshSearch(t, idx, SearchModeExact, 0, SearchCurrent), time.Time{}, time.Now())
 	if err := os.RemoveAll(filepath.Join(dir, "CommonModules")); err != nil {
 		t.Fatal(err)
 	}
 	idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
-	refreshSearch(t, idx, SearchModeExact, 0, SearchStale)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeExact, 0, SearchStale), previousCheck, previousCheck)
 	if _, err := idx.Reload(); err == nil || idx.ModuleCount() != 1 {
 		t.Fatal("manual reload replaced a good generation with an empty index")
 	}
@@ -351,13 +388,13 @@ func TestRefreshKeepsKnownStateOnUnreadableOrEmptySourceAndRecovers(t *testing.T
 		t.Fatal(err)
 	}
 	idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
-	refreshSearch(t, idx, SearchModeExact, 0, SearchStale)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeExact, 0, SearchStale), previousCheck, previousCheck)
 	if err := os.Rename(moved, dir); err != nil {
 		t.Fatal(err)
 	}
 	mkBSLFile(t, dir, "CommonModules/Restored/Ext/Module.bsl", "Процедура "+refreshMarker+"() Экспорт\nКонецПроцедуры\n")
 	idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
-	refreshSearch(t, idx, SearchModeExact, 1, SearchCurrent)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeExact, 1, SearchCurrent), previousCheck, time.Now())
 }
 
 func TestRefreshServiceCadenceIsIndependentOfSearchAndJoinsOnClose(t *testing.T) {
@@ -497,6 +534,7 @@ func TestRefreshManualJoinAfterStoppingMaintenance(t *testing.T) {
 				t.Fatal(idx.BuildError())
 			}
 			before := idx.gensig
+			previousCheck := requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent), time.Time{}, time.Now())
 			mkBSLFile(t, dir, "CommonModules/Added/Ext/Module.bsl", "Процедура "+refreshMarker+"() Экспорт\nКонецПроцедуры\n")
 			target := mustGenSig(t, dir)
 			original := observeGenerationForVerification
@@ -565,7 +603,7 @@ func TestRefreshManualJoinAfterStoppingMaintenance(t *testing.T) {
 				if !errors.Is(reloadErr, fs.ErrPermission) || report.Changed || verifications != 1 {
 					t.Fatalf("ordinary failure was not shared: %+v, %v, verifications=%d", report, reloadErr, verifications)
 				}
-				refreshSearch(t, idx, SearchModeSmart, 0, SearchStale)
+				requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchStale), previousCheck, previousCheck)
 			case "signal", "close":
 				if !errors.Is(reloadErr, context.Canceled) && !errors.Is(reloadErr, ErrReloadClosed) {
 					t.Fatalf("shutdown did not stop the joined reload: %+v, %v", report, reloadErr)
@@ -580,6 +618,8 @@ func TestRefreshManualJoinAfterStoppingMaintenance(t *testing.T) {
 
 func TestRefreshStoppingMaintenanceCancelsBeforePublicationAndKeepsIndexOpen(t *testing.T) {
 	idx, dir, cacheDir := refreshFixture(t)
+	idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
+	previousCheck := requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent), time.Time{}, time.Now())
 	mkBSLFile(t, dir, "CommonModules/Added/Ext/Module.bsl", "Процедура "+refreshMarker+"() Экспорт\nКонецПроцедуры\n")
 	target := mustGenSig(t, dir)
 	held, release := holdGenerationSourceCheck(t, dir)
@@ -606,9 +646,55 @@ func TestRefreshStoppingMaintenanceCancelsBeforePublicationAndKeepsIndexOpen(t *
 			t.Fatal("the cancelled maintenance left its private build behind")
 		}
 	}
-	refreshSearch(t, idx, SearchModeSmart, 0, SearchStale)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchStale), previousCheck, previousCheck)
 	if report, err := idx.Reload(); err != nil || !report.Changed {
 		t.Fatalf("maintenance cancellation stopped independent manual reload: %+v, %v", report, err)
 	}
-	refreshSearch(t, idx, SearchModeExact, 1, SearchCurrent)
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeExact, 1, SearchCurrent), previousCheck, time.Now())
+}
+
+func TestRefreshSharesCompletedCheckWithJoinedManual(t *testing.T) {
+	idx, dir, _ := refreshFixture(t)
+	mkBSLFile(t, dir, "CommonModules/Added/Ext/Module.bsl", "Процедура "+refreshMarker+"() Экспорт\nКонецПроцедуры\n")
+	original := observeGenerationForVerification
+	var verified time.Time
+	observeGenerationForVerification = func(opts IndexOptions, ctx context.Context, path string) (generationInput, error) {
+		input, err := original(opts, ctx, path)
+		verified = input.checkTime()
+		return input, err
+	}
+	t.Cleanup(func() { observeGenerationForVerification = original })
+	held, release := holdGenerationSourceCheck(t, dir)
+	finished := make(chan struct{})
+	t.Cleanup(func() { release(); waitRefreshTest(t, finished) })
+	go func() {
+		defer close(finished)
+		idx.refreshOnce(t.Context(), idx.options.observeGenerationContext)
+	}()
+	waitRefreshTest(t, held)
+	manual := make(chan error, 1)
+	go func() {
+		_, err := idx.ReloadContext(t.Context())
+		manual <- err
+	}()
+	waitForReloadJoin(t, idx)
+	release()
+	waitRefreshTest(t, finished)
+	if err := waitRefreshTest(t, manual); err != nil {
+		t.Fatal(err)
+	}
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 1, SearchCurrent), verified, verified)
+}
+
+func TestRefreshCheckAge(t *testing.T) {
+	now := time.Now()
+	zero, future, past := time.Time{}, now.Add(time.Hour), now.Add(-61*time.Second)
+	for _, checkedAt := range []*time.Time{nil, &zero, &future} {
+		if age, known := (SearchSelection{checkedAt: checkedAt}).CheckAge(); known || age != 0 {
+			t.Errorf("invalid check time %v produced %v, %v", checkedAt, age, known)
+		}
+	}
+	if age, known := (SearchSelection{checkedAt: &past}).CheckAge(); !known || age < 61*time.Second || age > time.Since(past) {
+		t.Errorf("valid check time produced %v, %v", age, known)
+	}
 }

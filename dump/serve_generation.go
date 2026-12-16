@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // ServeGeneration is a READY index generation this process has prepared for
@@ -38,6 +39,7 @@ type ServeGeneration struct {
 	options          IndexOptions
 	layout           extensionLayout
 	sourceHasModules bool
+	checkedAt        time.Time
 	reg              *readerRegistration
 }
 
@@ -227,5 +229,5 @@ func (opts IndexOptions) heldGeneration(cpath string, input generationInput, reg
 		return nil, fmt.Errorf("the prepared generation %s carries no reader claim, so it cannot be served",
 			gensig)
 	}
-	return &ServeGeneration{gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, sourceHasModules: input.hasIndexableModule, reg: reg}, nil
+	return &ServeGeneration{gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, sourceHasModules: input.hasIndexableModule, checkedAt: input.checkTime(), reg: reg}, nil
 }

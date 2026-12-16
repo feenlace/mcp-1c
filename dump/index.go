@@ -1967,6 +1967,7 @@ func (idx *Index) reindexGeneration(dir, cacheDir string, prewarm bool) error {
 		return err
 	}
 	modules := len(idx.names)
+	idx.attachmentNotice.recordCheck(input.checkTime())
 	idx.ready.Store(true)
 
 	// Now that a fresh generation is current, reap old, unheld generations.
@@ -4091,6 +4092,9 @@ func (idx *Index) prewarmWithLayout(cpath string, layout extensionLayout) error 
 		return err
 	}
 	idx.pathIndex = NewPathIndexWithFiles(idx.names, idx.pathByName)
+	if idx.ctx.Err() == nil {
+		idx.attachmentNotice.recordCheck(input.checkTime())
+	}
 	idx.ready.Store(true)
 	return nil
 }

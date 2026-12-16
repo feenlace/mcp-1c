@@ -19,16 +19,39 @@ const (
 	SearchUnsigned
 )
 
-type attachmentNotice struct{ status atomic.Uint32 }
+type attachmentNotice struct {
+	status    atomic.Uint32
+	checkedAt atomic.Pointer[time.Time]
+}
+
+func (n *attachmentNotice) recordCheck(checkedAt time.Time) {
+	if !checkedAt.IsZero() {
+		n.checkedAt.Store(&checkedAt)
+	}
+}
 
 // SearchSelection carries the search's attachment through response formatting.
 type SearchSelection struct {
-	notice   *attachmentNotice
-	empty    bool
-	unsigned bool
+	notice    *attachmentNotice
+	checkedAt *time.Time // immutable snapshot of the selected attachment
+	empty     bool
+	unsigned  bool
 }
 
 func (s SearchSelection) Empty() bool { return s.empty }
+
+// CheckAge is the time since completion of the last successful source signature
+// check accepted for the selected attachment.
+func (s SearchSelection) CheckAge() (time.Duration, bool) {
+	if s.checkedAt == nil || s.checkedAt.IsZero() {
+		return 0, false
+	}
+	age := time.Since(*s.checkedAt)
+	if age < 0 {
+		return 0, false
+	}
+	return age, true
+}
 
 func (s SearchSelection) Freshness() SearchFreshness {
 	if s.notice != nil {
@@ -42,10 +65,15 @@ func (s SearchSelection) Freshness() SearchFreshness {
 
 // searchSelectionLocked uses the same inventory as the caller's filter or alias.
 func (idx *Index) searchSelectionLocked() SearchSelection {
+	var checkedAt *time.Time
+	if idx.attachmentNotice != nil {
+		checkedAt = idx.attachmentNotice.checkedAt.Load()
+	}
 	return SearchSelection{
-		notice:   idx.attachmentNotice,
-		empty:    len(idx.names) == 0,
-		unsigned: idx.refreshDone != nil && idx.attachmentNotice == nil,
+		notice:    idx.attachmentNotice,
+		checkedAt: checkedAt,
+		empty:     len(idx.names) == 0,
+		unsigned:  idx.refreshDone != nil && idx.attachmentNotice == nil,
 	}
 }
 
@@ -167,6 +195,9 @@ func (idx *Index) refreshOnce(ctx context.Context, observe func(context.Context,
 		return
 	}
 	if sig == input.sig {
+		if idx.ctx.Err() == nil {
+			notice.recordCheck(input.checkTime())
+		}
 		notice.status.Store(uint32(SearchCurrent))
 		idx.reloadState.Unlock()
 		return
