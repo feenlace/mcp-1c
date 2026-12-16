@@ -647,7 +647,7 @@ func (e *editor) page(w http.ResponseWriter, r *http.Request, chat chatEntry, cs
 	ownerDiagnostics := e.ownerDiagnostics(chat)
 	platformPath, platformVersion, _ := installer.AvailableInstallPlatform()
 	data := pageView{
-		Page:               configureui.Page{Edition: "Открытая редакция", CSRF: csrf},
+		Page:               configureui.Page{Edition: "Открытая", CSRF: csrf},
 		Connection:         p,
 		ProductVersion:     e.version,
 		Windows:            runtime.GOOS == "windows",

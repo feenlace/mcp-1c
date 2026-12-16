@@ -4257,7 +4257,7 @@ test("keep the header mark and sidebar icons readable and keyboard accessible", 
     async function checkHeader() {
       await expect(page.locator('.brand')).toHaveCount(1);
       await expect(brand).toHaveText("MCP-1C");
-      await expect(page.locator("header .edition")).toHaveText("Открытая редакция");
+      await expect(page.locator("header .edition")).toHaveText("Открытая");
       await expect(page.locator('svg[viewBox="0 0 32 32"]').locator("rect")).toHaveCount(3);
       expect(await page.evaluate(() => {
         const mark = document.querySelector("header .brand").getBoundingClientRect();
