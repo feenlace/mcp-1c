@@ -1146,6 +1146,9 @@ body:has(#start) .workspace > .version-footer a { padding-block: 2px; }
   .b-sheet { --b-inset: 16px; border-inline: 0; border-top: 0; border-radius: 0; }
   .b-progress { border-radius: 0; }
 }
+@media (max-width: 360px) {
+  body:has(#start) .topbar-inner { padding-inline: 8px; }
+}
 @media (max-height: 610px) {
   .b-step:not(:last-child) { padding-bottom: 14px; }
   .b-caption { display: none; }

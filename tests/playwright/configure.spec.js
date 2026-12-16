@@ -4261,8 +4261,14 @@ test("keep the header mark and sidebar icons readable and keyboard accessible", 
       await expect(page.locator('svg[viewBox="0 0 32 32"]').locator("rect")).toHaveCount(3);
       expect(await page.evaluate(() => {
         const mark = document.querySelector("header .brand").getBoundingClientRect();
-        const edition = document.querySelector("header .edition").getBoundingClientRect();
+        const label = document.querySelector("header .edition");
+        const edition = label.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const lines = [...range.getClientRects()];
+        const theme = document.querySelector("#theme").getBoundingClientRect();
         return mark.right < edition.left && Math.min(mark.bottom, edition.bottom) > Math.max(mark.top, edition.top) &&
+          lines.length > 0 && Math.max(...lines.map(line => line.right)) < theme.left &&
           document.documentElement.scrollWidth <= document.documentElement.clientWidth;
       })).toBe(true);
     }
