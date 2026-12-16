@@ -61,6 +61,12 @@
   :is(.native-disclosure, .grid-disclosure).instant-reveal::details-content { transition: none; }
 }
 
+/* Switching to the default transition-property: all can keep a running transition alive. */
+@media (prefers-reduced-motion: reduce) {
+  :is(.native-disclosure, .grid-disclosure)::details-content,
+  .disclosure > summary, .disclosure > summary::before { transition: none; }
+}
+
 :root {
   color-scheme: light;
   --canvas: #f4f5fa;
