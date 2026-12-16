@@ -559,6 +559,28 @@ test("disclosure animates height and keeps native focus order " + (missing || "n
     };
     await expectMovement(advanced);
 
+    // Check an interrupted transition at the preference change, before a stale animation can finish.
+    const interrupted = await advanced.evaluateHandle(async node => {
+      const summary = node.firstElementChild, frames = [];
+      const measure = () => ({
+        height: node.getBoundingClientRect().height,
+        radius: parseFloat(getComputedStyle(summary).borderBottomLeftRadius),
+        transitions: node.getAnimations({subtree: true}).filter(a => a.transitionProperty).map(a => a.transitionProperty),
+      });
+      matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => frames.push(measure()), {once: true});
+      summary.click();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return {frames, running: measure().transitions};
+    });
+    expect(await interrupted.evaluate(o => o.running)).toContain("transform");
+    await page.emulateMedia({reducedMotion: "reduce"});
+    await expect.poll(() => interrupted.evaluate(o => o.frames.length)).toBe(1);
+    const [frame] = (await interrupted.jsonValue()).frames;
+    expect(frame.transitions).toEqual([]);
+    expect(frame.radius).toBe(0);
+    expect(frame.height).toBeCloseTo(await advanced.evaluate(node => node.getBoundingClientRect().height), 1);
+    await summary.click();
+    await page.emulateMedia({reducedMotion: "no-preference"});
     await summary.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Tab");
@@ -8214,6 +8236,51 @@ test("primary links retain text contrast in both themes", async ({page}, testInf
   } finally {
     if (editor) await stopEditor(editor.app);
     upstream.close();
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
+test("a disconnected probe replaces the wait with one animated, accessible error", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-probe-error-"));
+  let editor, release;
+  try {
+    editor = await startEditor(home);
+    await openEditor(page, editor.launcher, editor.app);
+    await page.locator("#name").fill("Учебная база");
+    await page.locator("#base").fill("http://127.0.0.1:9/hs/mcp");
+    await page.locator("#no-password").check();
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route("**/probe", async route => { await held; await route.abort(); });
+    const check = page.locator('#settings button[value="probe"]'), error = page.locator("#error");
+    await check.click();
+    await expect(page.locator("#summary")).toHaveText("Проверяем подключение…");
+    const values = await error.evaluateHandle(async el => {
+      const box = el.closest("#connection-response"), body = box.firstElementChild;
+      await Promise.all(box.getAnimations({subtree: true}).map(a => a.finished));
+      const frames = [];
+      const observer = new MutationObserver(() => {
+        if (el.hidden) return;
+        observer.disconnect();
+        const sample = () => {
+          frames.push(Number(getComputedStyle(body).opacity));
+          if (body.getAnimations().length) requestAnimationFrame(sample);
+        };
+        sample();
+      });
+      observer.observe(el, {attributeFilter: ["hidden"]});
+      return frames;
+    });
+    release();
+    await expect(error).toContainText("Проверка 1С не завершилась");
+    await expect(page.locator("#summary")).toBeHidden();
+    await expect(check).toBeFocused();
+    await expect.poll(() => values.evaluate(frames => frames.at(-1))).toBe(1);
+    expect((await values.jsonValue()).some(v => v > 0 && v < 1)).toBe(true);
+    await page.keyboard.press("Tab");
+    await expect(page.locator('#settings button[value="save"]')).toBeFocused();
+  } finally {
+    release?.();
+    if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
   }
 });

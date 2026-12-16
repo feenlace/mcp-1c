@@ -115,16 +115,14 @@ function accentResult(element, duration) {
   ], {duration, easing: "ease-out"});
 }
 
-function showError(message) {
-  updateFeedback(response, () => {
-    error.textContent = message;
-    error.hidden = !message;
-  }, Boolean(message));
-}
-function showStatus({Summary = "", Version = "", Timing = "", Tone = ""}) {
+function showStatus({Summary = "", Version = "", Timing = "", Tone = "", Error: problem}) {
   const summary = document.querySelector("#summary");
-  const fresh = Summary && summary.textContent !== Summary;
+  const fresh = Summary && summary.textContent !== Summary || problem && error.textContent !== problem;
   updateFeedback(response, () => {
+    if (problem !== undefined) {
+      error.textContent = problem;
+      error.hidden = !problem;
+    }
     summary.textContent = Summary;
     summary.hidden = !Summary;
     document.querySelector("#version").textContent = Version;
@@ -173,8 +171,7 @@ fields.addEventListener("input", (event) => {
   showDraft();
   const saveBeforeClients = document.querySelector("#save-before-clients");
   if (saveBeforeClients) saveBeforeClients.hidden = true;
-  showStatus({});
-  showError("");
+  showStatus({Error: ""});
 });
 let invalidAttempt = false;
 form.addEventListener("invalid", event => {
@@ -255,8 +252,7 @@ form.addEventListener("submit", async event => {
   renderAfterCheck();
   renderFirstChat();
   for (const input of inputs) showFieldError(input, "");
-  showError("");
-  showStatus({Summary: action === "probe" ? "Проверяем подключение…" : "Сохраняем настройки…"});
+  showStatus({Error: "", Summary: action === "probe" ? "Проверяем подключение…" : "Сохраняем настройки…"});
   const finishFeedback = followAction(origin, response, connectionFeedback);
   let rejectedField;
   let confirmedSave = false;
@@ -338,8 +334,7 @@ form.addEventListener("submit", async event => {
     const unknown = action !== "probe" && !confirmedSave ? "Сохранение не подтверждено. Сверьте сохранённое подключение перед повтором."
       : "Проверка 1С не завершилась. Запустите её после восстановления связи.";
     const message = failure.response ? failure.message : unknown;
-    if (!rejectedField) showError(confirmedSave ? `Настройки подключения сохранены. ${message}` : message);
-    showStatus({});
+    showStatus({Error: rejectedField ? "" : confirmedSave ? `Настройки подключения сохранены. ${message}` : message});
     if (confirmedSave) repeatCheck = true;
     if (!formVisible()) {
       const details = rejectedField ? Object.values(failure.response.FieldErrors).join(". ") : error.textContent;
