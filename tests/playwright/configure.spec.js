@@ -488,6 +488,8 @@ test("password eye and failed HTTP options keep stable appearance and keyboard a
     await page.keyboard.press("Space");
     await page.keyboard.press("Enter");
     await page.keyboard.press("Tab");
+    await expect(advanced.locator('.help-trigger[aria-controls="timeout-help"]')).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(timeout).toBeFocused();
     await expect(timeout).toHaveAttribute("aria-invalid", "true");
     await page.emulateMedia({reducedMotion: "reduce"});
@@ -502,6 +504,8 @@ test("password eye and failed HTTP options keep stable appearance and keyboard a
     await page.keyboard.press("Enter");
     await expect(advanced).toHaveAttribute("open", "");
     await page.keyboard.press("Tab");
+    await expect(advanced.locator('.help-trigger[aria-controls="timeout-help"]')).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(timeout).toBeFocused();
   } finally {
     if (editor) await stopEditor(editor.app);
@@ -509,14 +513,15 @@ test("password eye and failed HTTP options keep stable appearance and keyboard a
   }
 });
 
-test("grid disclosure fallback animates height and keeps native focus order", async ({page}) => {
+for (const missing of ["interpolate-size: allow-keywords", "interactivity: inert", ""])
+test("disclosure animates height and keeps native focus order " + (missing || "native"), async ({page}) => {
   const home = await mkdtemp(join(tmpdir(), "mcp-grid-disclosure-"));
   let editor;
   try {
-    await page.addInitScript(() => {
+    if (missing) await page.addInitScript(feature => {
       const supports = CSS.supports.bind(CSS);
-      CSS.supports = (...args) => args[0] !== "interpolate-size: allow-keywords" && supports(...args);
-    });
+      CSS.supports = (...args) => args[0] !== feature && supports(...args);
+    }, missing);
     editor = await startEditor(home);
     await openEditor(page, editor.launcher, editor.app);
     await page.emulateMedia({reducedMotion: "no-preference"});
@@ -524,7 +529,7 @@ test("grid disclosure fallback animates height and keeps native focus order", as
     const summary = advanced.locator(":scope > summary");
     const field = page.locator("#timeout");
     const next = page.locator('#settings button[value="save-probe"]');
-    await expect(advanced).toHaveClass(/grid-disclosure/);
+    await expect(advanced).toHaveClass(missing ? /grid-disclosure/ : /native-disclosure/);
     const measure = details => details.evaluate(async node => {
       const summary = node.querySelector("summary");
       const height = () => node.getBoundingClientRect().height - summary.getBoundingClientRect().height;
@@ -534,7 +539,8 @@ test("grid disclosure fallback animates height and keeps native focus order", as
       const frames = [];
       while (performance.now() - began < 320) {
         await new Promise(requestAnimationFrame);
-        frames.push({height: height(), visible: getComputedStyle(node, "::details-content").visibility === "visible"});
+        frames.push({height: height(), radius: parseFloat(getComputedStyle(summary).borderBottomLeftRadius),
+          visible: getComputedStyle(node, "::details-content").visibility === "visible" && getComputedStyle(node, "::details-content").contentVisibility !== "hidden"});
       }
       return {start, frames, end: height()};
     });
@@ -549,13 +555,18 @@ test("grid disclosure fallback animates height and keeps native focus order", as
           height < Math.max(start, end) - 2)).toBe(true);
       }
       expect(closing.frames.at(-1).visible).toBe(false);
+      for (const {frames} of [opening, closing]) expect(frames.some(({radius}) => radius > 0 && radius < 9)).toBe(true);
     };
     await expectMovement(advanced);
 
     await summary.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Tab");
+    await expect(advanced.locator(".help-trigger").first()).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(field).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(advanced.locator(".help-trigger").first()).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await expect(summary).toBeFocused();
     await page.keyboard.press("Space");
@@ -566,6 +577,8 @@ test("grid disclosure fallback animates height and keeps native focus order", as
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
     await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(advanced.locator(".help-trigger").first()).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(field).toBeFocused();
     await page.locator("#name").fill("Учебная база");
@@ -4701,7 +4714,8 @@ test("keep controls accessible and animate client disclosures", async ({page, br
       return {scrollable: scroller.scrollHeight > scroller.clientHeight, gutter: getComputedStyle(scroller).scrollbarGutter, x, width};
     });
     const height = await page.evaluate(() => document.querySelector(".workspace").scrollHeight + document.querySelector(".topbar").offsetHeight);
-    await page.setViewportSize({width: 1180, height: height + 24});
+    // The top inset grows from 26 to 58 px as the viewport gets taller.
+    await page.setViewportSize({width: 1180, height: height + 32});
     const collapsed = await rootLayout();
     expect(collapsed.scrollable).toBe(false);
     expect(collapsed.gutter).toBe("stable");
@@ -6530,7 +6544,11 @@ test("field help supports keyboard, touch and selecting text without closing or 
     const tip = page.locator("#epf-web-origin-help");
     await expect(button).toHaveAttribute("aria-controls", "epf-web-origin-help");
     await expect(button).toHaveAttribute("type", "button");
-    await expect(page.locator(".help-trigger")).toHaveCount(5);
+    await expect(page.locator(".help-trigger")).toHaveCount(11);
+    for (const id of ["timeout", "max-response", "epf-max-response", "stdio-epf-timeout", "stdio-epf-response", "diagnostics-verbosity"]) {
+      await expect(page.locator('.help-trigger[aria-controls="' + id + '-help"]')).toHaveCount(1);
+      await expect(page.locator("#" + id + "-help")).not.toBeEmpty();
+    }
     const toggle = async (key, opening, reduced = false) => {
       await button.evaluate(button => {
         const tip = document.getElementById(button.getAttribute("aria-controls"));
@@ -8079,7 +8097,7 @@ test("client, EPF, project and cache errors identify the affected control", asyn
     await page.locator("#stdio-source").selectOption("offline");
     await page.getByRole("button", {name: "Подготовить запись stdio"}).click();
     await expect(page.locator("#stdio-error")).toBeVisible();
-    await gap('#stdio-form button[type="submit"]', "#stdio-error");
+    await gap("#stdio-error", '#stdio-form button[type="submit"]');
   } finally {
     if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
@@ -9282,8 +9300,8 @@ test("owner copies runnable stdio entries for HTTP, an offline dump, and separat
     await page.getByRole("textbox", {name: "Файл кода отдельного EPF", exact: true}).fill(codeFile);
     await page.getByLabel("Имя отдельного EPF").fill("export_fixture");
     await page.getByLabel("Origin веб-клиента отдельного EPF", {exact: true}).fill(`http://127.0.0.1:${live.address().port}`);
-    await page.getByLabel("Ожидание отдельного EPF, секунды").fill("2");
-    await page.getByLabel("Предел ответа отдельного EPF, МБ").fill("1");
+    await page.getByLabel("Ожидание отдельного EPF, секунды", {exact: true}).fill("2");
+    await page.getByLabel("Предел ответа отдельного EPF, МБ", {exact: true}).fill("1");
     await page.getByLabel("Сообщения отдельного процесса").selectOption("default");
     await page.getByLabel("Подробный файловый журнал этого процесса").uncheck();
     const epf = await entry();

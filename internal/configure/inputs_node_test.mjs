@@ -103,7 +103,7 @@ test("field feedback preserves help and only moves focus for the current action"
   const attrs = new Map([["aria-describedby", "help"]]);
   const parent = {closest: () => null};
   const transitionBypass = new Set();
-  const details = {open: false, parentElement: parent, classList: {
+  const details = {open: false, matches: () => false, parentElement: parent, classList: {
     add: name => transitionBypass.add(name), remove: name => transitionBypass.delete(name),
   }, getBoundingClientRect() {
     assert.equal(this.open && transitionBypass.has("instant-reveal"), true);

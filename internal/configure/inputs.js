@@ -376,35 +376,12 @@ export function showFieldError(input, message) {
   selectChoices.get(input)?.sync();
 }
 
-const gridDisclosureBodies = new WeakMap();
-
-export function installDisclosureMotion(document) {
-  if ((CSS.supports("interpolate-size: allow-keywords") && CSS.supports("transition-behavior: allow-discrete")) ||
-      !CSS.supports("selector(details::details-content)") || !CSS.supports("content-visibility: visible") ||
-      !CSS.supports("grid-template-rows: minmax(0, 0fr)") || !("inert" in HTMLElement.prototype)) return;
-
-  // Grid keeps the closing body visible. Native inert controls interaction before the next key event.
-  const observer = new MutationObserver(records => {
-    for (const {target: details} of records) {
-      const body = gridDisclosureBodies.get(details);
-      if (!details.open && body.contains(document.activeElement)) details.firstElementChild.focus({preventScroll: true});
-      body.inert = !details.open;
-    }
-  });
-  for (const details of document.querySelectorAll("details.disclosure, details#connection-method")) {
-    if (details.children.length !== 2 || details.firstElementChild.localName !== "summary") continue;
-    const body = details.lastElementChild;
-    gridDisclosureBodies.set(details, body);
-    body.inert = !details.open;
-    details.classList.add("grid-disclosure");
-    observer.observe(details, {attributeFilter: ["open"]});
-  }
-}
-
 export function openDisclosure(details) {
+  details.classList.add("instant-reveal");
   details.open = true;
-  const body = gridDisclosureBodies.get(details);
-  if (body) body.inert = false;
+  if (details.matches(".grid-disclosure, [data-dynamic-disclosure]")) details.lastElementChild.inert = false;
+  details.getBoundingClientRect();
+  details.classList.remove("instant-reveal");
 }
 
 export function focusFieldError(input, origin) {
@@ -413,10 +390,7 @@ export function focusFieldError(input, origin) {
       (document.activeElement !== origin && document.activeElement !== document.body)) return;
   for (let details = input.closest("details"); details; details = details.parentElement.closest("details")) {
     if (details.open) continue;
-    details.classList.add("instant-reveal");
     openDisclosure(details);
-    details.getBoundingClientRect();
-    details.classList.remove("instant-reveal");
   }
   const control = selectControl(input);
   if (input.matches(":disabled") || !control.getClientRects().length) return;
@@ -503,10 +477,10 @@ export function followAction(origin, beginning, result) {
   window.addEventListener("settings-section-change", leave, options);
   window.addEventListener("blur", leave, options);
   return (invalidField, fallback) => {
-    const following = !attention.signal.aborted && visible() && document.hasFocus() && workspace.scrollTop === scrollTop;
-    attention.abort();
-    if (!following) return;
+    const following = () => !attention.signal.aborted && visible() && document.hasFocus() && workspace.scrollTop === scrollTop;
+    if (!following()) return attention.abort();
     if (invalidField) {
+      attention.abort();
       focusFieldError(invalidField, origin);
       return;
     }
@@ -514,8 +488,17 @@ export function followAction(origin, beginning, result) {
       const target = origin.getClientRects().length && !origin.matches(":disabled") ? origin : fallback;
       if (target?.getClientRects().length && !target.matches(":disabled")) target.focus({preventScroll: true});
     }
-    revealRange(beginning, result);
-    if (fallback && document.activeElement === fallback) revealField(fallback);
+    const follow = () => {
+      revealRange(beginning, result);
+      if (fallback && document.activeElement === fallback) revealField(fallback);
+      scrollTop = workspace.scrollTop;
+      if (beginning.classList.contains("resizing")) requestAnimationFrame(() => {
+        if (following()) follow();
+        else attention.abort();
+      });
+      else attention.abort();
+    };
+    follow();
   };
 }
 

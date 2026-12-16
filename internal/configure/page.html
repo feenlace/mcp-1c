@@ -25,10 +25,10 @@
           <p id="{{.InputID}}-error" class="field-error" hidden></p>
           <p id="{{.InputID}}-help" class="hint">{{.Help}}</p>
         </div>
+        <p class="hint" id="{{.StatusID}}" role="status" hidden></p>
+        <p class="error" id="{{.ErrorID}}" role="alert" hidden></p>
         <button class="button button-primary" type="submit">Применить папку кеша</button>
       </form>
-      <p class="hint" id="{{.StatusID}}" role="status" hidden></p>
-      <p class="error" id="{{.ErrorID}}" role="alert" hidden></p>
 {{end}}
 
 {{define "confirm-actions"}}
@@ -241,12 +241,12 @@
               <div class="auth-fields limits">
                 <div class="field">
                   <label for="timeout"><span class="label-text">Таймаут запроса к 1С, с</span></label>
-                  <input class="form-input" id="timeout" name="timeout" type="number" min="1" step="1" required value="{{.Connection.TimeoutSeconds}}">
+                  <input class="form-input" id="timeout" data-help="Сколько секунд ждать ответа 1С на один запрос." name="timeout" type="number" min="1" step="1" required value="{{.Connection.TimeoutSeconds}}">
                   <p id="timeout-error" class="field-error" hidden></p>
                 </div>
                 <div class="field">
                   <label for="max-response"><span class="label-text">Максимальный размер ответа 1С, МБ</span></label>
-                  <input class="form-input" id="max-response" name="max-response" type="number" min="1" step="1" required value="{{.Connection.MaxResponseMiB}}">
+                  <input class="form-input" id="max-response" data-help="Самый большой ответ 1С, который примет MCP. Укажите целое число МБ больше нуля." name="max-response" type="number" min="1" step="1" required value="{{.Connection.MaxResponseMiB}}">
                   <p id="max-response-error" class="field-error" hidden></p>
                 </div>
               </div>
@@ -266,19 +266,21 @@
         </div>
         {{end}}
         {{$checked := and .FirstChat .Overview.Ready (eq .Overview.Source "http") .Overview.SettingsMatch (eq .Overview.CheckRevision .Connection.Revision) (eq .Overview.Check.Tone "success")}}
-        <div class="actions">
-          <button type="button" class="button {{if $checked}}button-secondary{{else}}button-primary{{end}}" name="action" value="save-probe" {{if eq .Overview.Source "offline"}}hidden{{end}}>Сохранить и проверить</button>
-          <button type="submit" class="button button-secondary" name="action" value="probe" {{if eq .Overview.Source "offline"}}hidden disabled{{end}}>Проверить без сохранения</button>
-          <button type="button" class="button {{if eq .Overview.Source "offline"}}button-primary{{else}}button-text{{end}}" name="action" value="save">Только сохранить</button>
-        </div>
         <div id="connection-feedback">
-          <p id="error" class="error" role="alert" {{if not .Error}}hidden{{end}}>{{.Error}}</p>
-          <div id="status" class="status" role="status">
-            <div>
-              <strong id="summary" hidden></strong>
-              <div id="version"></div>
-              <div id="timing" class="hint"></div>
+          <div id="connection-response"><div>
+            <p id="error" class="error" role="alert" {{if not .Error}}hidden{{end}}>{{.Error}}</p>
+            <div id="status" class="status" role="status">
+              <div>
+                <strong id="summary" hidden></strong>
+                <div id="version"></div>
+                <div id="timing" class="hint"></div>
+              </div>
             </div>
+          </div></div>
+          <div class="actions">
+            <button type="button" class="button {{if $checked}}button-secondary{{else}}button-primary{{end}}" name="action" value="save-probe" {{if eq .Overview.Source "offline"}}hidden{{end}}>Сохранить и проверить</button>
+            <button type="submit" class="button button-secondary" name="action" value="probe" {{if eq .Overview.Source "offline"}}hidden disabled{{end}}>Проверить без сохранения</button>
+            <button type="button" class="button {{if eq .Overview.Source "offline"}}button-primary{{else}}button-text{{end}}" name="action" value="save">Только сохранить</button>
           </div>
           {{if .FirstChat}}
           <p id="save-before-clients" class="hint" hidden>Сохраните подключение и проверьте его ещё раз.</p>
@@ -491,13 +493,13 @@
             <li id="epf-file-step" {{if or (not .Overview.EPF.Ready) (not .Overview.EPF.FileCode) .Overview.EPF.Paired}}hidden{{end}}>Откройте выделенный файл и вставьте код из второй строки в поле «Код подключения» обработки. Нажмите «Подключить» и оставьте обработку открытой.</li>
           </ol>
           <div id="epf-code-row" class="status-block epf-code-panel" hidden>
+            <p id="epf-copy-code-status" class="hint" role="status" hidden></p>
             <dl class="epf-value fact-pair">
               <dt>Код подключения</dt>
               <dd class="epf-code-line"><code id="epf-code"></code><button id="epf-copy-code" class="button button-secondary action-icon" type="button" aria-label="Скопировать код" disabled>{{template "icon-copy" .}}</button></dd>
               <dt>Действует до</dt>
               <dd><time id="epf-deadline"></time></dd>
             </dl>
-            <p id="epf-copy-code-status" class="hint" role="status" hidden></p>
           </div>
           <p id="epf-recovery" class="hint" hidden>Чтобы получить новый код здесь, нажмите «Остановить» в обработке 1С. Если обработка закрылась, а сопряжение осталось, в разделе <a href="{{if $.ChatRoute}}/chat{{end}}/service">«Служба MCP»</a> завершите службу, откройте настройки заново и получите новый код.</p>
           <p id="epf-file-recovery" class="hint" hidden>Нажмите «Остановить» в обработке 1С, чтобы обновить код в файле. Если код истёк до подключения, перезапустите EPF с сохранёнными параметрами.</p>
@@ -559,12 +561,12 @@
             </div>
             <div class="field">
               <label for="epf-max-response"><span class="label-text">Максимальный размер ответа EPF, МБ</span></label>
-              <input id="epf-max-response" class="form-input" name="max-response" type="number" min="1" step="1" value="{{if .MaxResponseMiB}}{{.MaxResponseMiB}}{{end}}" placeholder="128">
+              <input id="epf-max-response" data-help="Максимальный размер одного ответа обработки 1С, который примет служба MCP." class="form-input" name="max-response" type="number" min="1" step="1" value="{{if .MaxResponseMiB}}{{.MaxResponseMiB}}{{end}}" placeholder="128">
               <p id="epf-max-response-error" class="field-error" hidden></p>
             </div>
+            <p id="epf-options-error" class="error" role="alert" hidden></p>
             <button type="submit" id="epf-options-apply" class="button button-primary">Сохранить параметры EPF</button>
             <p id="epf-restart-hint" class="hint action-hint" hidden>Перезапуск завершит текущее сопряжение. Подключите обработку заново с новым кодом.</p>
-            <p id="epf-options-error" class="error" role="alert" hidden></p>
           </form>
         </details>
         {{end}}
@@ -594,8 +596,8 @@
           <p id="mcp-ready" class="service-ready" data-ready="{{.Overview.Ready}}">{{if .Overview.Ready}}Готова принимать подключения{{else}}Недоступна{{end}}</p>
         </div>
         <p id="mcp-issue" class="error" {{if not .Overview.Issue}}hidden{{end}}>{{.Overview.Issue}}</p>
-        <button id="retry" class="button button-secondary" type="button" {{if .Overview.Ready}}hidden{{end}}>Повторить запуск</button>
         <p id="retry-error" class="error" role="alert" hidden></p>
+        <button id="retry" class="button button-secondary" type="button" {{if .Overview.Ready}}hidden{{end}}>Повторить запуск</button>
         {{$emptyHTTP := and .Overview.Ready (eq .Overview.Source "http") (not .Overview.Saved) (not .Overview.Applied) (not .Overview.SavedUnavailable)}}
         <div class="service-section" id="service-source">
           <h2 id="service-source-title">{{if $emptyHTTP}}Источник данных{{else}}Действующий источник{{end}}</h2>
@@ -625,21 +627,21 @@
           </div>
         </div>
         <div class="stop-action">
-          <button id="stop" class="button button-danger" type="button" aria-describedby="stop-hint">Завершить службу</button>
-          <p id="stop-hint" class="hint">Клиенты, подключённые через эту службу, отключатся.</p>
           <p id="stop-result" class="status-block" role="status" tabindex="-1" hidden></p>
           <p id="stop-warning" class="hint" role="status" hidden></p>
+          <button id="stop" class="button button-danger" type="button" aria-describedby="stop-hint">Завершить службу</button>
+          <p id="stop-hint" class="hint">Клиенты, подключённые через эту службу, отключатся.</p>
         </div>
         {{if or .Shortcut .ShortcutLocation}}
-        {{if .Shortcut}}<button id="create-shortcut" class="button button-secondary" type="button">Создать ярлык настроек</button>{{end}}
         <div id="shortcut-result" class="hint fact-pair" role="status" {{if not .ShortcutLocation}}hidden{{end}}>
           <p id="shortcut-result-text">{{if .ShortcutLocation}}Ярлык для открытия настроек{{end}}</p>
           <code id="shortcut-result-path" class="displayed-value">{{.ShortcutLocation}}</code>
         </div>
+        {{if .Shortcut}}<button id="create-shortcut" class="button button-secondary" type="button">Создать ярлык настроек</button>{{end}}
         {{end}}
         {{if or .ShortcutOpening .ShortcutUpdate}}
-        <button id="shortcut-update" class="button button-secondary" type="button" {{if .ShortcutOpening}}data-confirm-opening hidden disabled{{end}}>Обновить ярлык настроек</button>
         <p id="shortcut-update-result" class="hint" role="status" {{if not .ShortcutUpdateText}}hidden{{end}}>{{.ShortcutUpdateText}}</p>
+        <button id="shortcut-update" class="button button-secondary" type="button" {{if .ShortcutOpening}}data-confirm-opening hidden disabled{{end}}>Обновить ярлык настроек</button>
         {{end}}
       </div>
     </div>
@@ -647,14 +649,15 @@
     <details class="disclosure" id="diagnostics" open>
       <summary id="diagnostics-title">Журнал службы</summary>
       <div class="diagnostics-body">
+      <p class="hint" id="diagnostics-refresh-status" role="status" hidden></p>
       <div class="diagnostics-heading">
         <h2>Последние события</h2>
         <button class="button button-secondary" id="diagnostics-refresh" type="button">Обновить журнал</button>
       </div>
       <p class="hint" id="diagnostics-recent-state" role="status">Уточняем последние события…</p>
-      <p class="hint" id="diagnostics-refresh-status" role="status" hidden></p>
       <ul class="diagnostics-events" id="diagnostics-events" aria-label="Последние события" hidden></ul>
       <p class="error" id="diagnostics-issue" role="alert" {{if not .Diagnostics.Issue}}hidden{{end}}>{{.Diagnostics.Issue}}</p>
+      <p class="hint" id="diagnostics-copy-status" role="status" hidden></p>
       <div class="actions">
         <a class="button button-primary" id="diagnostics-open" href="/service-log" target="_blank" rel="noopener" {{if not .Diagnostics.CanRead}}hidden{{end}}>Открыть журнал</a>
         <button class="button button-secondary" id="diagnostics-copy" type="button" {{if not .Diagnostics.Path}}hidden{{end}}>Скопировать путь</button>
@@ -663,7 +666,6 @@
         <dt>Файл журнала</dt>
         <dd><code class="displayed-value" id="diagnostics-path" tabindex="0">{{.Diagnostics.Path}}</code></dd>
       </dl>
-      <p class="hint" id="diagnostics-copy-status" role="status" hidden></p>
       <details class="disclosure" id="diagnostics-technical">
         <summary>Технический журнал</summary>
         <pre id="diagnostics-preview" aria-label="Технический журнал" tabindex="0">Загружаем журнал…</pre>
@@ -672,17 +674,17 @@
         <input type="hidden" name="revision" value="{{.Diagnostics.Settings.Revision}}">
         <div class="field">
           <label for="diagnostics-verbosity"><span class="label-text">Сообщения в окне</span></label>
-          <select class="form-input" id="diagnostics-verbosity" name="verbosity">
+          <select class="form-input" id="diagnostics-verbosity" data-help="Обычные сообщения показывают запуск и остановку службы, смену источника и ошибки. Подробные добавляют успешные запросы и построение индекса." name="verbosity">
             <option value="default" {{if eq .Diagnostics.Settings.Verbosity "default"}}selected{{end}}>Обычные</option>
             <option value="verbose" {{if eq .Diagnostics.Settings.Verbosity "verbose"}}selected{{end}}>Подробные</option>
             <option value="quiet" {{if eq .Diagnostics.Settings.Verbosity "quiet"}}selected{{end}}>Только ошибки</option>
           </select>
         </div>
         <label class="toggle"><input id="diagnostics-debug" name="debug" type="checkbox" {{if .Diagnostics.Settings.Debug}}checked{{end}}><span><span class="label-text">Подробный файловый журнал</span></span></label>
+        <p class="hint" id="diagnostics-options-status" role="status" hidden></p>
+        <p class="error" id="diagnostics-options-error" role="alert" hidden></p>
         <button class="button button-primary" type="submit">Применить настройки журнала</button>
       </form>
-      <p class="hint" id="diagnostics-options-status" role="status" hidden></p>
-      <p class="error" id="diagnostics-options-error" role="alert" hidden></p>
       {{with .Diagnostics}}
         {{template "cache-form" (cacheForm "diagnostics-cache" "dump-cache" "" "diagnostics-status" "diagnostics-error"
           .CacheRoot "Если поле пустое, служба использует MCP_1C_CACHE_DIR или системную папку кеша." .CacheRevision)}}
@@ -743,8 +745,8 @@
                 <div class="fact-pair" data-manual-config hidden><span>Файл настроек клиента</span> <code class="displayed-value" data-manual-config-path></code></div>
                 <p data-manual-instructions hidden></p>
                 <pre tabindex="0" hidden></pre>
-                <button class="button button-secondary" type="button" data-copy-manual hidden>Скопировать запись</button>
                 <p class="hint" data-copy-manual-status role="status" hidden></p>
+                <button class="button button-secondary" type="button" data-copy-manual hidden>Скопировать запись</button>
               </div>
             </details>
             {{if $.FirstChat}}
@@ -754,8 +756,8 @@
               <p class="hint" data-first-chat hidden></p>
               <p class="hint action-hint" data-first-action hidden><a class="button button-secondary" data-start-route></a></p>
               <blockquote class="displayed-value" data-first-prompt hidden></blockquote>
-              <button class="button button-primary" type="button" data-copy-prompt hidden>Скопировать вопрос</button>
               <p class="hint" data-copy-prompt-status role="status" hidden></p>
+              <button class="button button-primary" type="button" data-copy-prompt hidden>Скопировать вопрос</button>
             </section>
             {{end}}
           </form>
@@ -790,19 +792,19 @@
       {{if or .CodexSwitch .ClaudeCutover}}
       <div class="client-options">
         {{if .CodexSwitch}}
+        <p id="codex-switch-result" class="hint" role="status" hidden></p>
         <button id="codex-switch" class="button button-secondary" type="button" aria-describedby="codex-switch-hint">Оставить одно подключение 1c в новых чатах Codex</button>
         <p class="hint action-hint" id="codex-switch-hint">В обычном профиле Codex вне проектов останется 1c. Если вы добавили feenlace-1c для этой же службы через настройки MCP, эта запись будет удалена. Перезапустите Codex после переключения.</p>
-        <p id="codex-switch-result" class="hint" role="status" hidden></p>
         {{end}}
         {{if .ClaudeCutover}}
         <div id="claude-cutover">
+          <p data-claude-result class="hint" role="status" hidden></p>
           <div class="actions">
             <button class="button button-secondary" type="button" data-claude-action="prepare">Подключить обычный профиль Claude Code по HTTP</button>
             <button class="button button-quiet" type="button" data-claude-action="status">Проверить переход</button>
             <button class="button button-secondary" type="button" data-claude-action="complete" hidden>Отключить старое подключение</button>
             <button class="button button-quiet" type="button" data-claude-action="cancel" hidden>Отменить переход</button>
           </div>
-          <p data-claude-result class="hint" role="status" hidden></p>
         </div>
         {{end}}
       </div>
@@ -905,12 +907,12 @@
                 </div>
                 <div class="field">
                   <label for="stdio-epf-timeout"><span class="label-text">Ожидание отдельного EPF, секунды</span></label>
-                  <input id="stdio-epf-timeout" class="form-input" name="epf-timeout" type="number" min="1" step="1" value="{{if .EPFOptions.TimeoutSeconds}}{{.EPFOptions.TimeoutSeconds}}{{end}}">
+                  <input id="stdio-epf-timeout" data-help="Сколько секунд отдельный процесс stdio ждёт ответа обработки 1С на один запрос." class="form-input" name="epf-timeout" type="number" min="1" step="1" value="{{if .EPFOptions.TimeoutSeconds}}{{.EPFOptions.TimeoutSeconds}}{{end}}">
                   <p id="stdio-epf-timeout-error" class="field-error" hidden></p>
                 </div>
                 <div class="field">
                   <label for="stdio-epf-response"><span class="label-text">Предел ответа отдельного EPF, МБ</span></label>
-                  <input id="stdio-epf-response" class="form-input" name="epf-response" type="number" min="1" step="1" value="{{if .EPFOptions.MaxResponseMiB}}{{.EPFOptions.MaxResponseMiB}}{{end}}" placeholder="128">
+                  <input id="stdio-epf-response" data-help="Максимальный размер одного ответа обработки 1С для отдельного процесса stdio." class="form-input" name="epf-response" type="number" min="1" step="1" value="{{if .EPFOptions.MaxResponseMiB}}{{.EPFOptions.MaxResponseMiB}}{{end}}" placeholder="128">
                   <p id="stdio-epf-response-error" class="field-error" hidden></p>
                 </div>
               </fieldset>
@@ -946,18 +948,18 @@
                 </select>
               </div>
               <label class="toggle"><input type="checkbox" name="debug" {{if .Diagnostics.Settings.Debug}}checked{{end}}><span><span class="label-text">Подробный файловый журнал этого процесса</span></span></label>
+              <p id="stdio-error" class="error" role="alert" hidden></p>
               <button class="button button-primary" type="submit">Подготовить запись stdio</button>
             </fieldset>
           </form>
-          <p id="stdio-error" class="error" role="alert" hidden></p>
           <div id="stdio-result" hidden>
             <p id="stdio-instructions" class="hint"></p>
             <div class="field">
               <label for="stdio-config"><span class="label-text">Готовая запись</span></label>
               <textarea id="stdio-config" class="form-input" rows="9" wrap="off" readonly spellcheck="false"></textarea>
             </div>
-            <button type="button" class="button button-secondary" id="stdio-copy">Скопировать запись stdio</button>
             <p id="stdio-copy-status" class="hint" role="status" hidden></p>
+            <button type="button" class="button button-secondary" id="stdio-copy">Скопировать запись stdio</button>
           </div>
         </div>
       </details>
@@ -1035,11 +1037,11 @@
           <p id="dump-remove-note" class="hint action-hint" hidden></p>
         </form>
         <div id="dump-source-actions" class="dump-source-actions" hidden>
+          <p class="hint" data-return-result role="status" hidden></p>
           <div id="dump-live-epf-choice" hidden>
             <button type="button" class="button button-secondary" id="dump-live-epf" value="use-live" aria-describedby="dump-live-epf-note" disabled>Подключиться через EPF без выгрузки</button>
             <p id="dump-live-epf-note" class="hint action-hint"></p>
           </div>
-          <p class="hint" data-return-result role="status" hidden></p>
           <p id="dump-needs-http-profile" class="hint" hidden><a class="button button-secondary" href="{{if $.ChatRoute}}/chat{{end}}/connection#name" data-start-route>Сохранить HTTP-подключение к базе</a></p>
           <p id="dump-needs-epf" class="hint" hidden><a class="button button-secondary" href="{{if $.ChatRoute}}/chat{{end}}/epf" data-start-route>Подключить обработку</a></p>
         </div>
@@ -1144,10 +1146,10 @@
                 <p id="project-native-error" class="error" role="alert" tabindex="-1" hidden></p>
               </div>
             </details>
+            <p id="project-status" class="hint" role="status" hidden></p>
+            <p id="project-error" class="error" role="alert" hidden></p>
             <div class="actions"><button class="button button-primary" type="submit">Сохранить параметры проекта</button></div>
           </form>
-          <p id="project-status" class="hint" role="status" hidden></p>
-          <p id="project-error" class="error" role="alert" hidden></p>
           <dl class="overview-settings status-block">
             <dt>Действующая папка для записи</dt>
             <dd id="project-active-root">{{if .Active.Root}}{{.Active.Root}}{{else}}Запись выключена{{end}}</dd>
@@ -1171,16 +1173,16 @@
               <p id="project-manifest-error" class="field-error" hidden></p>
               <p id="project-manifest-help" class="hint">Выберите корневой XML-файл объекта из сохранённой папки проекта или укажите его относительный путь, например <code>Отчёты/МойОтчёт.xml</code>. Проверка покажет состав файлов и SHA-256 исходников.</p>
             </div>
+            <p id="project-inspection-error" class="error" role="alert" hidden></p>
             <button type="submit" class="button button-primary" {{if not .Saved.Root}}disabled{{end}}>Проверить исходники</button>
           </form>
-          <p id="project-inspection-error" class="error" role="alert" hidden></p>
           <div id="project-inspection-result" class="project-inspection" hidden>
             <dl class="overview-settings">
               <dt>SHA-256 набора для expected_source_sha256</dt>
               <dd><code class="displayed-value" id="project-source-digest"></code></dd>
             </dl>
-            <button id="project-copy-digest" type="button" class="button button-secondary">Скопировать SHA-256</button>
             <p id="project-copy-status" class="hint" role="status" hidden></p>
+            <button id="project-copy-digest" type="button" class="button button-secondary">Скопировать SHA-256</button>
             <table class="project-files"><thead><tr><th scope="col">Файл</th><th scope="col">Байт</th><th scope="col">SHA-256</th></tr></thead><tbody id="project-source-files"></tbody></table>
           </div>
         </div>

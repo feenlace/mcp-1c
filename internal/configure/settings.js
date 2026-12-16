@@ -1,10 +1,10 @@
-import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, refreshToastLayout, installFieldHelp,
+import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, refreshToastLayout, installFieldHelp, installDisclosureMotion, updateFeedback,
   editorStopped, confirmEditorStop, lockEditorControls, fetchEditor, settingsHref, navigateSettings, plainSettingsClick, fragmentID} from "./ui.js";
 import {cancelFolderChoice, setFolderBusy} from "./folder_picker.js";
 import {firstChat} from "./first_chat.js";
 import {dumpAccessReady, waitForDumpAfterEPF} from "./dump.js";
 import {installInputNormalization, normalizeFields, showFieldError, focusFieldError, revealField, followAction,
-  confirmSource, settingsContentVisible, installDisclosureMotion, openDisclosure, installSelectChoices, setSelectValue,
+  confirmSource, settingsContentVisible, openDisclosure, installSelectChoices, setSelectValue,
   updateWorkspaceLayout, selectControl} from "./inputs.js";
 
 installInputNormalization(document);
@@ -29,7 +29,8 @@ let savedMarketplaceChoice = useInMarketplace.checked;
 const error = document.querySelector("#error");
 const status = document.querySelector("#status");
 const connectionFeedback = document.querySelector("#connection-feedback");
-const connectionActions = form.querySelector(".actions");
+const response = document.querySelector("#connection-response");
+const connectionActions = connectionFeedback.querySelector(".actions");
 const connectionButtons = [...connectionActions.querySelectorAll("button")];
 const saveOnly = connectionButtons.find(button => button.value === "save");
 const probeOnly = connectionButtons.find(button => button.value === "probe");
@@ -115,16 +116,21 @@ function accentResult(element, duration) {
 }
 
 function showError(message) {
-  error.textContent = message;
-  error.hidden = !message;
+  updateFeedback(response, () => {
+    error.textContent = message;
+    error.hidden = !message;
+  }, Boolean(message));
 }
 function showStatus({Summary = "", Version = "", Timing = "", Tone = ""}) {
   const summary = document.querySelector("#summary");
-  summary.textContent = Summary;
-  summary.hidden = !Summary;
-  document.querySelector("#version").textContent = Version;
-  document.querySelector("#timing").textContent = Timing;
-  status.dataset.tone = Tone;
+  const fresh = Summary && summary.textContent !== Summary;
+  updateFeedback(response, () => {
+    summary.textContent = Summary;
+    summary.hidden = !Summary;
+    document.querySelector("#version").textContent = Version;
+    document.querySelector("#timing").textContent = Timing;
+    status.dataset.tone = Tone;
+  }, fresh);
   updateHistoryVisibility(latestOverview);
 }
 
@@ -251,7 +257,7 @@ form.addEventListener("submit", async event => {
   for (const input of inputs) showFieldError(input, "");
   showError("");
   showStatus({Summary: action === "probe" ? "Проверяем подключение…" : "Сохраняем настройки…"});
-  const finishFeedback = followAction(origin, connectionActions, connectionFeedback);
+  const finishFeedback = followAction(origin, response, connectionFeedback);
   let rejectedField;
   let confirmedSave = false;
   let accent = false;
