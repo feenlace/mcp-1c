@@ -7,7 +7,7 @@ export function firstChat(view, suitable, name, client, draft, profile, filesOnl
     view.CheckRevision === view.Saved.Revision && view.Check?.Tone === "success";
   const epf = view.Source === "epf" && view.EPF?.Ready && view.EPF.Paired;
   if (!filesOnly && (live || epf)) {
-    return {text: start, prompt: `Через «${name}» покажи паспорт 1С и назови конфигурацию базы.`};
+    return {text: start, prompt: `Через «${name}» запроси сведения о базе 1С. Назови конфигурацию и её версию, если она указана.`};
   }
 
   let pending = {};

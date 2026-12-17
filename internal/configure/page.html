@@ -245,11 +245,11 @@
         <div class="hint">
           <p>Открыто из чата {{.ChatClient}}.</p>
           {{with .ChatSource}}
-          <p id="chat-source">На момент открытия вкладки в чате {{if eq .Kind "explicit"}}использовалось явно заданное подключение{{else if eq .Kind "profile"}}использовалось подключение «{{.Name}}», ревизия {{.Revision}}{{else if eq .Kind "unavailable"}}подключение 1С было недоступно{{else}}использовалось прежнее подключение по умолчанию{{end}}.</p>
+          <p id="chat-source">На момент открытия вкладки в чате {{if eq .Kind "explicit"}}использовалось явно заданное подключение{{else if eq .Kind "profile"}}использовалось подключение «{{.Name}}», версия настроек {{.Revision}}{{else if eq .Kind "unavailable"}}подключение 1С было недоступно{{else}}использовалось прежнее подключение по умолчанию{{end}}.</p>
           {{end}}
           <p id="chat-saved">{{if .Connection.Revision}}Сохранено подключение «{{.Connection.Name}}».{{end}}</p>
           {{if ne .ChatSource.Kind "explicit"}}
-          <p>Включите использование в плагинах, сохраните подключение и напишите в том же чате «Примени последние сохранённые настройки 1С и покажи паспорт».</p>
+          <p>Включите использование в плагинах, сохраните подключение и напишите в том же чате «Примени последние сохранённые настройки 1С и назови конфигурацию базы».</p>
           {{end}}
         </div>
         {{end}}
@@ -845,7 +845,7 @@
 {{end}}
 
 {{define "client-activity-note"}}
-          <p class="activity-note hint status-block" data-activity-note>{{if .Sessions}}Подключений: {{.Sessions}}.{{else}}Подключений нет.{{end}} {{if .Passport}}Последний ответ на запрос паспорта 1С: {{.Passport}}.{{else}}Чтение паспорта пока не подтверждено.{{end}}</p>
+          <p class="activity-note hint status-block" data-activity-note>{{if .Sessions}}Подключений: {{.Sessions}}. {{if .Passport}}Сведения о конфигурации получены {{.Passport}}.{{else}}Ответа на проверочный запрос пока нет.{{end}}{{else}}Подключений нет.{{end}}</p>
 {{end}}
 
 {{define "client-activity-history"}}
@@ -854,11 +854,11 @@
             <dl class="activity-rows">
               <dt>Подключения</dt>
               <dd data-session>{{.Sessions}}</dd>
-              <dt>Запросы и потоки</dt>
+              <dt>Активные запросы и потоки</dt>
               <dd data-active>{{.Active}}</dd>
               <dt>Последнее обращение</dt>
               <dd data-seen>{{if .Last}}{{.Last}}{{else}}—{{end}}</dd>
-              <dt>Последний ответ на запрос паспорта 1С</dt>
+              <dt>Последний ответ со сведениями о конфигурации</dt>
               <dd data-passport>{{if .Passport}}{{.Passport}}{{else}}Пока не подтверждено{{end}}</dd>
             </dl>
           </details>
@@ -1008,7 +1008,7 @@
       <dl>
         <dt>Время ожидания</dt><dd data-profile-timeout>{{with .}}{{.TimeoutSeconds}} с{{end}}</dd>
         <dt>Максимальный размер ответа</dt><dd data-profile-size>{{with .}}{{.MaxResponseMiB}} МБ{{end}}</dd>
-        <dt>Ревизия настроек</dt><dd data-profile-revision>{{with .}}{{.Revision}}{{end}}</dd>
+        <dt>Версия настроек</dt><dd data-profile-revision>{{with .}}{{.Revision}}{{end}}</dd>
       </dl>
     </details>
   </div>

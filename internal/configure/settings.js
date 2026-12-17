@@ -517,8 +517,8 @@ function renderStart() {
   if (!active || startStep !== 4) setText("#start-announcement", "");
   const reading = latestOverview?.Clients?.find(client => client.Key === startClient)?.Passport;
   setText("#start-passport", startStep !== 4 ? "" : startMethod === "dump" ? "Ответ по файлам проверяйте в чате приложения."
-    : reading ? `Последний ответ на запрос паспорта этого источника из ${clientName} — ${reading}.`
-      : `Пока неизвестно, получил ли ${clientName} паспорт этого источника.`);
+    : reading ? `Сведения о конфигурации для ${clientName} получены ${reading}.`
+      : `Ответа на проверочный запрос из ${clientName} пока нет.`);
   startStepButtons.forEach((button, index) => {
     const step = index + 1;
     const row = button.parentElement;
@@ -1062,12 +1062,12 @@ function showClientActivity(row, client) {
   const details = row.querySelector(".client-activity");
   const active = Boolean(client && (client.Sessions || client.Active));
   const hasActivity = active || Boolean(client?.Last);
-  const connected = client?.Sessions ? `Подключений: ${client.Sessions}.` : "Подключений нет.";
-  const passport = client?.Passport ? `Последний ответ на запрос паспорта 1С: ${client.Passport}.` : "Чтение паспорта пока не подтверждено.";
+  const reading = client?.Passport ? `Сведения о конфигурации получены ${client.Passport}.` : "Ответа на проверочный запрос пока нет.";
+  const activity = client?.Sessions ? `Подключений: ${client.Sessions}. ${reading}` : "Подключений нет.";
   const note = row.querySelector("[data-activity-note]");
   if (client) delete note.dataset.tone;
   else note.dataset.tone = "warning";
-  setText("[data-activity-note]", client ? `${connected} ${passport}` : "Активность недоступна.", row);
+  setText("[data-activity-note]", client ? activity : "Активность недоступна.", row);
   details.hidden = !hasActivity;
   if (!hasActivity) return;
   setText("[data-session]", String(client.Sessions), details);
