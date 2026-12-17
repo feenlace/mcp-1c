@@ -830,14 +830,38 @@
       </div>
       {{end}}
           <details class="support disclosure service-instructions">
-            <summary>Адрес службы MCP</summary>
-            <div class="support-body">
+            <summary>Ручная настройка клиентов и адрес службы MCP</summary>
+            <div class="client-manual-body" id="mcp-manual" {{if not .Overview.Ready}}hidden{{end}}>
+              <p>Клиент и служба MCP должны работать на одном компьютере. В контейнере, сеансе SSH или облаке локальный адрес может указывать на другую систему.</p>
+              <div class="field">
+                <label for="mcp-format"><span class="label-text">Приложение или адрес</span></label>
+                <select id="mcp-format" class="form-input">
+                  <option value="address">Адрес службы MCP</option>
+                  <option value="zcode">ZCode</option>
+                  <option value="hermes">Hermes Agent</option>
+                  <option value="deepseek">DeepSeek Harness (CLI web, preview rc.4)</option>
+                  <option value="copilot">VS Code с GitHub Copilot</option>
+                  <option value="grok">Grok Build Desktop (ранее Cursor)</option>
+                  <option value="gemini">Gemini CLI</option>
+                  <option value="opencode">OpenCode 2</option>
+                  <option value="cline">Cline в IDE</option>
+                  <option value="devin">Devin Local 3000.3+</option>
+                  <option value="openclaw">OpenClaw с локальным Gateway</option>
+                </select>
+              </div>
               <div id="mcp-support-endpoint" class="fact-pair" {{if not .Overview.Ready}}hidden{{end}}>
                 <p>Для подключения по Streamable HTTP укажите этот адрес в клиенте.</p>
                 <code id="mcp-endpoint">{{if .Overview.Ready}}{{.Overview.Endpoint}}{{end}}</code>
               </div>
-              <p id="mcp-support-unavailable" class="hint" {{if .Overview.Ready}}hidden{{end}}>Адрес будет доступен после запуска службы.</p>
+              <p id="mcp-destination" hidden></p>
+              <p id="mcp-merge" hidden></p>
+              <p id="mcp-name" hidden>Если mcp-1c уже есть, сверьте профиль и адрес. При смене порта обновите ту же запись. Если имя занято другой службой, выберите свободное имя в копии и используйте его при проверке.</p>
+              <pre id="mcp-entry" tabindex="0" hidden></pre>
+              <div class="action-panel"><p id="mcp-copy-status" class="hint" role="status" hidden></p></div>
+              <button id="mcp-copy" class="button button-secondary" type="button">Скопировать адрес</button>
+              <p id="mcp-verify" hidden></p>
             </div>
+            <div class="support-body" id="mcp-support-unavailable" {{if .Overview.Ready}}hidden{{end}}>Откройте раздел «Служба MCP», устраните причину ошибки и нажмите «Повторить запуск».</div>
           </details>
       {{if .Project}}{{template "stdio-export" .}}{{end}}
     </div>

@@ -355,7 +355,10 @@ const serviceIssue = document.querySelector("#mcp-issue");
 const retryError = document.querySelector("#retry-error");
 const clients = document.querySelector("#client-list");
 const showServiceAddress = installServiceAddress();
-showServiceAddress(clients.dataset.ready === "true" ? clients.dataset.endpoint : "");
+const showManualClients = installManualClients();
+const initialAddress = clients.dataset.ready === "true" ? clients.dataset.endpoint : "";
+showServiceAddress(initialAddress);
+showManualClients(initialAddress);
 const clientRows = clients.querySelectorAll(".client");
 const clientForms = clients.querySelectorAll(".registration");
 const clientGuides = new Map([...clientForms].map(form => [form, form.querySelector("[data-first-guide]")]));
@@ -997,6 +1000,138 @@ for (const clientForm of clientForms) {
   });
 }
 
+function manualClientEntry(format, url) {
+  const json = (server, section = "mcpServers") => {
+    const entries = {"mcp-1c": server};
+    return JSON.stringify(section === "mcp.servers" ? {mcp: {servers: entries}} : {mcpServers: entries}, null, 2);
+  };
+  switch (format) {
+    case "zcode":
+      return {
+        destination: "Откройте Settings → MCP Servers → New → JSON. Выберите область действия и вставьте одну запись. Для Workspace проверьте, что доверяете проекту. В файле настроек ZCode формат другой.",
+        entry: json({type: "http", url}),
+        verify: "Сохраните запись и проверьте состояние сервера. В открытой задаче выполните /reload.",
+      };
+    case "hermes":
+      return {
+        destination: "Откройте $HERMES_HOME/config.yaml в активном профиле. Обычно это ~/.hermes/config.yaml.",
+        section: "mcp_servers",
+        entry: `mcp_servers:\n  mcp-1c:\n    url: '${url}'`,
+        verify: "В том же профиле выполните hermes mcp test mcp-1c. Начните новый сеанс или выполните /reload mcp.",
+      };
+    case "deepseek":
+      return {
+        destination: "Создайте отдельный файл mcp-1c.yml. Убедитесь, что id и serverName свободны, в том числе среди отключённых записей. Не заменяйте servers и не добавляйте копию в cordis.patch.yml.",
+        entry: `- insert:
+    - id: mcp-server-mcp-1c
+      name: '@deepseek-ai/dsh-mcp-manager/server'
+      config:
+        serverName: mcp-1c
+        transport: streamable-http
+        url: '${url}'`,
+        verify: "Из папки с файлом запустите dsh --profile web --patch ./mcp-1c.yml. Проверьте список инструментов в локальном веб-интерфейсе.",
+      };
+    case "copilot":
+      return {
+        destination: "Откройте личный файл $COPILOT_HOME/mcp-config.json, обычно ~/.copilot/mcp-config.json. Для .vscode/mcp.json нужен другой формат. В Copilot можно будет выбрать любой инструмент службы. Подтверждения действий сохранятся.",
+        section: "mcpServers",
+        entry: json({type: "http", url, tools: ["*"]}),
+        verify: "Проверьте инструменты сервера в локальном сеансе Copilot.",
+      };
+    case "grok":
+      return {
+        destination: "Откройте .cursor/mcp.json в папке проекта.",
+        section: "mcpServers",
+        entry: json({url}),
+        verify: "Проверьте сервер в разделе Customize локального приложения.",
+      };
+    case "gemini":
+      return {
+        destination: "Откройте ~/.gemini/settings.json. Сохраните имя поля httpUrl. Поле url предназначено для SSE.",
+        section: "mcpServers",
+        entry: json({httpUrl: url}),
+        verify: "Проверьте подключение командой gemini mcp list.",
+      };
+    case "opencode":
+      return {
+        destination: "Откройте opencode.jsonc в папке проекта. В OpenCode 1 формат другой.",
+        section: "mcp.servers",
+        entry: json({type: "remote", url}, "mcp.servers"),
+        verify: "В папке проекта выполните opencode mcp list.",
+      };
+    case "cline":
+      return {
+        destination: "Откройте MCP Servers → Configure → Configure MCP Servers. Сохраните поле type.",
+        section: "mcpServers",
+        entry: json({type: "streamableHttp", url}),
+        verify: "Проверьте список инструментов на панели MCP Servers.",
+      };
+    case "devin":
+      return {
+        destination: "Откройте .devin/mcp_config.local.json в папке проекта. Для прежнего Windsurf Cascade путь другой.",
+        section: "mcpServers",
+        entry: json({url, transport: "http"}),
+        verify: "Проверьте сервер в локальных настройках Devin Local.",
+      };
+    case "openclaw":
+      return {
+        destination: "На компьютере со службой откройте активный файл Gateway, обычно ~/.openclaw/openclaw.json.",
+        section: "mcp.servers",
+        entry: json({url, transport: "streamable-http", enabled: true}, "mcp.servers"),
+        verify: "Проверьте подключение командой openclaw mcp probe mcp-1c.",
+      };
+  }
+}
+
+function installManualClients() {
+  const manual = document.querySelector("#mcp-manual");
+  const unavailable = document.querySelector("#mcp-support-unavailable");
+  const retryMessage = unavailable.textContent;
+  const select = document.querySelector("#mcp-format");
+  const address = document.querySelector("#mcp-endpoint");
+  const entry = document.querySelector("#mcp-entry");
+  const copy = document.querySelector("#mcp-copy");
+  const status = document.querySelector("#mcp-copy-status");
+  let current;
+  function show(url, issue = url ? "" : retryMessage) {
+    const format = select.value;
+    if (current?.url === url && current.format === format && current.issue === issue) return;
+    current = {url, format, issue};
+    clearActionNotice(copy, true);
+    setActionBlock(status, false, "");
+    if (!url && manual.contains(document.activeElement)) manual.parentElement.querySelector("summary").focus();
+    manual.hidden = !url;
+    unavailable.hidden = !!url;
+    unavailable.textContent = issue;
+    const preset = url ? manualClientEntry(format, url) : undefined;
+    address.textContent = url;
+    address.parentElement.hidden = !url || !!preset;
+    entry.hidden = !preset;
+    entry.textContent = preset?.entry || "";
+    copy.disabled = !url;
+    copy.textContent = preset ? "Скопировать запись" : "Скопировать адрес";
+    document.querySelector("#mcp-name").hidden = !preset;
+    const merge = preset?.section && `В существующем файле добавьте только запись mcp-1c в раздел ${preset.section}. Сохраните другие записи и комментарии.`;
+    for (const [id, text] of [["mcp-destination", preset?.destination], ["mcp-merge", merge], ["mcp-verify", preset?.verify]]) {
+      const node = document.getElementById(id);
+      node.hidden = !text;
+      node.textContent = text || "";
+    }
+  }
+  select.addEventListener("change", () => show(current.url, current.issue));
+  copy.addEventListener("click", () => {
+    const shown = current;
+    const context = editorContext;
+    const target = entry.hidden ? address : entry;
+    const text = target.textContent;
+    copyDisplayed({text, target, trigger: copy, status,
+      isCurrent: () => !!text && shown === current && context === editorContext && !editorStopped && settingsContentVisible(target),
+      success: target === address ? "Адрес скопирован." : "Запись скопирована.",
+      failure: target === address ? "Скопируйте адрес вручную." : "Скопируйте запись вручную."});
+  });
+  return show;
+}
+
 function showClientEndpoint(endpoint, ready) {
   if (editorStopped) endpoint = "";
   const changed = clients.dataset.endpoint !== endpoint;
@@ -1518,9 +1653,8 @@ function showOverview(view) {
   const readyState = document.querySelector("#mcp-ready");
   readyState.dataset.ready = String(ready);
   readyState.textContent = !view ? unknown : ready ? "Готова принимать подключения" : "Недоступна";
-  document.querySelector("#mcp-support-endpoint").hidden = !ready;
-  document.querySelector("#mcp-support-unavailable").hidden = ready;
-  setText("#mcp-endpoint", ready ? view.Endpoint : "");
+  showManualClients(ready ? view.Endpoint : "", view ? undefined : editorStopped
+    ? "Служба остановлена. Запустите mcp-1c заново." : disconnectedMessage);
   setActionBlock(serviceIssue, view?.Issue, view?.Issue ?? "");
   setActionBlock(retry, Boolean(view) && !ready);
   const focusedParameters = document.activeElement?.closest(".profile-parameters");

@@ -530,7 +530,7 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .client-head > p { flex: 0 0 100%; margin: 0; }
 .client-head h1 { margin: 0; }
 .service-instructions code { overflow-wrap: anywhere; }
-.service-instructions > p { padding: 10px; }
+.service-instructions .field { --choice-width: 22rem; margin-bottom: 0; }
 .client-aside { min-width: 0; }
 .client-aside h2 { font-size: 15px; margin: 0 0 8px; }
 .client-aside p { margin: 4px 0; overflow-wrap: anywhere; }

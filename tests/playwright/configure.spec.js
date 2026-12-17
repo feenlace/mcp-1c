@@ -2818,6 +2818,129 @@ test("announce late project save and discard Retry after confirmed Stop", async 
   }
 });
 
+test("manual client formats copy one current local endpoint", async ({page, context}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-manual-"));
+  const editor = await startEditor(home, {MCP_1C_BASE_URL: ""});
+  try {
+    await openEditor(page, editor.launcher, editor.app);
+    await openSection(page, "clients");
+    const guide = page.locator("#clients .service-instructions");
+    await expect(guide).toHaveJSProperty("open", false);
+    await guide.locator("summary").press("Enter");
+    const select = page.locator("#mcp-format");
+    await expect(select).toHaveValue("address");
+    const copy = guide.locator("#mcp-copy");
+    const status = guide.locator("#mcp-copy-status");
+    const entry = guide.locator("pre");
+    await expect(copy).toHaveAccessibleName("Скопировать адрес");
+    await expect(guide).toContainText("на одном компьютере");
+    await expect(page.locator("#client-list .client")).toHaveCount(3);
+    await expect(page.locator("#client-list .registration")).toHaveCount(2);
+    const url = await page.locator("#service-url").textContent();
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    const writes = [];
+    page.on("request", req => {
+      if (new URL(req.url()).pathname === "/client") writes.push(new URLSearchParams(req.postData()).get("action"));
+    });
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true, value: {
+      writeText: async text => { window.manualCopy = text; },
+    }}));
+    const server = config => ({mcpServers: {"mcp-1c": config}});
+    const nested = config => ({mcp: {servers: {"mcp-1c": config}}});
+    const cases = [
+      ["zcode", "New → JSON", "/reload", server({type:"http", url})],
+      ["hermes", "$HERMES_HOME/config.yaml", "hermes mcp test mcp-1c", `mcp_servers:\n  mcp-1c:\n    url: '${url}'`],
+      ["deepseek", "mcp-1c.yml", "dsh --profile web --patch ./mcp-1c.yml",
+        ["- insert:", "    - id: mcp-server-mcp-1c", "      name: '@deepseek-ai/dsh-mcp-manager/server'", "      config:",
+          "        serverName: mcp-1c", "        transport: streamable-http", `        url: '${url}'`].join("\n")],
+      ["copilot", "$COPILOT_HOME/mcp-config.json", "Copilot", server({type:"http", url, tools:["*"]})],
+      ["grok", ".cursor/mcp.json", "Customize", server({url})],
+      ["gemini", "~/.gemini/settings.json", "gemini mcp list", server({httpUrl:url})],
+      ["opencode", "opencode.jsonc", "opencode mcp list", nested({type:"remote", url})],
+      ["cline", "Configure MCP Servers", "MCP Servers", server({type:"streamableHttp", url})],
+      ["devin", ".devin/mcp_config.local.json", "Devin Local", server({url, transport:"http"})],
+      ["openclaw", "~/.openclaw/openclaw.json", "openclaw mcp probe mcp-1c", nested({url, transport:"streamable-http", enabled:true})],
+    ];
+    await expect(select.locator("option")).toHaveCount(1 + cases.length);
+    for (const [key, path, check, expected] of cases) {
+      await select.click();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await expect(select).toHaveValue(key);
+      await expect(guide.locator("#mcp-destination")).toContainText(path);
+      await expect(guide.locator("#mcp-verify")).toContainText(check);
+      await expect(entry).toBeVisible();
+      await expect(copy).toHaveAccessibleName("Скопировать запись");
+      await copy.click();
+      const text = await page.evaluate(() => window.manualCopy);
+      expect(text).toBe(await entry.textContent());
+      expect(typeof expected === "string" ? text : JSON.parse(text)).toEqual(expected);
+      await expectCopyNotice(page, status, "Запись скопирована.");
+    }
+    await select.selectOption("address");
+    await expect(entry).toBeEmpty();
+    await expect(copy).toHaveAccessibleName("Скопировать адрес");
+    await copy.click();
+    expect(await page.evaluate(() => window.manualCopy)).toBe(url);
+    await expectCopyNotice(page, status, "Адрес скопирован.");
+    expect(writes.filter(action => action !== "status")).toEqual([]);
+    const session = await localMCP(url, "manual-fixture", page.request);
+    try {
+      expect((await session.tools()).tools.map(tool => tool.name)).toContain("bsl_syntax_help");
+      const reply = await session.call("bsl_syntax_help", {query:"СтрНайти"});
+      expect(reply.error).toBe(false);
+      expect(reply.text).toContain("СтрНайти");
+    } finally { await session.close(); }
+    expect((await page.request.post(url + "/", {maxRedirects:0})).status()).toBe(404);
+
+    await select.selectOption("gemini");
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async () => { throw new Error("denied"); };
+    });
+    await copy.click();
+    await expect(status).toContainText("вручную");
+    expect(await page.evaluate(() => getSelection().toString())).toBe(await entry.textContent());
+    await page.waitForResponse("**/overview");
+    expect(await page.evaluate(() => getSelection().toString())).toBe(await entry.textContent());
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = () => new Promise(resolve => { window.completeManualCopy = resolve; });
+    });
+    const copied = page.locator(".action-toast").filter({hasText:"Запись скопирована."});
+    await copy.click();
+    await select.selectOption("hermes");
+    await select.selectOption("gemini");
+    await page.evaluate(() => window.completeManualCopy());
+    await expect(copied).toHaveCount(0);
+    await copy.click();
+    await openSection(page, "service");
+    await page.goBack();
+    await expect(copy).toBeVisible();
+    await page.evaluate(() => window.completeManualCopy());
+    await expect(copied).toHaveCount(0);
+    await copy.click();
+    await context.setOffline(true);
+    await expect(guide.locator("#mcp-support-unavailable")).toContainText("потеряло связь", {timeout:12000});
+    await expect(entry).toBeEmpty();
+    await expect(copy).toBeHidden();
+    await expect(guide.locator("summary")).toBeFocused();
+    await context.setOffline(false);
+    await expect(select).toHaveValue("gemini");
+    await expect(entry).toContainText(url);
+    await page.evaluate(() => window.completeManualCopy());
+    await expect(copied).toHaveCount(0);
+    await copy.click();
+    await page.evaluate(() => window.completeManualCopy());
+    await expectCopyNotice(page, status, "Запись скопирована.");
+    await page.reload();
+    await expect(guide).toHaveJSProperty("open", false);
+    await expect(select).toHaveValue("address");
+  } finally {
+    await context.setOffline(false);
+    await stopEditor(editor.app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
 test("return to the running service, retry the same port and keep editor actions private", async ({page, context}) => {
   test.skip(process.platform === "win32", "The browser launch test uses a controlled Unix PATH.");
   const home = await mkdtemp(join(tmpdir(), "mcp-1c-service-test-"));
@@ -2892,6 +3015,7 @@ test("return to the running service, retry the same port and keep editor actions
     await page.locator(".service-instructions summary").click();
     await expect(page.locator("#mcp-endpoint")).toBeHidden();
     await expect(page.locator("#mcp-endpoint")).toBeEmpty();
+    await expect(page.locator("#mcp-copy")).toBeDisabled();
     await expect(page.locator("#retry")).toBeHidden();
     await expect(name).toHaveValue("Несохранённое название");
     await expect(page.locator(".client .activity-note").first()).toHaveText("Активность недоступна.");
@@ -2924,6 +3048,10 @@ test("return to the running service, retry the same port and keep editor actions
     await openSection(page, "clients");
     await page.locator(".service-instructions summary").click();
     await expect(page.locator("#mcp-endpoint")).toBeHidden();
+    await expect(page.locator("#mcp-manual")).toBeHidden();
+    await expect(page.locator("#mcp-support-unavailable")).toContainText("Повторить запуск");
+    await expect(page.locator("#mcp-entry")).toBeEmpty();
+    await expect(page.locator("#mcp-copy")).toBeDisabled();
     await expect(page.locator("#mcp-endpoint")).toBeEmpty();
     for (const kind of ["codex", "claude"]) {
       const row = page.locator(`[data-client="${kind}"]`);
@@ -2962,6 +3090,7 @@ test("return to the running service, retry the same port and keep editor actions
     await openSection(page, "clients");
     await expect(page.locator("#mcp-endpoint")).toBeVisible();
     await expect(page.locator("#mcp-endpoint")).toHaveText(mcpURL);
+    await expect(page.locator("#mcp-copy")).toBeEnabled();
     const claude = page.locator('[data-client="claude"]');
     await expandClient(claude);
     await checkPending(page, "client", claude.getByRole("button", {name: "Проверить запись"}),
@@ -3062,6 +3191,8 @@ for (const stopReply of ["lost", "unparseable", "unconfirmed", "confirmed"]) {
       const address = page.locator("#mcp-endpoint");
       const ready = page.locator("#mcp-ready");
       await expect(address).toBeVisible();
+      await page.locator("#mcp-format").selectOption("deepseek");
+      await expect(page.locator("#mcp-entry")).toContainText("streamable-http");
       await page.waitForFunction(() => window.stopReplyFixture.oldReady === true);
       if (stopReply !== "unparseable") {
         await openSection(page, "connection");
@@ -3157,6 +3288,8 @@ for (const stopReply of ["lost", "unparseable", "unconfirmed", "confirmed"]) {
       await expect(ready).toHaveText(stoppedStatus);
       await expect(address).toBeEmpty();
       await expect(address).not.toHaveAttribute("data-restored", "true");
+      await expect(page.locator("#mcp-entry")).toBeEmpty();
+      await expect(page.locator("#mcp-copy")).toBeDisabled();
     } finally {
       if (editor) await stopEditor(editor.app);
       await rm(home, {recursive: true, force: true});
@@ -3441,6 +3574,12 @@ for (const fresh of [true, false]) test(fresh ? "choose every unsaved chat sourc
     const address = page.locator("#mcp-endpoint");
     await expect(address).toHaveText(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     const endpoint = await address.textContent();
+    await openSection(page, "clients");
+    expect(new URL(page.url()).pathname).toBe("/chat/clients");
+    await page.locator(".service-instructions summary").click();
+    await page.locator("#mcp-format").selectOption("zcode");
+    await expect(page.locator("#mcp-entry")).toContainText(endpoint);
+    await openSection(page, "service");
     if (shortcutFixture) {
       // A local Marketplace package can offer the switch, but it requires a confirmed shortcut first.
       const packageHome = join(home, ".codex", "plugins", "cache", "feenlace", asset, shortcutTag.slice(1));
@@ -6311,7 +6450,7 @@ test("fallback select menus share styling and keep the form values in every sect
     ["dump", "dump-mode"],
     ["epf", "epf-mode"],
     ["service", "diagnostics-verbosity"],
-    ["clients", "stdio-client", "stdio-source", "stdio-project", "stdio-verbosity"],
+    ["clients", "mcp-format", "stdio-client", "stdio-source", "stdio-project", "stdio-verbosity"],
   ];
   let editor;
   try {
@@ -6408,7 +6547,13 @@ test("fallback select menus share styling and keep the form values in every sect
       const variant = `${width}-${theme}`;
       for (const [section, ...ids] of selects) {
         await openSection(page, section);
-        for (const disclosure of [section === "epf" && "#epf-expert", section === "clients" && "#stdio-export"].filter(Boolean)) {
+        const disclosures = [
+          section === "epf" && "#epf-expert",
+          section === "service" && "#diagnostics",
+          section === "clients" && ".service-instructions",
+          section === "clients" && "#stdio-export",
+        ];
+        for (const disclosure of disclosures.filter(Boolean)) {
           const fold = page.locator(disclosure);
           if (!(await fold.evaluate(node => node.open))) await fold.locator(":scope > summary").click();
         }
@@ -6530,10 +6675,13 @@ test("native select menus and checkboxes keep keyboard actions in their forms", 
         ["dump", "#dump-mode"],
         ["epf", "#epf-mode"],
         ["service", "#diagnostics-verbosity"],
-        ["clients", "#stdio-client", "#stdio-source", "#stdio-project", "#stdio-verbosity"],
+        ["clients", "#mcp-format", "#stdio-client", "#stdio-source", "#stdio-project", "#stdio-verbosity"],
       ];
       for (const [section, ...selectors] of selects) {
         await openSection(page, section);
+        if (section === "clients" && await page.locator(".service-instructions").getAttribute("open") === null) {
+          await page.locator(".service-instructions summary").click();
+        }
         if (section === "clients" && await page.locator("#stdio-export").getAttribute("open") === null) {
           await page.locator("#stdio-export summary").click();
         }
@@ -10910,7 +11058,7 @@ test("journal preview stays bounded and follows the selected cache", async ({pag
     await openEditor(page, editor.launcher, editor.app);
     const selects = page.locator("select.form-input");
     expect(await selects.evaluateAll(nodes => nodes.map(node => node.id).sort())).toEqual([
-      "diagnostics-verbosity", "dump-mode", "epf-mode", "extension-base-type",
+      "diagnostics-verbosity", "dump-mode", "epf-mode", "extension-base-type", "mcp-format",
       "stdio-client", "stdio-project", "stdio-source", "stdio-verbosity",
     ]);
     const nativePicker = await page.evaluate(() => CSS.supports("appearance", "base-select") && CSS.supports("selector(::picker(select))"));
