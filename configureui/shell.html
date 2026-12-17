@@ -50,16 +50,14 @@
         <div class="service-section" id="service-address" hidden>
           <h2>Адрес службы MCP</h2>
           <div>
-            <div class="service-url-line">
-              <code id="service-url"></code>
+            <div class="epf-code-line">
+              <code class="displayed-value" id="service-url"></code>
               <button type="button" class="button button-secondary action-icon" id="service-copy" aria-label="Скопировать адрес">{{template "icon-copy" .}}</button>
             </div>
             <p id="service-copy-status" class="hint" role="status" hidden></p>
           </div>
         </div>
 {{end}}
-{{define "icon-power"}}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 2v10M6.5 5a9 9 0 1 0 11 0"/></svg>{{end}}
-{{define "icon-journal"}}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>{{end}}
 {{define "icon-copy"}}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15.5 5.5V5A2 2 0 0 0 13.5 3H5a2 2 0 0 0-2 2v8.5a2 2 0 0 0 2 2h.5"/></svg>{{end}}
 
 {{define "icon-start"}}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14.4 4.1c2-1.6 4.4-1.9 6.7-1.4.4 2.3.2 4.7-1.4 6.7l-6.3 7-6-6 7-6.3Z"/><circle cx="15.7" cy="8.1" r="1.7"/><path d="M10.8 7.3 6 7 2.5 10.5l4.8 1.1M16.4 13l.4 4.9-3.5 3.5-1.2-4.9M5 15.4c-2 .8-2.2 3.4-2.5 5.7 2.1-.4 5-.9 5.7-2.7"/></svg>{{end}}
