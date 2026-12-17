@@ -2565,6 +2565,22 @@ test("service Stop confirms once and cancellation leaves the running editor alon
     await expect(page.locator("#mcp-ready")).toHaveText("Готова принимать подключения");
 
     const stopMotion = await trackActionOffset(stop, ".stop-action");
+    await page.locator("#stop-result").evaluate(result => {
+      const group = result.closest(".stop-action");
+      window.firstStopFrame = new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          if (!result.textContent.includes("Служба остановлена")) return;
+          observer.disconnect();
+          requestAnimationFrame(() => {
+            const box = group.getBoundingClientRect();
+            const center = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+            resolve({focused: document.activeElement === group, visible: group.contains(center),
+              resizing: result.parentElement.classList.contains("resizing")});
+          });
+        });
+        observer.observe(result, {childList: true});
+      });
+    });
     await stop.click();
     const response = page.waitForResponse(item => item.request().method() === "POST" && item.url().endsWith("/stop"));
     await confirmation.getByRole("button", {name: "Завершить", exact: true}).click();
@@ -2572,8 +2588,11 @@ test("service Stop confirms once and cancellation leaves the running editor alon
     expect(requests).toBe(1);
     await expect(page.locator("#stop-result")).toContainText("Служба остановлена");
     await expect(stop).toBeDisabled();
+    expect(await page.evaluate(() => window.firstStopFrame)).toEqual({focused: true, visible: true, resizing: true});
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#diagnostics-title")).toBeFocused();
     await stopMotion();
-    await expect(page.locator("#stop-result")).toBeFocused();
+    await expect(page.locator("#diagnostics-title")).toBeFocused();
     await expectGap(page.locator(".stop-action"), "#stop-result", "#stop", 18);
     await openSection(page, "connection");
     await expect(page.locator('#settings button[value="save-probe"]')).toBeDisabled();
@@ -3051,7 +3070,7 @@ for (const stopReply of ["lost", "unparseable", "unconfirmed", "confirmed"]) {
       await expect(ready).toHaveText(stoppedStatus);
       if (stopMotion) {
         await stopMotion(true);
-        await expect(page.locator("#stop-result")).toBeFocused();
+        await expect(page.getByRole("group", {name: "Завершить службу", exact: true})).toBeFocused();
         await expect(page.locator("#theme")).toBeDisabled();
       }
       await expect(address).toBeHidden();

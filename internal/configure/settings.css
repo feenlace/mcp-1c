@@ -555,7 +555,7 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 #stop-hint { margin-block-start: 10px; }
 .shortcut-action:has(> .button:not([hidden])) { padding-block-start: 16px; }
 .shortcut-action:has(> .button:not([hidden])) :is(#shortcut-result, #shortcut-update-result) { margin-block-end: 10px; }
-#stop-result:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.stop-action:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 #service #stop:enabled { color: var(--error); background: var(--surface); border-color: var(--error); }
 #service #stop:hover:not(:disabled) { background: var(--error-bg); }
 .service-summary .error:not([hidden]) { margin-bottom: 12px; }

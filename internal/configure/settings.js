@@ -2086,16 +2086,6 @@ function showStopResult(message, warning) {
   setActionBlock(document.querySelector("#stop-warning"), warning, warning || "");
 }
 
-async function focusStopResult() {
-  const available = () => settingsContentVisible(stop) && document.activeElement === document.body && document.hasFocus();
-  if (!available()) return;
-  const panel = stopResult.parentElement;
-  if (panel.getBoundingClientRect().bottom < stopResult.getBoundingClientRect().bottom) {
-    await Promise.allSettled(panel.getAnimations().map(animation => animation.finished));
-  }
-  if (available()) stopResult.focus();
-}
-
 stop.addEventListener("click", async () => {
   if (editorStopped || reconcilingStop) return;
   const confirmed = await confirmSource("Завершить службу MCP?",
@@ -2106,6 +2096,11 @@ stop.addEventListener("click", async () => {
   overviewEpoch++;
   clearCode();
   cancelFolderChoice();
+  // Keep the keyboard in this action when its button becomes disabled, even while the status opens.
+  if (settingsContentVisible(stop) && document.hasFocus() &&
+      (document.activeElement === stop || document.activeElement === document.body)) {
+    stop.closest(".stop-action").focus({preventScroll: true});
+  }
   stop.disabled = true;
   showStopResult("Завершаем службу…");
   try {
@@ -2127,7 +2122,6 @@ stop.addEventListener("click", async () => {
     showOverview(null);
     document.querySelector("#mcp-ready").textContent = "Служба завершена";
     showStopResult("Служба остановлена. Закройте вкладку и снова запустите mcp-1c, чтобы продолжить.", warning);
-    focusStopResult();
     if (!settingsContentVisible(stop)) notifyAction(warning ? "warning" : "success", warning
       ? "Служба завершена. Последнюю запись журнала не удалось подтвердить." : "Служба MCP завершена.");
   } catch (failure) {

@@ -638,8 +638,8 @@
             {{template "check-facts" .Overview}}
           </div>
         </div>
-        <div class="stop-action">
-          <div class="action-panel"><p id="stop-result" class="status-block" role="status" tabindex="-1" hidden></p></div>
+        <div class="stop-action" role="group" aria-labelledby="stop" tabindex="-1">
+          <div class="action-panel"><p id="stop-result" class="status-block" role="status" hidden></p></div>
           <div class="action-panel"><p id="stop-warning" class="hint" role="status" hidden></p></div>
           <button id="stop" class="button button-danger" type="button" aria-describedby="stop-hint">Завершить службу</button>
           <div class="action-panel"><p id="stop-hint" class="hint">Клиенты, подключённые через эту службу, отключатся.</p></div>
