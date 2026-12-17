@@ -1,4 +1,4 @@
-import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, editorStopped, lockEditorControls, fetchEditor} from "./ui.js";
+import {setActionBlock, post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, editorStopped, lockEditorControls, fetchEditor} from "./ui.js";
 import {cancelFolderChoice, setFolderBusy} from "./folder_picker.js";
 import {showFieldError, focusFieldError, settingsContentVisible} from "./inputs.js";
 
@@ -22,6 +22,7 @@ let copyRevision = 0;
 
 function show(selector, text) {
   const element = document.querySelector(selector);
+  if (element.parentElement.classList.contains("action-panel")) return setActionBlock(element, text, text);
   element.textContent = text;
   element.hidden = !text;
 }
@@ -29,7 +30,7 @@ function show(selector, text) {
 function clearInspection() {
   copyRevision++;
   clearActionNotice(copyDigest);
-  inspection.hidden = true;
+  setActionBlock(inspection, false);
   digest.textContent = "";
   document.querySelector("#project-source-files").replaceChildren();
   show("#project-copy-status", "");
@@ -45,7 +46,7 @@ function updateControls() {
 }
 
 function showPendingRestart(pending) {
-  pendingHint.hidden = !pending;
+  setActionBlock(pendingHint, pending);
   if (pending && editorStopped) pendingHint.textContent = "Сохранённые разрешения вступят в силу при следующем запуске службы.";
 }
 
@@ -193,7 +194,7 @@ inspect.addEventListener("submit", async event => {
       const row = files.insertRow();
       for (const value of [file.path, file.size, file.sha256]) row.insertCell().textContent = value;
     }
-    inspection.hidden = false;
+    setActionBlock(inspection, true);
   } catch (failure) {
     if (failure.response?.Project) showProject(failure.response.Project, submittedVersion !== editVersion);
     const fieldError = failure.response?.FieldErrors?.manifest;

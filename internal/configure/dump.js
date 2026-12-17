@@ -1,4 +1,4 @@
-import {post, notifyAction, notifyFailure, editorStopped, lockEditorControls, fetchEditor} from "./ui.js";
+import {updateFeedback, post, notifyAction, notifyFailure, editorStopped, lockEditorControls, fetchEditor} from "./ui.js";
 import {setFolderBusy} from "./folder_picker.js";
 import {showFieldError, focusFieldError, openDisclosure, setSelectValue, followAction, confirmSource, settingsContentVisible} from "./inputs.js";
 
@@ -395,37 +395,39 @@ function render(view, updateFields = false) {
     ? "В чате попросите найти модуль по имени или фразу в коде."
     : view.FirstQuery === "configuration"
       ? "В чате попросите назвать конфигурацию по XML-выгрузке." : "";
-  text("dump-first-prompt", prompt);
-  document.getElementById("dump-first-query").hidden = !active.Root || !prompt || Boolean(op?.Running);
-  progressBox.hidden = !op?.Running;
-  if (op?.Running) {
-    const step = op.Progress;
-    const determinate = step?.Phase === "building" && step.Total > 0;
-    const label = determinate ? `Индексация (${step.Processed} из ${step.Total})`
-      : step?.Phase === "opening" ? "Открываем индекс" : "Проверяем папку";
-    showProgress(`${label}. Папка: ${op.Path}`, step);
-  }
-  const ambiguity = (active.Root ? active : candidate)?.MetadataAmbiguous
-    ? " Для сводки по XML выберите папку одной конфигурации." : "";
-  let result = op?.Error || notices[op?.Result] || "";
-  if (op?.Error && !error.hidden && error.textContent === op.Error) result = "";
-  if (op?.Error && !sourceResult.hidden && sourceResult.dataset.tone === "error" && sourceResult.textContent === op.Error &&
-      (returning || sourceReceipt?.id === op.ID && sourceReceipt?.mode === view.Source)) result = "";
-  if (!op?.Error && active.Root && op?.Path === active.Root && op.ID !== feedbackCommand && ["opened", "reloaded", "unchanged"].includes(op.Result)) result = "";
-  if (op?.Action === "force" && op.Result === "reused") result = "Открыт готовый кеш. Новый индекс не создан.";
-  if (op?.Result === "built" && op.Action === "force") result = "Индекс перестроен и проверен.";
-  const countAlreadyShown = (candidate?.Root || op?.Path) === active.Root &&
-    op?.CachePath === cachePath && op?.Modules === view.Modules && timeKnown(view.Checked);
-  if (!countAlreadyShown && !op?.Error && result && !["disabled", "kept"].includes(op.Result) && Number.isInteger(op.Modules)) result += ` ${moduleCount(op.Modules)}.`;
-  const otherPath = op?.Path && op.Path !== active.Root;
-  const reportedElsewhere = sourceCommand && op?.ID === sourceCommand;
-  if (reportedElsewhere) result = "";
-  const attemptedPath = result && otherPath ? op.Path : "";
-  const activeNotice = !reportedElsewhere && op?.Error && active.Root && otherPath ? "Действующая выгрузка доступна." : "";
-  showDumpResult((result + ambiguity).trim(), attemptedPath, activeNotice, Boolean(op?.Running));
-  document.getElementById("dump-result").classList.toggle("error", Boolean(op?.Error && (result || activeNotice)));
-  const otherCache = op?.CachePath && op.CachePath !== cachePath;
-  text("dump-operation-cache", otherCache ? `Кеш последней операции: ${op.CachePath}` : "", !otherCache);
+  updateFeedback(feedback, () => {
+    text("dump-first-prompt", prompt);
+    document.getElementById("dump-first-query").hidden = !active.Root || !prompt || Boolean(op?.Running);
+    progressBox.hidden = !op?.Running;
+    if (op?.Running) {
+      const step = op.Progress;
+      const determinate = step?.Phase === "building" && step.Total > 0;
+      const label = determinate ? `Индексация (${step.Processed} из ${step.Total})`
+        : step?.Phase === "opening" ? "Открываем индекс" : "Проверяем папку";
+      showProgress(`${label}. Папка: ${op.Path}`, step);
+    }
+    const ambiguity = (active.Root ? active : candidate)?.MetadataAmbiguous
+      ? " Для сводки по XML выберите папку одной конфигурации." : "";
+    let result = op?.Error || notices[op?.Result] || "";
+    if (op?.Error && !error.hidden && error.textContent === op.Error) result = "";
+    if (op?.Error && !sourceResult.hidden && sourceResult.dataset.tone === "error" && sourceResult.textContent === op.Error &&
+        (returning || sourceReceipt?.id === op.ID && sourceReceipt?.mode === view.Source)) result = "";
+    if (!op?.Error && active.Root && op?.Path === active.Root && op.ID !== feedbackCommand && ["opened", "reloaded", "unchanged"].includes(op.Result)) result = "";
+    if (op?.Action === "force" && op.Result === "reused") result = "Открыт готовый кеш. Новый индекс не создан.";
+    if (op?.Result === "built" && op.Action === "force") result = "Индекс перестроен и проверен.";
+    const countAlreadyShown = (candidate?.Root || op?.Path) === active.Root &&
+      op?.CachePath === cachePath && op?.Modules === view.Modules && timeKnown(view.Checked);
+    if (!countAlreadyShown && !op?.Error && result && !["disabled", "kept"].includes(op.Result) && Number.isInteger(op.Modules)) result += ` ${moduleCount(op.Modules)}.`;
+    const otherPath = op?.Path && op.Path !== active.Root;
+    const reportedElsewhere = sourceCommand && op?.ID === sourceCommand;
+    if (reportedElsewhere) result = "";
+    const attemptedPath = result && otherPath ? op.Path : "";
+    const activeNotice = !reportedElsewhere && op?.Error && active.Root && otherPath ? "Действующая выгрузка доступна." : "";
+    showDumpResult((result + ambiguity).trim(), attemptedPath, activeNotice, Boolean(op?.Running));
+    document.getElementById("dump-result").classList.toggle("error", Boolean(op?.Error && (result || activeNotice)));
+    const otherCache = op?.CachePath && op.CachePath !== cachePath;
+    text("dump-operation-cache", otherCache ? `Кеш последней операции: ${op.CachePath}` : "", !otherCache);
+  });
   updateButtons();
   if (reveal) revealFeedback(reveal);
   if (sourceChanged) dispatchEvent(new Event("dump-source-changed"));
@@ -448,7 +450,7 @@ export function waitForDumpAfterEPF(source) {
   if (edited || !Number(fields.revision.value)) return;
   waitingForSourceRead = true;
   readVersion++;
-  showProgress("Уточняем настройки выгрузки…");
+  updateFeedback(feedback, () => showProgress("Уточняем настройки выгрузки…"));
   updateButtons();
   if (!pageHidden()) refresh().catch(() => {});
 }
@@ -485,7 +487,7 @@ page.addEventListener("input", event => {
   if (event.target.form !== form) return;
   edited = true;
   editVersion++;
-  error.hidden = true;
+  if (!error.hidden) updateFeedback(feedback, () => { error.hidden = true; });
   showFieldError(event.target, "");
   if (event.target === fields.mode || event.target === fields.path) text("dump-mode-help", modeExplanation());
   updateButtons();
@@ -534,11 +536,13 @@ form.addEventListener("submit", async event => {
   readVersion++;
   showFieldError(fields.path, "");
   showFieldError(fields["deep-scan"], "");
-  error.hidden = true;
-  showDumpResult("");
-  text("dump-operation-cache", "", true);
   const group = placeFeedback(action);
-  showProgress(dumpStarted[action] ?? "Применяем изменение источника…");
+  updateFeedback(feedback, () => {
+    error.hidden = true;
+    showDumpResult("");
+    text("dump-operation-cache", "", true);
+    showProgress(dumpStarted[action] ?? "Применяем изменение источника…");
+  }, true);
   revealFeedback(group);
   pendingReveal = {group, origin, scrollTop: workspace.scrollTop};
   let invalidField;
@@ -565,7 +569,6 @@ form.addEventListener("submit", async event => {
     error.hidden = true;
   } catch (failure) {
     const reveal = takeFeedbackReveal();
-    progressBox.hidden = true;
     const failedView = failure.response?.Dump;
     if (failedView) {
       // A refused request can share the previous operation's token with another tab.
@@ -581,10 +584,12 @@ form.addEventListener("submit", async event => {
         invalidField ??= input;
       }
     }
-    if (!Object.keys(errors).length) {
+    updateFeedback(feedback, () => {
+      progressBox.hidden = true;
+      if (Object.keys(errors).length) return;
       error.textContent = failure instanceof TypeError ? "Связь с настройками прервалась. Проверьте последнее действие на странице." : failure.message;
       error.hidden = false;
-    }
+    }, !Object.keys(errors).length);
     if (failedView) render(failedView);
     if (!feedbackVisible()) notifyFailure(failure, "Действие с выгрузкой не выполнено.");
     if (reveal && !invalidField) revealFeedback(reveal);

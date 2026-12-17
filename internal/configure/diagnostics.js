@@ -1,6 +1,6 @@
-import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, editorStopped, fetchEditor, lockEditorControls} from "./ui.js";
+import {setActionBlock, updateFeedback, post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, editorStopped, fetchEditor, lockEditorControls} from "./ui.js";
 import {setFolderBusy} from "./folder_picker.js";
-import {showFieldError, focusFieldError, setSelectValue, settingsContentVisible as visible} from "./inputs.js";
+import {followAction, showFieldError, focusFieldError, setSelectValue, settingsContentVisible as visible} from "./inputs.js";
 
 const journal = document.getElementById("diagnostics");
 const options = document.getElementById("diagnostics-options");
@@ -75,8 +75,7 @@ async function loadLogPreview() {
 }
 
 function show(element, message) {
-  if (element.textContent !== message) element.textContent = message;
-  element.hidden = !message;
+  setActionBlock(element, message, message);
 }
 
 function applyCacheReceipt(previousRevision, view) {
@@ -191,15 +190,18 @@ function render(view, adoptOptionsRevision = false) {
   updateCacheButtons();
   if (logChanged || (applyingBefore && !applying)) loadLogPreview();
   const recent = view.Recent || [];
-  events.replaceChildren(...recent.map(event => {
+  const entries = recent.map(event => {
     const row = document.createElement("li");
     const source = event.event === "source_apply" ? eventSources.get(event.transport) : "";
     const kind = source ? `Источник данных — ${source}` : kinds[event.event];
     const details = [kind, event.client, event.operation, outcomes[event.outcome]].filter(Boolean).join(", ");
     row.textContent = `${new Date(event.Time).toLocaleTimeString("ru-RU")} ${details}`;
     return row;
-  }));
-  events.hidden = !recent.length;
+  });
+  updateFeedback(events.parentElement, () => {
+    events.replaceChildren(...entries);
+    events.hidden = !recent.length;
+  });
   show(recentState, recent.length ? "" : "В журнале пока нет событий.");
 }
 
@@ -208,6 +210,8 @@ async function refresh(explicit = false) {
   if (editorStopped || submitting || (!visible(events.parentElement) && !visible(dumpPanel) && !applying)) return;
   const version = ++refreshVersion;
   let received = false;
+  const finish = explicit && document.activeElement === previewRefresh
+    ? followAction(previewRefresh, refreshStatus.parentElement, previewRefresh) : null;
   if (explicit) {
     clearActionNotice(refreshNoticeKey);
     clearActionNotice(refreshWarningKey);
@@ -240,6 +244,7 @@ async function refresh(explicit = false) {
         {key: received ? refreshNoticeKey : refreshWarningKey, announced: !received && visible(recentState)});
     }
     if (explicit) {
+      finish?.();
       previewRefresh.removeAttribute("aria-disabled");
       updateCacheButtons();
     }

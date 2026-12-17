@@ -10433,6 +10433,9 @@ test("journal refresh remains fully visible after the notice stack grows", async
       const route = new URL(request.url()).pathname;
       if (route === "/diagnostics" || route === "/service-log") reads.push(route);
     });
+    // Place the anchor after the initial event list settles so locator.click does not re-scroll a moving target.
+    await page.locator("#diagnostics").evaluate(node =>
+      Promise.allSettled(node.getAnimations({subtree: true}).map(a => a.finished)));
     await placeRefresh();
     await page.getByRole("button", {name: "Скопировать путь", exact: true}).click();
     await expect(toasts.filter({hasText: "Путь к журналу скопирован."})).toBeVisible();
@@ -10573,7 +10576,7 @@ test("journal preview stays bounded and follows the selected cache", async ({pag
     page.on("request", request => { if (request.url().endsWith("/service-log")) logRequests++; });
     await page.getByRole("link", {name: "Служба MCP", exact: true}).click();
     expect(await page.locator("#diagnostics-title").evaluate(el => getComputedStyle(el).marginTop)).toBe("0px");
-    await expect(page.getByLabel("Сообщения в окне")).toBeEnabled();
+    await expect(page.getByLabel("Сообщения в окне", {exact: true})).toBeEnabled();
     await expect(page.getByRole("button", {name: "Применить настройки журнала"})).toHaveClass(/button-primary/);
     await expect(page.getByRole("button", {name: "Применить папку кеша"})).toHaveClass(/button-primary/);
     await expect(page.getByRole("link", {name: "Открыть журнал"})).toHaveClass(/button-primary/);
@@ -11089,12 +11092,12 @@ test("owner diagnostics retain two MCP clients across reconnect and service rest
     };
     const service = () => page.getByRole("link", {name: "Служба MCP", exact: true}).click();
     const setVerbosity = async value => {
-      await page.getByLabel("Сообщения в окне").selectOption(value);
+      await page.getByLabel("Сообщения в окне", {exact: true}).selectOption(value);
       const saved = page.waitForResponse(response => response.url().endsWith("/diagnostics-options"));
       await page.getByRole("button", {name: "Применить настройки журнала"}).click();
       expect((await saved).ok()).toBe(true);
       await expect(page.locator("#diagnostics-options-status")).toBeHidden();
-      await expect(page.getByLabel("Сообщения в окне")).toHaveValue(value);
+      await expect(page.getByLabel("Сообщения в окне", {exact: true})).toHaveValue(value);
     };
     const first = await start();
     await page.locator("#name").fill("Синтетическое подключение");
@@ -11242,7 +11245,7 @@ test("owner diagnostics retain two MCP clients across reconnect and service rest
     expect(second.app.pid).not.toBe(first.app.pid);
     await service();
     await expect(page.getByRole("textbox", {name: "Общая папка кеша", exact: true})).toHaveValue(chosen);
-    await expect(page.getByLabel("Сообщения в окне")).toHaveValue("quiet");
+    await expect(page.getByLabel("Сообщения в окне", {exact: true})).toHaveValue("quiet");
     await expect(page.getByLabel("Подробный файловый журнал", {exact: true})).toBeChecked();
     await expect(page.locator("#diagnostics-path")).toHaveText(logPath);
     const reopenedLog = await page.request.get(new URL("/service-log", page.url()).href);
@@ -12302,6 +12305,62 @@ exit 9
       }
     }
     for (const app of apps) await stopEditor(app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
+test("changing connection fields moves the next control smoothly in both directions", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-field-motion-"));
+  let editor;
+  try {
+    editor = await startEditor(home);
+    await openEditor(page, editor.launcher, editor.app);
+    for (const [section, disclosure, select, anchor] of [
+      ["connection", "", "#extension-base-type", "#extension-user"],
+      ["epf", "#epf-expert", "#epf-mode", "#epf-timeout"],
+      ["clients", "#stdio-export", "#stdio-source", "#stdio-use-dump"],
+    ]) {
+      if (section !== "connection") await openSection(page, section);
+      if (disclosure) {
+        const panel = page.locator(disclosure);
+        await panel.locator(":scope > summary").click();
+        await panel.evaluate(node => Promise.allSettled(node.getAnimations({subtree: true}).map(a => a.finished)));
+      }
+      const field = page.locator(select);
+      await expect(field).toBeEnabled();
+      for (const reduced of [false, true]) {
+        await page.emulateMedia({reducedMotion: reduced ? "reduce" : "no-preference"});
+        for (const key of ["End", "Home"]) {
+          await field.click();
+          await expect(page.locator(select + ":open")).toBeVisible();
+          await page.keyboard.press(key);
+          const movement = await field.evaluateHandle((node, id) => {
+            const next = document.querySelector(id);
+            const top = () => next.getBoundingClientRect().top - node.getBoundingClientRect().top;
+            const result = {frames: [top()]};
+            node.addEventListener("change", () => {
+              const sample = () => {
+                result.frames.push(top());
+                if (document.querySelector(".action-panel.resizing")) requestAnimationFrame(sample);
+                else result.done = true;
+              };
+              requestAnimationFrame(sample);
+            }, {once: true});
+            return result;
+          }, anchor);
+          await page.keyboard.press("Enter");
+          await expect.poll(() => movement.evaluate(result => result.done)).toBe(true);
+          const {frames} = await movement.jsonValue();
+          await movement.dispose();
+          const start = frames[0], end = frames.at(-1);
+          expect(Math.abs(end - start), select).toBeGreaterThan(10);
+          const intermediate = frames.some(y => y > Math.min(start, end) + 1 && y < Math.max(start, end) - 1);
+          expect.soft(intermediate, [select, key, reduced, frames.map(Math.round)].join(" ")).toBe(!reduced);
+        }
+      }
+    }
+  } finally {
+    if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
   }
 });

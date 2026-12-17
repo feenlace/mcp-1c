@@ -742,7 +742,8 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 #stdio-native-option .overview-settings + .toggle,
 #stdio-instructions:not(:empty) + .field { margin-block-start: 12px; }
 .dump-status-card .overview-settings { margin-top: 0; }
-#dump-feedback > :not([hidden]) { margin: 0 0 8px; }
+.action-panel, .action-body { display: flow-root; }
+#dump-feedback > div > :not([hidden]) { margin: 0 0 8px; }
 #dump-first-query { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; margin: 10px 0 0; }
 #dump-progress-label { margin: 0 0 7px; }
 #dump-progress-label, #dump-result, #dump-operation-cache { overflow-wrap: anywhere; }
@@ -810,7 +811,7 @@ body:has(#start) #service .overview {
 .epf-state > :not([hidden]) ~ :is(.error, .status-block, .hint):not([hidden]) { margin-block-start: 10px; }
 #diagnostics-technical + form { margin-top: 16px; }
 #diagnostics-technical #diagnostics-preview { margin: 0; border: 0; border-radius: 0 0 9px 9px; }
-#diagnostics .diagnostics-events { margin-block: 0 10px; }
+#diagnostics .diagnostics-events { margin-block: 0; }
 
 /* The Open edition uses the frame and setup sheet from the selected start design. */
 body:has(#start) {

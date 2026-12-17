@@ -1,4 +1,4 @@
-import {post, notifyAction, notifyFailure, notifyInvalidForm, clearActionNotice, copyDisplayed, editorStopped, fetchEditor} from "./ui.js";
+import {setActionBlock, post, notifyAction, notifyFailure, notifyInvalidForm, clearActionNotice, copyDisplayed, editorStopped, fetchEditor} from "./ui.js";
 import {cancelFolderChoice} from "./folder_picker.js";
 import {showFieldError, focusFieldError, openDisclosure, setSelectValue, settingsContentVisible} from "./inputs.js";
 
@@ -23,8 +23,7 @@ let revision = 0;
 let savedHTTPRevision;
 
 function showError(message) {
-  error.textContent = message;
-  error.hidden = !message;
+  setActionBlock(error, message, message);
 }
 
 function showPath(id, value, empty = "") {
@@ -36,14 +35,15 @@ function showPath(id, value, empty = "") {
 
 function clearResult() {
   clearActionNotice(copy);
-  result.hidden = true;
+  setActionBlock(result, false);
   output.value = "";
   copyStatus.hidden = true;
 }
 
 function updateFields() {
-  epfFields.hidden = epfFields.disabled = fields.source.value !== "epf";
-  profileHelp.hidden = fields.source.value !== "http";
+  epfFields.disabled = fields.source.value !== "epf";
+  setActionBlock(epfFields, !epfFields.disabled);
+  setActionBlock(profileHelp, fields.source.value === "http");
   dumpLabel.textContent = {
     http: "Добавить сохранённую выгрузку к HTTP-подключению",
     offline: "Подключить сохранённую выгрузку",
@@ -51,11 +51,11 @@ function updateFields() {
   }[fields.source.value];
   destination.textContent = fields.client.value === "codex" ? "Личный файл config.toml Codex." : "Проектный файл .mcp.json Claude Code.";
   const canWrite = fields.project.value === "write";
-  document.querySelector("#stdio-write-help").hidden = !canWrite;
+  setActionBlock(document.querySelector("#stdio-write-help"), canWrite);
   const native = canWrite && options?.NativeConfigured;
   fields.native.disabled = !native;
   if (!native) fields.native.checked = false;
-  document.querySelector("#stdio-native-option").hidden = !native;
+  setActionBlock(document.querySelector("#stdio-native-option"), native);
 }
 
 function showHTTPConnection(connection) {
@@ -176,7 +176,7 @@ form.addEventListener("submit", async event => {
     notifyAction("success", "Запись stdio подготовлена.");
     document.querySelector("#stdio-instructions").textContent = StdioExport.Instructions;
     output.value = StdioExport.Config;
-    result.hidden = false;
+    setActionBlock(result, true);
   } catch (failure) {
     if (started !== revision) return;
     if (failure.response?.StdioOptions) showOptions(failure.response.StdioOptions);

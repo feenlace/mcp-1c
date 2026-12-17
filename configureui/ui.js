@@ -577,6 +577,15 @@ export function updateFeedback(shell, render, fresh = false, from = shell.getBou
   (active.size || active.fade).onfinish = finish;
 }
 
+// Only the surrounding panel keeps space during removal. Hidden controls leave the tab order immediately.
+export function setActionBlock(element, visible, text) {
+  if (element.hidden === !visible && (text === undefined || element.textContent === text)) return;
+  updateFeedback(element.parentElement, () => {
+    if (text !== undefined) element.textContent = text;
+    element.hidden = !visible;
+  }, Boolean(visible));
+}
+
 // Native toggle can coalesce a close and reopen. A read belongs to one opening only.
 export function watchDisclosure(details, clear, load) {
   const summary = details.firstElementChild;

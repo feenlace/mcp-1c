@@ -1,4 +1,4 @@
-import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, refreshToastLayout, installFieldHelp, installDisclosureMotion, updateFeedback,
+import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, refreshToastLayout, installFieldHelp, installDisclosureMotion, updateFeedback, setActionBlock,
   editorStopped, confirmEditorStop, lockEditorControls, fetchEditor, settingsHref, navigateSettings, plainSettingsClick, fragmentID} from "./ui.js";
 import {cancelFolderChoice, setFolderBusy} from "./folder_picker.js";
 import {firstChat} from "./first_chat.js";
@@ -723,7 +723,7 @@ function clearClientResult(clientForm) {
   delete clientForm.dataset.profileKind;
   const manual = clientForm.querySelector("[data-manual]");
   clearActionNotice(manual.querySelector("[data-copy-manual]"));
-  manual.hidden = true;
+  setActionBlock(manual, false);
   manual.open = false;
   for (const node of manual.querySelectorAll("[data-manual-details], [data-manual-instructions], pre, [data-copy-manual-status]")) {
     node.textContent = "";
@@ -740,8 +740,7 @@ function clearClientResult(clientForm) {
 
 function showClientNotice(row, text, tone = "warning") {
   const note = row.querySelector("[data-client-notice]");
-  note.textContent = text;
-  note.hidden = !text;
+  setActionBlock(note, text, text);
   if (text) note.dataset.tone = tone;
   else delete note.dataset.tone;
 }
@@ -797,19 +796,21 @@ async function changeClient(clientForm, action, explicit = false) {
   }[action]);
   delete message.dataset.tone;
   showClientNotice(row, "");
-  manual.querySelector("pre").hidden = true;
-  manual.querySelector("[data-manual-config]").hidden = true;
-  clearActionNotice(manual.querySelector("[data-copy-manual]"));
-  manual.querySelector("[data-copy-manual]").hidden = true;
-  manual.querySelector("[data-copy-manual-status]").hidden = true;
-  if (keepManual) {
-    manual.querySelector("[data-manual-details]").textContent = "Проверяем параметры ручной настройки…";
-    manual.querySelector("[data-manual-details]").hidden = false;
-    manual.querySelector("[data-manual-instructions]").hidden = true;
-  } else {
-    manual.hidden = true;
-    manual.open = false;
-  }
+  updateFeedback(manual.parentElement, () => {
+    manual.querySelector("pre").hidden = true;
+    manual.querySelector("[data-manual-config]").hidden = true;
+    clearActionNotice(manual.querySelector("[data-copy-manual]"));
+    manual.querySelector("[data-copy-manual]").hidden = true;
+    manual.querySelector("[data-copy-manual-status]").hidden = true;
+    if (keepManual) {
+      manual.querySelector("[data-manual-details]").textContent = "Проверяем параметры ручной настройки…";
+      manual.querySelector("[data-manual-details]").hidden = false;
+      manual.querySelector("[data-manual-instructions]").hidden = true;
+    } else {
+      manual.hidden = true;
+      manual.open = false;
+    }
+  });
   const finishFeedback = explicit ? followAction(origin, row.querySelector(".client-line"), clientForm.querySelector(".client-control")) : () => {};
   try {
     const {Registration} = await post("client", {client, name, action, endpoint});
@@ -847,20 +848,22 @@ async function changeClient(clientForm, action, explicit = false) {
     const details = manual.querySelector("[data-manual-details]");
     const command = manual.querySelector("pre");
     const instructions = manual.querySelector("[data-manual-instructions]");
-    details.textContent = [
-      reason ? "" : Registration.Details,
-      Registration.ProfileKind === "separate" ? "Выбран отдельный профиль Codex." : "",
-    ].filter(Boolean).join("\n");
-    setText("[data-manual-config-path]", Registration.ConfigPath || "", manual);
-    const configLocation = manual.querySelector("[data-manual-config]");
-    configLocation.hidden = !Registration.ConfigPath;
-    command.textContent = currentCommand || "";
-    instructions.textContent = currentCommand ? Registration.Instructions || "" : "";
-    details.hidden = !details.textContent;
-    instructions.hidden = !instructions.textContent;
-    command.hidden = !command.textContent;
-    manual.querySelector("[data-copy-manual]").hidden = command.hidden;
-    manual.hidden = details.hidden && command.hidden && configLocation.hidden;
+    updateFeedback(manual.parentElement, () => {
+      details.textContent = [
+        reason ? "" : Registration.Details,
+        Registration.ProfileKind === "separate" ? "Выбран отдельный профиль Codex." : "",
+      ].filter(Boolean).join("\n");
+      setText("[data-manual-config-path]", Registration.ConfigPath || "", manual);
+      const configLocation = manual.querySelector("[data-manual-config]");
+      configLocation.hidden = !Registration.ConfigPath;
+      command.textContent = currentCommand || "";
+      instructions.textContent = currentCommand ? Registration.Instructions || "" : "";
+      details.hidden = !details.textContent;
+      instructions.hidden = !instructions.textContent;
+      command.hidden = !command.textContent;
+      manual.querySelector("[data-copy-manual]").hidden = command.hidden;
+      manual.hidden = details.hidden && command.hidden && configLocation.hidden;
+    }, explicit);
     management.hidden = !Registration.Removable;
     clientForm.dataset.matched = String(Registration.Matched === true);
     clientForm.dataset.absent = String(Registration.Absent === true);
@@ -1107,7 +1110,7 @@ function clearCode(restoreFocus = false) {
   clearActionNotice(epfCodeButton);
   pairingCode = undefined;
   clearTimeout(codeTimer);
-  epfCodeRow.hidden = true;
+  setActionBlock(epfCodeRow, false);
   epfCodeButton.classList.replace("button-secondary", "button-primary");
   epfCopyCode.disabled = true;
   const selection = getSelection();
@@ -1132,6 +1135,10 @@ function epfAccessReady() {
 }
 
 function renderEPF() {
+  updateFeedback(epfCard.querySelector(".action-panel"), renderEPFSteps);
+}
+
+function renderEPFSteps() {
   const enabled = epfSource === "epf";
   const ready = epfState.Ready === true;
   const fileCode = epfState.FileCode === true;
@@ -1190,7 +1197,7 @@ function renderEPF() {
 
 function toggleEPFFileFields() {
   const fields = document.querySelector("#epf-file-fields");
-  fields.hidden = epfOptions.elements.mode.value !== "file";
+  setActionBlock(fields, epfOptions.elements.mode.value === "file");
   fields.disabled = editorStopped || fields.hidden;
   if (fields.disabled) cancelFolderChoice("epf-code-file");
 }
@@ -1229,7 +1236,7 @@ function showCode(code) {
   epfCopyCodeStatus.hidden = true;
   epfCopyCode.disabled = false;
   epfCodeButton.classList.replace("button-primary", "button-secondary");
-  epfCodeRow.hidden = false;
+  setActionBlock(epfCodeRow, true);
   clearTimeout(codeTimer);
   codeTimer = setTimeout(() => clearCode(true), remaining);
   return true;
@@ -1258,7 +1265,7 @@ async function changeEPF(action, values) {
   const expert = action === "epf-options";
   const submittedEdit = epfOptionsEdit;
   if (expert) {
-    epfOptionsError.hidden = true;
+    setActionBlock(epfOptionsError, false);
     for (const input of epfOptions.querySelectorAll("input, select")) showFieldError(input, "");
   } else {
     epfError.hidden = true;
@@ -1321,7 +1328,8 @@ async function changeEPF(action, values) {
       if (!Object.keys(fieldErrors).length) {
         target.textContent = failure instanceof TypeError
           ? "Действие с EPF не подтверждено. Сверьте состояние EPF перед повтором." : failure.message;
-        target.hidden = false;
+        if (expert) setActionBlock(target, true);
+        else target.hidden = false;
       }
       if (expert) showEPFOptions(failure.response?.EPFOptions, submittedEdit !== epfOptionsEdit);
       if ((invalidField ?? target).closest("[hidden], details:not([open])")) {
@@ -1371,7 +1379,7 @@ if (epfOptions) {
   epfOptions.addEventListener("input", event => {
     epfOptionsEdit++;
     showFieldError(event.target, "");
-    epfOptionsError.hidden = true;
+    setActionBlock(epfOptionsError, false);
   });
   epfOptions.addEventListener("invalid", event => {
     if (epfInvalid[event.target.id]) showFieldError(event.target, epfInvalid[event.target.id]);
@@ -1594,11 +1602,13 @@ function extensionFields({intent, stripRole}) {
 
 function setExtensionBaseType() {
   const server = extensionBaseType.value === "server";
-  extensionFileFields.hidden = server;
-  extensionFolder.disabled = editorStopped || server;
-  setFolderBusy("extension-folder", extensionFolder.disabled);
-  extensionServerFields.hidden = !server;
-  extensionServerFields.disabled = editorStopped || !server;
+  updateFeedback(extensionFileFields.closest(".action-panel"), () => {
+    extensionFileFields.hidden = server;
+    extensionFolder.disabled = editorStopped || server;
+    setFolderBusy("extension-folder", extensionFolder.disabled);
+    extensionServerFields.hidden = !server;
+    extensionServerFields.disabled = editorStopped || !server;
+  }, extensionServerFields.hidden === server);
 }
 
 function clearExtensionCredentials() {
@@ -1617,32 +1627,34 @@ function showExtensionPreview(data, selection) {
     showFieldError(input, message);
     if (message && !invalidField) invalidField = input;
   }
-  extensionPreview.hidden = Boolean(invalidField);
-  extensionTarget.hidden = !data.Address;
-  document.querySelector("#extension-target-address").textContent = data.Address ?? "";
-  document.querySelector("#extension-platform").textContent = [data.PlatformVersion, data.PlatformPath].filter(Boolean).join(", ");
-  document.querySelector("#extension-version").textContent = data.BundledVersion ?? "";
-  for (const [group, value, content] of [
-    ["extension-installed", "extension-installed-version", data.InstalledVersion],
-    ["extension-installed-role", "extension-installed-role-value", data.InstalledRole],
-    ["extension-target-role", "extension-target-role-value", data.TargetRole],
-  ]) {
-    document.getElementById(group).hidden = !content;
-    document.getElementById(value).textContent = content ?? "";
-  }
-  extensionSummary.textContent = invalidField ? "" : data.Summary;
-  extensionRoleImpact.hidden = !data.RoleImpact;
-  extensionRoleImpact.textContent = data.RoleImpact ?? "";
-  extensionToken = data.Confirmation ?? "";
-  extensionSelection = extensionToken ? selection : undefined;
-  extensionConfirm.textContent = data.ConfirmLabel ?? "";
-  extensionConfirmation.hidden = !extensionToken;
-  extensionCheck.classList.toggle("button-primary", !extensionToken);
-  extensionCheck.classList.toggle("button-secondary", Boolean(extensionToken));
-  extensionNextCheck.dataset.intent = data.NextIntent ?? "";
-  extensionNextCheck.dataset.stripRole = String(Boolean(data.NextStripRole));
-  extensionNextCheck.textContent = data.NextLabel ?? "";
-  extensionNextAction.hidden = !data.NextIntent;
+  updateFeedback(extensionPreview.closest(".action-panel"), () => {
+    extensionPreview.hidden = Boolean(invalidField);
+    extensionTarget.hidden = !data.Address;
+    document.querySelector("#extension-target-address").textContent = data.Address ?? "";
+    document.querySelector("#extension-platform").textContent = [data.PlatformVersion, data.PlatformPath].filter(Boolean).join(", ");
+    document.querySelector("#extension-version").textContent = data.BundledVersion ?? "";
+    for (const [group, value, content] of [
+      ["extension-installed", "extension-installed-version", data.InstalledVersion],
+      ["extension-installed-role", "extension-installed-role-value", data.InstalledRole],
+      ["extension-target-role", "extension-target-role-value", data.TargetRole],
+    ]) {
+      document.getElementById(group).hidden = !content;
+      document.getElementById(value).textContent = content ?? "";
+    }
+    extensionSummary.textContent = invalidField ? "" : data.Summary;
+    extensionRoleImpact.hidden = !data.RoleImpact;
+    extensionRoleImpact.textContent = data.RoleImpact ?? "";
+    extensionToken = data.Confirmation ?? "";
+    extensionSelection = extensionToken ? selection : undefined;
+    extensionConfirm.textContent = data.ConfirmLabel ?? "";
+    extensionConfirmation.hidden = !extensionToken;
+    extensionCheck.classList.toggle("button-primary", !extensionToken);
+    extensionCheck.classList.toggle("button-secondary", Boolean(extensionToken));
+    extensionNextCheck.dataset.intent = data.NextIntent ?? "";
+    extensionNextCheck.dataset.stripRole = String(Boolean(data.NextStripRole));
+    extensionNextCheck.textContent = data.NextLabel ?? "";
+    extensionNextAction.hidden = !data.NextIntent;
+  }, !invalidField);
   if (invalidField?.closest("details")) openDisclosure(invalidField.closest("details"));
   return invalidField;
 }
@@ -1692,13 +1704,15 @@ function showExtensionOperation(operation) {
   if (!operation || operation.Revision <= Number(extensionReceipt.dataset.revision ?? 0)) return;
   latestExtensionOperation = operation;
   observeExtensionOperation(operation);
-  extensionReceipt.hidden = false;
-  extensionReceipt.dataset.revision = operation.Revision;
-  extensionReceipt.dataset.tone = operation.Running ? "" : operation.Applied || operation.Unchanged ? "success" : "error";
-  document.querySelector("#extension-receipt-summary").textContent = operation.Summary;
-  document.querySelector("#extension-receipt-action").textContent = operation.Action;
-  document.querySelector("#extension-receipt-address").textContent = operation.Address;
-  document.querySelector("#extension-receipt-next").hidden = !operation.Applied;
+  updateFeedback(extensionReceipt.parentElement, () => {
+    extensionReceipt.hidden = false;
+    extensionReceipt.dataset.revision = operation.Revision;
+    extensionReceipt.dataset.tone = operation.Running ? "" : operation.Applied || operation.Unchanged ? "success" : "error";
+    document.querySelector("#extension-receipt-summary").textContent = operation.Summary;
+    document.querySelector("#extension-receipt-action").textContent = operation.Action;
+    document.querySelector("#extension-receipt-address").textContent = operation.Address;
+    document.querySelector("#extension-receipt-next").hidden = !operation.Applied;
+  }, true);
 }
 
 for (const link of document.querySelectorAll("[data-service-address]")) {
@@ -1718,9 +1732,11 @@ function invalidateExtensionPreview() {
   extensionCheckSequence++;
   extensionToken = "";
   extensionSelection = undefined;
-  extensionPreview.hidden = true;
-  extensionConfirmation.hidden = true;
-  extensionNextAction.hidden = true;
+  updateFeedback(extensionPreview.closest(".action-panel"), () => {
+    extensionPreview.hidden = true;
+    extensionConfirmation.hidden = true;
+    extensionNextAction.hidden = true;
+  });
   extensionCheck.classList.add("button-primary");
   extensionCheck.classList.remove("button-secondary");
   for (const input of Object.values(extensionInputs)) showFieldError(input, "");
@@ -1804,8 +1820,10 @@ extensionConfirm.addEventListener("click", async () => {
   extensionToken = "";
   extensionSelection = undefined;
   clearExtensionCredentials();
-  extensionConfirmation.hidden = true;
-  extensionPreview.hidden = true;
+  updateFeedback(extensionPreview.closest(".action-panel"), () => {
+    extensionConfirmation.hidden = true;
+    extensionPreview.hidden = true;
+  });
   try {
     const data = await post("extension-install", fields);
     const operation = data.ExtensionOperation;
