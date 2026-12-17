@@ -9253,6 +9253,9 @@ test("service card separates the saved connection, its check and its technical s
     await expect(card.locator(".service-layout > .card > h2")).toHaveText(["Настройки службы"]);
     await expect(card.locator(".service-layout > .card:last-child #stop")).toBeVisible();
     const address = card.locator("#service-url"), copy = card.getByRole("button", {name: "Скопировать адрес"});
+    await expect(card.locator("#stop svg, .service-settings > details > summary svg")).toHaveCount(0);
+    await expect(card.locator("#service-address .epf-code-line > code.displayed-value + #service-copy.action-icon")).toBeVisible();
+    await expect(card.locator("#mcp-ready")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await expect(address).toHaveText(await page.locator("#client-list").getAttribute("data-endpoint"));
     await expect(address).toHaveText(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     await page.keyboard.press("Tab");
