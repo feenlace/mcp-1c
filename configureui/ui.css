@@ -190,31 +190,39 @@ body {
   background: var(--nav-bg);
   border-right: 1px solid color-mix(in srgb, var(--nav-bg) 55%, var(--canvas));
 }
-#sections { display: grid; gap: 2px; }
+#sections { display: flex; flex-direction: column; gap: 24px; }
 @media (min-width: 761px) { #sections { position: sticky; top: 16px; } }
+#sections:has(.nav-login):has(.nav-group a:not([hidden])) {
+  min-height: calc(100dvh - var(--topbar-height, 64px) - 36px);
+}
+.nav-login { margin-top: auto; }
+.nav-group { display: grid; gap: 3px; }
+.nav-group:not(:has(a:not([hidden]))) { display: none; }
+.nav-group > p {
+  margin: 0 12px 5px;
+  color: var(--nav-muted);
+  font-size: 11.5px;
+  font-weight: 570;
+  letter-spacing: .02em;
+}
 #sections a {
-  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 10px;
+  min-height: 42px;
+  gap: 12px;
+  padding: 0 13px;
+  border-radius: 8px;
   color: var(--nav-muted);
-  font-size: 13.5px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.3;
   text-decoration: none;
 }
-#sections svg { flex: 0 0 18px; }
+#sections svg { flex: 0 0 19px; width: 19px; height: 19px; }
 #sections a:focus-visible { outline-color: var(--nav-ink); }
 #sections a:hover { background: var(--nav-hover); color: var(--nav-ink); }
-#sections a[aria-current] { background: var(--nav-active); color: var(--nav-ink); font-weight: 650; }
-#sections a[aria-current]::before {
-  content: "";
-  position: absolute;
-  inset: 8px auto 8px -12px;
-  width: 3px;
-  border-radius: 3px;
-  background: var(--nav-ink);
-}
+#sections a[aria-current] { background: var(--nav-active); color: var(--nav-ink); font-weight: 610; }
+#sections a[aria-current] svg { stroke-width: 1.95; }
 #menu { display: none; }
 .edition { color: var(--ink-muted); font-weight: 650; }
 main { grid-column: 2; grid-row: 1; width: min(1120px, calc(100% - 48px)); margin: clamp(24px, 5vh, 48px) auto 34px; }
