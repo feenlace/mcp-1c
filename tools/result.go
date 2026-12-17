@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/feenlace/mcp-1c/internal/jsonshape"
@@ -30,12 +31,13 @@ type queryLimitInput struct {
 
 // searchCodeInput is the input for the search_code tool.
 type searchCodeInput struct {
-	Query     string      `json:"query"`
-	Limit     JSONInteger `json:"limit"`
-	Namespace string      `json:"namespace"`
-	Category  string      `json:"category"`
-	Module    string      `json:"module"`
-	Mode      string      `json:"mode"`
+	Terms     json.RawMessage `json:"terms"`
+	Query     string          `json:"query"`
+	Limit     JSONInteger     `json:"limit"`
+	Namespace string          `json:"namespace"`
+	Category  string          `json:"category"`
+	Module    string          `json:"module"`
+	Mode      string          `json:"mode"`
 }
 
 // clampLimit normalises a user-supplied limit to [defaultVal, maxVal].

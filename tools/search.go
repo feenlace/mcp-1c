@@ -29,12 +29,15 @@ func SearchCodeTool() *mcp.Tool {
 		Title:       "Поиск по коду модулей",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Полнотекстовый поиск по коду всех модулей конфигурации 1С. " +
-			"Поддерживает три режима: smart (полнотекстовый с ранжированием BM25, " +
-			"по умолчанию), regex (регулярные выражения), exact (точная подстрока). " +
+			"Поддерживает четыре режима: smart (полнотекстовый с ранжированием BM25, " +
+			"по умолчанию), regex (регулярные выражения), exact (точная подстрока), all_of (все признаки в одном методе). " +
 			"Фильтрация по типу метаданных (category), типу модуля (module) и " +
 			"пространству имён (namespace: 'ext' отбирает только модули расширений). " +
 			"BSL-синонимы: поиск по английским именам находит русские и наоборот " +
 			"(StrFind -> СтрНайти, Procedure -> Процедура). " +
+			"В all_of передайте terms вместо query: от 2 до 16 строк длиной до 256 символов, повторы без учёта регистра считаются одним признаком. " +
+			"Поиск буквальный по строкам тела метода, включая строковые литералы и текст всех ветвей препроцессора, исключая комментарии и директивы. " +
+			"Если при полном просмотре совпадений всех признаков нет, возвращаются ближайшие методы и недостающие признаки. При неполном просмотре ближайшие не выдаются. " +
 			"Работает по локальной выгрузке конфигурации (DumpConfigToFiles). " +
 			"Если для совпадения удалось однозначно определить файл, под именем модуля указан путь относительно каталога --dump с разделителем «/». " +
 			"Режим smart находит модули, где встречается хотя бы одно слово запроса или его BSL-синоним. " +
@@ -43,7 +46,12 @@ func SearchCodeTool() *mcp.Tool {
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"query": {
+				"terms": {
+					"type": "array", "minItems": 2, "maxItems": 16,
+					"items": {"type": "string", "minLength": 1, "maxLength": 256},
+					"description": "Только в режиме all_of, вместо query. Буквальные признаки без перевода строки. Повторы без учёта регистра сворачиваются, нужно хотя бы два различных признака. Сохраняются пробелы, кавычки и знаки."
+				},
+    "query": {
 					"type": "string",
 					"description": "Поисковый запрос. В режиме smart — слова для полнотекстового поиска. В режиме regex — регулярное выражение (Go regexp), ^ и $ означают начало и конец строки. В режиме exact — буквальная подстрока без учёта регистра, ^ и $ ищутся как обычные символы. В режимах regex и exact запрос сравнивается с каждой строкой модуля отдельно, совпадение не может переходить на соседнюю строку."
 				},
@@ -66,11 +74,13 @@ func SearchCodeTool() *mcp.Tool {
 				},
 				"mode": {
 					"type": "string",
-					"enum": ["smart", "regex", "exact"],
-					"description": "Режим поиска. smart — полнотекстовый с BM25-ранжированием и поддержкой BSL-синонимов (по умолчанию). regex — регулярное выражение. exact — точная подстрока."
+					"enum": ["smart", "regex", "exact", "all_of"],
+					"description": "Режим поиска. smart — полнотекстовый с BM25-ранжированием и поддержкой BSL-синонимов (по умолчанию). regex — регулярное выражение. exact — точная подстрока. all_of — все буквальные признаки в теле одного метода, вместо query используется terms."
 				}
 			},
-			"required": ["query"]
+			"if": {"required": ["mode"], "properties": {"mode": {"const": "all_of"}}},
+			"then": {"required": ["terms"], "not": {"required": ["query"]}},
+			"else": {"required": ["query"], "not": {"required": ["terms"]}}
 		}`),
 	}
 }
@@ -142,8 +152,9 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
 			return nil, InvalidParams(argumentDecodeError(err))
 		}
-		if input.Query == "" {
-			return nil, fmt.Errorf("query is required")
+		terms, err := validateSearchTerms(req.Params.Arguments, input)
+		if err != nil {
+			return nil, err
 		}
 
 		limit := clampLimit(int(input.Limit), defaultSearchLimit, maxSearchLimit)
@@ -153,10 +164,11 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 			mode = dump.SearchModeRegex
 		case "exact":
 			mode = dump.SearchModeExact
+		case "all_of":
 		case "smart", "":
 			mode = dump.SearchModeSmart
 		default:
-			return nil, fmt.Errorf("unknown mode: %q (allowed: smart, regex, exact)", input.Mode)
+			return nil, fmt.Errorf("unknown mode: %q (allowed: smart, regex, exact, all_of)", input.Mode)
 		}
 
 		// A namespace outside the declared enum is REFUSED rather than filtered
@@ -172,14 +184,18 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 		if err := waitForInitialIndex(ctx, index); err != nil {
 			return nil, err
 		}
-		matches, stats, selection, err := index.SearchWithSelection(dump.SearchParams{
+		params := dump.SearchParams{
 			Query:     input.Query,
 			Namespace: input.Namespace,
 			Category:  input.Category,
 			Module:    input.Module,
 			Mode:      mode,
 			Limit:     limit,
-		})
+		}
+		if input.Mode == "all_of" {
+			return searchAllOf(ctx, index, terms, params)
+		}
+		matches, stats, selection, err := index.SearchWithSelection(params)
 		if err != nil {
 			return nil, fmt.Errorf("search: %w", err)
 		}

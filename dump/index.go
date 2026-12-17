@@ -1614,7 +1614,7 @@ func (idx *Index) cachedContent(id string) (moduleFileSource, string, bool) {
 		if !entry.fromFile {
 			return source, entry.content, true
 		}
-		if source.path != "" && entry.source == source {
+		if source.path != "" && entry.source == source && pathWithinRoot(idx.dir, source.path) {
 			if stamp, ok := statStamp(source.path); ok && stamp == entry.stamp {
 				return source, entry.content, true
 			}
@@ -2805,6 +2805,10 @@ func (idx *Index) installBSLPaths(dir string, paths []string, ids map[string]str
 // scan of the whole dump rather than to one lookup.
 func (idx *Index) contentForScan(name string) (string, bool) {
 	source, content, found := idx.cachedContent(name)
+	return idx.scanContent(name, source, content, found)
+}
+
+func (idx *Index) scanContent(name string, source moduleFileSource, content string, found bool) (string, bool) {
 	if found {
 		return content, true
 	}
@@ -2828,11 +2832,20 @@ func (idx *Index) contentForScan(name string) (string, bool) {
 		// Same rule as GetContent: a failure that says nothing about the file is
 		// not evidence the file cannot be opened.
 		if readFailureSaysSomethingAboutTheFile(rerr) {
-			idx.noteUnreadable(name)
+			idx.noteScanUnreadable(name, source)
 		}
 		return "", false
 	}
 	return content, true
+}
+
+// Only publish a read failure to the inventory that supplied its source.
+func (idx *Index) noteScanUnreadable(name string, source moduleFileSource) {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if source.notice == idx.attachmentNotice && source.path == idx.pathByName[name] {
+		idx.noteUnreadable(name)
+	}
 }
 
 // moduleNameParts holds the parsed components of a human-readable module name.
@@ -3851,6 +3864,10 @@ func (idx *Index) filterModulesForSearch(namespace, category, moduleType string,
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 	*selection = idx.searchSelectionLocked()
+	return idx.filterModulesLocked(namespace, category, moduleType)
+}
+
+func (idx *Index) filterModulesLocked(namespace, category, moduleType string) []string {
 	if namespace == "" && category == "" && moduleType == "" {
 		return slices.Clone(idx.names)
 	}

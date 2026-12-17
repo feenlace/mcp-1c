@@ -132,7 +132,7 @@ func FormatReloadReport(rep dump.ReloadReport, dumpDir string) string {
 			"поэтому перестроение не потребовалось: он просто подключён вместо прежнего.\n\n")
 	}
 
-	b.WriteString("Поиск search_code во всех трёх режимах (smart, regex, exact) " +
+	b.WriteString("Поиск search_code во всех четырёх режимах (smart, regex, exact, all_of) " +
 		"работает по текущему содержимому выгрузки.\n")
 	return b.String()
 }
