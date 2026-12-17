@@ -170,6 +170,13 @@ func TestEventSubscriptionsFailuresAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkError(root, "symlinks are unsupported")
+	writeSummarySelectionXML(t, root, "Configuration.xml", strings.Replace(config, "</ChildObjects>", "<EventSubscription>Second</EventSubscription></ChildObjects>", 1))
+	writeSummarySelectionXML(t, root, "EventSubscriptions/Second.xml", eventSubXML("Second", fixed))
+	got, err := ReadEventSubscriptions(t.Context(), root, selection)
+	wantMatches := []EventSubscriptionMatch{{Kind: "direct", Path: []string{"cfg:DocumentObject.Orders"}}}
+	if err != nil || got.Complete || got.Count != 1 || len(got.Subscriptions) != 1 || got.Subscriptions[0].Name != "Second" || !reflect.DeepEqual(got.Subscriptions[0].Matches, wantMatches) || len(got.Warnings) != 1 || got.Warnings[0].Name != "First" || got.Warnings[0].Code != "subscription_xml" {
+		t.Fatalf("mixed symlink refusal: %+v, %v", got, err)
+	}
 	checkError("", "--dump")
 	wrapped := t.TempDir()
 	writeSummarySelectionXML(t, wrapped, "First/Configuration.xml", config)
