@@ -3239,6 +3239,10 @@ test("open settings from Marketplace and apply the saved revision in the same ch
     expect(new URL(peerPage.url()).origin).toBe(new URL(page.url()).origin);
     for (const opened of [page, peerPage]) {
       const address = new URL(opened.url());
+      await expect(opened.locator("#sections a")).toHaveText([
+        "Подключение к 1С", "Выгрузка", "Обработка 1С (EPF)", "Клиенты", "Служба MCP",
+      ]);
+      await expect(opened.locator("#sections a[aria-current]")).toHaveAttribute("href", "/chat/connection");
       expect.soft(address.pathname === "/chat/connection" && address.hash === "", "chat view uses a clean path").toBe(true);
     }
     expect(peerPage.url() === page.url()).toBe(true);
@@ -4080,6 +4084,12 @@ test("navigate all six sections and keep the HTTP draft and focus", async ({page
     await mkdir(join(home, ".claude"), {mode: 0o700});
     editor = await startEditor(home, {CODEX_HOME: join(home, ".codex"), CLAUDE_CONFIG_DIR: join(home, ".claude")});
     await openEditor(page, editor.launcher);
+    const nav = page.locator("#sections");
+    await expect(nav.getByRole("group", {name:"Работа с 1С"}).getByRole("link")).toHaveText([
+      "Быстрый старт", "Подключение к 1С", "Выгрузка", "Обработка 1С (EPF)", "Клиенты",
+    ]);
+    await expect(nav.getByRole("group", {name:"Управление"}).getByRole("link")).toHaveText(["Служба MCP"]);
+    await expect(nav.locator('a > svg[aria-hidden="true"]')).toHaveCount(6);
     await checkSettingsAssets(page, request);
     const footer = await checkProductVersion(page, request);
     const draft = page.getByLabel("Название подключения");

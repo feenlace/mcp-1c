@@ -58,8 +58,6 @@ body { height: 100dvh; min-height: 0; overflow: hidden; }
   scroll-padding-top: 8px;
 }
 .sidebar { --rail-top: 24px; padding-block-start: var(--rail-top); }
-#sections { gap: 4px; }
-#sections a { min-height: 44px; padding: 9px 12px; gap: 11px; border-radius: 7px; font-size: 14px; }
 main {
   width: min(var(--main-width), calc(100% - var(--work-gap) - var(--work-gap)));
   min-width: 0;
@@ -852,16 +850,6 @@ body:has(#start) .workspace {
   scroll-padding-top: calc(var(--start-progress-height, 0px) + 8px);
 }
 body:has(#start) .sidebar { --rail-top: 18px; padding: 18px 12px; border: 0; }
-body:has(#start) #sections a {
-  min-height: 45px;
-  padding: 11px 12px;
-  border-radius: 8px;
-  gap: 12px;
-  font-weight: 560;
-  line-height: 1.4;
-}
-body:has(#start) #sections a::before { content: none; }
-body:has(#start) #sections svg { flex-basis: 19px; width: 19px; height: 19px; }
 body:has(#start) main { width: 100%; margin: 0 auto; }
 body:has(#start) main > :is(#theme-error, #connection-error, #overview-loading) { margin: 14px 24px 0; }
 body:has(#start) main > section:not(#start) {

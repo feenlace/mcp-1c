@@ -222,7 +222,7 @@ body {
 #sections a:focus-visible { outline-color: var(--nav-ink); }
 #sections a:hover { background: var(--nav-hover); color: var(--nav-ink); }
 #sections a[aria-current] { background: var(--nav-active); color: var(--nav-ink); font-weight: 610; }
-#sections a[aria-current] svg { stroke-width: 1.95; }
+#sections a[aria-current] svg[viewBox="0 0 24 24"] { stroke-width: 1.95; }
 #menu { display: none; }
 .edition { color: var(--ink-muted); font-weight: 650; }
 main { grid-column: 2; grid-row: 1; width: min(1120px, calc(100% - 48px)); margin: clamp(24px, 5vh, 48px) auto 34px; }

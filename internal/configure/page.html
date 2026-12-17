@@ -50,30 +50,18 @@
 {{end}}
 
 {{define "menu"}}
-        {{if .FirstChat}}<a href="{{if $.ChatRoute}}/chat{{end}}/start"{{if eq .Section "start"}} aria-current="page"{{end}}>
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 19V5h14M9 15l4-4 3 3 4-5"/></svg>
-          Быстрый старт
-        </a>{{end}}
-        <a href="{{if $.ChatRoute}}/chat{{end}}/connection"{{if eq .Section "connection"}} aria-current="page"{{end}}>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
-          Подключение к 1С
-        </a>
-        <a href="{{if $.ChatRoute}}/chat{{end}}/dump"{{if eq .Section "dump"}} aria-current="page"{{end}}>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6m-2-2 2 2 2-2"/></svg>
-          Выгрузка
-        </a>
-        <a href="{{if $.ChatRoute}}/chat{{end}}/epf"{{if eq .Section "epf"}} aria-current="page"{{end}}>
-          <svg width="18" height="18" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M26 7H15a3 3 0 0 0-3 3v24a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3V13zM26 7v6h6M17 22h10M17 27h7"/></svg>
-          Обработка 1С (EPF)
-        </a>
-        <a href="{{if $.ChatRoute}}/chat{{end}}/clients"{{if eq .Section "clients"}} aria-current="page"{{end}}>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M2 14h2M20 14h2M9 13v2M15 13v2"/></svg>
-          Клиенты
-        </a>
-        <a href="{{if $.ChatRoute}}/chat{{end}}/service"{{if eq .Section "service"}} aria-current="page"{{end}}>
-          <svg width="18" height="18" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="8" y="9" width="28" height="11" rx="3"/><rect x="8" y="24" width="28" height="11" rx="3"/><path d="M13 14.5h.01M13 29.5h.01"/></svg>
-          Служба MCP
-        </a>
+    <div class="nav-group" role="group" aria-labelledby="nav-work">
+      <p id="nav-work">Работа с 1С</p>
+      {{if .FirstChat}}<a href="{{if $.ChatRoute}}/chat{{end}}/start"{{if eq .Section "start"}} aria-current="page"{{end}}>{{template "icon-start" .}}<span class="nav-label">Быстрый старт</span></a>{{end}}
+      <a href="{{if $.ChatRoute}}/chat{{end}}/connection"{{if eq .Section "connection"}} aria-current="page"{{end}}>{{template "icon-bases" .}}<span class="nav-label">Подключение к 1С</span></a>
+      <a href="{{if $.ChatRoute}}/chat{{end}}/dump"{{if eq .Section "dump"}} aria-current="page"{{end}}>{{template "icon-dump" .}}<span class="nav-label">Выгрузка</span></a>
+      <a href="{{if $.ChatRoute}}/chat{{end}}/epf"{{if eq .Section "epf"}} aria-current="page"{{end}}>{{template "icon-epf" .}}<span class="nav-label">Обработка 1С (EPF)</span></a>
+      <a href="{{if $.ChatRoute}}/chat{{end}}/clients"{{if eq .Section "clients"}} aria-current="page"{{end}}>{{template "icon-clients" .}}<span class="nav-label">Клиенты</span></a>
+    </div>
+    <div class="nav-group" role="group" aria-labelledby="nav-manage">
+      <p id="nav-manage">Управление</p>
+      <a href="{{if $.ChatRoute}}/chat{{end}}/service"{{if eq .Section "service"}} aria-current="page"{{end}}>{{template "icon-service" .}}<span class="nav-label">Служба MCP</span></a>
+    </div>
 {{end}}
 
 {{define "shell-notices"}}
