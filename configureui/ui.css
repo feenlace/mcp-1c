@@ -498,11 +498,11 @@ select.form-input:open { --select-left: 135deg; --select-right: 45deg; }
   margin-inline-end: 2px;
   border: solid var(--ink-muted);
   border-width: 0 1.5px 1.5px 0;
-  transform: translateY(-2px) rotate(45deg);
+  transform: scaleY(1) translateY(-2px) rotate(45deg);
 }
-.select-trigger[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+.select-trigger[aria-expanded="true"]::after { transform: scaleY(-1) translateY(-2px) rotate(45deg); }
 @media (prefers-reduced-motion: no-preference) {
-  .select-trigger::after { transition: transform 220ms ease; }
+  .select-trigger::after { transition: transform 200ms ease-in-out; }
 }
 @supports (appearance: base-select) and selector(::picker(select)) {
   @media (forced-colors: none) {
@@ -513,11 +513,11 @@ select.form-input:open { --select-left: 135deg; --select-right: 45deg; }
       margin-inline: 8px 2px;
       border: solid var(--ink-muted);
       border-width: 0 1.5px 1.5px 0;
-      transform: translateY(-2px) rotate(45deg);
+      transform: scaleY(1) translateY(-2px) rotate(45deg);
     }
-    select.form-input:open::picker-icon { transform: translateY(2px) rotate(225deg); }
+    select.form-input:open::picker-icon { transform: scaleY(-1) translateY(-2px) rotate(45deg); }
   }
   @media (prefers-reduced-motion: no-preference) {
-    select.form-input::picker-icon { transition: transform 220ms ease; }
+    select.form-input::picker-icon { transition: transform 200ms ease-in-out; }
   }
 }

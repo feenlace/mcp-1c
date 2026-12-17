@@ -4981,7 +4981,7 @@ async function expectSelectChevron(control, open, animated) {
     const matrix = new DOMMatrixReadOnly(css.transform === "none" ? undefined : css.transform);
     return [css.content, css.borderRightStyle, css.borderBottomStyle, Math.round(matrix.a * 10),
       Math.round(matrix.b * 10), css.transitionDuration];
-  })).toEqual(['""', "solid", "solid", direction * 7, direction * 7, animated ? "0.22s" : "0s"]);
+  })).toEqual(['""', "solid", "solid", 7, direction * 7, animated ? "0.2s" : "0s"]);
 }
 
 test("select menus open gently and generated stdio stays readable", async ({page}, testInfo) => {
@@ -5018,7 +5018,7 @@ test("select menus open gently and generated stdio stays readable", async ({page
             if (node.matches(":open")) {
               const style = getComputedStyle(node, "::picker(select)");
               const {a, b} = new DOMMatrixReadOnly(getComputedStyle(node, "::picker-icon").transform);
-              window.pickerSamples.push({opacity: Number(style.opacity), width: parseFloat(style.width), turning: Math.abs(a - b) > .05});
+              window.pickerSamples.push({opacity: Number(style.opacity), width: parseFloat(style.width), turning: Math.abs(a - Math.SQRT1_2) < .001 && Math.abs(b) < .5});
             }
             window.pickerFrame = requestAnimationFrame(sample);
           }
@@ -5061,7 +5061,7 @@ test("select menus open gently and generated stdio stays readable", async ({page
           function sample() {
             if (!node.matches(":open")) {
               const {a, b} = new DOMMatrixReadOnly(getComputedStyle(node, "::picker-icon").transform);
-              window.closingTurn ||= Math.abs(a - b) > .05;
+              window.closingTurn ||= Math.abs(a - Math.SQRT1_2) < .001 && Math.abs(b) < .5;
               window.closingSamples.push(Number(getComputedStyle(node, "::picker(select)").opacity));
             }
             if (!window.closingSamples.includes(0)) requestAnimationFrame(sample);
@@ -6096,11 +6096,13 @@ test("fallback select menus share styling and keep the form values in every sect
         await page.emulateMedia({reducedMotion: "no-preference"});
         await control.evaluate(node => {
           const menu = document.getElementById(node.getAttribute("aria-controls"));
-          window.fades = {opening: false, closing: false};
+          window.fades = {opening: false, closing: false, fold: false, unfold: false};
           function sample() {
             if (menu.matches(":popover-open")) {
               const opacity = Number(getComputedStyle(menu).opacity);
               if (opacity > 0 && opacity < 1) window.fades[menu.inert ? "closing" : "opening"] = true;
+              const {a, b} = new DOMMatrixReadOnly(getComputedStyle(node, "::after").transform);
+              if (Math.abs(a - Math.SQRT1_2) < .001 && Math.abs(b) < .5) window.fades[menu.inert ? "unfold" : "fold"] = true;
             }
             window.menuFrame = requestAnimationFrame(sample);
           }
@@ -6148,7 +6150,7 @@ test("fallback select menus share styling and keep the form values in every sect
         expect(await page.evaluate(() => {
           cancelAnimationFrame(window.menuFrame);
           return window.fades;
-        })).toEqual({opening: true, closing: true});
+        })).toEqual({opening: true, closing: true, fold: true, unfold: true});
         await page.emulateMedia({reducedMotion: "reduce"});
       }
       expect(await paint(control)).toEqual(focused);
