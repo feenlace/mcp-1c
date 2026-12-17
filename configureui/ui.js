@@ -325,6 +325,28 @@ export async function copyDisplayed({text, target, trigger, status, isCurrent, s
   if (current()) notifyAction("success", success, {key: trigger});
 }
 
+export function installServiceAddress() {
+  const row = document.getElementById("service-address");
+  const target = document.getElementById("service-url");
+  const trigger = document.getElementById("service-copy");
+  const status = document.getElementById("service-copy-status");
+  trigger.addEventListener("click", () => {
+    const text = target.textContent;
+    copyDisplayed({text, target, trigger, status, isCurrent: () => !!text && text === target.textContent,
+      success: "Адрес скопирован.", failure: "Не удалось скопировать адрес. Скопируйте его вручную или повторите попытку."});
+  });
+  return (url = "") => {
+    if (url === target.textContent) return;
+    copyAttempts.delete(trigger);
+    clearActionNotice(trigger, true);
+    status.hidden = true;
+    status.textContent = "";
+    if (!url && document.activeElement === trigger) document.getElementById("service-title").focus();
+    target.textContent = url;
+    row.hidden = !url;
+  };
+}
+
 export function notifyFailure(failure, text, options) {
   notifyAction(failure.response ? "error" : "warning",
     failure.response ? text : "Исход действия не подтверждён. Проверьте состояние в настройках.", options);
