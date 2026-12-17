@@ -284,7 +284,7 @@ func (s *eventSourceSearch) resolve(ctx context.Context, token string) (eventSou
 			}
 			if suffix == "Ref" || suffix == "Manager" {
 				_, knownKind := objectTypeToDumpDir[base]
-				if (knownKind || base == "ConstantValue" || base == "InformationRegisterRecord" || base == "Sequence") && (!named || summaryIdentifier(NFC(name))) {
+				if (knownKind || suffix == "Manager" && base == "DocumentJournal" || base == "ConstantValue" || base == "InformationRegisterRecord" || base == "Sequence") && (!named || summaryIdentifier(NFC(name))) {
 					return paths, nil
 				}
 			}
