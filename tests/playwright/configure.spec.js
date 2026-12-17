@@ -2943,6 +2943,35 @@ test("manual client formats copy one current local endpoint", async ({page, cont
   }
 });
 
+test("manual client instructions distinguish a lost overview from a confirmed Stop", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-manual-stop-"));
+  const editor = await startEditor(home);
+  try {
+    await openEditor(page, editor.launcher, editor.app);
+    await openSection(page, "clients");
+    const guide = page.locator("#clients .service-instructions");
+    await guide.locator("summary").click();
+    await page.locator("#mcp-format").selectOption("hermes");
+    await expect(page.locator("#mcp-entry")).toContainText("mcp_servers:");
+    await page.route("**/overview", route => route.abort());
+    const reason = page.locator("#mcp-support-issue");
+    await expect(reason).toContainText("потеряло связь", {timeout:12000});
+    await openSection(page, "service");
+    await confirmServiceStop(page);
+    await expect(page.locator("#mcp-ready")).toHaveText("Служба завершена");
+    await openSection(page, "clients");
+    await expect(reason).toHaveText("Служба остановлена. Запустите mcp-1c заново.");
+    await expect(guide.locator("a")).toBeHidden();
+    await expect(page.locator("#mcp-endpoint")).toBeEmpty();
+    await expect(page.locator("#mcp-entry")).toBeEmpty();
+    await expect(page.locator("#mcp-copy")).toBeDisabled();
+    await expect(page.locator("#mcp-copy")).toBeHidden();
+  } finally {
+    await stopEditor(editor.app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
 test("return to the running service, retry the same port and keep editor actions private", async ({page, context}) => {
   test.skip(process.platform === "win32", "The browser launch test uses a controlled Unix PATH.");
   const home = await mkdtemp(join(tmpdir(), "mcp-1c-service-test-"));

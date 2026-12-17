@@ -1095,8 +1095,8 @@ function installManualClients() {
   let current;
   function show(url, issue) {
     const format = select.value;
-    if (current?.url === url && current.format === format && current.issue === issue) return;
-    current = {url, format, issue};
+    if (current?.url === url && current.format === format && current.issue === issue && current.stopped === editorStopped) return;
+    current = {url, format, issue, stopped: editorStopped};
     clearActionNotice(copy, true);
     setActionBlock(status, false, "");
     const canRetry = !url && issue != null;
