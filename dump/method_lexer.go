@@ -128,11 +128,15 @@ func scanMethods(ctx context.Context, content string, terms MethodTerms, emit fu
 		}
 		if !inString && strings.HasPrefix(strings.TrimSpace(line), "#") {
 			directive := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "#"))
-			fields := strings.Fields(directive)
-			if len(fields) == 0 {
+			end := strings.IndexFunc(directive, func(r rune) bool { return !identifierRune(r) })
+			if end < 0 {
+				end = len(directive)
+			}
+			if end == 0 {
 				return true
 			}
-			switch strings.ToLower(fields[0]) {
+			word := strings.ToLower(directive[:end])
+			switch word {
 			case "if", "если":
 				if phase == annotationAfterName {
 					phase = methodOutside
@@ -159,7 +163,6 @@ func scanMethods(ctx context.Context, content string, terms MethodTerms, emit fu
 				if phase != methodOutside && phase != methodBody && phase != methodAfterParams {
 					return true
 				}
-				word := strings.ToLower(fields[0])
 				if word == "endif" || word == "конецесли" {
 					branches = branches[:len(branches)-1]
 				} else {
