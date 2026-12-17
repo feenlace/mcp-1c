@@ -283,8 +283,8 @@
             <button type="button" class="button {{if eq .Overview.Source "offline"}}button-primary{{else}}button-text{{end}}" name="action" value="save">Только сохранить</button>
           </div>
           {{if .FirstChat}}
-          <p id="save-before-clients" class="hint" hidden>Сохраните подключение и проверьте его ещё раз.</p>
-          <p id="clients-after-check" data-checked-revision="{{if $checked}}{{.Overview.CheckRevision}}{{end}}" {{if not $checked}}hidden{{end}}>{{template "first-query-actions" .}}</p>
+          <div class="action-panel"><p id="save-before-clients" class="hint" hidden>Сохраните подключение и проверьте его ещё раз.</p></div>
+          <div class="action-panel"><p id="clients-after-check" data-checked-revision="{{if $checked}}{{.Overview.CheckRevision}}{{end}}" {{if not $checked}}hidden{{end}}>{{template "first-query-actions" .}}</p></div>
           {{end}}
         </div>
       </form>
@@ -501,7 +501,7 @@
           </ol>
           <div class="action-panel">
           <div id="epf-code-row" class="status-block epf-code-panel" hidden>
-            <p id="epf-copy-code-status" class="hint" role="status" hidden></p>
+            <div class="action-panel"><p id="epf-copy-code-status" class="hint" role="status" hidden></p></div>
             <dl class="epf-value fact-pair">
               <dt>Код подключения</dt>
               <dd class="epf-code-line"><code id="epf-code"></code><button id="epf-copy-code" class="button button-secondary action-icon" type="button" aria-label="Скопировать код" disabled>{{template "icon-copy" .}}</button></dd>
@@ -607,9 +607,11 @@
           <h2>Состояние службы</h2>
           <p id="mcp-ready" class="service-ready" data-ready="{{.Overview.Ready}}">{{if .Overview.Ready}}Готова принимать подключения{{else}}Недоступна{{end}}</p>
         </div>
+        <div class="action-panel"><div class="action-body">
         <p id="mcp-issue" class="error" {{if not .Overview.Issue}}hidden{{end}}>{{.Overview.Issue}}</p>
         <p id="retry-error" class="error" role="alert" hidden></p>
         <button id="retry" class="button button-secondary" type="button" {{if .Overview.Ready}}hidden{{end}}>Повторить запуск</button>
+        </div></div>
         {{$emptyHTTP := and .Overview.Ready (eq .Overview.Source "http") (not .Overview.Saved) (not .Overview.Applied) (not .Overview.SavedUnavailable)}}
         <div class="service-section" id="service-source">
           <h2 id="service-source-title">{{if $emptyHTTP}}Источник данных{{else}}Действующий источник{{end}}</h2>
@@ -638,22 +640,28 @@
             {{template "check-facts" .Overview}}
           </div>
         </div>
+        <div class="action-panel">
         <div class="stop-action">
           <p id="stop-result" class="status-block" role="status" tabindex="-1" hidden></p>
           <p id="stop-warning" class="hint" role="status" hidden></p>
           <button id="stop" class="button button-danger" type="button" aria-describedby="stop-hint">Завершить службу</button>
           <p id="stop-hint" class="hint">Клиенты, подключённые через эту службу, отключатся.</p>
         </div>
+        </div>
         {{if or .Shortcut .ShortcutLocation}}
+        <div class="action-panel"><div class="action-body">
         <div id="shortcut-result" class="hint fact-pair" role="status" {{if not .ShortcutLocation}}hidden{{end}}>
           <p id="shortcut-result-text">{{if .ShortcutLocation}}Ярлык для открытия настроек{{end}}</p>
           <code id="shortcut-result-path" class="displayed-value">{{.ShortcutLocation}}</code>
         </div>
         {{if .Shortcut}}<button id="create-shortcut" class="button button-secondary" type="button">Создать ярлык настроек</button>{{end}}
+        </div></div>
         {{end}}
         {{if or .ShortcutOpening .ShortcutUpdate}}
+        <div class="action-panel"><div class="action-body">
         <p id="shortcut-update-result" class="hint" role="status" {{if not .ShortcutUpdateText}}hidden{{end}}>{{.ShortcutUpdateText}}</p>
         <button id="shortcut-update" class="button button-secondary" type="button" {{if .ShortcutOpening}}data-confirm-opening hidden disabled{{end}}>Обновить ярлык настроек</button>
+        </div></div>
         {{end}}
       </div>
     </div>
@@ -729,6 +737,7 @@
           <div class="action-panel"><p class="hint status-block" data-client-notice hidden></p></div>
           <form class="registration" id="registration-{{.Key}}">
             <label for="client-{{.Key}}"><span class="label-text">Имя в {{.Name}}</span></label>
+            <div class="action-panel">
             <div class="client-control">
               <div class="client-name-field">
                 <input id="client-{{.Key}}" class="form-input" name="name" value="feenlace-1c" required maxlength="63" pattern="[a-z0-9][a-z0-9_\-]{0,62}" spellcheck="false" aria-describedby="client-{{.Key}}-help" data-normalize="token">
@@ -745,6 +754,7 @@
                 </div>
               </div>
             </div>
+            </div>
             <dialog class="confirm-client" aria-labelledby="remove-{{.Key}}-title">
               <h3 id="remove-{{.Key}}-title">Удалить запись {{.Name}}</h3>
               <p>Из настроек клиента будет удалена запись «<strong data-remove-name></strong>».</p>
@@ -758,21 +768,23 @@
                 <div class="fact-pair" data-manual-config hidden><span>Файл настроек клиента</span> <code class="displayed-value" data-manual-config-path></code></div>
                 <p data-manual-instructions hidden></p>
                 <pre tabindex="0" hidden></pre>
-                <p class="hint" data-copy-manual-status role="status" hidden></p>
+                <div class="action-panel"><p class="hint" data-copy-manual-status role="status" hidden></p></div>
                 <button class="button button-secondary" type="button" data-copy-manual hidden>Скопировать запись</button>
               </div>
             </details>
             </div>
             {{if $.FirstChat}}
-            <p class="actions client-next" data-start-client-next hidden><button class="button button-primary" type="button">К первому вопросу</button></p>
+            <div class="action-panel"><p class="actions client-next" data-start-client-next hidden><button class="button button-primary" type="button">К первому вопросу</button></p></div>
+            <div class="action-panel">
             <section class="client-guide" data-first-guide hidden aria-labelledby="first-{{.Key}}-title">
               <h3 id="first-{{.Key}}-title">Первый запрос в {{.Name}}</h3>
               <p class="hint" data-first-chat hidden></p>
               <p class="hint action-hint" data-first-action hidden><a class="button button-secondary" data-start-route></a></p>
               <blockquote class="displayed-value" data-first-prompt hidden></blockquote>
-              <p class="hint" data-copy-prompt-status role="status" hidden></p>
+              <div class="action-panel"><p class="hint" data-copy-prompt-status role="status" hidden></p></div>
               <button class="button button-primary" type="button" data-copy-prompt hidden>Скопировать вопрос</button>
             </section>
+            </div>
             {{end}}
           </form>
           </div>
@@ -806,11 +818,12 @@
       {{if or .CodexSwitch .ClaudeCutover}}
       <div class="client-options">
         {{if .CodexSwitch}}
-        <p id="codex-switch-result" class="hint" role="status" hidden></p>
+        <div class="action-panel"><p id="codex-switch-result" class="hint" role="status" hidden></p></div>
         <button id="codex-switch" class="button button-secondary" type="button" aria-describedby="codex-switch-hint">Оставить одно подключение 1c в новых чатах Codex</button>
         <p class="hint action-hint" id="codex-switch-hint">В обычном профиле Codex вне проектов останется 1c. Если вы добавили feenlace-1c для этой же службы через настройки MCP, эта запись будет удалена. Перезапустите Codex после переключения.</p>
         {{end}}
         {{if .ClaudeCutover}}
+        <div class="action-panel">
         <div id="claude-cutover">
           <p data-claude-result class="hint" role="status" hidden></p>
           <div class="actions">
@@ -819,6 +832,7 @@
             <button class="button button-secondary" type="button" data-claude-action="complete" hidden>Отключить старое подключение</button>
             <button class="button button-quiet" type="button" data-claude-action="cancel" hidden>Отменить переход</button>
           </div>
+        </div>
         </div>
         {{end}}
       </div>
@@ -979,7 +993,7 @@
               <label for="stdio-config"><span class="label-text">Готовая запись</span></label>
               <textarea id="stdio-config" class="form-input" rows="9" wrap="off" readonly spellcheck="false"></textarea>
             </div>
-            <p id="stdio-copy-status" class="hint" role="status" hidden></p>
+            <div class="action-panel"><p id="stdio-copy-status" class="hint" role="status" hidden></p></div>
             <button type="button" class="button button-secondary" id="stdio-copy">Скопировать запись stdio</button>
           </div>
           </div>
@@ -1056,8 +1070,9 @@
             <button type="submit" class="button button-secondary" value="reload" disabled>Перечитать</button>
             <button type="button" class="button button-danger" id="dump-remove" value="disable" hidden disabled>Отключить выгрузку</button>
           </div>
-          <p id="dump-remove-note" class="hint action-hint" hidden></p>
+          <div class="action-panel"><p id="dump-remove-note" class="hint action-hint" hidden></p></div>
         </form>
+        <div class="action-panel"><div class="action-body">
         <div id="dump-source-actions" class="dump-source-actions" hidden>
           <p class="hint" data-return-result role="status" hidden></p>
           <div id="dump-live-epf-choice" hidden>
@@ -1068,6 +1083,7 @@
           <p id="dump-needs-epf" class="hint" hidden><a class="button button-secondary" href="{{if $.ChatRoute}}/chat{{end}}/epf" data-start-route>Подключить обработку</a></p>
         </div>
         <p id="dump-http-unavailable" class="hint" hidden>Сохранённые настройки HTTP недоступны.</p>
+        </div></div>
       </div>
       <div class="a-options">
         <details class="disclosure" id="dump-advanced">

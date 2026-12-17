@@ -247,6 +247,8 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
     margin: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
   }
 }
+#action-toasts.resizing { justify-content: flex-end; }
+#action-toasts.resizing #toast-list { flex: none; }
 /* At these widths the action stack does not fit beside the working card. */
 @media (760px < width < 1920px) {
   body:has(#start) #action-toasts {
@@ -557,7 +559,7 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .service-section, .stop-action { border-top: 1px solid var(--hairline); padding-block: 20px; }
 .service-section h2 { margin: 0 0 8px; color: var(--ink-muted); font-size: 14px; font-weight: 600; }
 .stop-action { display: grid; justify-items: start; gap: 10px; padding-bottom: 0; }
-.stop-action:has(~ .button:not([hidden]), ~ p:not([hidden])) { padding-bottom: 16px; }
+.service-summary > .action-panel + .action-panel:has(#create-shortcut, #shortcut-update:not([hidden])) .action-body { padding-block-start: 16px; }
 #form-revision { color: var(--error); margin: 0 0 10px; }
 #draft-state:not([hidden]):has(+ #summary:not([hidden])) { margin-bottom: 4px; }
 .overview-settings { display: grid; grid-template-columns: minmax(0, 1fr); margin: 16px 0 0; }
@@ -668,6 +670,8 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .client-manual-body { display: grid; gap: 8px; padding: 14px; }
 .client-manual-body > p:not([role]) { margin: 0; color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; }
 .client-manual-body > pre { margin: 0; padding: 9px; border: 1px solid var(--hairline); border-radius: 9px; background: var(--muted); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.client-manual-body > .action-panel { margin-block-start: -8px; }
+.client-manual-body [data-copy-manual-status] { margin: 8px 0 0; }
 .client-manual-body > button { justify-self: start; }
 .client-guide { margin-top: 15px; }
 .client-guide h3 { margin: 0 0 5px; font-size: 15px; }
@@ -698,7 +702,8 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .project-files :is(th, td) { padding: 6px; border-bottom: 1px solid var(--hairline); text-align: start; }
 .project-files :is(th, td):nth-child(2) { width: 5rem; }
 .client-options { margin-top: 20px; }
-.client-options > :not(:first-child) { margin-top: 10px; }
+.client-options > :not(:first-child, #codex-switch) { margin-top: 10px; }
+#codex-switch-result { margin: 0 0 10px; }
 #stdio-export { margin-top: 10px; }
 .stdio-body { padding: 12px; }
 .stdio-body fieldset { border: 0; margin: 0; min-width: 0; padding: 0; }
@@ -738,7 +743,7 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
   #dump-form > .dump-actions > button[type="submit"] { flex-shrink: 0; }
 }
 .dump-advanced { display: grid; gap: 16px; padding: 14px; }
-.project-inspection .overview-settings + .button,
+#project-copy-digest,
 #stdio-native-option .overview-settings + .toggle,
 #stdio-instructions:not(:empty) + .field { margin-block-start: 12px; }
 .dump-status-card .overview-settings { margin-top: 0; }

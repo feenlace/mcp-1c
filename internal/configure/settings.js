@@ -170,7 +170,7 @@ fields.addEventListener("input", (event) => {
   shownProbe = undefined;
   showDraft();
   const saveBeforeClients = document.querySelector("#save-before-clients");
-  if (saveBeforeClients) saveBeforeClients.hidden = true;
+  if (saveBeforeClients) setActionBlock(saveBeforeClients, false);
   showStatus({Error: ""});
 });
 let invalidAttempt = false;
@@ -243,7 +243,7 @@ form.addEventListener("submit", async event => {
   const checkingSaved = revision > 0 && !hasDraft() &&
     (!latestOverview || latestOverview.Saved?.Revision === revision);
   const saveBeforeClients = document.querySelector("#save-before-clients");
-  if (saveBeforeClients) saveBeforeClients.hidden = true;
+  if (saveBeforeClients) setActionBlock(saveBeforeClients, false);
   if (action !== "save") blockedRevision = revision;
   if (action !== "probe") repeatCheck = false;
   connectionWorking = true;
@@ -319,7 +319,7 @@ form.addEventListener("submit", async event => {
       blockedRevision = undefined;
       accent = true;
     } else if (result.Tone === "success" && !savedProbe && hasDraft() && saveBeforeClients) {
-      saveBeforeClients.hidden = false;
+      setActionBlock(saveBeforeClients, true);
     }
   } catch (failure) {
     if (password.value === submittedPassword) password.value = "";
@@ -498,7 +498,7 @@ function renderStart() {
     button.setAttribute("aria-pressed", String(button.dataset.startClient === startClient));
   }
   for (const form of clientForms) {
-    form.querySelector("[data-start-client-next]").hidden = !active || startStep !== 3 || form !== clientForm || !canAsk;
+    setActionBlock(form.querySelector("[data-start-client-next]"), active && startStep === 3 && form === clientForm && canAsk);
   }
   startWork.hidden = startStep === 1;
   startReturn.hidden = startStep === 1;
@@ -634,9 +634,10 @@ if (quickStart) {
 function renderAfterCheck(accent = false) {
   if (!afterCheck) return;
   const revision = Number(form.elements.revision.value);
-  afterCheck.hidden = connectionWorking || blockedRevision === revision || hasDraft() || !latestOverview?.Ready ||
+  const hidden = connectionWorking || blockedRevision === revision || hasDraft() || !latestOverview?.Ready ||
     latestOverview.Source !== "http" || !latestOverview.SettingsMatch || latestOverview.CheckRevision !== revision ||
     latestOverview.Saved?.Revision !== revision || latestOverview.Check?.Tone !== "success";
+  setActionBlock(afterCheck, !hidden);
   renderConnectionButtons();
   renderStart();
   if (accent && !afterCheck.hidden && promptedRevision !== revision) {
@@ -658,27 +659,31 @@ function renderFirstChat() {
     if (!guide) continue;
     const inStart = startWork?.contains(guide);
     const guidance = guidanceForClient(clientForm, inStart && startMethod === "dump");
-    const title = guide.querySelector("h3");
-    title.hidden = inStart;
-    guide.setAttribute("aria-labelledby", inStart ? "start-title" : title.id);
-    const text = guide.querySelector("[data-first-chat]");
-    if (text.textContent !== (guidance.text || "")) text.textContent = guidance.text || "";
-    text.hidden = !guidance.text;
-    const action = guide.querySelector("[data-first-action]");
-    action.hidden = !guidance.action;
-    action.firstElementChild.textContent = guidance.action || "";
-    if (guidance.href) {
-      const destination = new URL(guidance.href, location.origin);
-      action.firstElementChild.href = settingsHref(destination.pathname.slice(1), destination.hash);
-    }
-    const quote = guide.querySelector("[data-first-prompt]");
-    if (quote.textContent !== (guidance.prompt || "")) {
-      clearActionNotice(guide.querySelector("[data-copy-prompt]"));
-      quote.textContent = guidance.prompt || "";
-      guide.querySelector("[data-copy-prompt-status]").hidden = true;
-    }
-    quote.hidden = guide.querySelector("[data-copy-prompt]").hidden = !guidance.prompt;
-    guide.hidden = !guidance.text || (clientByKey.has(startPanel) && startWork.contains(clientForm));
+    const render = () => {
+      const title = guide.querySelector("h3");
+      title.hidden = inStart;
+      guide.setAttribute("aria-labelledby", inStart ? "start-title" : title.id);
+      const text = guide.querySelector("[data-first-chat]");
+      if (text.textContent !== (guidance.text || "")) text.textContent = guidance.text || "";
+      text.hidden = !guidance.text;
+      const action = guide.querySelector("[data-first-action]");
+      action.hidden = !guidance.action;
+      action.firstElementChild.textContent = guidance.action || "";
+      if (guidance.href) {
+        const destination = new URL(guidance.href, location.origin);
+        action.firstElementChild.href = settingsHref(destination.pathname.slice(1), destination.hash);
+      }
+      const quote = guide.querySelector("[data-first-prompt]");
+      if (quote.textContent !== (guidance.prompt || "")) {
+        clearActionNotice(guide.querySelector("[data-copy-prompt]"));
+        quote.textContent = guidance.prompt || "";
+        guide.querySelector("[data-copy-prompt-status]").hidden = true;
+      }
+      quote.hidden = guide.querySelector("[data-copy-prompt]").hidden = !guidance.prompt;
+      guide.hidden = !guidance.text || (clientByKey.has(startPanel) && startWork.contains(clientForm));
+    };
+    if (inStart) render();
+    else updateFeedback(guide.parentElement, render);
   }
 }
 const clientChange = {
@@ -716,6 +721,11 @@ function enableClientControls(clientForm) {
   }
 }
 
+function showManagement(management, visible) {
+  if (management.hidden === !visible) return;
+  updateFeedback(management.closest(".action-panel"), () => { management.hidden = !visible; });
+}
+
 function clearClientResult(clientForm) {
   delete clientForm.dataset.matched;
   delete clientForm.dataset.absent;
@@ -734,7 +744,7 @@ function clearClientResult(clientForm) {
   manual.querySelector("[data-copy-manual]").hidden = true;
   showClientNotice(clientForm.closest("[data-client]"), "");
   const management = clientForm.querySelector("[data-management]");
-  management.hidden = true;
+  showManagement(management, false);
   enableClientControls(clientForm);
 }
 
@@ -864,7 +874,7 @@ async function changeClient(clientForm, action, explicit = false) {
       manual.querySelector("[data-copy-manual]").hidden = command.hidden;
       manual.hidden = details.hidden && command.hidden && configLocation.hidden;
     }, explicit);
-    management.hidden = !Registration.Removable;
+    showManagement(management, Registration.Removable);
     clientForm.dataset.matched = String(Registration.Matched === true);
     clientForm.dataset.absent = String(Registration.Absent === true);
     clientForm.dataset.profileKind = Registration.ProfileKind || "";
@@ -1081,6 +1091,7 @@ const epfCopyCode = document.querySelector("#epf-copy-code");
 const epfCopyCodeStatus = document.querySelector("#epf-copy-code-status");
 const epfRetry = document.querySelector("#epf-retry");
 const epfError = document.querySelector("#epf-error");
+const epfSteps = epfCard.querySelector(".action-panel");
 const epfOptions = document.querySelector("#epf-options");
 const epfOptionsApply = document.querySelector("#epf-options-apply");
 const epfOptionsError = document.querySelector("#epf-options-error");
@@ -1115,8 +1126,7 @@ function clearCode(restoreFocus = false) {
   epfCopyCode.disabled = true;
   const selection = getSelection();
   if (epfCodeValue.contains(selection.anchorNode)) selection.removeAllRanges();
-  epfCopyCodeStatus.textContent = "";
-  epfCopyCodeStatus.hidden = true;
+  setActionBlock(epfCopyCodeStatus, false, "");
   epfCodeValue.textContent = "";
   setText("#epf-deadline", "");
   document.querySelector("#epf-deadline").removeAttribute("datetime");
@@ -1135,7 +1145,7 @@ function epfAccessReady() {
 }
 
 function renderEPF() {
-  updateFeedback(epfCard.querySelector(".action-panel"), renderEPFSteps);
+  updateFeedback(epfSteps, renderEPFSteps);
 }
 
 function renderEPFSteps() {
@@ -1232,8 +1242,7 @@ function showCode(code) {
   time.dateTime = code.ExpiresAt;
   time.textContent = new Date(code.ExpiresAt).toLocaleTimeString("ru-RU");
   epfCodeValue.textContent = code.Value;
-  epfCopyCodeStatus.textContent = "";
-  epfCopyCodeStatus.hidden = true;
+  setActionBlock(epfCopyCodeStatus, false, "");
   epfCopyCode.disabled = false;
   epfCodeButton.classList.replace("button-primary", "button-secondary");
   setActionBlock(epfCodeRow, true);
@@ -1268,9 +1277,11 @@ async function changeEPF(action, values) {
     setActionBlock(epfOptionsError, false);
     for (const input of epfOptions.querySelectorAll("input, select")) showFieldError(input, "");
   } else {
-    epfError.hidden = true;
-    if (action === "epf" && values.enabled === "false") epfManagement.append(epfError);
-    else epfAvailability.before(epfError);
+    updateFeedback(epfSteps, () => {
+      epfError.hidden = true;
+      if (action === "epf" && values.enabled === "false") epfManagement.append(epfError);
+      else epfAvailability.before(epfError);
+    });
   }
   let invalidField;
   renderEPF();
@@ -1326,10 +1337,13 @@ async function changeEPF(action, values) {
       }
       const target = expert ? epfOptionsError : epfError;
       if (!Object.keys(fieldErrors).length) {
-        target.textContent = failure instanceof TypeError
+        const message = failure instanceof TypeError
           ? "Действие с EPF не подтверждено. Сверьте состояние EPF перед повтором." : failure.message;
-        if (expert) setActionBlock(target, true);
-        else target.hidden = false;
+        if (expert) setActionBlock(target, true, message);
+        else updateFeedback(epfSteps, () => {
+          target.textContent = message;
+          target.hidden = false;
+        });
       }
       if (expert) showEPFOptions(failure.response?.EPFOptions, submittedEdit !== epfOptionsEdit);
       if ((invalidField ?? target).closest("[hidden], details:not([open])")) {
@@ -1514,9 +1528,11 @@ function showOverview(view) {
   document.querySelector("#mcp-support-endpoint").hidden = !ready;
   document.querySelector("#mcp-support-unavailable").hidden = ready;
   setText("#mcp-endpoint", ready ? view.Endpoint : "");
-  setText("#mcp-issue", view?.Issue ?? "");
-  serviceIssue.hidden = !serviceIssue.textContent;
-  retry.hidden = !view || ready;
+  updateFeedback(serviceIssue.closest(".action-panel"), () => {
+    setText("#mcp-issue", view?.Issue ?? "");
+    serviceIssue.hidden = !serviceIssue.textContent;
+    retry.hidden = !view || ready;
+  });
   const focusedParameters = document.activeElement?.closest(".profile-parameters");
   setText("#saved-label", match ? "Сохранённое подключение применено" : "Сохранённое подключение через расширение");
   const saved = document.querySelector("#saved-settings");
@@ -1810,6 +1826,8 @@ extensionNextCheck.addEventListener("click", () => checkExtension(extensionNextC
   intent: extensionNextCheck.dataset.intent, stripRole: extensionNextCheck.dataset.stripRole === "true",
 }));
 
+// Chrome can compute its focus scroll against the short pending preview, before the panel releases its clip.
+extensionConfirm.addEventListener("focus", () => revealField(extensionConfirm));
 extensionConfirm.addEventListener("click", async () => {
   if (!extensionToken || editorStopped) return;
   cancelFolderChoice();
@@ -1863,8 +1881,7 @@ async function refreshOverview(epfEditAtResync) {
         showEPFOptions(data.EPFOptions, epfEditAtResync !== epfOptionsEdit);
       }
       if (shortcutUpdate && data.ShortcutUpdateText) {
-        shortcutUpdateResult.hidden = false;
-        shortcutUpdateResult.textContent = data.ShortcutUpdateText;
+        showShortcutUpdate(data.ShortcutUpdateText);
         if (shortcutUpdatePending && data.ShortcutUpdateText !== shortcutUpdatePending) shortcutUpdate.disabled = editorStopped;
       }
     }
@@ -1904,11 +1921,18 @@ addEventListener("dump-source-changed", () => {
   refreshOverview();
 });
 
+function showRetryError(message) {
+  updateFeedback(retryError.closest(".action-panel"), () => {
+    retryError.textContent = message;
+    retryError.hidden = !message;
+  });
+}
+
 retry.addEventListener("click", async () => {
   const started = overviewEpoch;
   retry.disabled = true;
   retry.textContent = "Запускаем службу…";
-  retryError.hidden = true;
+  showRetryError("");
   try {
     const {Overview} = await post("retry", {});
     if (editorStopped) return;
@@ -1919,8 +1943,7 @@ retry.addEventListener("click", async () => {
     }
   } catch (failure) {
     if (editorStopped) return;
-    retryError.textContent = failure instanceof TypeError ? "Запуск службы не подтверждён. Проверьте её состояние перед повтором." : failure.message;
-    retryError.hidden = false;
+    showRetryError(failure instanceof TypeError ? "Запуск службы не подтверждён. Проверьте её состояние перед повтором." : failure.message);
     notifyFailure(failure, "Не удалось запустить службу MCP.", {key: retry, announced: settingsContentVisible(retryError)});
   } finally {
     retry.textContent = "Повторить запуск";
@@ -1934,17 +1957,26 @@ const shortcutResultText = document.querySelector("#shortcut-result-text");
 const shortcutResultPath = document.querySelector("#shortcut-result-path");
 const shortcutUpdate = document.querySelector("#shortcut-update");
 const shortcutUpdateResult = document.querySelector("#shortcut-update-result");
+function showShortcutUpdate(message, allow = false) {
+  updateFeedback(shortcutUpdateResult.closest(".action-panel"), () => {
+    if (allow) {
+      shortcutUpdate.hidden = false;
+      shortcutUpdate.disabled = false;
+    }
+    shortcutUpdateResult.textContent = message;
+    shortcutUpdateResult.hidden = !message;
+  });
+}
 let shortcutUpdatePending = "";
 shortcutUpdate?.addEventListener("click", async () => {
   shortcutUpdate.disabled = true;
-  shortcutUpdateResult.hidden = false;
   try {
     const data = await post("shortcut-update", {});
     notifyAction("info", "Проверка обновления ярлыка началась.", {announced: settingsContentVisible(shortcutUpdate)});
-    shortcutUpdateResult.textContent = data.ShortcutUpdateText;
+    showShortcutUpdate(data.ShortcutUpdateText);
     shortcutUpdatePending = data.ShortcutUpdateText;
   } catch (failure) {
-    shortcutUpdateResult.textContent = failure instanceof TypeError ? "Проверка обновления ярлыка не подтверждена. Сверьте состояние ярлыка перед повтором." : failure.message;
+    showShortcutUpdate(failure instanceof TypeError ? "Проверка обновления ярлыка не подтверждена. Сверьте состояние ярлыка перед повтором." : failure.message);
     shortcutUpdate.disabled = editorStopped;
     notifyFailure(failure, "Не удалось начать проверку обновления ярлыка.", {announced: settingsContentVisible(shortcutUpdate)});
   }
@@ -1952,27 +1984,28 @@ shortcutUpdate?.addEventListener("click", async () => {
 if (shortcutUpdate?.hasAttribute("data-confirm-opening")) {
   post("shortcut-opened", {}, AbortSignal.timeout(7000)).then(data => {
     if (editorStopped || data.ShortcutUpdateAllowed !== true) return;
-    shortcutUpdate.hidden = false;
-    shortcutUpdate.disabled = false;
-    shortcutUpdateResult.textContent = data.ShortcutUpdateText ?? "";
-    shortcutUpdateResult.hidden = !shortcutUpdateResult.textContent;
+    showShortcutUpdate(data.ShortcutUpdateText ?? "", true);
   }).catch(() => {
     // The update remains unavailable when the shortcut opening is unconfirmed.
   });
 }
+function showShortcutResult(message, path = "") {
+  updateFeedback(shortcutResult.closest(".action-panel"), () => {
+    shortcutResult.hidden = false;
+    shortcutResultText.textContent = message;
+    shortcutResultPath.textContent = path;
+  });
+}
 shortcut?.addEventListener("click", async () => {
   shortcut.disabled = true;
-  shortcutResult.hidden = false;
-  shortcutResultText.textContent = "Создаём ярлык…";
-  shortcutResultPath.textContent = "";
+  showShortcutResult("Создаём ярлык…");
   try {
     const data = await post("shortcut", {});
     notifyAction(data.ShortcutLocation ? "success" : "warning", data.ShortcutLocation ? "Ярлык настроек создан." : "Создание ярлыка не подтверждено.",
       {key: shortcut, announced: settingsContentVisible(shortcut)});
-    shortcutResultText.textContent = data.ShortcutLocation ? "Ярлык для открытия настроек" : "Создание ярлыка не подтверждено.";
-    shortcutResultPath.textContent = data.ShortcutLocation ?? "";
+    showShortcutResult(data.ShortcutLocation ? "Ярлык для открытия настроек" : "Создание ярлыка не подтверждено.", data.ShortcutLocation ?? "");
   } catch (failure) {
-    shortcutResultText.textContent = failure instanceof TypeError ? "Создание ярлыка не подтверждено. Проверьте его наличие перед повтором." : failure.message;
+    showShortcutResult(failure instanceof TypeError ? "Создание ярлыка не подтверждено. Проверьте его наличие перед повтором." : failure.message);
     notifyFailure(failure, "Не удалось создать ярлык настроек.", {key: shortcut, announced: settingsContentVisible(shortcut)});
   } finally {
     shortcut.disabled = editorStopped;
@@ -2000,6 +2033,13 @@ if (claudeCutover) {
     cancelled: ["info", "Переход Claude Code отменён."],
     existing: ["info", "Существующее HTTP-подключение Claude Code отвечает."],
   };
+  function showClaudeResult(message, state) {
+    updateFeedback(claudeCutover.parentElement, () => {
+      if (state) showClaudeActions(state);
+      result.textContent = message;
+      result.hidden = !message;
+    });
+  }
   function showClaudeActions(state) {
     for (const control of buttons) {
       const action = control.dataset.claudeAction;
@@ -2011,20 +2051,17 @@ if (claudeCutover) {
   for (const button of buttons) {
     button.addEventListener("click", async () => {
       buttons.forEach(control => { control.disabled = true; });
-      result.hidden = false;
-      result.textContent = "Проверяем подключение Claude Code…";
+      showClaudeResult("Проверяем подключение Claude Code…");
       try {
         let {ClaudeCutover: state} = await post("claude-cutover", {action: button.dataset.claudeAction});
         if (state === "ready-to-finish" && !editorStopped) ({ClaudeCutover: state} = await post("claude-cutover", {action: "complete"}));
         notifyAction(...(outcomes[state] ?? ["info", "Переход Claude Code ещё не начат."]),
           {announced: state !== "cancelled" && settingsContentVisible(claudeCutover)});
-        showClaudeActions(state);
-        result.textContent = messages[state] ?? "Переход ещё не начат.";
-        result.hidden = !result.textContent;
+        showClaudeResult(messages[state] ?? "Переход ещё не начат.", state);
       } catch (failure) {
-        if (failure.response?.ClaudeCutover) showClaudeActions(failure.response.ClaudeCutover);
-        result.textContent = failure.response?.ClaudeCutover === "verify-new-chat" ? messages["verify-new-chat"]
-          : failure instanceof TypeError ? "Действие не подтверждено. Сверьте подключение Claude Code перед повтором." : failure.message;
+        const state = failure.response?.ClaudeCutover;
+        showClaudeResult(state === "verify-new-chat" ? messages[state]
+          : failure instanceof TypeError ? "Действие не подтверждено. Сверьте подключение Claude Code перед повтором." : failure.message, state);
         if (failure.response?.ClaudeCutover === "verify-new-chat") {
           notifyAction(...outcomes["verify-new-chat"], {announced: settingsContentVisible(claudeCutover)});
         } else {
@@ -2039,19 +2076,30 @@ if (claudeCutover) {
 const codexSwitchResult = document.querySelector("#codex-switch-result");
 codexSwitch?.addEventListener("click", async () => {
   codexSwitch.disabled = true;
-  codexSwitchResult.hidden = false;
-  codexSwitchResult.textContent = "Проверяем профиль Codex и подключение к базе…";
+  setActionBlock(codexSwitchResult, true, "Проверяем профиль Codex и подключение к базе…");
   try {
     const {Registration} = await post("codex-switch", {endpoint: clients.dataset.endpoint});
     registrationToast("switch", Registration.Outcome, settingsContentVisible(codexSwitch));
-    codexSwitchResult.textContent = Registration.Message;
+    setActionBlock(codexSwitchResult, true, Registration.Message);
   } catch (failure) {
-    codexSwitchResult.textContent = failure instanceof TypeError ? "Переключение не подтверждено. Сверьте подключение Codex перед повтором." : failure.message;
+    setActionBlock(codexSwitchResult, true, failure instanceof TypeError ? "Переключение не подтверждено. Сверьте подключение Codex перед повтором." : failure.message);
     notifyFailure(failure, "Не удалось переключить подключение Codex.", {announced: settingsContentVisible(codexSwitch)});
   } finally {
     codexSwitch.disabled = editorStopped;
   }
 });
+
+function showStopResult(message, warning) {
+  updateFeedback(stop.closest(".action-panel"), () => {
+    stopResult.hidden = false;
+    stopResult.textContent = message;
+    if (!editorStopped) return;
+    document.querySelector("#stop-hint").hidden = true;
+    const warningNode = document.querySelector("#stop-warning");
+    warningNode.textContent = warning || "";
+    warningNode.hidden = !warning;
+  });
+}
 
 stop.addEventListener("click", async () => {
   if (editorStopped || reconcilingStop) return;
@@ -2064,8 +2112,7 @@ stop.addEventListener("click", async () => {
   clearCode();
   cancelFolderChoice();
   stop.disabled = true;
-  stopResult.hidden = false;
-  stopResult.textContent = "Завершаем службу…";
+  showStopResult("Завершаем службу…");
   try {
     const received = await post("stop", {});
     if (received?.Stopped !== true) throw new Error("Не удалось подтвердить остановку. Откройте настройки заново.");
@@ -2084,19 +2131,14 @@ stop.addEventListener("click", async () => {
     }
     showOverview(null);
     document.querySelector("#mcp-ready").textContent = "Служба завершена";
-    serviceIssue.hidden = true;
-    document.querySelector("#stop-hint").hidden = true;
-    const warningNode = document.querySelector("#stop-warning");
-    warningNode.textContent = warning || "";
-    warningNode.hidden = !warning;
-    stopResult.textContent = "Служба остановлена. Закройте вкладку и снова запустите mcp-1c, чтобы продолжить.";
+    showStopResult("Служба остановлена. Закройте вкладку и снова запустите mcp-1c, чтобы продолжить.", warning);
     if (settingsContentVisible(stop) && document.activeElement === document.body && document.hasFocus()) stopResult.focus();
     if (!settingsContentVisible(stop)) notifyAction(warning ? "warning" : "success", warning
       ? "Служба завершена. Последнюю запись журнала не удалось подтвердить." : "Служба MCP завершена.");
   } catch (failure) {
     overviewEpoch++;
     if (!failure.response) showOverview(null);
-    stopResult.textContent = failure instanceof TypeError ? "Не удалось подтвердить остановку. Откройте настройки заново." : failure.message;
+    showStopResult(failure instanceof TypeError ? "Не удалось подтвердить остановку. Откройте настройки заново." : failure.message);
     notifyFailure(failure, "Не удалось завершить службу MCP.", {announced: settingsContentVisible(stop)});
     await refreshOverview();
     stop.disabled = editorStopped;

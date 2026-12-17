@@ -297,8 +297,12 @@ export async function copyDisplayed({text, target, trigger, status, isCurrent, s
   copyAttempts.set(trigger, attempt);
   const current = () => copyAttempts.get(trigger) === attempt && isCurrent();
   clearActionNotice(trigger, true);
-  status.textContent = "";
-  status.hidden = true;
+  const showStatus = message => {
+    if (status.parentElement?.classList.contains("action-panel")) return setActionBlock(status, message, message);
+    status.textContent = message;
+    status.hidden = !message;
+  };
+  showStatus("");
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -315,8 +319,7 @@ export async function copyDisplayed({text, target, trigger, status, isCurrent, s
         selection.addRange(range);
       }
     }
-    status.textContent = failure;
-    status.hidden = false;
+    showStatus(failure);
     return;
   }
   if (current()) notifyAction("success", success, {key: trigger});
@@ -529,14 +532,27 @@ theme.addEventListener("click", async () => {
 const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 const moving = new Map();
 
-function stopMotion(shell) {
+function stopMotion(shell, keepFade = false) {
   const active = moving.get(shell);
   if (!active) return;
+  shell.removeEventListener("focus", revealFocusedControl, true);
+  shell.classList.remove("resizing");
+  active.size?.cancel();
+  if (keepFade && active.fade?.playState === "running") {
+    active.fade.onfinish = active.size.onfinish;
+    active.size = undefined;
+    return;
+  }
   moving.delete(shell);
   active.resize.disconnect();
-  active.size?.cancel();
   active.fade?.cancel();
-  shell.classList.remove("resizing");
+}
+
+// Only a live resizing panel can clip a new focus target. Finish it before focusin, including keyboard navigation.
+function revealFocusedControl({currentTarget: shell, target}) {
+  const panel = shell.getBoundingClientRect();
+  const field = target.getBoundingClientRect();
+  if (field.top < panel.top || field.bottom > panel.bottom) stopMotion(shell, true);
 }
 
 motionPreference.addEventListener("change", () => {
@@ -572,6 +588,7 @@ export function updateFeedback(shell, render, fresh = false, from = shell.getBou
   if (fresh) active.fade = body.animate([{opacity: .25}, {opacity: 1}], {duration: 160, easing: "ease-out"});
   if (resize) {
     shell.classList.add("resizing");
+    shell.addEventListener("focus", revealFocusedControl, true);
     active.size = shell.animate([{height: from + "px"}, {height: to + "px"}], {duration: 220, easing: "ease"});
   }
   (active.size || active.fade).onfinish = finish;

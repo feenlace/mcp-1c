@@ -3,7 +3,7 @@ const {execFileSync, spawn} = require("node:child_process");
 const {createHash} = require("node:crypto");
 const {once} = require("node:events");
 const {createInterface} = require("node:readline");
-const {appendFile, chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile} = require("node:fs/promises");
+const {appendFile, chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile} = require("node:fs/promises");
 const {tmpdir} = require("node:os");
 const {basename, dirname, join, resolve} = require("node:path");
 const {createServer} = require("node:http");
@@ -1408,7 +1408,10 @@ async function expectClientActivitySurface(row, text, tone = "") {
     const card = getComputedStyle(node.closest(".client"));
     const pair = node.closest(".fact-pair") ?? node;
     const siblings = [...pair.parentElement.children];
-    const next = siblings.slice(siblings.indexOf(pair) + 1).find(element => element.getClientRects().length);
+    // A height wrapper with a hidden message is not a visible neighbor.
+    const next = siblings.slice(siblings.indexOf(pair) + 1)
+      .map(element => element.matches(".action-panel") ? element.firstElementChild : element)
+      .find(element => element?.getBoundingClientRect().height > 0);
     return {background: css.backgroundColor, card: card.backgroundColor, left: parseFloat(css.paddingInlineStart),
       top: parseFloat(css.paddingBlockStart), gap: next ? next.getBoundingClientRect().top - node.getBoundingClientRect().bottom : null};
   });
@@ -1600,6 +1603,39 @@ function probe(page) {
 
 function save(page) {
   return page.getByRole("button", {name: "Только сохранить", exact: true}).click();
+}
+
+// The final layout cannot show whether a focused control spent a frame inside a clipped panel.
+async function observeFocusClip(target) {
+  await target.evaluate(node => {
+    delete node.clippedAtFocus;
+    node.addEventListener("focusin", () => {
+      const field = node.getBoundingClientRect();
+      const bounds = node.closest(".workspace").getBoundingClientRect();
+      let clipped = Math.max(0, bounds.top - field.top, field.bottom - bounds.bottom);
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        if (getComputedStyle(parent).overflowY !== "clip") continue;
+        const bounds = parent.getBoundingClientRect();
+        clipped = Math.max(clipped, field.bottom - bounds.bottom, bounds.top - field.top);
+      }
+      node.clippedAtFocus = Math.round(clipped);
+    }, {once: true});
+  });
+  return () => target.evaluate(node => node.clippedAtFocus);
+}
+
+async function observePanelHeight(target) {
+  await target.evaluate(node => {
+    const animate = Element.prototype.animate;
+    node.reveals = [];
+    Element.prototype.animate = function (frames, options) {
+      if (this.contains(node) && frames[0]?.height && frames[0].height !== frames.at(-1).height) {
+        node.reveals.push(!node.hidden);
+      }
+      return animate.call(this, frames, options);
+    };
+  });
+  return () => target.evaluate(node => node.reveals);
 }
 
 async function observeResultAccents(page, selector) {
@@ -2494,6 +2530,7 @@ test("service Stop confirms once and cancellation leaves the running editor alon
     expect(requests).toBe(0);
     await expect(page.locator("#mcp-ready")).toHaveText("Готова принимать подключения");
 
+    const reveals = await observePanelHeight(page.locator("#stop-result"));
     await stop.click();
     const response = page.waitForResponse(item => item.request().method() === "POST" && item.url().endsWith("/stop"));
     await confirmation.getByRole("button", {name: "Завершить", exact: true}).click();
@@ -2501,6 +2538,7 @@ test("service Stop confirms once and cancellation leaves the running editor alon
     expect(requests).toBe(1);
     await expect(page.locator("#stop-result")).toContainText("Служба остановлена");
     await expect(stop).toBeDisabled();
+    expect.soft(await reveals()).toContain(true);
     await openSection(page, "connection");
     await expect(page.locator('#settings button[value="save-probe"]')).toBeDisabled();
     await openSection(page, "service");
@@ -3070,11 +3108,11 @@ test("open settings from Marketplace and apply the saved revision in the same ch
   const target = `http://127.0.0.1:${upstream.address().port}/synthetic`;
   const chats = [];
   const openedPages = [];
-  async function startChat(client, launch) {
+  async function startChat(client, launch, cwd) {
     const args = ["--stdio", "--marketplace"];
-    if (shortcutFixture) args.unshift(join(localCatalog, "plugins", asset, "bin", "launch.sh"));
+    if (shortcutFixture) args.unshift(join(cwd ?? join(localCatalog, "plugins", asset), "bin", "launch.sh"));
     const app = spawn(shortcutFixture ? "/bin/sh" : resolve(binary), args, {
-      env: {HOME: home, PATH: home, MCP_GUI_TEST_LAUNCH: launch},
+      cwd, env: {HOME: home, PATH: home, MCP_GUI_TEST_LAUNCH: launch},
       stdio: ["pipe", "pipe", "ignore", "pipe"],
     });
     app.stdio[3].resume();
@@ -3257,13 +3295,32 @@ test("open settings from Marketplace and apply the saved revision in the same ch
     await expect(address).toHaveText(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     const endpoint = await address.textContent();
     if (shortcutFixture) {
+      // A local Marketplace package can offer the switch, but it requires a confirmed shortcut first.
+      const packageHome = join(home, ".codex", "plugins", "cache", "feenlace", asset, shortcutTag.slice(1));
+      await cp(join(localCatalog, "plugins", asset), packageHome, {recursive: true});
+      const packageLaunch = join(home, "package-launch-path");
+      const packaged = await startChat("codex", packageLaunch, packageHome);
+      expect((await packaged.tool("open_1c_settings")).isError).toBeFalsy();
+      const packagePage = await page.context().newPage();
+      openedPages.push(packagePage);
+      await openEditor(packagePage, (await readFile(packageLaunch, "utf8")).trim(), packaged.app);
+      await openSection(packagePage, "clients");
+      const switchResult = packagePage.locator("#codex-switch-result");
+      const switchReveal = await observePanelHeight(switchResult);
+      await packagePage.locator("#codex-switch").click();
+      await expect(switchResult).toContainText("Откройте созданный ярлык настроек");
+      expect(await switchReveal()).toContain(true);
+      await expect(stat(join(home, ".codex", "config.toml"))).rejects.toMatchObject({code: "ENOENT"});
+
       await mkdir(dirname(appBundle), {mode: 0o700});
       await writeFile(appBundle, "занято пользователем");
       const create = page.getByRole("button", {name: "Создать ярлык настроек"});
+      const revealed = await observePanelHeight(page.locator("#shortcut-result"));
       await create.click();
       await expect(page.locator("#shortcut-result")).toContainText("уже содержит ярлык");
       const createError = page.locator(".action-toast").filter({hasText: "Не удалось создать ярлык настроек."});
       await expect(createError).toBeVisible();
+      expect.soft(await revealed()).toContain(true);
       expect(await readFile(appBundle, "utf8")).toBe("занято пользователем");
       await rm(appBundle);
       await openSection(peerPage, "service");
@@ -3339,8 +3396,9 @@ test("open settings from Marketplace and apply the saved revision in the same ch
       await update.click();
       await expect(shortcutPage.locator("#shortcut-update-result")).toHaveText("Учебная проверка обработчика");
       expect(updates).toBe(1);
-      await expectGap(shortcutPage.locator("#service .overview"), "#shortcut-result-path", "#shortcut-update", 8);
-      await expectGap(shortcutPage.locator("#service .overview"), "#shortcut-update", "#shortcut-update-result", 8);
+      await update.evaluate(node => Promise.allSettled(node.closest(".action-panel")?.getAnimations().map(a => a.finished) ?? []));
+      await expectGap(shortcutPage.locator("#service .overview"), "#shortcut-result-path", "#shortcut-update-result", 8);
+      await expectGap(shortcutPage.locator("#service .overview"), "#shortcut-update-result", "#shortcut-update", 8);
     }
     // Close also waits for the inherited test pipe on fd 3.
     const exited = once(chat.app, "close");
@@ -6881,11 +6939,13 @@ test("space EPF and service groups in real local states", async ({page}, testInf
     const lines = createInterface({input: lock.stdout})[Symbol.asyncIterator]();
     lock.stdin.write("BEGIN IMMEDIATE;\nSELECT 'READY';\n");
     expect((await lines.next()).value).toBe("READY");
+    const reveals = await observePanelHeight(error);
     await clickSourceAction(toggle);
     await expect(toggle).toBeDisabled();
     await page.locator("#menu").focus();
     await expect(page.locator("#menu")).toBeFocused();
     await expect(error).toHaveText("Настройки заняты другим окном. Повторите действие", {timeout: 12_000});
+    expect.soft(await reveals()).toContain(true);
     await expect(page.locator('.action-toast[data-kind="error"]').filter({hasText: "Не удалось изменить состояние EPF."})).toHaveCount(0);
     await expect(toggle).toHaveText("Выключить EPF");
     await expect(toggle).toHaveAttribute("data-enabled", "true");
@@ -7514,6 +7574,10 @@ test("server installation checks separate target, credentials and expert actions
           : version === "0.4.10"
             ? {...common, Summary: "Установлена версия 0.4.10", NextIntent: "update", NextLabel: "Проверить обновление до 0.4.11"}
             : {...common, Summary: "Установлена версия 0.4.11", NextIntent: "role", NextLabel: "Проверить снятие объявления основной роли", NextStripRole: true};
+      if (fields.intent === "update" || fields.intent === "role") {
+        await expect(card.locator("#extension-preview")).toContainText("Проверяем выбранную базу");
+        await card.evaluate(node => Promise.allSettled(node.getAnimations({subtree: true}).map(a => a.finished)));
+      }
       await route.fulfill({json: {ExtensionPreview}});
     });
     await page.route("**/extension-install", async route => {
@@ -7535,8 +7599,12 @@ test("server installation checks separate target, credentials and expert actions
     await expect(card.locator("#extension-installed-version")).toHaveText("0.4.10");
     await expect(confirmation).toBeHidden();
     const checkUpdate = card.getByRole("button", {name: "Проверить обновление до 0.4.11"});
+    const updateClip = await observeFocusClip(card.locator("#extension-confirm"));
     await checkUpdate.click();
     const update = card.getByRole("button", {name: "Обновить в этой базе"});
+    await expect(update).toBeFocused();
+    expect.soft(await updateClip()).toBe(0);
+    await expect(update).toBeInViewport({ratio: 1});
     await expect(update).toBeVisible();
     await server.fill("Test_Server:25442");
     await expect(update).toBeHidden();
@@ -7552,7 +7620,11 @@ test("server installation checks separate target, credentials and expert actions
     await password.fill(passwordMarker);
     await check.click();
     await expect(checkUpdate).toBeHidden();
-    await card.getByRole("button", {name: "Проверить снятие объявления основной роли"}).click();
+    const roleClip = await observeFocusClip(card.locator("#extension-confirm"));
+    await card.getByRole("button", {name: "Проверить снятие объявления основной роли"}).press("Enter");
+    await expect(card.locator("#extension-confirm")).toBeFocused();
+    expect(await roleClip()).toBe(0);
+    await expect(card.locator("#extension-confirm")).toBeInViewport({ratio: 1});
     await expect(card.locator("#extension-installed-role-value")).toHaveText("Объявлена");
     await expect(card.locator("#extension-target-role-value")).toHaveText("Не объявлена");
     await expect(card.locator("#extension-role-impact")).toContainText("потеряют доступ");
@@ -8047,7 +8119,16 @@ test("client, EPF, project and cache errors identify the affected control", asyn
     await page.locator("#project-root").fill(home);
     await page.locator("#project-designer-options > summary").click();
     await gap("#project-designer-options .project-body > .hint:first-child", "#project-platform-label-field");
+    const designer = page.locator("#project-designer-options");
+    await designer.evaluate(node => Promise.allSettled(node.getAnimations({subtree: true}).map(a => a.finished)));
+    const nativeError = page.locator("#project-native-error");
+    const clipped = await observeFocusClip(nativeError);
     await page.locator("#project-file-db").fill("relative");
+    await page.getByRole("button", {name: "Сохранить параметры проекта"}).press("Enter");
+    await expect(nativeError).toBeFocused();
+    expect(await clipped()).toBe(0);
+    await expect(nativeError).toBeInViewport({ratio: 1});
+    await page.locator("#project-file-db").fill("relative-again");
     await page.locator("#project-designer-options > summary").click();
     await page.getByRole("button", {name: "Сохранить параметры проекта"}).click();
     await expect(page.locator("#project-designer-options")).toHaveJSProperty("open", true);
@@ -8121,6 +8202,8 @@ test("client, EPF, project and cache errors identify the affected control", asyn
     await page.locator("#stdio-source").selectOption("offline");
     await page.getByRole("button", {name: "Подготовить запись stdio"}).click();
     await expect(page.locator("#stdio-error")).toBeVisible();
+    await page.locator("#stdio-error").evaluate(node =>
+      Promise.allSettled(node.parentElement.getAnimations().map(a => a.finished)));
     await gap("#stdio-error", '#stdio-form button[type="submit"]');
   } finally {
     if (editor) await stopEditor(editor.app);
@@ -8336,6 +8419,7 @@ test("connection feedback keeps the result, next step and keyboard focus togethe
       await release.dispose();
       release = undefined;
     };
+    const reveals = await observePanelHeight(page.locator("#clients-after-check"));
     await check();
     await deliver();
     await expect(summary).toContainText("Связь с 1С подтверждена");
@@ -8346,6 +8430,7 @@ test("connection feedback keeps the result, next step and keyboard focus togethe
     await expect(next).toBeInViewport({ratio: 1});
     await expect(next).toHaveClass(/button-primary/);
     await expect(page.locator('#settings button[value="save-probe"]')).not.toHaveClass(/button-primary/);
+    expect.soft(await reveals()).toContain(true);
     await expect(request).toBeInViewport({ratio: 1});
     await expect(request).toBeFocused();
     await expect(empty).toHaveCount(0);
@@ -8832,9 +8917,20 @@ test("standalone first chat follows the saved check, selected client, and active
     await writeFile(direct, directData, {mode: 0o600});
     const question = "Через «feenlace-1c» покажи паспорт 1С и назови конфигурацию базы.";
     for (const [form, client] of [[codexForm, "Codex"], [claudeForm, "Claude Code"]]) {
-      await form.getByRole("button", {name: "Проверить запись"}).click();
+      const panel = form.locator("[data-first-guide]");
+      const guide = await observePanelHeight(panel);
+      const held = await holdBrowserReply(page, "client");
+      try {
+        await form.getByRole("button", {name: "Проверить запись"}).click();
+        await expect(panel.locator("[data-first-prompt]")).toBeHidden();
+        await panel.evaluate(node => Promise.allSettled(node.parentElement.getAnimations().map(a => a.finished)));
+      } finally {
+        await held.evaluate(release => release());
+        await held.dispose();
+      }
       await expect(form.locator("[data-first-chat]")).toContainText(`новый чат в ${client}`);
       await expect(form.locator("[data-first-prompt]")).toHaveText(question);
+      expect.soft(await guide(), client).toContain(true);
       await expect(form.getByRole("button", {name: "Удалить запись"})).toBeHidden();
     }
     await expect(codexForm.locator("[data-first-chat]")).toContainText("отдельном профиле");
@@ -10394,8 +10490,9 @@ test("journal refresh remains fully visible after the notice stack grows", async
     const refresh = page.getByRole("button", {name: "Обновить журнал"});
     const toasts = page.locator(".action-toast");
     const success = toasts.filter({hasText: "События журнала обновлены."});
-    const settled = () => toasts.evaluateAll(nodes => Promise.all(nodes.flatMap(node =>
-      node.getAnimations().map(animation => animation.finished))));
+    const stack = page.locator("#action-toasts");
+    const settled = () => stack.evaluate(node =>
+      Promise.allSettled(node.getAnimations({subtree: true}).map(animation => animation.finished)));
     const placeRefresh = () => refresh.evaluate(node => {
       node.focus({preventScroll: true});
       node.closest(".workspace").scrollTop += node.getBoundingClientRect().top - 185;
@@ -10443,6 +10540,7 @@ test("journal refresh remains fully visible after the notice stack grows", async
     const before = await measure();
     expect(before.scroll).toBeGreaterThan(60);
     expect(before.topHit && before.centerHit).toBe(true);
+    const stackReveal = await observePanelHeight(stack);
     const firstRead = reads.length;
     await whileReading(mouseRefresh, async () => {
       await expect(refresh).toBeFocused();
@@ -10452,6 +10550,7 @@ test("journal refresh remains fully visible after the notice stack grows", async
       expect(reads.slice(firstRead)).toEqual(["/diagnostics"]);
     });
     const after = await measure();
+    expect(await stackReveal()).toContain(true);
     console.log("journal refresh geometry", JSON.stringify({before, after}));
     await expect(refresh).toBeFocused();
     expect(after.topHit && after.centerHit).toBe(true);
@@ -10517,6 +10616,7 @@ test("journal path copy gives one success and preserves the manual selection thr
     for (const toast of await copied.all()) await toast.getByRole("button", {name: "Закрыть уведомление"}).click();
     await expect(copied).toHaveCount(0);
 
+    const reveals = await observePanelHeight(status);
     const held = await holdBrowserReply(page, "diagnostics");
     try {
       await page.waitForResponse(response => response.url().endsWith("/diagnostics") && response.ok());
@@ -10524,6 +10624,7 @@ test("journal path copy gives one success and preserves the manual selection thr
       await copy.click();
       await expect(status).toContainText("скопируйте путь");
       await expect.poll(selection).toBe(currentPath);
+      expect.soft(await reveals()).toContain(true);
     } finally {
       await held.evaluate(release => release());
       await held.dispose();
@@ -10533,6 +10634,11 @@ test("journal path copy gives one success and preserves the manual selection thr
     await expect(path).toHaveText(currentPath);
     expect(await selection()).toBe(currentPath);
     await expect(copied).toHaveCount(0);
+    await page.evaluate(() => { window.denyJournalClipboard = false; });
+    await copy.press("Enter");
+    await expect(status).toBeHidden();
+    await expect(copied).toHaveCount(1);
+    expect(await reveals()).toContain(false);
   } finally {
     if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
@@ -11777,9 +11883,11 @@ test("owner keeps the dump on EPF bind failure and cache changes do not retry EP
     await expect(active).toHaveText(oldDump);
     await expect(source).toHaveText("Только выгрузка");
     expect((await mcp.call("metadata_summary", {kind: "configuration"})).text).toContain("RetainedOffline");
+    const reveals = await observePanelHeight(page.locator("#dump [data-return-result]"));
     await clickSourceAction(page.getByRole("button", {name: "Подключиться через EPF без выгрузки"}));
     await expect(page.locator("#dump [data-return-result]")).toContainText("Не удалось открыть выбранный порт EPF");
     await expect(page.locator("#dump [data-return-result]")).toHaveAttribute("data-tone", "error");
+    expect.soft(await reveals()).toContain(true);
     await expect(page.locator("#dump-result")).not.toContainText("Не удалось открыть выбранный порт EPF");
     await page.waitForResponse(response => response.url().endsWith("/dump-state") && response.ok());
     await expect(page.locator("#dump-result")).not.toContainText("Не удалось открыть выбранный порт EPF");
@@ -11799,8 +11907,13 @@ test("owner keeps the dump on EPF bind failure and cache changes do not retry EP
     await clickSourceAction(page.getByRole("button", {name: "Перезапустить EPF"}));
     await expect(page.locator("#epf-issue")).toContainText("Сохранены предыдущие параметры");
     await menu("Служба MCP");
+    // The dump just changed the shared revision. Editing immediately freezes the previous diagnostics draft.
+    const sharedRevision = await page.locator('#dump-form input[name="revision"]').inputValue();
+    await expect(page.locator('#diagnostics-cache input[name="revision"]')).toHaveValue(sharedRevision);
     await page.getByRole("textbox", {name: "Общая папка кеша", exact: true}).fill(join(home, "next-cache"));
+    const applyCache = page.waitForResponse(r => r.url().endsWith("/diagnostics-cache") && r.request().method() === "POST");
     await page.getByRole("button", {name: "Применить папку кеша"}).click();
+    expect((await applyCache).status()).toBe(200);
     await expect(page.locator('.action-toast[data-kind="success"]').filter({hasText: "Папка кеша применена."}).last()).toBeVisible();
     await menu("Обработка 1С (EPF)");
     await expect(page.locator("#epf-issue")).toContainText("Сохранены предыдущие параметры");
@@ -11981,9 +12094,11 @@ test("stdio and project SHA copy the displayed value and ignore replaced results
       await control.click();
       await expectCopyNotice(page, status, message);
       expect(await page.evaluate(() => window.valueCopy)).toBe(value);
+      const reveals = await observePanelHeight(status);
       await page.evaluate(() => { window.valueCopyMode = "reject"; });
       await control.click();
       await expect(status).toContainText(rejected);
+      expect(await reveals()).toEqual([]);
       await expect(page.locator('.action-toast[data-kind="success"]').filter({hasText: message})).toHaveCount(0);
       await page.evaluate(() => { window.valueCopyMode = "hold"; window.releaseValueCopy = undefined; });
       await control.click();

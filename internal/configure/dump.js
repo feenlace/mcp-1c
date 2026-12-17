@@ -1,4 +1,4 @@
-import {updateFeedback, post, notifyAction, notifyFailure, editorStopped, lockEditorControls, fetchEditor} from "./ui.js";
+import {setActionBlock, updateFeedback, post, notifyAction, notifyFailure, editorStopped, lockEditorControls, fetchEditor} from "./ui.js";
 import {setFolderBusy} from "./folder_picker.js";
 import {showFieldError, focusFieldError, openDisclosure, setSelectValue, followAction, confirmSource, settingsContentVisible} from "./inputs.js";
 
@@ -20,6 +20,8 @@ const mainActions = form.querySelector(".dump-actions");
 const advanced = document.querySelector("#dump-advanced");
 const advancedActions = advanced.querySelector(".dump-actions");
 const sourceActions = document.getElementById("dump-source-actions");
+const sourcePanel = sourceActions.closest(".action-panel");
+const removeNote = document.getElementById("dump-remove-note");
 const removeDump = document.getElementById("dump-remove");
 const useOnlyEPF = document.getElementById("dump-live-epf");
 const sourceResult = sourceActions.querySelector("[data-return-result]");
@@ -289,7 +291,14 @@ function clearSourceReceipt() {
   delete sourceResult.dataset.tone;
 }
 
-function renderSourceActions() {
+function renderSourceActions(change) {
+  updateFeedback(sourcePanel, () => {
+    change?.();
+    syncSourceActions();
+  });
+}
+
+function syncSourceActions() {
   const overview = connectionOverview;
   const needsHTTP = !editorStopped && overview?.Ready && ["offline", "http"].includes(overview.Source) &&
     !(overview.LocalProject && !overview.DumpSelected);
@@ -308,19 +317,22 @@ function renderSourceActions() {
       button.parentElement.hidden = !action;
       if (action) text("dump-live-epf-note", action.note);
     } else {
-      button.hidden = !action;
       const note = action?.action === "use-live" ? action.note : "";
-      text("dump-remove-note", note, !note);
+      setActionBlock(removeNote, note, note);
       if (note) button.setAttribute("aria-describedby", "dump-remove-note");
       else button.removeAttribute("aria-describedby");
     }
     button.disabled = !action || waitingForSourceRead || sending || returning;
-    if (action) {
+    const renderButton = () => {
+      if (!onlyEPF) button.hidden = !action;
+      if (!action) return;
       const danger = action.action === "disable";
       button.classList.toggle("button-danger", danger);
       button.classList.toggle("button-secondary", !danger);
       button.textContent = action.label;
-    }
+    };
+    if (onlyEPF) renderButton();
+    else updateFeedback(mainActions, renderButton);
   }
   sourceActions.hidden = useOnlyEPF.parentElement.hidden && sourceResult.hidden && returnHint.hidden && needsEPFHint.hidden;
 }
@@ -446,7 +458,7 @@ function shouldReadDump() {
 
 export function waitForDumpAfterEPF(source) {
   if (editorStopped) return;
-  if (sourceReceipt && sourceReceipt.mode !== source && sourceResult.dataset.tone === "success") clearSourceReceipt();
+  if (sourceReceipt && sourceReceipt.mode !== source && sourceResult.dataset.tone === "success") renderSourceActions(clearSourceReceipt);
   if (edited || !Number(fields.revision.value)) return;
   waitingForSourceRead = true;
   readVersion++;
@@ -525,9 +537,7 @@ form.addEventListener("submit", async event => {
   const origin = document.activeElement;
   const request = new FormData(form);
   const submittedEdit = editVersion;
-  sourceReceipt = undefined;
-  sourceResult.hidden = true;
-  sourceResult.textContent = "";
+  renderSourceActions(clearSourceReceipt);
   request.set("action", action);
   submitted = request.get("command");
   feedbackCommand = submitted;
@@ -616,10 +626,12 @@ async function changeSource(button) {
   const confirmation = target.action === "disable" ? {label: target.label, danger: true} : undefined;
   if (!await confirmSource(`${target.label}?`, target.note, confirmation) || editorStopped || returning || sending || pageHidden()) return;
   const origin = document.activeElement;
-  sourceResult.textContent = "Применяем изменение источника…";
-  sourceResult.hidden = false;
-  delete sourceResult.dataset.tone;
   returning = true;
+  renderSourceActions(() => {
+    sourceResult.textContent = "Применяем изменение источника…";
+    sourceResult.hidden = false;
+    delete sourceResult.dataset.tone;
+  });
   readVersion++;
   dispatchEvent(new CustomEvent("dump-request-pending", {detail: true}));
   updateButtons();
@@ -662,8 +674,10 @@ async function changeSource(button) {
       tone = "success";
       message = target.success;
     }
-    sourceResult.dataset.tone = tone;
-    sourceResult.textContent = message;
+    renderSourceActions(() => {
+      sourceResult.dataset.tone = tone;
+      sourceResult.textContent = message;
+    });
     if (receipt) render(receipt);
     if (confirmed) {
       fields.command.value = receipt.Token;

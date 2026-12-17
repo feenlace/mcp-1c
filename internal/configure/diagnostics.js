@@ -240,8 +240,14 @@ async function refresh(explicit = false) {
     if (explicit && version === refreshVersion && !editorStopped) {
       const message = received ? "События журнала обновлены." : "Не удалось обновить журнал.";
       show(refreshStatus, "");
-      notifyAction(received ? "success" : "warning", message,
+      const notify = () => notifyAction(received ? "success" : "warning", message,
         {key: received ? refreshNoticeKey : refreshWarningKey, announced: !received && visible(recentState)});
+      // Grow the in-flow stack with the focused action. A one-frame reservation can push it past the top inset.
+      const stack = document.getElementById("action-toasts");
+      if (document.activeElement === previewRefresh && stack?.querySelector(".action-toast") &&
+          getComputedStyle(stack).position === "relative" && stack.querySelector("#toast-queue-count")?.hidden) {
+        updateFeedback(stack, notify);
+      } else notify();
     }
     if (explicit) {
       finish?.();
