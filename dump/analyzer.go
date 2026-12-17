@@ -60,64 +60,109 @@ func init() {
 	}
 }
 
+// The persisted analyzer uses the historical heading pairs. Preserve these
+// pairs and their order when correcting or removing help articles, so existing
+// generations keep their vocabulary and query expansion.
+func codeSynonymPairs() [][2]string {
+	prior := map[string][2]string{
+		"Log":   {"Лог", "Log"},
+		"Log10": {"Лог10", "Log10"},
+		"УникальныйИдентификатор":                       {"НовыйУникальныйИдентификатор", "NewUUID"},
+		"КоллекцияКолонокТаблицыЗначений.Добавить":      {"ТаблицаЗначений.Колонки.Добавить", "ValueTable.Columns.Add"},
+		"СправочникМенеджер.НайтиПоНаименованию":        {"Справочники.НайтиПоНаименованию", "Catalogs.FindByDescription"},
+		"СправочникМенеджер.НайтиПоКоду":                {"Справочники.НайтиПоКоду", "Catalogs.FindByCode"},
+		"СправочникМенеджер.ПустаяСсылка":               {"Справочники.ПустаяСсылка", "Catalogs.EmptyRef"},
+		"СправочникМенеджер.СоздатьЭлемент":             {"Справочники.СоздатьЭлемент", "Catalogs.CreateItem"},
+		"ДокументМенеджер.СоздатьДокумент":              {"Документы.СоздатьДокумент", "Documents.CreateDocument"},
+		"ДокументМенеджер.НайтиПоНомеру":                {"Документы.НайтиПоНомеру", "Documents.FindByNumber"},
+		"РежимЗаписиДокумента.Проведение":               {"ДокументОбъект.Провести", "DocumentObject.Post"},
+		"РежимЗаписиДокумента.ОтменаПроведения":         {"ДокументОбъект.ОтменитьПроведение", "DocumentObject.UndoPosting"},
+		"РегистрСведенийМенеджер.СоздатьМенеджерЗаписи": {"РегистрыСведений.СоздатьМенеджерЗаписи", "InformationRegisters.CreateRecordManager"},
+		"РегистрСведенийМенеджер.СоздатьНаборЗаписей":   {"РегистрыСведений.СоздатьНаборЗаписей", "InformationRegisters.CreateRecordSet"},
+		"РегистрСведенийМенеджерЗаписи.Записать":        {"МенеджерЗаписи.Записать", "RecordManager.Write"},
+		"РегистрСведенийМенеджерЗаписи.Прочитать":       {"МенеджерЗаписи.Прочитать", "RecordManager.Read"},
+		"РегистрСведенийНаборЗаписей.Записать":          {"НаборЗаписей.Записать", "RecordSet.Write"},
+		"ВидДвиженияНакопления.Приход":                  {"ВидДвиженияНакопления.Приход", "AccumulationMovementType.Receipt"},
+		"ВидДвиженияНакопления.Расход":                  {"ВидДвиженияНакопления.Расход", "AccumulationMovementType.Expense"},
+		"ДокументОбъект.Движения":                       {"Движения", "Movements"},
+	}
+	removedBefore := map[string][2]string{
+		"КаталогВременныхФайлов":   {"ОбъединитьПути", "CombinePath"},
+		"ТекущаяУниверсальнаяДата": {"Спать", "Sleep"},
+		"ДокументОбъект.Движения":  {"ОбщегоНазначения.СообщитьПользователю", "CommonModule.MessageToUser"},
+	}
+	pairs := make([][2]string, 0, len(bsl.BuiltinFunctions)+len(removedBefore))
+	for _, f := range bsl.BuiltinFunctions {
+		if pair, ok := removedBefore[f.Name]; ok {
+			pairs = append(pairs, pair)
+		}
+		pair, ok := prior[f.Name]
+		if !ok {
+			pair = [2]string{f.Name, f.NameEn}
+		}
+		pairs = append(pairs, pair)
+	}
+	return pairs
+}
+
 // buildSynonymMap returns a bidirectional map of BSL synonyms (lowercase).
 // Sources: ~40 hardcoded language keyword pairs + built-in function pairs.
 func buildSynonymMap() map[string]string {
 	// BSL language keywords (Russian <-> English).
 	keywords := map[string]string{
-		"процедура":            "procedure",
-		"конецпроцедуры":       "endprocedure",
-		"функция":              "function",
-		"конецфункции":         "endfunction",
-		"если":                 "if",
-		"тогда":                "then",
-		"иначе":                "else",
-		"иначеесли":            "elsif",
-		"конецесли":            "endif",
-		"для":                  "for",
-		"каждого":              "each",
-		"из":                   "in",
-		"по":                   "to",
-		"цикл":                 "do",
-		"пока":                 "while",
-		"конеццикла":           "enddo",
-		"возврат":              "return",
-		"попытка":              "try",
-		"исключение":           "except",
-		"конецпопытки":         "endtry",
-		"новый":                "new",
-		"перем":                "var",
-		"экспорт":              "export",
-		"знач":                 "val",
-		"не":                   "not",
-		"и":                    "and",
-		"или":                  "or",
-		"истина":               "true",
-		"ложь":                 "false",
-		"неопределено":         "undefined",
-		"выбрать":              "select",
-		"где":                  "where",
-		"как":                  "as",
-		"левое":                "left",
-		"внутреннее":           "inner",
-		"соединение":           "join",
-		"сгруппировать":        "group",
-		"упорядочить":          "order",
-		"имеющие":              "having",
-		"различные":            "distinct",
-		"объединить":           "union",
-		"выразить":             "cast",
-		"количество":           "count",
-		"сумма":                "sum",
-		"максимум":             "max",
-		"минимум":              "min",
-		"среднее":              "avg",
-		"добавитьобработчик":   "addhandler",
-		"вызватьисключение":    "raise",
-		"выполнить":            "execute",
-		"перейти":              "goto",
-		"продолжить":           "continue",
-		"прервать":             "break",
+		"процедура":          "procedure",
+		"конецпроцедуры":     "endprocedure",
+		"функция":            "function",
+		"конецфункции":       "endfunction",
+		"если":               "if",
+		"тогда":              "then",
+		"иначе":              "else",
+		"иначеесли":          "elsif",
+		"конецесли":          "endif",
+		"для":                "for",
+		"каждого":            "each",
+		"из":                 "in",
+		"по":                 "to",
+		"цикл":               "do",
+		"пока":               "while",
+		"конеццикла":         "enddo",
+		"возврат":            "return",
+		"попытка":            "try",
+		"исключение":         "except",
+		"конецпопытки":       "endtry",
+		"новый":              "new",
+		"перем":              "var",
+		"экспорт":            "export",
+		"знач":               "val",
+		"не":                 "not",
+		"и":                  "and",
+		"или":                "or",
+		"истина":             "true",
+		"ложь":               "false",
+		"неопределено":       "undefined",
+		"выбрать":            "select",
+		"где":                "where",
+		"как":                "as",
+		"левое":              "left",
+		"внутреннее":         "inner",
+		"соединение":         "join",
+		"сгруппировать":      "group",
+		"упорядочить":        "order",
+		"имеющие":            "having",
+		"различные":          "distinct",
+		"объединить":         "union",
+		"выразить":           "cast",
+		"количество":         "count",
+		"сумма":              "sum",
+		"максимум":           "max",
+		"минимум":            "min",
+		"среднее":            "avg",
+		"добавитьобработчик": "addhandler",
+		"вызватьисключение":  "raise",
+		"выполнить":          "execute",
+		"перейти":            "goto",
+		"продолжить":         "continue",
+		"прервать":           "break",
 	}
 
 	m := make(map[string]string, len(keywords)*2+len(bsl.BuiltinFunctions)*2)
@@ -130,12 +175,12 @@ func buildSynonymMap() map[string]string {
 		m[en] = ru
 	}
 
-	// Built-in platform functions from bsl.BuiltinFunctions.
+	// Built-in pairs, including historical headings used by existing indexes.
 	// Skip the pair entirely if either key already exists (avoids broken
 	// bidirectional chains when a keyword and a built-in share an English name).
-	for _, fn := range bsl.BuiltinFunctions {
-		ru := strings.ToLower(fn.Name)
-		en := strings.ToLower(fn.NameEn)
+	for _, pair := range codeSynonymPairs() {
+		ru := strings.ToLower(pair[0])
+		en := strings.ToLower(pair[1])
 		if ru == "" || en == "" || ru == en {
 			continue
 		}
@@ -154,8 +199,8 @@ func buildSynonymMap() map[string]string {
 // searchSynonyms adds built-in pairs omitted from the persisted index analyzer.
 func searchSynonyms(indexed map[string]string) map[string][]string {
 	missing := make(map[string][]string)
-	for _, fn := range bsl.BuiltinFunctions {
-		ru, en := strings.ToLower(fn.Name), strings.ToLower(fn.NameEn)
+	for _, pair := range codeSynonymPairs() {
+		ru, en := strings.ToLower(pair[0]), strings.ToLower(pair[1])
 		if ru == "" || en == "" || ru == en || indexed[ru] == en && indexed[en] == ru {
 			continue
 		}

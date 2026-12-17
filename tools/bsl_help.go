@@ -21,11 +21,12 @@ func BSLHelpTool() *mcp.Tool {
 		Name:        "bsl_syntax_help",
 		Title:       "Справочник функций языка 1С",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-		Description: "Справка по 180 встроенным функциям, методам типов и объектным паттернам языка 1С (BSL): строки, числа, даты, коллекции, файлы, HTTP, XML/JSON, Base64, двоичные данные, транзакции, система, методы ТаблицаЗначений/Массив/Структура/Соответствие/Запрос, справочники, документы, регистры сведений, системные перечисления. " +
-			"Используй когда нужно узнать синтаксис, параметры или пример использования функции/метода платформы 1С:Предприятие. Параметр: query, название функции на русском или английском. " +
-			"Вызывай перед написанием кода на BSL для уточнения сигнатуры и параметров функции.",
+		Description: "177 статей о функциях, методах, свойствах, перечислениях и шаблонах BSL. " +
+			"Поиск по русскому или английскому имени. " + bslHelpScope,
 	}
 }
+
+const bslHelpScope = "В статической подборке имена и отдельные формы сверены по справке платформы 8.3.27.2130 и 8.5.1.1150. Подборка не подтверждает применимость во всех версиях и контекстах. Формы могут быть сокращёнными. Сверяйте версию и контекст в своём синтакс-помощнике."
 
 // HandleBSLHelp is the handler for the bsl_syntax_help tool.
 func HandleBSLHelp(_ context.Context, _ *mcp.CallToolRequest, input BSLHelpInput) (*mcp.CallToolResult, any, error) {
@@ -36,7 +37,7 @@ func HandleBSLHelp(_ context.Context, _ *mcp.CallToolRequest, input BSLHelpInput
 	results := bsl.Search(name)
 
 	if len(results) == 0 {
-		return textResult(fmt.Sprintf("Функция %q не найдена в справочнике BSL.", name)), nil, nil
+		return textResult(fmt.Sprintf("Запись %q не найдена в подборке BSL.", name)), nil, nil
 	}
 
 	var sb strings.Builder
@@ -52,6 +53,7 @@ func HandleBSLHelp(_ context.Context, _ *mcp.CallToolRequest, input BSLHelpInput
 		fmt.Fprintf(&sb, "**Пример:**\n```bsl\n%s\n```\n", f.Example)
 	}
 
+	fmt.Fprintf(&sb, "\n%s\n", bslHelpScope)
 	return textResult(sb.String()), nil, nil
 }
 

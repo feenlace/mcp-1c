@@ -108,7 +108,7 @@ func TestHandleBSLHelp_NamedFunctionFirst(t *testing.T) {
 		{"Число", []string{"Число", "СтрЧислоВхождений", "СтрЧислоСтрок"}},
 		{"Дата", []string{"Дата", "ТекущаяДата", "ТекущаяУниверсальнаяДата"}},
 		{"date", []string{"Дата", "ТекущаяДата", "ТекущаяУниверсальнаяДата"}},
-		{"Тип(Значение)", []string{"Тип", "ТипЗнч", "ОписаниеТипов", "Справочники.НайтиПоНаименованию", "Справочники.НайтиПоКоду", "Документы.НайтиПоНомеру", "ТипУзлаXML"}},
+		{"Тип(Значение)", []string{"Тип", "ТипЗнч", "ОписаниеТипов", "СправочникМенеджер.НайтиПоНаименованию", "СправочникМенеджер.НайтиПоКоду", "ДокументМенеджер.НайтиПоНомеру", "ТипУзлаXML"}},
 	} {
 		result, _, err := HandleBSLHelp(context.Background(), nil, BSLHelpInput{Query: tc.query})
 		if err != nil || result == nil || len(result.Content) == 0 {
@@ -124,6 +124,37 @@ func TestHandleBSLHelp_NamedFunctionFirst(t *testing.T) {
 	}
 }
 
+func TestHandleBSLHelpVerifiedNames(t *testing.T) {
+	for _, tc := range []struct{ query, heading string }{
+		{"CopyFile", "КопироватьФайл / FileCopy"},
+		{" FileCopy() ", "КопироватьФайл / FileCopy"},
+		{"New UUID()", "УникальныйИдентификатор / UUID"},
+		{"Новый УникальныйИдентификатор()", "УникальныйИдентификатор / UUID"},
+		{"DocumentObject.UndoPosting", "РежимЗаписиДокумента.ОтменаПроведения / DocumentWriteMode.UndoPosting"},
+		{"ДокументОбъект.ОбработкаУдаленияПроведения", "РежимЗаписиДокумента.ОтменаПроведения / DocumentWriteMode.UndoPosting"},
+		{"ОбщегоНазначения.СообщитьПользователю", "ОбщийМодуль / CommonModule"},
+		{"RegisterRecords", "ДокументОбъект.Движения / DocumentObject.RegisterRecords"},
+	} {
+		result, _, err := HandleBSLHelp(context.Background(), nil, BSLHelpInput{Query: tc.query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := result.Content[0].(*mcp.TextContent).Text
+		heading := "## " + tc.heading + "\n"
+		if !strings.HasPrefix(text, heading) || strings.Count(text, heading) != 1 || strings.Count(text, bslHelpScope) != 1 {
+			t.Errorf("query %q: expected unique heading first and scope once, got %s", tc.query, text)
+		}
+	}
+	result, _, err := HandleBSLHelp(context.Background(), nil, BSLHelpInput{Query: "Стр"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := result.Content[0].(*mcp.TextContent).Text
+	if got := strings.Count(answer, "## "); got != 31 || strings.Count(answer, bslHelpScope) != 1 {
+		t.Errorf("Стр returned %d headings or an incorrect scope count", got)
+	}
+}
+
 func TestBSLHelpTool(t *testing.T) {
 	tool := BSLHelpTool()
 	if tool.Name != "bsl_syntax_help" {
@@ -131,6 +162,11 @@ func TestBSLHelpTool(t *testing.T) {
 	}
 	if tool.Description == "" {
 		t.Fatal("expected non-empty description")
+	}
+	for _, phrase := range []string{"статической подборке", "8.3.27.2130", "8.5.1.1150", "Формы могут быть сокращёнными", "версию и контекст"} {
+		if !strings.Contains(tool.Description, phrase) || !strings.Contains(bslHelpScope, phrase) {
+			t.Errorf("help description or scope missing %q", phrase)
+		}
 	}
 }
 

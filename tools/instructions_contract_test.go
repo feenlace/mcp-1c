@@ -464,7 +464,7 @@ func TestInstructionsBSLNumbersAreDerived(t *testing.T) {
 			"regardless and the counts measure nothing", n)
 	}
 
-	wantStr := fmt.Sprintf("«Стр» возвращает %d полных статей", str)
+	wantStr := fmt.Sprintf("«Стр» возвращает %d полную статью", str)
 	if !strings.Contains(instructions.Text, wantStr) {
 		t.Errorf("the text does not say %q; the corpus now answers «Стр» with %d entries", wantStr, str)
 	}
@@ -484,7 +484,7 @@ func TestInstructionsBSLNumbersAreDerived(t *testing.T) {
 	// CONTROL: the checks above are sensitive to the number and not merely to the
 	// wording around it. If they were not, a corpus that grew by one would keep
 	// them green, which is exactly the failure they exist to catch.
-	if strings.Contains(instructions.Text, fmt.Sprintf("«Стр» возвращает %d полных статей", str+1)) {
+	if strings.Contains(instructions.Text, fmt.Sprintf("«Стр» возвращает %d ", str+1)) {
 		t.Fatal("control failed: the text matches the «Стр» count off by one, so the assertion is not " +
 			"reading the number")
 	}

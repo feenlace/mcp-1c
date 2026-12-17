@@ -548,7 +548,7 @@ var textAnchors = []struct{ clause, owner string }{
 		"NO RUNTIME GUARD: it denies an inference, so there is no artefact to compare it against"},
 	{"задавай его параметрами start_date и end_date",
 		"server: TestInstructionsEventLogPeriodParametersExist"},
-	{"поиск идёт подстрокой по имени функции",
+	{"поиск идёт подстрокой по имени статьи",
 		"tools: TestInstructionsBSLNumbersAreDerived"},
 	{"инструмент отвечает подсказкой",
 		"server: TestInstructionsEmptyBSLQueryMatchesTheTool"},

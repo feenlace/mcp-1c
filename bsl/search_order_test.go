@@ -1,66 +1,79 @@
 package bsl
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
 
-// TestSearchPutsTheNamedFunctionFirst asks for every function by each of its
-// names, as written and in another case. The function so named comes first, and
-// the answer is otherwise what the substring match gives: the same functions,
-// in the order of BuiltinFunctions.
+// Check the accepted help search aliases independently of the search index.
 func TestSearchPutsTheNamedFunctionFirst(t *testing.T) {
+	aliases := map[string][]string{
+		"КоллекцияКолонокТаблицыЗначений.Добавить":      {"ТаблицаЗначений.Колонки.Добавить", "ValueTable.Columns.Add"},
+		"СправочникМенеджер.НайтиПоНаименованию":        {"Справочники.НайтиПоНаименованию", "Catalogs.FindByDescription"},
+		"СправочникМенеджер.НайтиПоКоду":                {"Справочники.НайтиПоКоду", "Catalogs.FindByCode"},
+		"СправочникМенеджер.ПустаяСсылка":               {"Справочники.ПустаяСсылка", "Catalogs.EmptyRef"},
+		"СправочникМенеджер.СоздатьЭлемент":             {"Справочники.СоздатьЭлемент", "Catalogs.CreateItem"},
+		"ДокументМенеджер.СоздатьДокумент":              {"Документы.СоздатьДокумент", "Documents.CreateDocument"},
+		"ДокументМенеджер.НайтиПоНомеру":                {"Документы.НайтиПоНомеру", "Documents.FindByNumber"},
+		"РегистрСведенийМенеджер.СоздатьМенеджерЗаписи": {"РегистрыСведений.СоздатьМенеджерЗаписи", "InformationRegisters.CreateRecordManager"},
+		"РегистрСведенийМенеджер.СоздатьНаборЗаписей":   {"РегистрыСведений.СоздатьНаборЗаписей", "InformationRegisters.CreateRecordSet"},
+		"РегистрСведенийМенеджерЗаписи.Записать":        {"МенеджерЗаписи.Записать", "RecordManager.Write"},
+		"РегистрСведенийМенеджерЗаписи.Прочитать":       {"МенеджерЗаписи.Прочитать", "RecordManager.Read"},
+		"РегистрСведенийНаборЗаписей.Записать":          {"НаборЗаписей.Записать", "RecordSet.Write"},
+		"КопироватьФайл":                                {"CopyFile"},
+		"УникальныйИдентификатор":                       {"Новый УникальныйИдентификатор", "New UUID"},
+		"РежимЗаписиДокумента.ОтменаПроведения":         {"DocumentObject.UndoPosting", "ДокументОбъект.ОбработкаУдаленияПроведения"},
+		"ОбщийМодуль":             {"ОбщегоНазначения.СообщитьПользователю"},
+		"ДокументОбъект.Движения": {"Движения", "RegisterRecords"},
+	}
 	position := make(map[string]int, len(BuiltinFunctions))
+	var queries []string
+	names := make([][]string, len(BuiltinFunctions))
 	for i, f := range BuiltinFunctions {
 		position[f.Name+"/"+f.NameEn] = i
+		names[i] = append([]string{f.Name, f.NameEn}, aliases[f.Name]...)
+		for _, n := range names[i] {
+			queries = append(queries, n, strings.ToUpper(n), strings.ToLower(n))
+		}
 	}
 	if len(position) != len(BuiltinFunctions) {
 		t.Fatalf("%d of %d functions have a pair of names of their own", len(position), len(BuiltinFunctions))
 	}
-	named := func(f Function, name string) bool {
-		return strings.EqualFold(f.Name, name) || strings.EqualFold(f.NameEn, name)
-	}
-
-	moved := 0
-	for _, f := range BuiltinFunctions {
-		for _, name := range []string{f.Name, f.NameEn, strings.ToUpper(f.Name), strings.ToLower(f.NameEn)} {
-			results := Search(name)
-			if len(results) == 0 || !named(results[0], name) {
-				t.Errorf("Search(%q) does not start with the function of that name: %d results", name, len(results))
-				continue
-			}
-			matching, first := 0, -1
-			for i, g := range BuiltinFunctions {
-				lower := strings.ToLower(name)
-				if strings.Contains(strings.ToLower(g.Name), lower) || strings.Contains(strings.ToLower(g.NameEn), lower) {
-					matching++
-					if first < 0 {
-						first = i
-					}
-				}
-			}
-			if len(results) != matching {
-				t.Errorf("Search(%q) returned %d functions, %d names contain it", name, len(results), matching)
-			}
-			if !named(BuiltinFunctions[first], name) {
-				moved++
-			}
-			last := -1
-			for _, g := range results {
-				if named(g, name) {
-					continue
-				}
-				i := position[g.Name+"/"+g.NameEn]
-				if i < last {
-					t.Errorf("Search(%q): %s is out of the order of BuiltinFunctions", name, g.Name)
-				}
-				last = i
-			}
+	for key := range aliases {
+		found := false
+		for _, f := range BuiltinFunctions {
+			found = found || f.Name == key
+		}
+		if !found {
+			t.Fatalf("missing alias target %s", key)
 		}
 	}
-	// Control: the reference does hold names that are part of an earlier one
-	// (СокрЛ in СокрЛП), or the loop above compares an order nothing changes.
+	queries = append(queries, "", "Стр", "Лог", "UndoPosting", "RecordSet", "UUID", "CopyFile", "СообщитьПользователю", "НетТакогоИмени")
+	moved := 0
+	for _, query := range queries {
+		var exact, partial []Function
+		for i, group := range names {
+			matches, named := false, false
+			for _, name := range group {
+				matches = matches || strings.Contains(strings.ToLower(name), strings.ToLower(query))
+				named = named || strings.EqualFold(name, query)
+			}
+			if named {
+				exact = append(exact, BuiltinFunctions[i])
+			} else if matches {
+				partial = append(partial, BuiltinFunctions[i])
+			}
+		}
+		want := append(exact, partial...)
+		if len(exact) > 0 && len(partial) > 0 && position[partial[0].Name+"/"+partial[0].NameEn] < position[exact[0].Name+"/"+exact[0].NameEn] {
+			moved++
+		}
+		if got := Search(query); !slices.Equal(got, want) {
+			t.Errorf("Search(%q): got %d articles in unexpected order or set, want %d", query, len(got), len(want))
+		}
+	}
 	if moved == 0 {
-		t.Fatal("control failed: no function is preceded by another whose name contains its own")
+		t.Fatal("control failed: no exact match moves ahead of a partial match")
 	}
 }
