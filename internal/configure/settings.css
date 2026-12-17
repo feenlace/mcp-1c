@@ -147,8 +147,10 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
 .button-text:hover:not(:disabled) { background: var(--brand-soft); }
 .status[data-tone="warning"] { color: var(--warning); background: var(--warning-bg); }
 .dump-source-actions { margin-block: 18px; }
-.dump-source-actions > :not([hidden]) + :not([hidden]) { margin-block-start: 12px; }
+.dump-source-actions > :not(.action-panel, [hidden]) + :not([hidden]) { margin-block-start: 12px; }
 .dump-source-actions .hint { margin-block-end: 7px; }
+.dump-source-actions [data-return-result] { margin: 0; }
+.dump-source-actions:has(> :not(.action-panel, [hidden])) [data-return-result] { margin-block-end: 12px; }
 .dump-source-actions [data-tone="success"] { color: var(--success); }
 .dump-source-actions [data-tone="warning"] { color: var(--warning); }
 .dump-source-actions [data-tone="error"] { color: var(--error); }
@@ -548,9 +550,11 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 #service-source-state { margin-block-start: 4px; }
 #service-source-state[data-tone="success"] { color: var(--success); }
 #service-source-state[data-tone="error"] { color: var(--error); }
-#stop-result:not([hidden]), #stop-warning:not([hidden]) { margin-block-end: 8px; }
-#shortcut-result:not([hidden]) + #create-shortcut,
-#shortcut-update-result:not([hidden]) + #shortcut-update { margin-block-start: 10px; }
+/* Include the row gap in the moving panel, even when its message is already hidden. */
+#stop-result, #stop-warning { margin-block-end: 18px; }
+#stop-hint { margin-block-start: 10px; }
+.shortcut-action:has(> .button:not([hidden])) { padding-block-start: 16px; }
+.shortcut-action:has(> .button:not([hidden])) :is(#shortcut-result, #shortcut-update-result) { margin-block-end: 10px; }
 #stop-result:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 #service #stop:enabled { color: var(--error); background: var(--surface); border-color: var(--error); }
 #service #stop:hover:not(:disabled) { background: var(--error-bg); }
@@ -558,8 +562,7 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 #retry:not([hidden]) { margin-bottom: 10px; }
 .service-section, .stop-action { border-top: 1px solid var(--hairline); padding-block: 20px; }
 .service-section h2 { margin: 0 0 8px; color: var(--ink-muted); font-size: 14px; font-weight: 600; }
-.stop-action { display: grid; justify-items: start; gap: 10px; padding-bottom: 0; }
-.service-summary > .action-panel + .action-panel:has(#create-shortcut, #shortcut-update:not([hidden])) .action-body { padding-block-start: 16px; }
+.stop-action { display: grid; justify-items: start; padding-bottom: 0; }
 #form-revision { color: var(--error); margin: 0 0 10px; }
 #draft-state:not([hidden]):has(+ #summary:not([hidden])) { margin-bottom: 4px; }
 .overview-settings { display: grid; grid-template-columns: minmax(0, 1fr); margin: 16px 0 0; }
@@ -803,7 +806,7 @@ body:has(#start) #service .overview {
 
 .action-hint { margin: 10px 0 0; }
 .epf-state { display: block; }
-.epf-state:not(:has(> :not([hidden]))) { display: none; }
+.epf-state:not(:has(> :not(.action-panel, [hidden]), #epf-error:not([hidden]), > .resizing)) { display: none; }
 .epf-controls:not(:has(.button:not([hidden]))) { display: none; }
 #epf-management { margin-block-start: 20px; }
 #epf-management .hint { margin: 0; }
@@ -813,7 +816,9 @@ body:has(#start) #service .overview {
 .epf-instructions li > .epf-value, .epf-instructions li > .button { margin: 8px 0 0; }
 .epf-instructions li > .button { display: flex; width: fit-content; }
 .epf-state :is(.error, .status-block, .hint) { margin: 0; }
-.epf-state > :not([hidden]) ~ :is(.error, .status-block, .hint):not([hidden]) { margin-block-start: 10px; }
+.epf-state > :not(.action-panel, [hidden]) ~ :is(.error, .status-block, .hint):not([hidden]) { margin-block-start: 10px; }
+.epf-state:has(#epf-availability:not([hidden])) #epf-error { margin-block-end: 10px; }
+.epf-state > :not([hidden]) ~ .action-panel #epf-error { margin-block: 10px 0; }
 #diagnostics-technical + form { margin-top: 16px; }
 #diagnostics-technical #diagnostics-preview { margin: 0; border: 0; border-radius: 0 0 9px 9px; }
 #diagnostics .diagnostics-events { margin-block: 0; }

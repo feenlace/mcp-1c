@@ -479,7 +479,7 @@
               <p id="epf-dump-route" class="hint" {{if or (not .Overview.DumpSelected) (eq .Overview.Source "epf")}}hidden{{end}}>В разделе <a href="{{if $.ChatRoute}}/chat{{end}}/dump" data-start-route>«Выгрузка»</a>
                 <span data-epf-from-dump>выберите «Выгрузка и подключение через EPF», чтобы сохранить чтение файлов.</span>
               </p>
-              <p id="epf-error" class="error" role="alert" hidden></p>
+              <div class="action-panel" data-nested-feedback><p id="epf-error" class="error" role="alert" hidden></p></div>
               <p id="epf-issue" class="error" {{if not .Overview.EPF.Issue}}hidden{{end}}>{{.Overview.EPF.Issue}}</p>
               <p id="epf-availability" class="status-block" role="status" tabindex="-1" {{if ne .Overview.Source "epf"}}hidden{{end}}>{{if .Overview.EPF.Ready}}{{if .Overview.EPF.Paired}}Обработка сопряжена{{else}}Ожидает подключения из 1С{{end}}{{else if eq .Overview.Source "epf"}}EPF недоступен{{end}}</p>
               <button id="epf-retry" class="button button-primary" type="button" hidden>Повторить запуск</button>
@@ -607,11 +607,9 @@
           <h2>Состояние службы</h2>
           <p id="mcp-ready" class="service-ready" data-ready="{{.Overview.Ready}}">{{if .Overview.Ready}}Готова принимать подключения{{else}}Недоступна{{end}}</p>
         </div>
-        <div class="action-panel"><div class="action-body">
-        <p id="mcp-issue" class="error" {{if not .Overview.Issue}}hidden{{end}}>{{.Overview.Issue}}</p>
-        <p id="retry-error" class="error" role="alert" hidden></p>
-        <button id="retry" class="button button-secondary" type="button" {{if .Overview.Ready}}hidden{{end}}>Повторить запуск</button>
-        </div></div>
+        <div class="action-panel"><p id="mcp-issue" class="error" {{if not .Overview.Issue}}hidden{{end}}>{{.Overview.Issue}}</p></div>
+        <div class="action-panel"><p id="retry-error" class="error" role="alert" hidden></p></div>
+        <div class="action-panel"><button id="retry" class="button button-secondary" type="button" {{if .Overview.Ready}}hidden{{end}}>Повторить запуск</button></div>
         {{$emptyHTTP := and .Overview.Ready (eq .Overview.Source "http") (not .Overview.Saved) (not .Overview.Applied) (not .Overview.SavedUnavailable)}}
         <div class="service-section" id="service-source">
           <h2 id="service-source-title">{{if $emptyHTTP}}Источник данных{{else}}Действующий источник{{end}}</h2>
@@ -640,26 +638,24 @@
             {{template "check-facts" .Overview}}
           </div>
         </div>
-        <div class="action-panel">
         <div class="stop-action">
-          <p id="stop-result" class="status-block" role="status" tabindex="-1" hidden></p>
-          <p id="stop-warning" class="hint" role="status" hidden></p>
+          <div class="action-panel"><p id="stop-result" class="status-block" role="status" tabindex="-1" hidden></p></div>
+          <div class="action-panel"><p id="stop-warning" class="hint" role="status" hidden></p></div>
           <button id="stop" class="button button-danger" type="button" aria-describedby="stop-hint">Завершить службу</button>
-          <p id="stop-hint" class="hint">Клиенты, подключённые через эту службу, отключатся.</p>
-        </div>
+          <div class="action-panel"><p id="stop-hint" class="hint">Клиенты, подключённые через эту службу, отключатся.</p></div>
         </div>
         {{if or .Shortcut .ShortcutLocation}}
-        <div class="action-panel"><div class="action-body">
-        <div id="shortcut-result" class="hint fact-pair" role="status" {{if not .ShortcutLocation}}hidden{{end}}>
+        <div class="action-body shortcut-action">
+        <div class="action-panel"><div id="shortcut-result" class="hint fact-pair" role="status" {{if not .ShortcutLocation}}hidden{{end}}>
           <p id="shortcut-result-text">{{if .ShortcutLocation}}Ярлык для открытия настроек{{end}}</p>
           <code id="shortcut-result-path" class="displayed-value">{{.ShortcutLocation}}</code>
-        </div>
-        {{if .Shortcut}}<button id="create-shortcut" class="button button-secondary" type="button">Создать ярлык настроек</button>{{end}}
         </div></div>
+        {{if .Shortcut}}<button id="create-shortcut" class="button button-secondary" type="button">Создать ярлык настроек</button>{{end}}
+        </div>
         {{end}}
         {{if or .ShortcutOpening .ShortcutUpdate}}
-        <div class="action-panel"><div class="action-body">
-        <p id="shortcut-update-result" class="hint" role="status" {{if not .ShortcutUpdateText}}hidden{{end}}>{{.ShortcutUpdateText}}</p>
+        <div class="action-panel"><div class="action-body shortcut-action">
+        <div class="action-panel"><p id="shortcut-update-result" class="hint" role="status" {{if not .ShortcutUpdateText}}hidden{{end}}>{{.ShortcutUpdateText}}</p></div>
         <button id="shortcut-update" class="button button-secondary" type="button" {{if .ShortcutOpening}}data-confirm-opening hidden disabled{{end}}>Обновить ярлык настроек</button>
         </div></div>
         {{end}}
@@ -1074,7 +1070,7 @@
         </form>
         <div class="action-panel"><div class="action-body">
         <div id="dump-source-actions" class="dump-source-actions" hidden>
-          <p class="hint" data-return-result role="status" hidden></p>
+          <div class="action-panel"><p class="hint" data-return-result role="status" hidden></p></div>
           <div id="dump-live-epf-choice" hidden>
             <button type="button" class="button button-secondary" id="dump-live-epf" value="use-live" aria-describedby="dump-live-epf-note" disabled>Подключиться через EPF без выгрузки</button>
             <p id="dump-live-epf-note" class="hint action-hint"></p>

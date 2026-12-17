@@ -1276,13 +1276,7 @@ async function changeEPF(action, values) {
   if (expert) {
     setActionBlock(epfOptionsError, false);
     for (const input of epfOptions.querySelectorAll("input, select")) showFieldError(input, "");
-  } else {
-    updateFeedback(epfSteps, () => {
-      epfError.hidden = true;
-      if (action === "epf" && values.enabled === "false") epfManagement.append(epfError);
-      else epfAvailability.before(epfError);
-    });
-  }
+  } else setActionBlock(epfError, false);
   let invalidField;
   renderEPF();
   try {
@@ -1339,11 +1333,12 @@ async function changeEPF(action, values) {
       if (!Object.keys(fieldErrors).length) {
         const message = failure instanceof TypeError
           ? "Действие с EPF не подтверждено. Сверьте состояние EPF перед повтором." : failure.message;
-        if (expert) setActionBlock(target, true, message);
-        else updateFeedback(epfSteps, () => {
-          target.textContent = message;
-          target.hidden = false;
-        });
+        // Collapse the previous message where it was shown. Move only the new error to its action.
+        if (!expert) {
+          if (action === "epf" && values.enabled === "false") epfManagement.append(epfError.parentElement);
+          else epfAvailability.before(epfError.parentElement);
+        }
+        setActionBlock(target, true, message);
       }
       if (expert) showEPFOptions(failure.response?.EPFOptions, submittedEdit !== epfOptionsEdit);
       if ((invalidField ?? target).closest("[hidden], details:not([open])")) {
@@ -1528,11 +1523,8 @@ function showOverview(view) {
   document.querySelector("#mcp-support-endpoint").hidden = !ready;
   document.querySelector("#mcp-support-unavailable").hidden = ready;
   setText("#mcp-endpoint", ready ? view.Endpoint : "");
-  updateFeedback(serviceIssue.closest(".action-panel"), () => {
-    setText("#mcp-issue", view?.Issue ?? "");
-    serviceIssue.hidden = !serviceIssue.textContent;
-    retry.hidden = !view || ready;
-  });
+  setActionBlock(serviceIssue, view?.Issue, view?.Issue ?? "");
+  setActionBlock(retry, Boolean(view) && !ready);
   const focusedParameters = document.activeElement?.closest(".profile-parameters");
   setText("#saved-label", match ? "Сохранённое подключение применено" : "Сохранённое подключение через расширение");
   const saved = document.querySelector("#saved-settings");
@@ -1922,10 +1914,7 @@ addEventListener("dump-source-changed", () => {
 });
 
 function showRetryError(message) {
-  updateFeedback(retryError.closest(".action-panel"), () => {
-    retryError.textContent = message;
-    retryError.hidden = !message;
-  });
+  setActionBlock(retryError, message, message);
 }
 
 retry.addEventListener("click", async () => {
@@ -1958,7 +1947,8 @@ const shortcutResultPath = document.querySelector("#shortcut-result-path");
 const shortcutUpdate = document.querySelector("#shortcut-update");
 const shortcutUpdateResult = document.querySelector("#shortcut-update-result");
 function showShortcutUpdate(message, allow = false) {
-  updateFeedback(shortcutUpdateResult.closest(".action-panel"), () => {
+  const panel = allow ? shortcutUpdate.closest(".action-panel") : shortcutUpdateResult.parentElement;
+  updateFeedback(panel, () => {
     if (allow) {
       shortcutUpdate.hidden = false;
       shortcutUpdate.disabled = false;
@@ -1990,7 +1980,7 @@ if (shortcutUpdate?.hasAttribute("data-confirm-opening")) {
   });
 }
 function showShortcutResult(message, path = "") {
-  updateFeedback(shortcutResult.closest(".action-panel"), () => {
+  updateFeedback(shortcutResult.parentElement, () => {
     shortcutResult.hidden = false;
     shortcutResultText.textContent = message;
     shortcutResultPath.textContent = path;
@@ -2090,15 +2080,20 @@ codexSwitch?.addEventListener("click", async () => {
 });
 
 function showStopResult(message, warning) {
-  updateFeedback(stop.closest(".action-panel"), () => {
-    stopResult.hidden = false;
-    stopResult.textContent = message;
-    if (!editorStopped) return;
-    document.querySelector("#stop-hint").hidden = true;
-    const warningNode = document.querySelector("#stop-warning");
-    warningNode.textContent = warning || "";
-    warningNode.hidden = !warning;
-  });
+  setActionBlock(stopResult, true, message);
+  if (!editorStopped) return;
+  setActionBlock(document.querySelector("#stop-hint"), false);
+  setActionBlock(document.querySelector("#stop-warning"), warning, warning || "");
+}
+
+async function focusStopResult() {
+  const available = () => settingsContentVisible(stop) && document.activeElement === document.body && document.hasFocus();
+  if (!available()) return;
+  const panel = stopResult.parentElement;
+  if (panel.getBoundingClientRect().bottom < stopResult.getBoundingClientRect().bottom) {
+    await Promise.allSettled(panel.getAnimations().map(animation => animation.finished));
+  }
+  if (available()) stopResult.focus();
 }
 
 stop.addEventListener("click", async () => {
@@ -2132,7 +2127,7 @@ stop.addEventListener("click", async () => {
     showOverview(null);
     document.querySelector("#mcp-ready").textContent = "Служба завершена";
     showStopResult("Служба остановлена. Закройте вкладку и снова запустите mcp-1c, чтобы продолжить.", warning);
-    if (settingsContentVisible(stop) && document.activeElement === document.body && document.hasFocus()) stopResult.focus();
+    focusStopResult();
     if (!settingsContentVisible(stop)) notifyAction(warning ? "warning" : "success", warning
       ? "Служба завершена. Последнюю запись журнала не удалось подтвердить." : "Служба MCP завершена.");
   } catch (failure) {

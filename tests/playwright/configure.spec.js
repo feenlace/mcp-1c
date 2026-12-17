@@ -1624,6 +1624,38 @@ async function observeFocusClip(target) {
   return () => target.evaluate(node => node.clippedAtFocus);
 }
 
+// An outer animation can hide a one-frame jump inside it. Track the next control relative to its own section.
+async function trackActionOffset(control, container) {
+  const capture = await control.evaluateHandle((node, selector) => {
+    const section = node.closest(selector);
+    const top = () => node.getBoundingClientRect().top - section.getBoundingClientRect().top;
+    const frames = [];
+    let finished = false;
+    const sample = () => {
+      const current = top();
+      if (current !== frames.at(-1)) frames.push(current);
+      if (!finished || section.querySelector(".resizing")) requestAnimationFrame(sample);
+      else resolve(frames);
+    };
+    let resolve;
+    const result = new Promise(done => { resolve = done; });
+    sample();
+    return () => { finished = true; return result; };
+  }, container);
+  return async (reduced = false) => {
+    const frames = await capture.evaluate(finish => finish());
+    await capture.dispose();
+    const start = frames[0], end = frames.at(-1);
+    const trace = [container, ...frames.map(Math.round)].join(" ");
+    console.log("motion-trace", trace);
+    expect.soft(end - start, trace).toBeGreaterThan(10);
+    // A fast reply can present both pending and final text within a frame each.
+    const between = frames.filter(y => y > start + 1 && y < end - 1);
+    if (reduced) expect.soft(between, trace).toEqual([]);
+    else expect.soft(between.length, trace).toBeGreaterThan(1);
+  };
+}
+
 async function observePanelHeight(target) {
   await target.evaluate(node => {
     const animate = Element.prototype.animate;
@@ -2473,8 +2505,10 @@ test("keep Stop and Retry spaced in the service card", async ({page}, testInfo) 
     const retry = page.getByRole("button", {name: "Повторить запуск"});
     const unknown = page.locator(".action-toast").filter({hasText: "Исход действия не подтверждён."});
     await page.route("**/retry", route => route.abort(), {times: 1});
+    const retryMotion = await trackActionOffset(retry, ".service-summary");
     await retry.click();
     await expect(unknown).toBeVisible();
+    await retryMotion();
     await new Promise(resolve => holder.close(resolve));
     await retry.click();
     await expect(page.locator(".action-toast").filter({hasText: "Служба MCP запущена."})).toBeVisible();
@@ -2530,7 +2564,7 @@ test("service Stop confirms once and cancellation leaves the running editor alon
     expect(requests).toBe(0);
     await expect(page.locator("#mcp-ready")).toHaveText("Готова принимать подключения");
 
-    const reveals = await observePanelHeight(page.locator("#stop-result"));
+    const stopMotion = await trackActionOffset(stop, ".stop-action");
     await stop.click();
     const response = page.waitForResponse(item => item.request().method() === "POST" && item.url().endsWith("/stop"));
     await confirmation.getByRole("button", {name: "Завершить", exact: true}).click();
@@ -2538,7 +2572,9 @@ test("service Stop confirms once and cancellation leaves the running editor alon
     expect(requests).toBe(1);
     await expect(page.locator("#stop-result")).toContainText("Служба остановлена");
     await expect(stop).toBeDisabled();
-    expect.soft(await reveals()).toContain(true);
+    await stopMotion();
+    await expect(page.locator("#stop-result")).toBeFocused();
+    await expectGap(page.locator(".stop-action"), "#stop-result", "#stop", 18);
     await openSection(page, "connection");
     await expect(page.locator('#settings button[value="save-probe"]')).toBeDisabled();
     await openSection(page, "service");
@@ -3008,10 +3044,16 @@ for (const stopReply of ["lost", "unparseable", "unconfirmed", "confirmed"]) {
       await openSection(page, "service");
       const stopped = once(editor.app, "exit");
       const stop = page.getByRole("button", {name: "Завершить службу"});
+      if (stopReply === "confirmed") await page.emulateMedia({reducedMotion: "reduce"});
+      const stopMotion = stopReply === "confirmed" ? await trackActionOffset(stop, ".stop-action") : null;
       await confirmServiceStop(page);
       const stoppedStatus = stopReply === "confirmed" ? "Служба завершена" : "Состояние недоступно";
       await expect(ready).toHaveText(stoppedStatus);
-      if (stopReply === "confirmed") await expect(page.locator("#theme")).toBeDisabled();
+      if (stopMotion) {
+        await stopMotion(true);
+        await expect(page.locator("#stop-result")).toBeFocused();
+        await expect(page.locator("#theme")).toBeDisabled();
+      }
       await expect(address).toBeHidden();
       await expect(address).toBeEmpty();
       await expect(page.locator('[data-client="codex"] button[value="add"]')).toBeDisabled();
@@ -3315,12 +3357,12 @@ test("open settings from Marketplace and apply the saved revision in the same ch
       await mkdir(dirname(appBundle), {mode: 0o700});
       await writeFile(appBundle, "занято пользователем");
       const create = page.getByRole("button", {name: "Создать ярлык настроек"});
-      const revealed = await observePanelHeight(page.locator("#shortcut-result"));
+      const shortcutMotion = await trackActionOffset(create, ".service-summary");
       await create.click();
       await expect(page.locator("#shortcut-result")).toContainText("уже содержит ярлык");
       const createError = page.locator(".action-toast").filter({hasText: "Не удалось создать ярлык настроек."});
       await expect(createError).toBeVisible();
-      expect.soft(await revealed()).toContain(true);
+      await shortcutMotion();
       expect(await readFile(appBundle, "utf8")).toBe("занято пользователем");
       await rm(appBundle);
       await openSection(peerPage, "service");
@@ -3393,8 +3435,10 @@ test("open settings from Marketplace and apply the saved revision in the same ch
         updates++;
         return route.fulfill({status: 409, json: {Error: "Учебная проверка обработчика"}});
       });
+      const updateMotion = await trackActionOffset(update, ".service-summary");
       await update.click();
       await expect(shortcutPage.locator("#shortcut-update-result")).toHaveText("Учебная проверка обработчика");
+      await updateMotion();
       expect(updates).toBe(1);
       await update.evaluate(node => Promise.allSettled(node.closest(".action-panel")?.getAnimations().map(a => a.finished) ?? []));
       await expectGap(shortcutPage.locator("#service .overview"), "#shortcut-result-path", "#shortcut-update-result", 8);
@@ -6934,6 +6978,13 @@ test("space EPF and service groups in real local states", async ({page}, testInf
     await expect(page.locator("#epf-port-row")).toBeVisible();
     await expect(page.locator("#epf-code")).toBeEmpty();
     await page.screenshot({path: testInfo.outputPath("epf-action-on-390-dark.png"), fullPage: true});
+    await page.route("**/epf-code", route => route.abort(), {times: 1});
+    const expertMotion = await trackActionOffset(page.locator("#epf-expert"), ".epf-card");
+    const codeMotion = await trackActionOffset(availability, ".epf-instructions");
+    await page.locator("#epf-code-button").click();
+    await expect(error).toContainText("Действие с EPF не подтверждено");
+    await codeMotion();
+    await expertMotion();
     const database = join(home, "Library", "Application Support", "mcp-1c", "profile.sqlite3");
     lock = spawn("/usr/bin/sqlite3", [database], {stdio: ["pipe", "pipe", "ignore"]});
     const lines = createInterface({input: lock.stdout})[Symbol.asyncIterator]();
@@ -11883,11 +11934,11 @@ test("owner keeps the dump on EPF bind failure and cache changes do not retry EP
     await expect(active).toHaveText(oldDump);
     await expect(source).toHaveText("Только выгрузка");
     expect((await mcp.call("metadata_summary", {kind: "configuration"})).text).toContain("RetainedOffline");
-    const reveals = await observePanelHeight(page.locator("#dump [data-return-result]"));
+    const sourceMotion = await trackActionOffset(page.locator("#dump-live-epf"), "#dump-source-actions");
     await clickSourceAction(page.getByRole("button", {name: "Подключиться через EPF без выгрузки"}));
     await expect(page.locator("#dump [data-return-result]")).toContainText("Не удалось открыть выбранный порт EPF");
     await expect(page.locator("#dump [data-return-result]")).toHaveAttribute("data-tone", "error");
-    expect.soft(await reveals()).toContain(true);
+    await sourceMotion();
     await expect(page.locator("#dump-result")).not.toContainText("Не удалось открыть выбранный порт EPF");
     await page.waitForResponse(response => response.url().endsWith("/dump-state") && response.ok());
     await expect(page.locator("#dump-result")).not.toContainText("Не удалось открыть выбранный порт EPF");

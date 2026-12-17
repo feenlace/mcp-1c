@@ -286,8 +286,7 @@ function directSourceAction(view, onlyEPF) {
 
 function clearSourceReceipt() {
   sourceReceipt = undefined;
-  sourceResult.hidden = true;
-  sourceResult.textContent = "";
+  setActionBlock(sourceResult, false, "");
   delete sourceResult.dataset.tone;
 }
 
@@ -628,8 +627,7 @@ async function changeSource(button) {
   const origin = document.activeElement;
   returning = true;
   renderSourceActions(() => {
-    sourceResult.textContent = "Применяем изменение источника…";
-    sourceResult.hidden = false;
+    setActionBlock(sourceResult, true, "Применяем изменение источника…");
     delete sourceResult.dataset.tone;
   });
   readVersion++;
@@ -676,7 +674,7 @@ async function changeSource(button) {
     }
     renderSourceActions(() => {
       sourceResult.dataset.tone = tone;
-      sourceResult.textContent = message;
+      setActionBlock(sourceResult, true, message);
     });
     if (receipt) render(receipt);
     if (confirmed) {

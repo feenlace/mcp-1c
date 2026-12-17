@@ -570,7 +570,8 @@ export function updateFeedback(shell, render, fresh = false, from = shell.getBou
   const previous = moving.get(shell);
   if (previous && !fresh && previous.body === body && previous.height === body.offsetHeight) return;
   stopMotion(shell);
-  if (!shell.getClientRects().length || shell.parentElement.closest(".resizing")) return;
+  // A nested result that pushes an already visible sibling needs its own height transition.
+  if (!shell.getClientRects().length || (!shell.hasAttribute("data-nested-feedback") && shell.parentElement.closest(".resizing"))) return;
   const to = shell.getBoundingClientRect().height;
   const resize = Math.abs(to - from) > .5;
   if (!resize && !fresh) return;
