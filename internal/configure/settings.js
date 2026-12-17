@@ -1,4 +1,4 @@
-import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, refreshToastLayout, installFieldHelp, installDisclosureMotion, updateFeedback, setActionBlock,
+import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, installServiceAddress, refreshToastLayout, installFieldHelp, installDisclosureMotion, updateFeedback, setActionBlock,
   editorStopped, confirmEditorStop, lockEditorControls, fetchEditor, settingsHref, navigateSettings, plainSettingsClick, fragmentID} from "./ui.js";
 import {cancelFolderChoice, setFolderBusy} from "./folder_picker.js";
 import {firstChat} from "./first_chat.js";
@@ -354,6 +354,8 @@ const stopResult = document.querySelector("#stop-result");
 const serviceIssue = document.querySelector("#mcp-issue");
 const retryError = document.querySelector("#retry-error");
 const clients = document.querySelector("#client-list");
+const showServiceAddress = installServiceAddress();
+showServiceAddress(clients.dataset.ready === "true" ? clients.dataset.endpoint : "");
 const clientRows = clients.querySelectorAll(".client");
 const clientForms = clients.querySelectorAll(".registration");
 const clientGuides = new Map([...clientForms].map(form => [form, form.querySelector("[data-first-guide]")]));
@@ -1512,6 +1514,7 @@ function showOverview(view) {
       ? `${sourceLabel}. Выгрузка доступна.` : sourceLabel);
   }
   showClientEndpoint(view?.Endpoint ?? clients.dataset.endpoint, ready);
+  showServiceAddress(ready ? view.Endpoint : "");
   const readyState = document.querySelector("#mcp-ready");
   readyState.dataset.ready = String(ready);
   readyState.textContent = !view ? unknown : ready ? "Готова принимать подключения" : "Недоступна";

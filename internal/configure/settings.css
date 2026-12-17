@@ -549,7 +549,7 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 #service-source-state[data-tone="error"] { color: var(--error); }
 /* Include the row gap in the moving panel, even when its message is already hidden. */
 #stop-result, #stop-warning { margin-block-end: 18px; }
-#stop-hint { margin-block-start: 10px; }
+#service .a-heading { display: grid; gap: 7px; }
 .shortcut-action:has(> .button:not([hidden])) { padding-block-start: 16px; }
 .shortcut-action:has(> .button:not([hidden])) :is(#shortcut-result, #shortcut-update-result) { margin-block-end: 10px; }
 .stop-action:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
@@ -767,11 +767,6 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
   align-items: baseline;
   justify-content: space-between;
   gap: 8px 12px;
-}
-body:has(#start) #service .overview {
-  padding: clamp(15px, 3vw, 24px);
-  border: 1px solid var(--border);
-  border-radius: 14px;
 }
 :is(.diagnostics-heading, .service-heading) h2 { margin: 0; font-size: 15px; }
 .diagnostics-heading { margin-block-end: 8px; }

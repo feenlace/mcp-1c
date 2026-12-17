@@ -2329,7 +2329,7 @@ async function checkServiceSpacing(page, testInfo, state) {
     await expect(theme).toHaveAttribute("aria-pressed", String(dark));
     for (const width of [1180, 390]) {
       await page.setViewportSize({width, height: 900});
-      const spacing = await page.locator(".overview").evaluate(card => {
+      const spacing = await page.locator(".service-layout").evaluate(card => {
         const box = selector => card.querySelector(selector).getBoundingClientRect();
         const groups = [...card.querySelectorAll(".service-section:not([hidden])")];
         const first = groups[0].getBoundingClientRect(), last = groups.at(-1).getBoundingClientRect();
@@ -2338,12 +2338,12 @@ async function checkServiceSpacing(page, testInfo, state) {
         const retry = box("#retry");
         return {
           beforeStop: stop.top - last.bottom,
-          afterStop: hint.top - stop.bottom,
+          hintGap: Math.max(stop.top - hint.bottom, stop.left - hint.right),
           retry: retry.height ? {above: retry.top - box("#mcp-issue").bottom, below: first.top - retry.bottom} : null,
         };
       });
       expect(spacing.beforeStop).toBeGreaterThanOrEqual(10);
-      expect(spacing.afterStop).toBeGreaterThanOrEqual(6);
+      expect(spacing.hintGap).toBeGreaterThanOrEqual(6);
       if (state === "occupied") {
         expect(spacing.retry).not.toBeNull();
         expect(spacing.retry.above).toBeGreaterThanOrEqual(8);
@@ -2353,7 +2353,7 @@ async function checkServiceSpacing(page, testInfo, state) {
       }
       const label = `${state}-${width}-${dark ? "dark" : "light"}`;
       console.log(`Service spacing ${label} ${JSON.stringify(spacing)}`);
-      await page.locator(".overview").screenshot({path: testInfo.outputPath(`service-${label}.png`)});
+      await page.locator(".service-layout").screenshot({path: testInfo.outputPath(`service-${label}.png`)});
     }
   }
   await theme.click();
@@ -2506,6 +2506,8 @@ test("keep Stop and Retry spaced in the service card", async ({page}, testInfo) 
     await openEditor(page, editor.launcher);
     await openSection(page, "service");
     await expect(page.locator("#retry")).toBeVisible();
+    await expect(page.locator("#service-url")).toBeEmpty();
+    await expect(page.locator("#service-copy")).toBeHidden();
     await checkServiceSpacing(page, testInfo, "occupied");
     const retry = page.getByRole("button", {name: "Повторить запуск"});
     const unknown = page.locator(".action-toast").filter({hasText: "Исход действия не подтверждён."});
@@ -2594,11 +2596,12 @@ test("service Stop confirms once and cancellation leaves the running editor alon
     await expect(page.locator("#stop-result")).toContainText("Служба остановлена");
     await expect(stop).toBeDisabled();
     expect(await page.evaluate(() => window.firstStopFrame)).toEqual({focused: true, visible: true, resizing: true});
-    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
     await expect(page.locator("#diagnostics-title")).toBeFocused();
     await stopMotion();
     await expect(page.locator("#diagnostics-title")).toBeFocused();
-    await expectGap(page.locator(".stop-action"), "#stop-result", "#stop", 18);
+    await expectGap(page.locator(".stop-action"), "#stop-result", "h3", 18);
+    await expect(page.locator("#service-url")).toBeEmpty();
     await openSection(page, "connection");
     await expect(page.locator('#settings button[value="save-probe"]')).toBeDisabled();
     await openSection(page, "service");
@@ -7000,7 +7003,7 @@ test("space EPF and service groups in real local states", async ({page}, testInf
           const sections = [...document.querySelectorAll("#service .service-section:not([hidden])")];
           const pairs = sections.map(section => {
             const label = section.querySelector("h2"), value = label.nextElementSibling;
-            return {tags: [label.tagName, value.tagName], vertical: gap(label, value),
+            return {tags: [label.tagName, value.tagName], vertical: gap(label, value), horizontal: box(value).left - box(label).right,
               left: Math.abs(box(label).left - box(value).left),
               labelSize: getComputedStyle(label).fontSize, valueSize: getComputedStyle(value).fontSize,
               labelColor: getComputedStyle(label).color, valueColor: getComputedStyle(value).color};
@@ -7012,7 +7015,7 @@ test("space EPF and service groups in real local states", async ({page}, testInf
             (i === 0 || gap(profileRows[i - 1], row) >= 4));
           const stop = document.querySelector("#stop"), hint = document.querySelector("#stop-hint");
           const bounds = box(document.querySelector(".service-layout"));
-          return {pairs, profileFits, beforeStop: gap(sections.at(-1), stop), afterStop: gap(stop, hint),
+          return {pairs, profileFits, beforeStop: gap(sections.at(-1), stop), hintGap: Math.max(gap(hint, stop), box(stop).left - box(hint).right),
             stopLeft: Math.abs(box(stop).left - box(hint).left), width: bounds.width, left: bounds.left};
         });
         await expect(page.locator("#service")).toBeVisible();
@@ -7029,14 +7032,17 @@ test("space EPF and service groups in real local states", async ({page}, testInf
         expect(layout.pairs.length).toBeGreaterThanOrEqual(2);
         for (const pair of layout.pairs) {
           expect(pair.tags).toEqual(["H2", "DIV"]);
-          expect(pair.vertical).toBeGreaterThanOrEqual(2);
-          expect(pair.left).toBeLessThanOrEqual(1);
+          if (width >= 800) expect(pair.horizontal).toBeGreaterThanOrEqual(12);
+          else {
+            expect(pair.vertical).toBeGreaterThanOrEqual(2);
+            expect(pair.left).toBeLessThanOrEqual(1);
+          }
           expect(parseFloat(pair.labelSize)).toBeLessThan(parseFloat(pair.valueSize));
           expect(pair.labelColor).not.toBe(pair.valueColor);
         }
         expect(layout.beforeStop).toBeGreaterThanOrEqual(10);
-        expect(layout.afterStop).toBeGreaterThanOrEqual(6);
-        expect(layout.stopLeft).toBeLessThanOrEqual(1);
+        expect(layout.hintGap).toBeGreaterThanOrEqual(6);
+        if (width < 800) expect(layout.stopLeft).toBeLessThanOrEqual(1);
         console.log(`service ${width} ${dark ? "dark" : "light"}`, JSON.stringify(layout));
         await expect(page.locator("#clients")).toBeVisible();
         await page.screenshot({path: testInfo.outputPath(`clients-${width}-${dark ? "dark" : "light"}.png`), fullPage: true});
@@ -7965,7 +7971,7 @@ test("client cards and settings shell stay spacious and usable on desktop and na
           if (id === "service") {
             await expect(page.locator(".overview")).toBeVisible();
             await expect(page.locator(".service-layout > .card.overview")).toHaveCount(1);
-            await expect(page.locator(".service-layout > details#diagnostics > summary")).toBeVisible();
+            await expect(page.locator(".service-layout > .service-settings > details#diagnostics > summary")).toBeVisible();
           }
           const layout = await page.evaluate(() => {
             const scroller = document.querySelector(".workspace"), header = document.querySelector(".topbar");
@@ -9243,7 +9249,30 @@ test("service card separates the saved connection, its check and its technical s
     editor = await startEditor(home);
     await openEditor(page, editor.launcher, editor.app);
     await openSection(page, "service");
-    const card = page.locator("#service .overview");
+    const card = page.locator("#service");
+    await expect(card.locator(".service-layout > .card > h2")).toHaveText(["Настройки службы"]);
+    await expect(card.locator(".service-layout > .card:last-child #stop")).toBeVisible();
+    const address = card.locator("#service-url"), copy = card.getByRole("button", {name: "Скопировать адрес"});
+    await expect(address).toHaveText(await page.locator("#client-list").getAttribute("data-endpoint"));
+    await expect(address).toHaveText(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    await page.keyboard.press("Tab");
+    await expect(copy).toBeFocused();
+    await expect(copy.locator(".action-tip")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(copy.locator(".action-tip")).toBeHidden();
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", {value: {writeText: async text => {
+        if (!window.allowCopy) throw new Error("blocked");
+        window.copiedURL = text;
+      }}});
+    });
+    await copy.press("Space");
+    await expect(card.locator("#service-copy-status")).toBeVisible();
+    expect(await page.evaluate(() => getSelection().toString())).toBe(await address.textContent());
+    await page.evaluate(() => window.allowCopy = true);
+    await copy.press("Enter");
+    await expect(card.locator("#service-copy-status")).toBeHidden();
+    expect(await page.evaluate(() => window.copiedURL)).toBe(await address.textContent());
     const profile = card.locator("#saved-settings");
     const check = card.locator("#last-probe");
     await expect(profile.locator("[data-profile-note]")).toHaveText("Подключение не настроено");
@@ -9273,6 +9302,8 @@ test("service card separates the saved connection, its check and its technical s
     await expect(check.locator("[data-check-timing]")).toContainText(/\d{2}\.\d{2}\.\d{4}.+\d+ мс/);
     const parameters = profile.locator("details");
     await page.keyboard.press("Tab");
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(parameters.locator("summary")).toBeFocused();
     await expect(parameters.locator("summary")).toHaveCSS("outline-style", "solid");
     await page.keyboard.press("Enter");
@@ -9285,11 +9316,17 @@ test("service card separates the saved connection, its check and its technical s
     await expect(parameters).not.toHaveAttribute("open", "");
     await page.route("**/overview", route => route.abort(), {times: 1});
     await expect(card.locator("#mcp-ready")).toHaveText("Состояние недоступно");
+    await expect(address).toBeEmpty();
+    await expect(copy).toBeHidden();
     await expect(page.locator("#service-title")).toBeFocused();
     await expect(card.locator("#mcp-ready")).toHaveText("Готова принимать подключения");
     await expect(page.locator("#service-title")).toBeFocused();
     await page.keyboard.press("Tab");
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(parameters.locator("summary")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(card.locator("#diagnostics-title")).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(card.locator("#stop")).toBeFocused();
     await expect(card.locator("#stop")).toHaveAccessibleDescription(/Клиенты.+отключатся/);

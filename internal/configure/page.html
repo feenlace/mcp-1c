@@ -585,9 +585,10 @@
 
 {{define "service"}}
     <section id="service" aria-labelledby="service-title" {{if ne .Section "service"}}hidden{{end}}>
-      <div class="service-layout">
+      <div class="service-layout service-cards">
     <header class="a-heading">
       <div class="a-title"><h1 id="service-title" tabindex="-1">Служба MCP</h1></div>
+      <p>Локальная служба для подключения приложений к 1С.</p>
     </header>
     <div class="card overview" aria-labelledby="service-title">
       <div class="service-summary">
@@ -598,6 +599,7 @@
         <div class="action-panel"><p id="mcp-issue" class="error" {{if not .Overview.Issue}}hidden{{end}}>{{.Overview.Issue}}</p></div>
         <div class="action-panel"><p id="retry-error" class="error" role="alert" hidden></p></div>
         <div class="action-panel"><button id="retry" class="button button-secondary" type="button" {{if .Overview.Ready}}hidden{{end}}>Повторить запуск</button></div>
+        {{template "service-address" .}}
         {{$emptyHTTP := and .Overview.Ready (eq .Overview.Source "http") (not .Overview.Saved) (not .Overview.Applied) (not .Overview.SavedUnavailable)}}
         <div class="service-section" id="service-source">
           <h2 id="service-source-title">{{if $emptyHTTP}}Источник данных{{else}}Действующий источник{{end}}</h2>
@@ -626,12 +628,6 @@
             {{template "check-facts" .Overview}}
           </div>
         </div>
-        <div class="stop-action" role="group" aria-labelledby="stop" tabindex="-1">
-          <div class="action-panel"><p id="stop-result" class="status-block" role="status" hidden></p></div>
-          <div class="action-panel"><p id="stop-warning" class="hint" role="status" hidden></p></div>
-          <button id="stop" class="button button-danger" type="button" aria-describedby="stop-hint">Завершить службу</button>
-          <div class="action-panel"><p id="stop-hint" class="hint">Клиенты, подключённые через эту службу, отключатся.</p></div>
-        </div>
         {{if or .Shortcut .ShortcutLocation}}
         <div class="action-body shortcut-action">
         <div class="action-panel"><div id="shortcut-result" class="hint fact-pair" role="status" {{if not .ShortcutLocation}}hidden{{end}}>
@@ -650,8 +646,10 @@
       </div>
     </div>
     {{if .Diagnostics}}
+    <div class="card service-settings">
+      <h2>Настройки службы</h2>
     <details class="disclosure" id="diagnostics">
-      <summary id="diagnostics-title">Журнал службы</summary>
+      <summary id="diagnostics-title">{{template "icon-journal" .}}Журнал службы</summary>
       <div class="diagnostics-body">
       <div class="action-panel"><p class="hint" id="diagnostics-refresh-status" role="status" hidden></p></div>
       <div class="diagnostics-heading">
@@ -695,7 +693,17 @@
       {{end}}
       </div>
     </details>
+    </div>
     {{end}}
+    <div class="card stop-action" role="group" aria-labelledby="stop" tabindex="-1">
+      <div class="action-panel"><p id="stop-result" class="status-block" role="status" hidden></p></div>
+      <div class="action-panel"><p id="stop-warning" class="hint" role="status" hidden></p></div>
+      <div>
+        <h3>Завершить службу</h3>
+        <div class="action-panel"><p id="stop-hint" class="hint">Клиенты, подключённые через эту службу, отключатся.</p></div>
+      </div>
+      <button id="stop" class="button button-danger" type="button" aria-describedby="stop-hint">{{template "icon-power" .}}Завершить службу</button>
+    </div>
       </div>
     </section>
 {{end}}
