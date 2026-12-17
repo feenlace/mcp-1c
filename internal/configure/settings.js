@@ -37,7 +37,6 @@ const probeOnly = connectionButtons.find(button => button.value === "probe");
 const saveAndProbe = connectionButtons.find(button => button.value === "save-probe");
 const savedPasswordHint = document.querySelector("#password-hint");
 const method = document.querySelector("#connection-method");
-const methodToggle = method?.querySelector("summary");
 const modeNote = document.querySelector("#connection-mode-note");
 const sourceLink = document.querySelector("#connection-source-link");
 let connectionWorking = false;
@@ -218,8 +217,6 @@ function applySavedConnection(saved) {
   savedValues = nonSecretInputs.map(input => input.value);
   savedMarketplaceChoice = useInMarketplace.checked;
   if (method) {
-    methodToggle.hidden = false;
-    method.open = false;
     document.querySelector("#settings-title").textContent = "Подключение к 1С";
   }
   document.querySelector("#connection-help-start").hidden = true;
@@ -1070,8 +1067,6 @@ function showClientActivity(row, client) {
   else note.dataset.tone = "warning";
   setText("[data-activity-note]", client ? `${connected} ${passport}` : "Активность недоступна.", row);
   details.hidden = !hasActivity;
-  if (details.dataset.active !== String(active)) details.open = active;
-  details.dataset.active = String(active);
   if (!hasActivity) return;
   setText("[data-session]", String(client.Sessions), details);
   setText("[data-active]", String(client.Active), details);

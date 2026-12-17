@@ -172,8 +172,8 @@
           <h1 id="settings-title" tabindex="-1">{{if .Connection.Revision}}Подключение к 1С{{else}}Выберите источник 1С{{end}}</h1>
           {{template "connection-draft" .}}
         </div>
-        <details id="connection-method" {{if not .Connection.Revision}}open{{end}}>
-          <summary id="connection-method-toggle" {{if not .Connection.Revision}}hidden{{end}}><span>По адресу HTTP-сервиса</span><span class="connection-change">Варианты подключения</span></summary>
+        <details id="connection-method">
+          <summary id="connection-method-toggle"><span>По адресу HTTP-сервиса</span><span class="connection-change">Варианты подключения</span></summary>
           <section class="source-choices" aria-labelledby="source-choices-title">
           <h2 id="source-choices-title" tabindex="-1" data-section-target>Что у вас есть?</h2>
           <nav aria-label="Варианты подключения">
@@ -650,7 +650,7 @@
       </div>
     </div>
     {{if .Diagnostics}}
-    <details class="disclosure" id="diagnostics" open>
+    <details class="disclosure" id="diagnostics">
       <summary id="diagnostics-title">Журнал службы</summary>
       <div class="diagnostics-body">
       <div class="action-panel"><p class="hint" id="diagnostics-refresh-status" role="status" hidden></p></div>
@@ -710,8 +710,8 @@
           {{if .ClientChangeNotice}}<p class="hint">{{.ClientChangeNotice}}</p>{{end}}
         </div>
         {{range .Overview.Clients}}{{if .Key}}
-        <details class="client disclosure" data-client="{{.Key}}" {{if eq .Key "codex"}}open{{end}}>
-          <summary class="client-line client-toggle" aria-expanded="{{eq .Key "codex"}}" aria-controls="client-content-{{.Key}}">
+        <details class="client disclosure" data-client="{{.Key}}">
+          <summary class="client-line client-toggle" aria-expanded="false" aria-controls="client-content-{{.Key}}">
             <span class="client-name" role="heading" aria-level="2">{{.Name}}</span>
             <span class="status-block" data-registration role="status">Запись не проверялась</span>
           </summary>
@@ -1135,7 +1135,7 @@
             </div>
             <label class="toggle"><input id="project-shared-write" type="checkbox" name="shared-write" {{if .Saved.SharedWrite}}checked{{end}}><span><span class="label-text">Разрешить общей службе запись в проект</span></span></label>
             <p class="hint">После перезапуска это разрешение действует для всех клиентов общей службы. У клиента stdio свои настройки доступа.</p>
-            <details class="disclosure" id="project-designer-options" {{if .Saved.Platform}}open{{end}}>
+            <details class="disclosure" id="project-designer-options">
               <summary>Проверка сборки обработки или отчёта со справкой</summary>
               <div class="project-body">
                 <p class="hint">Инструмент <code>help_add</code> добавляет справку в исходники без 1С. Только при явном запросе <code>patch_and_check</code> Конфигуратор собирает копию в новый файл EPF или ERF. Сохранение путей и проверка исходников не запускают сборку.</p>

@@ -1259,6 +1259,7 @@ test("dump cache in quick start tracks another settings tab and keeps a local dr
     peer = await context.newPage();
     await openEditor(peer, editor.launcher, editor.app);
     await openSection(peer, "service");
+    await peer.locator("#diagnostics-title").click();
     const serviceCache = peer.locator("#diagnostics-cache");
     const changeCache = async root => {
       await peer.bringToFront();
@@ -2176,6 +2177,7 @@ test("ignore an older overview and keep inactive clients’ history inspectable"
     editor = await startEditor(home, {CODEX_HOME: join(home, "codex"), CLAUDE_CONFIG_DIR: join(home, "claude")});
     await openEditor(page, editor.launcher, editor.app);
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const codex = page.locator('[data-client="codex"]');
     await codex.locator("input").fill("x".repeat(63));
     await codex.getByRole("button", {name: "Проверить запись"}).click();
@@ -2258,6 +2260,8 @@ test("ignore an older overview and keep inactive clients’ history inspectable"
     const connection = await localMCP(mcpURL, "playwright");
     try {
       await expect(other.locator("[data-session]")).toHaveText("1");
+      await expect(other).toHaveJSProperty("open", false);
+      await other.locator("summary").press("Enter");
       await expect(other.locator("[data-session]")).toBeVisible();
       await expect(empty).toHaveText("Подключений: 1. Чтение паспорта пока не подтверждено.");
       await expect(other.locator("summary")).toBeVisible();
@@ -2265,7 +2269,8 @@ test("ignore an older overview and keep inactive clients’ history inspectable"
       await connection.close();
     }
     await expect(other.locator("summary")).toHaveText("Активность клиента");
-    await expect(other.locator("[data-session]")).toBeHidden();
+    await expect(other.locator("[data-session]")).toHaveText("0");
+    await expect(other.locator("[data-session]")).toBeVisible();
     await page.reload();
     await expect(other.locator("summary")).toBeVisible();
     await expect(other.locator("summary")).toHaveText("Активность клиента");
@@ -2631,6 +2636,7 @@ test("service journal reports one late setting receipt and keeps the selected se
     editor = await startEditor(home);
     await openEditor(page, editor.launcher, editor.app);
     await openSection(page, "service");
+    await page.locator("#diagnostics-title").click();
     const journal = page.locator("#diagnostics");
     const summary = journal.locator(":scope > summary");
     const setting = page.locator("#diagnostics-verbosity");
@@ -2864,6 +2870,7 @@ test("return to the running service, retry the same port and keep editor actions
     const name = page.getByLabel("Название подключения");
     await name.fill("Несохранённое название");
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const manual = page.locator('[data-client="codex"] [data-manual]');
     await expect(manual).toBeVisible();
     await manual.locator("summary").click();
@@ -3133,6 +3140,7 @@ for (const stopReply of ["lost", "unparseable", "unconfirmed", "confirmed"]) {
         await expect(page.locator("#diagnostics-open")).toHaveAttribute("aria-disabled", "true");
         await expect(page.locator("#diagnostics-open")).not.toHaveAttribute("href");
         await expect(page.locator("#diagnostics-verbosity")).toBeDisabled();
+        await page.locator("#diagnostics-title").click();
         await page.locator("#diagnostics-technical > summary").click();
         // Cover the next ordinary two-second overview polling deadline.
         await page.waitForTimeout(2100);
@@ -3151,7 +3159,8 @@ for (const stopReply of ["lost", "unparseable", "unconfirmed", "confirmed"]) {
   });
 }
 
-test("open settings from Marketplace and apply the saved revision in the same chat", async ({page, request}) => {
+for (const fresh of [true, false]) test(fresh ? "choose every unsaved chat source with the keyboard" :
+  "open settings from Marketplace and apply the saved revision in the same chat", async ({page, request}) => {
   test.skip(process.platform !== "darwin", "Intercepts the macOS browser opener for an isolated Chrome profile.");
   const home = await realpath(await mkdtemp(join(tmpdir(), "mcp-1c-marketplace-gui-")));
   const localCatalog = process.env.MCP_1C_TEST_SHORTCUT_CATALOG;
@@ -3200,18 +3209,20 @@ test("open settings from Marketplace and apply the saved revision in the same ch
       await copyFile(resolve(binary), cache);
       await chmod(cache, 0o700);
     }
-    const seed = await startEditor(home);
-    try {
-      await openEditor(page, seed.launcher);
-      await expect(page.locator("#use-in-marketplace")).not.toBeChecked();
-      await page.getByLabel("Название подключения").fill("Прежнее учебное подключение");
-      await page.getByLabel("Адрес сервиса 1С").fill(target);
-      await page.getByLabel("Подключаться без пароля").check();
-      await page.locator("#use-in-marketplace").check();
-      await save(page);
-      await expect(page.locator("#saved-settings [data-profile-revision]")).toHaveText("1");
-    } finally {
-      await stopEditor(seed.app);
+    if (!fresh) {
+      const seed = await startEditor(home);
+      try {
+        await openEditor(page, seed.launcher);
+        await expect(page.locator("#use-in-marketplace")).not.toBeChecked();
+        await page.getByLabel("Название подключения").fill("Прежнее учебное подключение");
+        await page.getByLabel("Адрес сервиса 1С").fill(target);
+        await page.getByLabel("Подключаться без пароля").check();
+        await page.locator("#use-in-marketplace").check();
+        await save(page);
+        await expect(page.locator("#saved-settings [data-profile-revision]")).toHaveText("1");
+      } finally {
+        await stopEditor(seed.app);
+      }
     }
     const launch = join(home, "launch-path");
     const peerLaunch = join(home, "peer-launch-path");
@@ -3219,10 +3230,13 @@ test("open settings from Marketplace and apply the saved revision in the same ch
     const chat = await startChat("claude-code", launch);
     const peer = await startChat("codex", peerLaunch);
     const dir = join(home, "Library", "Application Support", "mcp-1c");
-    const startupGeneration = (await readFile(join(dir, "configure.lock"))).subarray(1).toString("hex");
-    expect(await readdir(dir)).not.toContain("configure-instance.json");
-    expect((await peer.rpc("tools/list", {})).tools.some(entry => entry.name === "environment_passport")).toBe(true);
-    expect(await readdir(dir)).not.toContain("configure-instance.json");
+    let startupGeneration;
+    if (!fresh) {
+      startupGeneration = (await readFile(join(dir, "configure.lock"))).subarray(1).toString("hex");
+      expect(await readdir(dir)).not.toContain("configure-instance.json");
+      expect((await peer.rpc("tools/list", {})).tools.some(entry => entry.name === "environment_passport")).toBe(true);
+      expect(await readdir(dir)).not.toContain("configure-instance.json");
+    }
     const [response, peerResponse] = await Promise.all([chat.tool("open_1c_settings"), peer.tool("open_1c_settings")]);
     expect(response.isError).toBeFalsy();
     expect(peerResponse.isError).toBeFalsy();
@@ -3250,6 +3264,41 @@ test("open settings from Marketplace and apply the saved revision in the same ch
     const peerHeaders = await settingsContextHeaders(peerPage);
     expect(Boolean(chatHeaders["X-MCP-Settings-Tab"]) && Boolean(peerHeaders["X-MCP-Settings-Tab"])).toBe(true);
     expect(chatHeaders["X-MCP-Settings-Tab"] === peerHeaders["X-MCP-Settings-Tab"]).toBe(false);
+    const method = page.locator("#connection-method");
+    const toggle = page.locator("#connection-method-toggle");
+    await expect(method).toHaveJSProperty("open", false);
+    await expect(toggle).toBeVisible();
+    await expect(page.locator('#settings input[name="revision"]')).toHaveValue(fresh ? "0" : "1");
+    await toggle.press("Enter");
+    await expect(method).toHaveJSProperty("open", true);
+    await expect(method.getByRole("link")).toHaveText(["Есть адрес сервиса", "Открыта настольная 1С", "Есть папка выгрузки"]);
+    if (fresh) {
+      for (const [index, target] of [[0,"#name"], [0,"#base"], [1,"#epf h1"], [2,"#dump h1"]]) {
+        await toggle.focus();
+        for (let i=0; i<=index; i++) await page.keyboard.press("Tab");
+        await expect(method.getByRole("link").nth(index)).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(page.locator(target)).toBeFocused();
+        if (target === "#name") await page.locator(target).fill("Черновик");
+        await page.goBack();
+        await expect(method).toHaveJSProperty("open", true);
+      }
+      await expect(page.locator("#name")).toHaveValue("Черновик");
+      await toggle.press("Space");
+      await expect(method).toHaveJSProperty("open", false);
+      await page.goto(new URL("/chat/connection#source-choices-title", page.url()).href);
+      await expect(page.locator("#source-choices-title")).toBeFocused();
+      await expect(method).toHaveJSProperty("open", true);
+      await expect(page.locator('#settings input[name="revision"]')).toHaveValue("0");
+      await page.goBack();
+      expect((await settingsContextHeaders(page))["X-MCP-Settings-Tab"] === chatHeaders["X-MCP-Settings-Tab"]).toBe(true);
+      await openSection(page, "service");
+      await confirmServiceStop(page);
+      await expect(page.locator("#mcp-ready")).toHaveText("Служба завершена");
+      return;
+    }
+    await toggle.press("Space");
+    await expect(page.getByLabel("Название подключения")).toHaveValue("Прежнее учебное подключение");
     const detachedPage = await page.context().newPage();
     openedPages.push(detachedPage);
     await detachedPage.goto(page.url());
@@ -3284,6 +3333,7 @@ test("open settings from Marketplace and apply the saved revision in the same ch
       const endpoint = await page.locator("#mcp-endpoint").textContent();
       for (const opened of [page, peerPage]) {
         await openSection(opened, "clients");
+        await expandClient(opened.locator('[data-client="codex"]'));
         await expect(opened.getByText(notice, {exact: false})).toBeVisible();
         await expect(opened.getByRole("button", {name: /Настроить/})).toHaveCount(0);
       }
@@ -3313,6 +3363,7 @@ test("open settings from Marketplace and apply the saved revision in the same ch
         openedPages.push(standalonePage);
         await openEditor(standalonePage, standalone.launcher);
         await openSection(standalonePage, "clients");
+        await expandClient(standalonePage.locator('[data-client="codex"]'));
         await expect(standalonePage.getByRole("button", {name: "Настроить Codex"})).toBeEnabled();
         await expandClient(standalonePage.locator('[data-client="claude"]'));
       await expect(standalonePage.getByRole("button", {name: "Настроить Claude Code"})).toBeEnabled();
@@ -3558,6 +3609,7 @@ enabled = false
     editor = await startEditor(home, vars);
     await openEditor(page, editor.launcher, editor.app);
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const codexForm = page.locator('[data-client="codex"]');
     const claudeForm = page.locator('[data-client="claude"]');
     await expandClient(claudeForm);
@@ -3613,6 +3665,7 @@ enabled = false
     const other = await context.newPage();
     await other.goto(page.url());
     const otherCodex = other.locator('[data-client="codex"]');
+    await expandClient(otherCodex);
     await expect(otherCodex.getByRole("button", {name: "Проверить запись"})).toBeEnabled();
     await Promise.all([addCodex.click(), otherCodex.getByRole("button", {name: "Проверить запись"}).click()]);
     await expect(codexMessage).toHaveText(/Запись добавлена|Требуется проверка/, clientActionTimeout);
@@ -3846,6 +3899,7 @@ exec codex "$@"
     editors.push(original);
     await openEditor(page, original.launcher);
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     await page.locator('[data-client="codex"] input').fill("interrupted-gui");
     await page.getByRole("button", {name: "Настроить Codex"}).click();
     await expect.poll(async () => {
@@ -3861,6 +3915,7 @@ exec codex "$@"
     const secondPage = await context.newPage();
     await openEditor(secondPage, other.launcher);
     await openSection(secondPage, "clients");
+    await expandClient(secondPage.locator('[data-client="codex"]'));
     const secondForm = secondPage.locator('[data-client="codex"]');
     await secondForm.locator("input").fill("interrupted-gui");
     await secondForm.getByRole("button", {name: "Настроить Codex"}).click();
@@ -3875,6 +3930,7 @@ exec codex "$@"
     editors.push(resumed);
     await openEditor(page, resumed.launcher);
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const form = page.locator('[data-client="codex"]');
     await form.locator("input").fill("interrupted-gui");
     await expect.poll(async () => {
@@ -4067,6 +4123,31 @@ test("source choices keep drafts and reveal invalid advanced settings", async ({
   } finally {
     if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
+  }
+});
+
+test("settings panels start closed and retain the user's choice across navigation", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-panels-"));
+  const editor = await startEditor(home);
+  try {
+    await openEditor(page, editor.launcher);
+    await expect(page.locator("details[open]")).toHaveCount(0);
+    for (const [section, selector] of [["clients",'[data-client="codex"]'], ["service","#diagnostics"]]) {
+      await openSection(page, section);
+      const panel = page.locator(selector);
+      const toggle = panel.locator(":scope > summary");
+      await expect(panel).toHaveJSProperty("open", false);
+      await toggle.press("Space");
+      await expect(panel).toHaveJSProperty("open", true);
+      await openSection(page, "connection");
+      await openSection(page, section);
+      await expect(panel).toHaveJSProperty("open", true);
+      await page.reload();
+      await expect(panel).toHaveJSProperty("open", false);
+    }
+  } finally {
+    await stopEditor(editor.app);
+    await rm(home, {recursive:true, force:true});
   }
 });
 
@@ -4854,6 +4935,7 @@ test("keep controls accessible and animate client disclosures", async ({page, br
 
     await page.setViewportSize({width: 1180, height: 900});
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const codex = page.locator('[data-client="codex"]');
     await codex.getByRole("button", {name: "Проверить запись"}).click();
     const manual = codex.locator("[data-manual]");
@@ -5389,6 +5471,7 @@ test("field captions activate their rendered text but leave blanks inert", async
       await page.locator("#epf-mode").selectOption("file");
       await verify("#epf-web-origin");
       await openSection(page, "clients");
+      await expandClient(page.locator('[data-client="codex"]'));
       await verify("#client-codex");
       const stdio = page.locator("#stdio-export");
       if (!(await stdio.evaluate(node => node.open))) await stdio.locator(":scope > summary").click();
@@ -5397,6 +5480,7 @@ test("field captions activate their rendered text but leave blanks inert", async
       await page.locator("#stdio-source").selectOption("epf");
       await verify("#stdio-epf-origin");
       await openSection(page, "service");
+      if (!await page.locator("#diagnostics").evaluate(node => node.open)) await page.locator("#diagnostics-title").click();
       await verify("#diagnostics-debug");
     }
 
@@ -6390,6 +6474,7 @@ test("native select menus and checkboxes keep keyboard actions in their forms", 
       for (const [width, height] of [[1920, 1080], [2560, 1440]]) {
         await page.setViewportSize({width, height});
         await openSection(page, "service");
+        if (!await page.locator("#diagnostics").evaluate(node => node.open)) await page.locator("#diagnostics-title").click();
         await openMenu("#diagnostics-verbosity");
         await page.keyboard.press("ArrowDown");
         const focusedOption = page.locator("#diagnostics-verbosity option:focus");
@@ -6508,6 +6593,8 @@ test("native select menus and checkboxes keep keyboard actions in their forms", 
     await page.getByRole("button", {name: "Применить настройки журнала"}).click();
     expect((await saved).ok()).toBe(true);
     await page.reload();
+    await expect(page.locator("#diagnostics")).toHaveJSProperty("open", false);
+    await page.locator("#diagnostics-title").press("Enter");
     await expect(debug).toBeChecked();
     await page.getByText("Подробный файловый журнал", {exact: true}).click();
     await expect(debug).not.toBeChecked();
@@ -6869,6 +6956,7 @@ test("space EPF and service groups in real local states", async ({page}, testInf
     await expect(savedProfile.locator("[data-profile-base]")).toHaveText(profileURL);
     await expect(savedProfile.locator("details dd")).toHaveText(["300 с", "128 МБ", "1"]);
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const forms = page.locator(".registration");
     await expect(forms).toHaveCount(2);
     await expandClient(page.locator('[data-client="claude"]'));
@@ -6945,6 +7033,8 @@ test("space EPF and service groups in real local states", async ({page}, testInf
       "Подключения", "Запросы и потоки", "Последнее обращение", "Последний ответ на запрос паспорта 1С",
     ]);
     await expect(other.locator("summary")).toBeVisible();
+    await expect(other).toHaveJSProperty("open", false);
+    await other.locator("summary").press("Space");
     await expect(other).toHaveAttribute("open", "");
     await page.screenshot({path: testInfo.outputPath("client-active-390-dark.png"), fullPage: true});
     expect((await page.request.delete(mcpURL, {headers: sessionHeaders})).status()).toBe(204);
@@ -7824,6 +7914,7 @@ test("client cards and settings shell stay spacious and usable on desktop and na
     await openSection(page, "service");
     await expect(page.locator("#mcp-ready")).toHaveText("Готова принимать подключения");
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const forms = page.locator(".registration");
     await expect(forms).toHaveCount(2);
     await expandClient(page.locator('[data-client="claude"]'));
@@ -7919,17 +8010,14 @@ test("client cards and settings shell stay spacious and usable on desktop and na
     const disclosure = other.locator("summary");
     await expect(disclosure).toBeVisible();
     await disclosure.focus();
-    await page.keyboard.press("Space");
     await expect(other.locator("[data-session]")).toBeHidden();
-    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
     await expect(other.locator("[data-session]")).toBeVisible();
     expect(await other.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     expect((await page.request.delete(mcpURL, {headers: sessionHeaders})).status()).toBe(204);
     await expect(page.locator(".client-other [data-activity-note]")).toContainText("Подключений нет.");
-    await expect(other.locator("[data-session]")).toBeHidden();
+    await expect(other.locator("[data-session]")).toBeVisible();
     await expect(other.locator("summary")).toBeVisible();
-    await other.locator("summary").focus();
-    await page.keyboard.press("Enter");
     await expect(other).toHaveAttribute("open", "");
     await expect(other.locator("[data-session]")).toHaveText("0");
   } finally {
@@ -8229,6 +8317,7 @@ test("client, EPF, project and cache errors identify the affected control", asyn
     await gap("#project-manifest", "#project-manifest-error");
 
     await openSection(page, "service");
+    await page.locator("#diagnostics-title").click();
     await page.locator("#dump-cache").fill("relative");
     await page.getByRole("button", {name: "Применить папку кеша"}).click();
     await expect(page.locator("#dump-cache-error")).toBeVisible();
@@ -8237,6 +8326,7 @@ test("client, EPF, project and cache errors identify the affected control", asyn
     await gap("#dump-cache", "#dump-cache-error");
 
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const name = page.locator("#client-codex");
     await name.fill("");
     await name.pressSequentially("a b");
@@ -8380,6 +8470,7 @@ test("primary links retain text contrast in both themes", async ({page}, testInf
     await expect(page.locator("#dump-result")).toContainText("Индекс готов");
     await measure("dump-clients", page.locator("#dump-first-query a"));
     await openSection(page, "service");
+    await page.locator("#diagnostics-title").click();
     await measure("journal", page.locator("#diagnostics-open"));
 
     upstream.listen(0, "127.0.0.1");
@@ -8594,6 +8685,7 @@ test("client feedback states the cause and groups repeated offscreen results by 
     editor = await startEditor(home);
     await openEditor(page, editor.launcher, editor.app);
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const codex = page.locator('[data-client="codex"]');
     const claude = page.locator('[data-client="claude"]');
     await page.setViewportSize({width: 1024, height: 768});
@@ -8681,6 +8773,7 @@ test("client errors arriving after Stop preserve the stopped state", async ({pag
     editor = await startEditor(home);
     await openEditor(page, editor.launcher, editor.app);
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const codex = page.locator('[data-client="codex"]');
     const claude = page.locator('[data-client="claude"]');
     const working = row => row.locator("form.registration");
@@ -8808,6 +8901,7 @@ test("clients distinguish a session, configuration reading and a passport by sou
     await save(page);
     await expect(page.locator("#summary")).toContainText("Настройки подключения сохранены");
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const endpoint = await page.locator("#client-list").getAttribute("data-endpoint");
     const codexRow = page.locator('[data-client="codex"]');
     const claudeRow = page.locator('[data-client="claude"]');
@@ -8867,7 +8961,8 @@ test("clients distinguish a session, configuration reading and a passport by sou
     await expect(passport(otherRow)).toHaveText(/^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}$/);
     await expandClient(claudeRow);
     const claudeActivity = claudeRow.locator(".client-activity");
-    await expect(claudeActivity).toHaveJSProperty("open", true);
+    await expect(claudeActivity).toHaveJSProperty("open", false);
+    await claudeActivity.locator("summary").press("Enter");
     await expect(claudeActivity.locator("[data-session]")).toBeVisible();
     const otherDetails = otherRow.locator(".client-activity");
     if (!await otherDetails.evaluate(node => node.open)) await otherDetails.locator("summary").click();
@@ -8949,6 +9044,7 @@ test("standalone first chat follows the saved check, selected client, and active
     await writeFile(pluginFile, previousPlugin, {mode: 0o600});
 
     await openSection(page, "clients");
+    await expandClient(page.locator('[data-client="codex"]'));
     const codexForm = page.locator('[data-client="codex"]');
     const claudeForm = page.locator('[data-client="claude"]');
     await codexForm.getByRole("button", {name: "Проверить запись"}).click();
@@ -9392,6 +9488,7 @@ test("owner copies runnable stdio entries for HTTP, an offline dump, and separat
     await expect(page.locator("#stdio-profile-help")).toContainText("Учебное HTTP для экспорта");
     await expect(page.locator("#stdio-profile-help")).toContainText(publication);
     await menu("Служба MCP");
+    await page.locator("#diagnostics-title").click();
     await page.getByRole("textbox", {name: "Общая папка кеша", exact: true}).fill(chosenCache);
     await page.getByRole("button", {name: "Применить папку кеша"}).click();
     await expect(page.locator('.action-toast[data-kind="success"]').filter({hasText: "Папка кеша применена."}).last()).toBeVisible();
@@ -9399,6 +9496,7 @@ test("owner copies runnable stdio entries for HTTP, an offline dump, and separat
     await expect(page.locator("#stdio-cache-path")).toHaveText(chosenCache);
     const submit = page.getByRole("button", {name: "Подготовить запись stdio"});
     const client = page.locator('[data-client="codex"]');
+    await expandClient(client);
     const clientName = client.locator('[name="name"]');
     await clientName.fill("");
     await client.getByRole("button", {name: "Проверить запись"}).click();
@@ -10164,6 +10262,7 @@ test("dump applies offline, HTTP and unpaired EPF, then restores EPF", async ({p
     expect(requests).toEqual([]);
     await applyDump(source, "Только выгрузка");
     await openSection(page, "service");
+    await page.locator("#diagnostics-title").click();
     await expect(page.locator("#diagnostics-events")).toContainText("Источник данных — Только выгрузка, выполнено");
     await openSection(page, "dump");
     await expect(page.locator("#dump-marker")).toContainText("Изменён Configuration.xml");
@@ -10564,6 +10663,7 @@ test("journal refresh remains fully visible after the notice stack grows", async
     await save(page);
     await expect(page.locator("#summary")).toContainText("Настройки подключения сохранены");
     await openSection(page, "service");
+    await page.locator("#diagnostics-title").click();
     await expect(page.locator("#diagnostics-events")).toContainText("Источник данных");
     await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true,
       value: {async writeText() {}}}));
@@ -10673,6 +10773,7 @@ test("journal path copy gives one success and preserves the manual selection thr
     await page.setViewportSize({width: 390, height: 844});
     await openEditor(page, editor.launcher, editor.app);
     await openSection(page, "service");
+    await page.locator("#diagnostics-title").click();
     const copy = page.getByRole("button", {name: "Скопировать путь", exact: true});
     const path = page.locator("#diagnostics-path");
     const status = page.locator("#diagnostics-copy-status");
@@ -10761,6 +10862,7 @@ test("journal preview stays bounded and follows the selected cache", async ({pag
     let logRequests = 0;
     page.on("request", request => { if (request.url().endsWith("/service-log")) logRequests++; });
     await page.getByRole("link", {name: "Служба MCP", exact: true}).click();
+    await page.locator("#diagnostics-title").click();
     expect(await page.locator("#diagnostics-title").evaluate(el => getComputedStyle(el).marginTop)).toBe("0px");
     await expect(page.getByLabel("Сообщения в окне", {exact: true})).toBeEnabled();
     await expect(page.getByRole("button", {name: "Применить настройки журнала"})).toHaveClass(/button-primary/);
@@ -11292,6 +11394,7 @@ test("owner diagnostics retain two MCP clients across reconnect and service rest
     await save(page);
     const endpoint = await page.locator("#mcp-endpoint").textContent();
     await service();
+    await page.locator("#diagnostics-title").click();
     await expect(page.locator("#diagnostics-path")).toContainText(inherited);
     const initialLog = await page.locator("#diagnostics-path").textContent();
     const blocked = join(home, "occupied-cache-path");
@@ -11430,6 +11533,7 @@ test("owner diagnostics retain two MCP clients across reconnect and service rest
     const second = await start();
     expect(second.app.pid).not.toBe(first.app.pid);
     await service();
+    await page.locator("#diagnostics-title").click();
     await expect(page.getByRole("textbox", {name: "Общая папка кеша", exact: true})).toHaveValue(chosen);
     await expect(page.getByLabel("Сообщения в окне", {exact: true})).toHaveValue("quiet");
     await expect(page.getByLabel("Подробный файловый журнал", {exact: true})).toBeChecked();
@@ -11517,6 +11621,7 @@ test("owner path picker keeps drafts and normal form actions", async ({page}) =>
     await openSection(page, "dump");
     await select("dump-path");
     await openSection(page, "service");
+    await page.locator("#diagnostics-title").click();
     await select("dump-cache");
     await openSection(page, "dump");
     await page.locator("#project-options > summary").click();
@@ -11677,6 +11782,7 @@ test("the two cache forms keep legacy EPF active on the first write", async ({pa
     await expect(page.locator("#dump-cache-directory-error")).toBeVisible();
     await dumpCache.fill(cache);
     await openSection(page, "service");
+    await page.locator("#diagnostics-title").click();
     await expect(serviceCache).toHaveValue(cache);
     expect(await revisions.evaluateAll(fields => fields.map(field => field.value))).toEqual(["0", "0"]);
     expect(query(dumpSettings)).toBe("0");
@@ -12038,6 +12144,7 @@ test("corrected project and cache actions replace their own failure notices", as
     await expect.soft(invalidProject).toHaveCount(0, {timeout: 1000});
 
     await openSection(page, "service");
+    await page.locator("#diagnostics-title").click();
     const cache = page.locator("#dump-cache");
     const apply = page.locator("#diagnostics-cache").getByRole("button", {name: "Применить папку кеша"});
     await cache.fill("relative");

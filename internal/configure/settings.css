@@ -126,7 +126,7 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
   cursor: pointer;
 }
 #connection-method-toggle::-webkit-details-marker { display: none; }
-#connection-method > summary:not([hidden]) + .source-choices { padding-top: 14px; }
+#connection-method > .source-choices { padding-top: 14px; }
 .connection-change { display: inline-flex; align-items: center; gap: 10px; color: var(--brand-text); font-weight: 620; }
 .connection-change::after {
   content: "";
@@ -234,7 +234,6 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
   main { margin-block: 22px; }
   .heading { margin-bottom: 16px; }
   .field { margin-bottom: 13px; }
-  #connection-method:not(:has(> summary:not([hidden]))) { margin-bottom: 12px; }
   #settings .source-choices { margin-bottom: 12px; }
   #connection-feedback > .actions { margin-block: 14px 10px; padding-top: 12px; }
 }
