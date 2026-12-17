@@ -6609,7 +6609,9 @@ test("native select menus and checkboxes keep keyboard actions in their forms", 
     expect(multiline.offset).toBeLessThan(1);
     await expect(page.locator("#project-shared-build")).toBeDisabled();
     await openSection(page, "service");
-    const debug = page.getByRole("checkbox", {name: "Подробный файловый журнал", exact: true});
+    const debug = page.locator("#diagnostics-debug");
+    await expect(debug).toHaveRole("switch");
+    await expect(debug).toHaveAccessibleName("Подробный файловый журнал");
     expect((await firstLineAlignment(debug)).offset).toBeLessThan(1);
     await debug.focus();
     await page.keyboard.press("Space");

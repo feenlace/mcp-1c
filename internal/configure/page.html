@@ -684,7 +684,7 @@
             <option value="quiet" {{if eq .Diagnostics.Settings.Verbosity "quiet"}}selected{{end}}>Только ошибки</option>
           </select>
         </div>
-        <label class="toggle"><input id="diagnostics-debug" name="debug" type="checkbox" {{if .Diagnostics.Settings.Debug}}checked{{end}}><span><span class="label-text">Подробный файловый журнал</span></span></label>
+        <label class="toggle"><input id="diagnostics-debug" name="debug" role="switch" type="checkbox" {{if .Diagnostics.Settings.Debug}}checked{{end}}><span><span class="label-text">Подробный файловый журнал</span></span></label>
         <div class="action-panel"><p class="hint" id="diagnostics-options-status" role="status" hidden></p></div>
         <div class="action-panel"><p class="error" id="diagnostics-options-error" role="alert" hidden></p></div>
         <button class="button button-primary" type="submit">Применить настройки журнала</button>
