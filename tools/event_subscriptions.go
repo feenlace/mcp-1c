@@ -14,7 +14,7 @@ func FindEventSubscriptionsTool() *mcp.Tool {
 		Name:        "find_event_subscriptions",
 		Title:       "Подписки на события по объекту",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-		Description: "Найти в выбранной XML-выгрузке подписки на события объекта. Раскрывает определяемые типы и наборы по виду объекта. Возвращает событие, обработчик и основания совпадения. Индекс кода и подключение к базе не требуются.",
+		Description: "Найти в выбранной XML-выгрузке подписки на события объекта. Раскрывает определяемые типы и наборы по виду объекта. Возвращает событие, обработчик и основания совпадения. При сбое отдельной подписки возможен частичный результат (complete=false, warnings). Для проверки полноты используйте complete=true. Индекс кода и подключение к базе не требуются.",
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"Имя объекта метаданных в XML"},"object_type":{"type":"string","description":"Вид объекта, например Document, Документ или InformationRegister. Укажите его, если у нескольких объектов одинаковое имя."}},"required":["name"]}`),
 	}
 }
@@ -32,6 +32,10 @@ func NewFindEventSubscriptionsHandler(root string) mcp.ToolHandler {
 			return nil, err
 		}
 		data, _ := json.MarshalIndent(result, "", "  ")
-		return textResult("# Подписки на события по объекту\n\nИсточник: XML-выгрузка.\n\n```json\n" + string(data) + "\n```"), nil
+		heading := "# Подписки на события по объекту\n\nИсточник: XML-выгрузка.\n\n"
+		if !result.Complete {
+			heading += "**Внимание: результат неполный.** count учитывает только подтверждённые совпадения. Устраните причины из warnings и повторите вызов.\n\n"
+		}
+		return textResult(heading + "```json\n" + string(data) + "\n```"), nil
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -69,6 +70,8 @@ type MetadataSummary struct {
 
 var (
 	errMetadataSource = errors.New("metadata XML source unavailable: select an existing declared source directory containing Configuration.xml")
+	// Layout failures invalidate a whole kind of metadata objects.
+	errMetadataLayout = fmt.Errorf("%w", errMetadataSource)
 	errMetadataMatch  = errors.New("selected metadata XML is missing or ambiguous")
 )
 
@@ -653,7 +656,7 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 	prefix = filepath.Join(prefix, ".")
 	layout, err := readDir(prefix)
 	if err != nil {
-		return nil, nil, errMetadataSource
+		return nil, nil, errMetadataLayout
 	}
 	folders := []string{folder}
 	if kind != folder {
@@ -666,14 +669,14 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 		}
 		parent, err := summaryFixedDir(root, prefix, folderName, layout)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, errMetadataLayout
 		}
 		if parent == "" {
 			continue
 		}
 		entries, err := readDir(parent)
 		if err != nil {
-			return nil, nil, errMetadataSource
+			return nil, nil, errMetadataLayout
 		}
 		for _, entry := range entries {
 			if SameName(entry.Name(), filename) {

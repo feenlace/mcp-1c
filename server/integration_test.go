@@ -604,29 +604,72 @@ func TestIntegration_FindEventSubscriptions(t *testing.T) {
 	server := NewWithOptions("test", nil, nil, Options{SourceRoot: root})
 	session, _, cleanup := connectLoggedSession(t, server, func() {})
 	defer cleanup()
-	got, err := session.CallTool(t.Context(), &mcp.CallToolParams{
-		Name: "find_event_subscriptions", Arguments: map[string]string{"name": "Orders"},
-	})
-	if err != nil || got.IsError || len(got.Content) != 1 {
-		t.Fatalf("tool result: %+v, %v", got, err)
+	call := func() (*mcp.CallToolResult, error) {
+		return session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "find_event_subscriptions", Arguments: map[string]string{"name": "Orders"},
+		})
 	}
-	text, ok := got.Content[0].(*mcp.TextContent)
-	if !ok {
-		t.Fatalf("unexpected result content %T", got.Content[0])
+	checkSuccess := func(complete bool) {
+		t.Helper()
+		got, err := call()
+		if err != nil || got.IsError || len(got.Content) != 1 {
+			t.Fatalf("tool result: %+v, %v", got, err)
+		}
+		text, ok := got.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("unexpected result content %T", got.Content[0])
+		}
+		heading, data, ok := strings.Cut(text.Text, "```json\n")
+		if !ok {
+			t.Fatalf("missing JSON: %s", text.Text)
+		}
+		data, _, _ = strings.Cut(data, "\n```")
+		if strings.Contains(heading, "результат неполный") == complete || !complete && (!strings.Contains(heading, "count") || !strings.Contains(heading, "warnings") || !strings.Contains(heading, "повторите вызов")) {
+			t.Fatalf("unexpected heading: %s", heading)
+		}
+		var result struct {
+			dump.EventSubscriptions
+			Complete *bool `json:"complete"`
+		}
+		if err := json.Unmarshal([]byte(data), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Complete == nil || *result.Complete != complete || result.Count != 1 || len(result.Subscriptions) != 1 || result.Selection.Name != "Orders" || len(result.Sources) != 2 || result.Sources[0].Path != "Configuration.xml" || result.Sources[1].Path != "Documents/Orders.xml" {
+			t.Fatalf("subscription response: %+v", result)
+		}
+		sub := result.Subscriptions[0]
+		if sub.Name != "Write" || sub.CommonModule != "Events" || sub.Procedure != "OnWrite" || sub.Event != "OnWrite" || sub.Handler != "CommonModule.Events.OnWrite" || sub.Source.Path != "EventSubscriptions/Write.xml" || len(sub.Matches) != 1 || sub.Matches[0].Kind != "direct" || strings.Contains(text.Text, root) || strings.Contains(text.Text, "ControlMarker") {
+			t.Fatalf("subscription response: %+v", sub)
+		}
+		if complete && (len(result.Warnings) != 0 || strings.Contains(data, `"warnings"`)) || !complete && (len(result.Warnings) != 1 || result.Warnings[0].Name != "Bad" || result.Warnings[0].Code != "subscription_xml" || result.Warnings[0].Message == "") {
+			t.Fatalf("unexpected warnings: %+v", result.Warnings)
+		}
 	}
-	_, data, _ := strings.Cut(text.Text, "```json\n")
-	data, _, _ = strings.Cut(data, "\n```")
-	var result dump.EventSubscriptions
-	if err := json.Unmarshal([]byte(data), &result); err != nil {
-		t.Fatal(err)
+	checkSuccess(true)
+	config := filepath.Join(root, "Configuration.xml")
+	subPath := filepath.Join(root, "EventSubscriptions", "Write.xml")
+	badPath := filepath.Join(root, "EventSubscriptions", "Bad.xml")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if result.Count != 1 || len(result.Subscriptions) != 1 {
-		t.Fatalf("subscription response: %+v", result)
+	write(config, strings.Replace(fixtures["Configuration.xml"], "</ChildObjects>", "<EventSubscription>Bad</EventSubscription></ChildObjects>", 1))
+	write(badPath, "<ControlMarker")
+	checkSuccess(false)
+	write(subPath, "<ControlMarker")
+	got, err := call()
+	if err != nil || !got.IsError || len(got.Content) != 1 {
+		t.Fatalf("all failed: %+v, %v", got, err)
 	}
-	sub := result.Subscriptions[0]
-	if sub.Name != "Write" || sub.CommonModule != "Events" || sub.Procedure != "OnWrite" || sub.Source.Path != "EventSubscriptions/Write.xml" || len(sub.Matches) != 1 || sub.Matches[0].Kind != "direct" || strings.Contains(text.Text, root) {
-		t.Fatalf("subscription response: %+v", sub)
+	if content, ok := got.Content[0].(*mcp.TextContent); !ok || strings.Contains(content.Text, "```json") || strings.Contains(content.Text, root) || strings.Contains(content.Text, "ControlMarker") || got.StructuredContent != nil {
+		t.Fatalf("error exposed result data: %+v", got)
 	}
+	write(subPath, fixtures["EventSubscriptions/Write.xml"])
+	checkSuccess(false)
+	write(badPath, strings.ReplaceAll(strings.ReplaceAll(fixtures["EventSubscriptions/Write.xml"], "<Name>Write</Name>", "<Name>Bad</Name>"), "cfg:DocumentObject.Orders", "cfg:DocumentJournalManager"))
+	checkSuccess(true)
 }
 
 func TestIntegration_MetadataTree(t *testing.T) {

@@ -32,9 +32,17 @@ type EventSubscription struct {
 	Matches      []EventSubscriptionMatch `json:"matches"`
 }
 
+type EventSubscriptionWarning struct {
+	Name    string `json:"name"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
 type EventSubscriptions struct {
 	Selection     EventSubscriptionSelection `json:"selection"`
 	Sources       []MetadataSource           `json:"sources"`
+	Complete      bool                       `json:"complete"`
+	Warnings      []EventSubscriptionWarning `json:"warnings,omitempty"`
 	Count         int                        `json:"count"`
 	Subscriptions []EventSubscription        `json:"subscriptions"`
 	// Edges preserve alternate paths through shared types without repeating subgraphs.
@@ -136,7 +144,7 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 	search := eventSourceSearch{
 		root: root, prefix: filepath.Join(prefix, "."), targetType: eventSourceKind(targetKind), targetName: targetName,
 		directories: map[string][]os.DirEntry{}, definitions: definitions,
-		active: map[string]bool{}, resolved: map[string]eventSourcePaths{}, edges: map[string][]string{},
+		active: map[string]bool{}, resolved: map[string]eventTypeResolution{}, edges: map[string][]string{},
 	}
 	target, targetSource, err := search.readXML(ctx, targetKind, targetName)
 	if err != nil {
@@ -148,58 +156,136 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 		Subscriptions: []EventSubscription{},
 	}
 	slices.Sort(subscriptions)
+	var firstError error
 	for _, name := range subscriptions {
-		obj, source, err := search.readXML(ctx, "EventSubscription", name)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return EventSubscriptions{}, err
 		}
-		props := obj.child("Properties")
-		tokens, err := eventTypeTokens(props.child("Source"))
+		subscription, code, err := search.readSubscription(ctx, name)
 		if err != nil {
-			return EventSubscriptions{}, fmt.Errorf("%s: Source: %w", source.Path, err)
-		}
-		event, handler := props.value("Event"), props.value("Handler")
-		if !summaryIdentifier(event) || handler == "" || len(props.child("Event").children) != 0 || len(props.child("Handler").children) != 0 {
-			return EventSubscriptions{}, fmt.Errorf("%s: требуются свойства Event и Handler", source.Path)
-		}
-		subscription := EventSubscription{Name: props.value("Name"), Source: source, Event: event, Handler: handler}
-		if parts := strings.Split(handler, "."); len(parts) == 3 && parts[0] == "CommonModule" && summaryIdentifier(NFC(parts[1])) && summaryIdentifier(NFC(parts[2])) {
-			subscription.CommonModule, subscription.Procedure = parts[1], parts[2]
-		}
-		seen := map[struct{ kind, origin string }]bool{}
-		for _, token := range tokens {
-			paths, err := search.resolve(ctx, token)
-			if err != nil {
-				return EventSubscriptions{}, fmt.Errorf("%s: Source: %w", source.Path, err)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return EventSubscriptions{}, ctxErr
 			}
-			for terminal, path := range paths {
-				if path == nil {
-					continue
-				}
-				kind := [2]string{"direct", "type_set"}[terminal]
-				origin := kind
-				if path.next != nil {
-					origin = path.token
-				}
-				key := struct{ kind, origin string }{kind, origin}
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				match := EventSubscriptionMatch{Kind: kind}
-				for step := path; step != nil; step = step.next {
-					match.Path = append(match.Path, step.token)
-				}
-				subscription.Matches = append(subscription.Matches, match)
+			if errors.Is(err, errMetadataLayout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return EventSubscriptions{}, err
 			}
+			if firstError == nil {
+				firstError = err
+			}
+			result.Warnings = append(result.Warnings, eventSubscriptionWarning(name, code))
+			continue
 		}
 		if len(subscription.Matches) != 0 {
 			result.Subscriptions = append(result.Subscriptions, subscription)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return EventSubscriptions{}, err
+	}
+	if firstError != nil && len(result.Warnings) == len(subscriptions) {
+		return EventSubscriptions{}, firstError
+	}
 	result.Count = len(result.Subscriptions)
+	result.Complete = firstError == nil
 	result.DefinedTypeSources = search.edges
+	if !result.Complete {
+		result.DefinedTypeSources = search.reachableEdges(result.Subscriptions)
+	}
+	if err := ctx.Err(); err != nil {
+		return EventSubscriptions{}, err
+	}
 	return result, nil
+}
+
+func (s *eventSourceSearch) readSubscription(ctx context.Context, name string) (EventSubscription, string, error) {
+	obj, source, err := s.readXML(ctx, "EventSubscription", name)
+	if err != nil {
+		return EventSubscription{}, "subscription_xml", err
+	}
+	props := obj.child("Properties")
+	tokens, err := eventTypeTokens(props.child("Source"))
+	if err != nil {
+		return EventSubscription{}, "source", fmt.Errorf("%s: Source: %w", source.Path, err)
+	}
+	event, handler := props.value("Event"), props.value("Handler")
+	if !summaryIdentifier(event) || handler == "" || len(props.child("Event").children) != 0 || len(props.child("Handler").children) != 0 {
+		return EventSubscription{}, "event_handler", fmt.Errorf("%s: требуются свойства Event и Handler", source.Path)
+	}
+	subscription := EventSubscription{Name: props.value("Name"), Source: source, Event: event, Handler: handler}
+	if parts := strings.Split(handler, "."); len(parts) == 3 && parts[0] == "CommonModule" && summaryIdentifier(NFC(parts[1])) && summaryIdentifier(NFC(parts[2])) {
+		subscription.CommonModule, subscription.Procedure = parts[1], parts[2]
+	}
+	seen := map[struct{ kind, origin string }]bool{}
+	for _, token := range tokens {
+		paths, err := s.resolve(ctx, token)
+		if err != nil {
+			code := "unsupported_source"
+			if eventDefinedTypeName(token) != "" {
+				code = "defined_type"
+			}
+			return EventSubscription{}, code, fmt.Errorf("%s: Source: %w", source.Path, err)
+		}
+		for terminal, path := range paths {
+			if path == nil {
+				continue
+			}
+			kind := [2]string{"direct", "type_set"}[terminal]
+			origin := kind
+			if path.next != nil {
+				origin = path.token
+			}
+			key := struct{ kind, origin string }{kind, origin}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			match := EventSubscriptionMatch{Kind: kind}
+			for step := path; step != nil; step = step.next {
+				match.Path = append(match.Path, step.token)
+			}
+			subscription.Matches = append(subscription.Matches, match)
+		}
+	}
+	return subscription, "", nil
+}
+
+func eventSubscriptionWarning(name, code string) EventSubscriptionWarning {
+	message := ""
+	switch code {
+	case "subscription_xml":
+		message = "Проверьте наличие, доступность, единственность, имя и корректность XML подписки."
+	case "source":
+		message = "Проверьте описание Source и поддерживаемые Type/TypeSet."
+	case "event_handler":
+		message = "Проверьте свойства Event и Handler."
+	case "unsupported_source":
+		message = "Проверьте вид и написание типа источника Source."
+	case "defined_type":
+		message = "Проверьте объявление, XML и цепочку определяемого типа в Source, включая циклы."
+	}
+	return EventSubscriptionWarning{Name: name, Code: code, Message: message}
+}
+
+func (s *eventSourceSearch) reachableEdges(subscriptions []EventSubscription) map[string][]string {
+	edges := map[string][]string{}
+	var pending []string
+	for _, sub := range subscriptions {
+		for _, match := range sub.Matches {
+			pending = append(pending, match.Path[0])
+		}
+	}
+	for len(pending) > 0 {
+		key := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if _, visited := edges[key]; visited {
+			continue
+		}
+		if next, ok := s.edges[key]; ok {
+			edges[key] = next
+			pending = append(pending, next...)
+		}
+	}
+	return edges
 }
 
 func (s *eventSourceSearch) readXML(ctx context.Context, kind, name string) (*summaryXML, MetadataSource, error) {
@@ -232,13 +318,18 @@ type eventSourcePath struct {
 // A source can reach the same object by its exact type and by the set for its kind.
 type eventSourcePaths [2]*eventSourcePath
 
+type eventTypeResolution struct {
+	paths eventSourcePaths
+	err   error
+}
+
 type eventSourceSearch struct {
 	root                           *os.Root
 	prefix, targetType, targetName string
 	directories                    map[string][]os.DirEntry
 	definitions                    map[string][]string
 	active                         map[string]bool
-	resolved                       map[string]eventSourcePaths
+	resolved                       map[string]eventTypeResolution
 	edges                          map[string][]string
 }
 
@@ -253,6 +344,14 @@ func (s *eventSourceSearch) readDir(dir string) ([]os.DirEntry, error) {
 	return entries, err
 }
 
+func eventDefinedTypeName(token string) string {
+	name, ok := strings.CutPrefix(token, "cfg:DefinedType.")
+	if ok && summaryIdentifier(NFC(name)) {
+		return name
+	}
+	return ""
+}
+
 func (s *eventSourceSearch) resolve(ctx context.Context, token string) (eventSourcePaths, error) {
 	var paths eventSourcePaths
 	if err := ctx.Err(); err != nil {
@@ -262,11 +361,11 @@ func (s *eventSourceSearch) resolve(ctx context.Context, token string) (eventSou
 	case "xs:string", "xs:decimal", "xs:boolean", "xs:dateTime", "xs:double", "xs:float", "xs:integer", "xs:base64Binary", "v8:ValueStorage", "v8:UUID", "v8:TypeDescription":
 		return paths, nil
 	}
+	if name := eventDefinedTypeName(token); name != "" {
+		return s.resolveDefinedType(ctx, name)
+	}
 	if typ, ok := strings.CutPrefix(token, "cfg:"); ok {
 		kind, name, named := strings.Cut(typ, ".")
-		if kind == "DefinedType" && summaryIdentifier(NFC(name)) {
-			return s.resolveDefinedType(ctx, name)
-		}
 		for _, suffix := range []string{"Object", "RecordSet", "Ref", "Manager"} {
 			base, ok := strings.CutSuffix(kind, suffix)
 			if !ok {
@@ -300,8 +399,7 @@ func (s *eventSourceSearch) resolve(ctx context.Context, token string) (eventSou
 	return paths, errors.New("неподдерживаемый тип источника подписки")
 }
 
-func (s *eventSourceSearch) resolveDefinedType(ctx context.Context, name string) (eventSourcePaths, error) {
-	var paths eventSourcePaths
+func (s *eventSourceSearch) resolveDefinedType(ctx context.Context, name string) (paths eventSourcePaths, err error) {
 	declarations := s.definitions[eventSourceNameKey(name)]
 	if len(declarations) == 0 {
 		return paths, fmt.Errorf("DefinedType.%s не объявлен в Configuration.xml", name)
@@ -311,13 +409,16 @@ func (s *eventSourceSearch) resolveDefinedType(ctx context.Context, name string)
 	}
 	declared := declarations[0]
 	if found, ok := s.resolved[declared]; ok {
-		return found, nil
+		return found.paths, found.err
 	}
 	if s.active[declared] {
 		return paths, fmt.Errorf("цикл определяемых типов в DefinedType.%s", declared)
 	}
 	s.active[declared] = true
-	defer delete(s.active, declared)
+	defer func() {
+		delete(s.active, declared)
+		s.resolved[declared] = eventTypeResolution{paths: paths, err: err}
+	}()
 	obj, source, err := s.readXML(ctx, "DefinedType", declared)
 	if err != nil {
 		return paths, err
@@ -343,7 +444,6 @@ func (s *eventSourceSearch) resolveDefinedType(ctx context.Context, name string)
 			}
 		}
 	}
-	s.resolved[declared] = paths
 	return paths, nil
 }
 
