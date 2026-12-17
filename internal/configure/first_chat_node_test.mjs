@@ -10,7 +10,7 @@ test("only a matching client and a verified current source get a passport prompt
   assert.deepEqual(guide(live, false), {});
   assert.deepEqual(guide({...live, Ready: false}), {});
   assert.match(guide(live).text, /новый чат в Codex/);
-  assert.equal(guide(live).prompt, "Через «my-1c» запроси сведения о базе 1С. Назови конфигурацию и её версию, если она указана.");
+  assert.equal(guide(live).prompt, "Через «my-1c» проверь подключение к 1С с помощью environment_passport. Назови конфигурацию и её версию, если она указана.");
   const claude = guide(live, true, "other", "Claude Code");
   assert.match(claude.text, /Claude Code/);
   assert.match(claude.prompt, /«other»/);
@@ -33,7 +33,7 @@ test("offline and EPF prompts follow the active usable source", () => {
   const waiting = {Ready: true, Source: "epf", EPF: {Ready: true, Paired: false}};
   assert.equal(guide(waiting).href, "/epf");
   assert.equal(guide({...waiting, EPF: {Ready: false, Paired: true}}).href, "/epf");
-  assert.match(guide({...waiting, EPF: {Ready: true, Paired: true}}).prompt, /запроси сведения о базе 1С/);
+  assert.match(guide({...waiting, EPF: {Ready: true, Paired: true}}).prompt, /проверь подключение к 1С с помощью environment_passport/);
 });
 
 test("mixed sources keep file guidance while a live route needs attention", () => {
@@ -44,6 +44,6 @@ test("mixed sources keep file guidance while a live route needs attention", () =
   const epf = guide({Ready: true, Source: "epf", EPF: {Ready: true, Paired: false}, ...files});
   assert.equal(epf.href, "/epf");
   assert.match(epf.prompt, /фразу в коде/);
-  assert.match(guide({...live, ...files}).prompt, /запроси сведения о базе 1С/);
+  assert.match(guide({...live, ...files}).prompt, /проверь подключение к 1С с помощью environment_passport/);
   assert.match(firstChat({...live, ...files}, true, "my-1c", "Codex", false, "", true).prompt, /фразу в коде/);
 });

@@ -845,7 +845,7 @@
 {{end}}
 
 {{define "client-activity-note"}}
-          <p class="activity-note hint status-block" data-activity-note>{{if .Sessions}}Подключений: {{.Sessions}}. {{if .Passport}}Сведения о конфигурации получены {{.Passport}}.{{else}}Ответа на проверочный запрос пока нет.{{end}}{{else}}Подключений нет.{{end}}</p>
+          <p class="activity-note hint status-block" data-activity-note>{{if .Sessions}}Подключений: {{.Sessions}}. {{if .Passport}}Сведения о конфигурации получены {{.Passport}}.{{else}}Успешных проверок конфигурации пока нет.{{end}}{{else}}Подключений нет.{{end}}</p>
 {{end}}
 
 {{define "client-activity-history"}}
@@ -858,8 +858,8 @@
               <dd data-active>{{.Active}}</dd>
               <dt>Последнее обращение</dt>
               <dd data-seen>{{if .Last}}{{.Last}}{{else}}—{{end}}</dd>
-              <dt>Последний ответ со сведениями о конфигурации</dt>
-              <dd data-passport>{{if .Passport}}{{.Passport}}{{else}}Пока не подтверждено{{end}}</dd>
+              <dt>Последняя успешная проверка конфигурации</dt>
+              <dd data-passport>{{if .Passport}}{{.Passport}}{{else}}Пока не было{{end}}</dd>
             </dl>
           </details>
 {{end}}

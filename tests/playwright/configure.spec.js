@@ -2263,7 +2263,7 @@ test("ignore an older overview and keep inactive clients’ history inspectable"
       await expect(other).toHaveJSProperty("open", false);
       await other.locator("summary").press("Enter");
       await expect(other.locator("[data-session]")).toBeVisible();
-      await expect(empty).toHaveText("Подключений: 1. Ответа на проверочный запрос пока нет.");
+      await expect(empty).toHaveText("Подключений: 1. Успешных проверок конфигурации пока нет.");
       await expect(other.locator("summary")).toBeVisible();
     } finally {
       await connection.close();
@@ -7066,7 +7066,7 @@ test("space EPF and service groups in real local states", async ({page}, testInf
       data: {jsonrpc: "2.0", method: "notifications/initialized"}})).status()).toBe(202);
     await expect(other.locator("[data-session]")).toHaveText("1");
     await expect(other.locator("dl > dt")).toHaveText([
-      "Подключения", "Активные запросы и потоки", "Последнее обращение", "Последний ответ со сведениями о конфигурации",
+      "Подключения", "Активные запросы и потоки", "Последнее обращение", "Последняя успешная проверка конфигурации",
     ]);
     await expect(other.locator("summary")).toBeVisible();
     await expect(other).toHaveJSProperty("open", false);
@@ -8944,7 +8944,7 @@ test("clients distinguish a session, configuration reading and a passport by sou
     const otherRow = page.locator(".client-other");
     const passport = row => row.locator("[data-passport]");
     const activity = row => row.locator("[data-activity-note]");
-    const unconfirmed = "Пока не подтверждено";
+    const unconfirmed = "Пока не было";
     codex = await localMCP(endpoint, "codex", page.request);
     claude = await localMCP(endpoint, "claude-code", page.request);
     await expect(codexRow.locator("[data-session]")).toHaveText("1");
@@ -8952,12 +8952,13 @@ test("clients distinguish a session, configuration reading and a passport by sou
     await expect(codexRow.locator("[data-seen]")).not.toHaveText("—");
     await expect(passport(codexRow)).toHaveText(unconfirmed);
     await expect(passport(claudeRow)).toHaveText(unconfirmed);
-    await expect(activity(claudeRow)).toHaveText("Подключений: 1. Ответа на проверочный запрос пока нет.");
+    await expect(activity(claudeRow)).toHaveText("Подключений: 1. Успешных проверок конфигурации пока нет.");
     const configuration = await codex.call("get_configuration_info");
     expect(configuration.error).toBe(false);
     expect(configuration.text).toContain("УчебнаяКонфигурация");
     await expect(page.locator("#client-source-current")).toHaveText("Связь с 1С по HTTP не проверена");
     await expect(passport(codexRow)).toHaveText(unconfirmed);
+    await expect(activity(codexRow)).toHaveText("Подключений: 1. Успешных проверок конфигурации пока нет.");
     await openSection(page, "connection");
     upstreamHealthy = false;
     const failure = page.waitForResponse(item => item.request().method() === "POST" && item.url().endsWith("/probe"), {timeout: 11_000});
@@ -9130,7 +9131,7 @@ test("standalone first chat follows the saved check, selected client, and active
     const direct = join(claude, ".claude.json");
     const directData = JSON.stringify({mcpServers: {"feenlace-1c": {type: "http", url: endpoint}}}) + "\n";
     await writeFile(direct, directData, {mode: 0o600});
-    const question = "Через «feenlace-1c» запроси сведения о базе 1С. Назови конфигурацию и её версию, если она указана.";
+    const question = "Через «feenlace-1c» проверь подключение к 1С с помощью environment_passport. Назови конфигурацию и её версию, если она указана.";
     for (const [form, client] of [[codexForm, "Codex"], [claudeForm, "Claude Code"]]) {
       const panel = form.locator("[data-first-guide]");
       const guide = await observePanelHeight(panel);
@@ -9179,12 +9180,12 @@ test("standalone first chat follows the saved check, selected client, and active
     await copy.click();
     await expect(codexForm.locator("[data-copy-prompt-status]")).toContainText("Скопируйте вопрос с клавиатуры");
     expect(await page.evaluate(() => getSelection().toString())).toBe(question);
-    await expect(page.locator('.client [data-passport]').first()).toHaveText("Пока не подтверждено");
+    await expect(page.locator('.client [data-passport]').first()).toHaveText("Пока не было");
     await codexForm.locator('[name="name"]').fill("another-name");
     await expect(codexForm.locator("[data-first-chat]")).toBeHidden();
     await codexForm.locator('[name="name"]').fill("feenlace-1c");
     await codexForm.getByRole("button", {name: "Проверить запись"}).click();
-    await expect(codexForm.locator("[data-first-prompt]")).toContainText("запроси сведения о базе 1С");
+    await expect(codexForm.locator("[data-first-prompt]")).toContainText("проверь подключение к 1С с помощью environment_passport");
 
     await openSection(page, "connection");
     await page.locator("#name").fill("Черновик");
@@ -9214,7 +9215,7 @@ test("standalone first chat follows the saved check, selected client, and active
     await expect(dumpNext).not.toHaveClass(/button-primary/);
     await openSection(page, "clients");
     await expect(codexForm.locator("[data-first-prompt]")).toContainText("модуль по имени");
-    await expect(codexForm.locator("[data-first-prompt]")).not.toContainText("запроси сведения о базе 1С");
+    await expect(codexForm.locator("[data-first-prompt]")).not.toContainText("проверь подключение к 1С с помощью environment_passport");
     await openSection(page, "epf");
     await expect(page.locator("#epf-toggle")).toBeDisabled();
     await expect(page.locator("#epf-dump-route")).toBeVisible();
