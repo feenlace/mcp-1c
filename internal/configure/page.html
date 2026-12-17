@@ -861,7 +861,10 @@
               <button id="mcp-copy" class="button button-secondary" type="button">Скопировать адрес</button>
               <p id="mcp-verify" hidden></p>
             </div>
-            <div class="support-body" id="mcp-support-unavailable" {{if .Overview.Ready}}hidden{{end}}>Откройте раздел «Служба MCP», устраните причину ошибки и нажмите «Повторить запуск».</div>
+            <div class="support-body" id="mcp-support-unavailable" {{if .Overview.Ready}}hidden{{end}}>
+              <p id="mcp-support-issue">{{if not .Overview.Ready}}{{.Overview.Issue}}{{end}}</p>
+              <a href="{{if .ChatRoute}}/chat{{end}}/service">Перейти к службе MCP</a>
+            </div>
           </details>
       {{if .Project}}{{template "stdio-export" .}}{{end}}
     </div>

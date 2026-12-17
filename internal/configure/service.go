@@ -237,7 +237,7 @@ func (s *service) startOnPort(store *profile.Store, owner bool, expectedPort int
 		s.diagnostics.record(profile.ServiceLogEvent{Kind: profile.ServiceStarted, Outcome: profile.ServiceFailed})
 		s.issue = "Не удалось запустить службу. Нажмите «Повторить запуск»."
 		if port != 0 {
-			s.issue = "Не удалось открыть сохранённый адрес службы. Проверьте, свободен ли порт. Если его заняла другая копия MCP, нажмите «Завершить службу» в её настройках. Затем нажмите «Повторить запуск» здесь."
+			s.issue = "Не удалось открыть сохранённый адрес службы. Проверьте, свободен ли порт. Если его заняла другая копия MCP, нажмите «Завершить службу» в её настройках. Затем нажмите «Повторить запуск» в разделе «Служба MCP»."
 		}
 		return
 	}

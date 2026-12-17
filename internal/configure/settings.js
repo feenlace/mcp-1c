@@ -358,7 +358,7 @@ const showServiceAddress = installServiceAddress();
 const showManualClients = installManualClients();
 const initialAddress = clients.dataset.ready === "true" ? clients.dataset.endpoint : "";
 showServiceAddress(initialAddress);
-showManualClients(initialAddress);
+showManualClients(initialAddress, serviceIssue.textContent);
 const clientRows = clients.querySelectorAll(".client");
 const clientForms = clients.querySelectorAll(".registration");
 const clientGuides = new Map([...clientForms].map(form => [form, form.querySelector("[data-first-guide]")]));
@@ -1086,23 +1086,28 @@ function manualClientEntry(format, url) {
 function installManualClients() {
   const manual = document.querySelector("#mcp-manual");
   const unavailable = document.querySelector("#mcp-support-unavailable");
-  const retryMessage = unavailable.textContent;
+  const serviceLink = unavailable.querySelector("a");
   const select = document.querySelector("#mcp-format");
   const address = document.querySelector("#mcp-endpoint");
   const entry = document.querySelector("#mcp-entry");
   const copy = document.querySelector("#mcp-copy");
   const status = document.querySelector("#mcp-copy-status");
   let current;
-  function show(url, issue = url ? "" : retryMessage) {
+  function show(url, issue) {
     const format = select.value;
     if (current?.url === url && current.format === format && current.issue === issue) return;
     current = {url, format, issue};
     clearActionNotice(copy, true);
     setActionBlock(status, false, "");
-    if (!url && manual.contains(document.activeElement)) manual.parentElement.querySelector("summary").focus();
+    const canRetry = !url && issue != null;
+    if ((!url && manual.contains(document.activeElement)) || (!canRetry && document.activeElement === serviceLink)) {
+      manual.parentElement.querySelector("summary").focus();
+    }
     manual.hidden = !url;
     unavailable.hidden = !!url;
-    unavailable.textContent = issue;
+    serviceLink.hidden = !canRetry;
+    setText("#mcp-support-issue", url ? "" : canRetry ? issue || "Служба MCP недоступна."
+      : editorStopped ? "Служба остановлена. Запустите mcp-1c заново." : disconnectedMessage);
     const preset = url ? manualClientEntry(format, url) : undefined;
     address.textContent = url;
     address.parentElement.hidden = !url || !!preset;
@@ -1653,8 +1658,7 @@ function showOverview(view) {
   const readyState = document.querySelector("#mcp-ready");
   readyState.dataset.ready = String(ready);
   readyState.textContent = !view ? unknown : ready ? "Готова принимать подключения" : "Недоступна";
-  showManualClients(ready ? view.Endpoint : "", view ? undefined : editorStopped
-    ? "Служба остановлена. Запустите mcp-1c заново." : disconnectedMessage);
+  showManualClients(ready ? view.Endpoint : "", view?.Issue);
   setActionBlock(serviceIssue, view?.Issue, view?.Issue ?? "");
   setActionBlock(retry, Boolean(view) && !ready);
   const focusedParameters = document.activeElement?.closest(".profile-parameters");

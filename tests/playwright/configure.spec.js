@@ -2829,6 +2829,8 @@ test("manual client formats copy one current local endpoint", async ({page, cont
     await guide.locator("summary").press("Enter");
     const select = page.locator("#mcp-format");
     await expect(select).toHaveValue("address");
+    await expect(guide.locator("#mcp-support-unavailable")).toBeHidden();
+    await expect(guide).not.toContainText("свободен ли порт");
     const copy = guide.locator("#mcp-copy");
     const status = guide.locator("#mcp-copy-status");
     const entry = guide.locator("pre");
@@ -3034,7 +3036,7 @@ test("return to the running service, retry the same port and keep editor actions
     await openSection(page, "service");
     const retry = page.locator("#retry");
     await expect(retry).toBeVisible();
-    await expect(page.locator("#mcp-issue")).toContainText("«Завершить службу» в её настройках. Затем нажмите «Повторить запуск» здесь");
+    await expect(page.locator("#mcp-issue")).toContainText("«Завершить службу» в её настройках. Затем нажмите «Повторить запуск» в разделе «Служба MCP»");
     await expect(page.locator("#mcp-issue")).toContainText("Проверьте, свободен ли порт");
     await page.route("**/retry", route => route.abort(), {times: 1});
     await retry.click();
@@ -3044,12 +3046,20 @@ test("return to the running service, retry the same port and keep editor actions
     await expect(page.locator("#action-toasts [data-announcement]")).toHaveText(["", ""]);
     await retryWarning.getByRole("button", {name: "Закрыть уведомление"}).click();
     const occupiedPage = await page.request.get(page.url());
-    expect(await occupiedPage.text()).toContain('<code id="mcp-endpoint"></code>');
+    const occupiedHTML = await occupiedPage.text();
+    expect(occupiedHTML).toContain('<code id="mcp-endpoint"></code>');
+    expect(occupiedHTML.match(/id="mcp-support-issue">([^<]*)/)[1]).toContain("Проверьте, свободен ли порт.");
     await openSection(page, "clients");
     await page.locator(".service-instructions summary").click();
     await expect(page.locator("#mcp-endpoint")).toBeHidden();
     await expect(page.locator("#mcp-manual")).toBeHidden();
-    await expect(page.locator("#mcp-support-unavailable")).toContainText("Повторить запуск");
+    const reason = page.locator("#mcp-support-issue");
+    await expect(reason).toBeVisible();
+    await expect(reason).toContainText("Проверьте, свободен ли порт.");
+    await expect(reason).toContainText("Повторить запуск");
+    await expect(reason).toContainText("Служба MCP");
+    await page.waitForResponse("**/overview");
+    await expect(reason).toHaveText(await page.locator("#mcp-issue").textContent());
     await expect(page.locator("#mcp-entry")).toBeEmpty();
     await expect(page.locator("#mcp-copy")).toBeDisabled();
     await expect(page.locator("#mcp-endpoint")).toBeEmpty();
@@ -3069,7 +3079,11 @@ test("return to the running service, retry the same port and keep editor actions
     }
     await new Promise(resolve => holder.close(resolve));
     const pid = primary.app.pid;
-    await openSection(page, "service");
+    const serviceLink = page.locator("#mcp-support-unavailable a");
+    await expect(serviceLink).toHaveAttribute("href", "/service");
+    await serviceLink.click();
+    await expect(page.locator("#service-title")).toBeFocused();
+    await expect(retry).toBeVisible();
     let releaseRetry;
     const retryHeld = new Promise(resolve => { releaseRetry = resolve; });
     await page.route("**/retry", async route => {
@@ -3091,6 +3105,9 @@ test("return to the running service, retry the same port and keep editor actions
     await expect(page.locator("#mcp-endpoint")).toBeVisible();
     await expect(page.locator("#mcp-endpoint")).toHaveText(mcpURL);
     await expect(page.locator("#mcp-copy")).toBeEnabled();
+    await expect(reason).toBeHidden();
+    await expect(reason).toBeEmpty();
+    await expect(serviceLink).toBeHidden();
     const claude = page.locator('[data-client="claude"]');
     await expandClient(claude);
     await checkPending(page, "client", claude.getByRole("button", {name: "Проверить запись"}),
@@ -3576,6 +3593,7 @@ for (const fresh of [true, false]) test(fresh ? "choose every unsaved chat sourc
     const endpoint = await address.textContent();
     await openSection(page, "clients");
     expect(new URL(page.url()).pathname).toBe("/chat/clients");
+    await expect(page.locator("#mcp-support-unavailable a")).toHaveAttribute("href", "/chat/service");
     await page.locator(".service-instructions summary").click();
     await page.locator("#mcp-format").selectOption("zcode");
     await expect(page.locator("#mcp-entry")).toContainText(endpoint);
