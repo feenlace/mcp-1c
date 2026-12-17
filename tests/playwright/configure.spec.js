@@ -3286,11 +3286,37 @@ for (const fresh of [true, false]) test(fresh ? "choose every unsaved chat sourc
       await expect(page.locator("#name")).toHaveValue("Черновик");
       await toggle.press("Space");
       await expect(method).toHaveJSProperty("open", false);
+      const viewport = page.viewportSize();
+      await page.setViewportSize({width:320, height:780});
+      await page.emulateMedia({colorScheme:"dark", reducedMotion:"no-preference"});
+      const settled = () => method.evaluate(node => Promise.allSettled(node.getAnimations({subtree:true}).map(a => a.finished)));
+      const checkSourceTarget = async () => {
+        const title = page.locator("#source-choices-title");
+        await expect(title).toBeFocused();
+        await settled();
+        await expect(method).toHaveJSProperty("open", true);
+        await expect(title).toBeInViewport({ratio:1});
+        expect(await title.evaluate(node => {
+          const rect = node.getBoundingClientRect();
+          return node.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2));
+        })).toBe(true);
+      };
+      await settled();
+      await page.locator("#name").focus();
       await page.goto(new URL("/chat/connection#source-choices-title", page.url()).href);
-      await expect(page.locator("#source-choices-title")).toBeFocused();
-      await expect(method).toHaveJSProperty("open", true);
-      await expect(page.locator('#settings input[name="revision"]')).toHaveValue("0");
-      await page.goBack();
+      try {
+        await checkSourceTarget();
+        await method.getByRole("link").first().press("Enter");
+        await expect(page.locator("#base")).toBeFocused();
+        await toggle.press("Space");
+        await settled();
+        await page.goBack();
+        await checkSourceTarget();
+        await expect(page.locator('#settings input[name="revision"]')).toHaveValue("0");
+      } finally {
+        await page.goBack();
+        await page.setViewportSize(viewport);
+      }
       expect((await settingsContextHeaders(page))["X-MCP-Settings-Tab"] === chatHeaders["X-MCP-Settings-Tab"]).toBe(true);
       await openSection(page, "service");
       await confirmServiceStop(page);

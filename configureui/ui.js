@@ -1,3 +1,5 @@
+import {openDisclosure} from "./inputs.js";
+
 const disconnectedMessage = "Окно потеряло связь со службой. Откройте настройки заново.";
 const theme = document.querySelector("#theme");
 const csrf = document.querySelector('meta[name="csrf-token"]').content;
@@ -402,7 +404,9 @@ function showSection(focus) {
     }
     dispatchEvent(new CustomEvent("settings-section-change", {detail: {section: activeSection, target: sectionTarget, fragment: id}}));
   }
-  for (let details = sectionTarget?.closest("details"); details; details = details.parentElement.closest("details")) details.open = true;
+  for (let details = sectionTarget?.closest("details"); details; details = details.parentElement.closest("details")) {
+    if (!details.open) openDisclosure(details);
+  }
   if (focus) (sectionTarget ?? document.getElementById(activeSection.getAttribute("aria-labelledby"))).focus();
 }
 
