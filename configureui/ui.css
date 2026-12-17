@@ -266,7 +266,52 @@ fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .hint { color: var(--ink-muted); font-size: 13px; margin: 6px 0 0; }
 :is(.checkbox, .toggle) { display: flex; align-items: flex-start; gap: 10px; min-width: 0; max-width: 100%; cursor: pointer; }
 .checkbox { width: fit-content; margin: 13px 0 0; }
-:is(.checkbox, .toggle) > input[type="checkbox"] {
+[role="switch"] {
+  appearance: none;
+  display: grid;
+  place-content: center;
+  align-items: center;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+input[role="switch"] {
+  flex: none;
+  font: inherit;
+  width: 33px;
+  height: 20px;
+  margin: max(0px, calc((1lh - 20px) / 2)) 0 0;
+}
+[role="switch"]::before, [role="switch"]::after {
+  content: "";
+  grid-area: 1 / 1;
+  border-radius: 20px;
+}
+[role="switch"]::before {
+  width: 33px;
+  height: 20px;
+  background: var(--input-border);
+}
+[role="switch"]::after {
+  width: 14px;
+  height: 14px;
+  margin-left: 3px;
+  background: white;
+  box-shadow: 0 1px 3px #19203c40;
+}
+[role="switch"]:is(:checked, [aria-checked="true"])::before { background: var(--brand); }
+[role="switch"]:is(:checked, [aria-checked="true"])::after { transform: translateX(13px); }
+[role="switch"]:disabled { opacity: .5; cursor: not-allowed; }
+@media (prefers-reduced-motion: no-preference) {
+  [role="switch"]::before { transition: background-color .15s; }
+  [role="switch"]::after { transition: transform .15s; }
+}
+@media (forced-colors: active) {
+  [role="switch"]::before { outline: 1px solid ButtonText; }
+  [role="switch"]::after { background: ButtonText; }
+}
+:is(.checkbox, .toggle) > input[type="checkbox"]:not([role="switch"]) {
   flex: none;
   font: inherit;
   width: 16px;
