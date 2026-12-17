@@ -1,5 +1,3 @@
-import {openDisclosure} from "./inputs.js";
-
 const disconnectedMessage = "Окно потеряло связь со службой. Откройте настройки заново.";
 const theme = document.querySelector("#theme");
 const csrf = document.querySelector('meta[name="csrf-token"]').content;
@@ -374,6 +372,14 @@ export function plainSettingsClick(event) {
 
 function sectionAtPath(path) {
   return sections.find(section => settingsHref(section.id) === path);
+}
+
+export function openDisclosure(details) {
+  details.classList.add("instant-reveal");
+  details.open = true;
+  if (details.matches(".grid-disclosure, [data-dynamic-disclosure]")) details.lastElementChild.inert = false;
+  details.getBoundingClientRect();
+  details.classList.remove("instant-reveal");
 }
 
 function showSection(focus) {

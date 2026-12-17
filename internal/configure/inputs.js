@@ -1,3 +1,5 @@
+import {openDisclosure} from "./ui.js";
+
 export function normalizedValue(value, kind) {
   if (kind === "token" || kind === "edges") return value.trim();
   if (kind === "path") {
@@ -376,13 +378,7 @@ export function showFieldError(input, message) {
   selectChoices.get(input)?.sync();
 }
 
-export function openDisclosure(details) {
-  details.classList.add("instant-reveal");
-  details.open = true;
-  if (details.matches(".grid-disclosure, [data-dynamic-disclosure]")) details.lastElementChild.inert = false;
-  details.getBoundingClientRect();
-  details.classList.remove("instant-reveal");
-}
+export {openDisclosure};
 
 export function focusFieldError(input, origin) {
   if (!input || input.closest("section[hidden]") || !document.hasFocus() ||
