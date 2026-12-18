@@ -6810,7 +6810,7 @@ test("native select menus and checkboxes keep keyboard actions in their forms", 
         const expert = page.locator("#epf-expert");
         if (await expert.getAttribute("open") === null) await expert.locator("summary").click();
         await expect(expert).toHaveAttribute("open", "");
-        await expect(expert.locator("#epf-options")).toHaveCSS("padding-top", "12px");
+        await expect(expert.locator("#epf-options")).toHaveCSS("padding-top", "24px");
         await openMenu("#epf-mode", true);
         await page.screenshot({path: testInfo.outputPath(`epf-select-${width}x${height}-${dark ? "dark" : "light"}.png`)});
         await closeMenu("#epf-mode");
