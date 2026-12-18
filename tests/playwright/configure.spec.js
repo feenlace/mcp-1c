@@ -6934,10 +6934,18 @@ test("keep standalone settings surfaces inset and aligned", async ({page}, testI
       return {left: box.left, right: box.right, inset: parseFloat(style.paddingInlineStart),
         background: style.backgroundColor};
     });
-    const expectSurface = async (selector, color) => {
+    const expectSurface = async (selector, color, inset) => {
       const disclosure = page.locator(selector);
       await expect(disclosure).toBeVisible();
       await expect.soft(disclosure, selector).toHaveCSS("background-color", color);
+      if (inset !== undefined) {
+        const summary = disclosure.locator(":scope > summary");
+        await summary.click();
+        const body = disclosure.locator(":scope > :not(summary):visible");
+        await expect(body).toBeVisible();
+        expect.soft((await geometry(body)).inset, selector).toBe(inset);
+        await summary.click();
+      }
     };
     const numberInputs = page.locator("input.form-input[type=number]");
     await expect(numberInputs).toHaveCount(9);
@@ -6965,6 +6973,7 @@ test("keep standalone settings surfaces inset and aligned", async ({page}, testI
         expect.soft(inset.left, `${variant} instruction left`).toBeGreaterThanOrEqual(12);
         expect.soft(inset.bottom, `${variant} instruction bottom`).toBeGreaterThanOrEqual(12);
         const connection = await geometry(page.locator("#connection > .a-work"));
+        expect.soft(await geometry(instruction), variant).toMatchObject({left: connection.left, right: connection.right});
         const installer = await geometry(install);
         expect.soft(installer, `${variant} extension installation`).toEqual(connection);
         await expectSurface("#connection-advanced", connection.background);
@@ -6999,8 +7008,9 @@ test("keep standalone settings surfaces inset and aligned", async ({page}, testI
         expect.soft(await page.locator("#dump-path-help").textContent()).toContain("В Конфигураторе откройте меню «Конфигурация» и выберите «Выгрузить конфигурацию в файлы».");
         const cache = page.locator("#dump-advanced");
         await expectSurface("#dump-advanced", connection.background);
-        await expectSurface("#project-options", connection.background);
+        await expectSurface("#project-options", connection.background, connection.inset);
         await cache.locator(":scope > summary").click();
+        expect.soft((await geometry(cache.locator(".dump-advanced"))).inset, variant).toBe(connection.inset);
         await expectGap(cache, '#diagnostics-cache-dump button[type="submit"]', 'label[for="dump-deep-scan"]', 14);
         await capture("dump", variant);
         await cache.locator(":scope > summary").click();
@@ -7056,11 +7066,14 @@ test("keep standalone settings surfaces inset and aligned", async ({page}, testI
               await expect.soft(manualSummary).toHaveCSS("color", summaryPaint.color);
             }
             await expectClientActivitySurface(page.locator("#clients .client-other"), "Подключений нет.");
-            expect.soft((await geometry(page.locator("#clients .client-aside"))).background).toBe(connection.background);
-            await expectSurface("#clients .service-instructions", connection.background);
-            await expectSurface("#stdio-export", connection.background);
+            expect.soft(await geometry(page.locator("#clients .client-aside"))).toMatchObject({
+              background: connection.background, inset: connection.inset,
+            });
+            await expectSurface("#clients .service-instructions", connection.background, connection.inset);
+            await expectSurface("#stdio-export", connection.background, connection.inset);
           } else {
-            await expectSurface("#epf-expert", connection.background);
+            await expectSurface("#epf-expert", connection.background, connection.inset);
+            expect.soft(await geometry(page.locator("#epf .epf-instructions")), variant).toEqual(connection);
             await expectEPFStartMarker(page.locator("#epf .epf-instructions"), testInfo.outputPath(`epf-number-${variant}.png`));
           }
           await capture(id, variant);

@@ -200,7 +200,7 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
     padding: 3px 0 0 23px;
     border-inline-start: 1px solid var(--hairline);
   }
-  .connection-help .disclosure { margin-inline: -2px; }
+  body:not(:has(#start)) .connection-help .disclosure { margin-inline: -2px; }
 }
 @media (max-width: 1120px) {
   :root { --main-width: 680px; --rail-width: 204px; }
@@ -704,7 +704,8 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .client-options { margin-top: 20px; }
 .client-options > :not(:first-child, #codex-switch) { margin-top: 10px; }
 #codex-switch-result { margin: 0 0 10px; }
-#stdio-export { margin-top: 10px; }
+#clients :is(.service-instructions, #stdio-export) { margin-top: 12px; }
+#clients :is(#mcp-manual, #mcp-support-unavailable, #stdio-export > .stdio-body) { padding: var(--client-inset); }
 .stdio-body { padding: 12px; }
 .stdio-body fieldset { border: 0; margin: 0; min-width: 0; padding: 0; }
 .stdio-body > p:first-child { margin: 0 0 12px; }
@@ -826,6 +827,7 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 body:has(#start) {
   --rail-width: 235px;
   --work-gap: 24px;
+  --card-inset: 24px;
   --action-color: var(--brand);
 }
 :root[data-theme="dark"] body:has(#start) { --action-color: #485db5; }
@@ -1119,11 +1121,18 @@ body:has(#start) :is(
   #epf .epf-instructions
 ) {
   max-width: none;
-  padding: 24px;
+  padding: var(--card-inset);
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--surface);
 }
+body:has(#start) #epf .epf-instructions { margin-top: 0; }
+body:has(#start) #epf #epf-expert { margin-block-start: 20px; }
+body:has(#start) :is(
+  #epf #epf-options,
+  #dump #dump-advanced > .dump-advanced,
+  #dump #project-options > .project-body
+) { padding: var(--card-inset); }
 body:has(#start) :is(#clients .client-panel, .epf-card, #start-work .dump-status-card) { background: transparent; }
 #dump-content .a-options { display: grid; gap: 12px; }
 #dump-content .a-options > details { margin: 0; }
@@ -1134,11 +1143,7 @@ body:has(#start) :is(#clients .client-panel, .epf-card, #start-work .dump-status
 #start-install-work #extension-install-title { font-size: 17px; }
 #epf-first-query { margin: 16px 0 0; }
 @media (max-width: 660px) {
-  body:has(#start) :is(
-    #connection > :is(.a-work, #extension-install),
-    #dump #dump-content > :is(.a-work, .dump-status-card),
-    #epf .epf-instructions
-  ) { padding: 15px; }
+  body:has(#start) { --card-inset: 15px; }
 }
 
 .client-lead { color: var(--ink-muted); }
@@ -1174,13 +1179,14 @@ body:has(#start) #clients .client-panel { display: block; }
 body:has(#start) #clients .clients { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 body:has(#start) #clients .client-aside {
   grid-area: auto;
-  padding: 14px;
+  padding: var(--client-inset);
   border: 1px solid var(--hairline);
   border-radius: 10px;
   background: var(--surface);
 }
 .client-aside .client:last-child { padding-bottom: 0; }
-.client.disclosure { --client-inset: clamp(15px, 3vw, 24px); padding: 0; background: var(--surface); }
+#clients, .client.disclosure { --client-inset: clamp(15px, 3vw, 24px); }
+.client.disclosure { padding: 0; background: var(--surface); }
 .client.disclosure > summary { background: var(--surface); }
 .client.disclosure[open] > summary { box-shadow: 0 1px 0 var(--hairline); }
 body:has(#start) #clients .client-head { margin: 0; }
