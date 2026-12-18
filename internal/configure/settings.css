@@ -428,7 +428,7 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
     color: var(--ink);
     font: inherit;
   }
-  select.form-input option:checked { color: var(--brand-text); font-weight: 650; }
+  select.form-input option:checked { color: var(--brand-text); }
   select.form-input option:hover, select.form-input option:focus { background: var(--brand-soft); }
   select.form-input option:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
   @media (forced-colors: none) {
@@ -472,7 +472,7 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
   cursor: pointer;
 }
 .select-panel [role="option"]::before { content: ""; flex: 0 0 14px; }
-.select-panel [aria-selected="true"] { color: var(--brand-text); font-weight: 650; }
+.select-panel [aria-selected="true"] { color: var(--brand-text); }
 .select-panel [aria-selected="true"]::before { content: "✓" / ""; }
 .select-panel [aria-disabled="true"] { color: var(--ink-muted); opacity: .6; cursor: not-allowed; }
 .select-panel [role="option"]:hover:not([aria-disabled="true"]),

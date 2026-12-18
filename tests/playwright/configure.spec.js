@@ -5486,6 +5486,29 @@ async function expectSelectChevron(control, open, animated) {
   })).toEqual(['""', "solid", "solid", 7, direction * 7, animated ? "0.2s" : "0s"]);
 }
 
+async function expectStableDumpChoice(select, confirm) {
+  const frames = await select.evaluateHandle(node => {
+    const panel = document.getElementById(`${node.id}-choices`);
+    const http = node.querySelector('option[value="http"]');
+    const row = panel ? panel.children[http.index] : http;
+    function measure() {
+      const style = panel ? getComputedStyle(panel) : getComputedStyle(node, "::picker(select)");
+      return {opacity: Number(style.opacity), menu: parseFloat(style.height), row: row.getBoundingClientRect().height};
+    }
+    const frames = {open: measure()};
+    node.addEventListener("change", () => requestAnimationFrame(() => { frames.closing = measure(); }), {once: true});
+    return frames;
+  });
+  await confirm();
+  await expect(select).toHaveValue("http");
+  await select.page().waitForFunction(samples => samples.closing, frames);
+  const {open, closing} = await frames.jsonValue();
+  await frames.dispose();
+  expect(closing.opacity).toBeGreaterThan(0);
+  expect(Math.abs(closing.row - open.row)).toBeLessThan(1);
+  expect(Math.abs(closing.menu - open.menu)).toBeLessThan(1);
+}
+
 test("select menus open gently and generated stdio stays readable", async ({page}, testInfo) => {
   test.setTimeout(75_000);
   const home = await mkdtemp(join(tmpdir(), "mcp-select-stdio-"));
@@ -5593,8 +5616,8 @@ test("select menus open gently and generated stdio stays readable", async ({page
     await expect(select).toHaveValue("offline");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("Enter");
-    await expect(select).toHaveValue("http");
+    await expectSelectChevron(select, true, true);
+    await expectStableDumpChoice(select, () => page.keyboard.press("Enter"));
     await page.emulateMedia({reducedMotion: "reduce"});
     await select.click();
     await expect(page.locator("#dump-mode:open")).toBeVisible();
@@ -6650,15 +6673,20 @@ test("fallback select menus share styling and keep the form values in every sect
       await expect(control).toHaveAttribute("aria-expanded", "false");
       await expect(control).not.toHaveAttribute("aria-activedescendant", /.+/);
       await expectSelectChevron(control, false, animated);
+      expect(await paint(control)).toEqual(focused);
+      await expect(original).toHaveValue(before);
       if (animated) {
         expect(await page.evaluate(() => {
           cancelAnimationFrame(window.menuFrame);
           return window.fades;
         })).toEqual({opening: true, closing: true, fold: true, unfold: true});
+        await control.click();
+        await expectSelectChevron(control, true, true);
+        await expectStableDumpChoice(original, () => panel.getByRole("option", {name: "Выгрузка и подключение по HTTP"}).click());
+        await expect(panel).toBeHidden();
+        await expect(control).toBeFocused();
         await page.emulateMedia({reducedMotion: "reduce"});
       }
-      expect(await paint(control)).toEqual(focused);
-      await expect(original).toHaveValue(before);
     };
     for (const [width, height, theme] of [[1920, 1080, "light"], [390, 844, "dark"]]) {
       await page.setViewportSize({width, height});
