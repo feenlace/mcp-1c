@@ -139,7 +139,7 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
 #connection-method[open] .connection-change::after { transform: translateY(2px) rotate(225deg); }
 #connection-mode-note { margin: 0 0 14px; }
 #connection-source-link { justify-self: start; }
-.plugin-note { margin-inline-start: 26px; }
+.plugin-note { margin-inline-start: 43px; }
 #settings :is(#base, #name) { scroll-margin-block-start: 26px; }
 .button-text { color: var(--brand-text); background: transparent; }
 .button-text:hover:not(:disabled) { background: var(--brand-soft); }

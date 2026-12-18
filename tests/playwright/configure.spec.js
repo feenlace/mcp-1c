@@ -1987,8 +1987,8 @@ test("edit and reuse a connection to a native publication", async ({page, contex
     await expect(sourceStatus).toBeHidden();
     await expect(page.locator("#service-source-state")).toHaveText("Подключение по HTTP не настроено");
     await expect(page.locator("#mcp-ready")).toHaveText("Готова принимать подключения");
-    await expect(page.getByLabel("Таймаут запроса к 1С, с")).toHaveValue("300");
-    await expect(page.getByLabel("Максимальный размер ответа 1С, МБ")).toHaveValue("128");
+    await expect(page.getByLabel("Таймаут запроса к 1С, с", {exact: true})).toHaveValue("300");
+    await expect(page.getByLabel("Максимальный размер ответа 1С, МБ", {exact: true})).toHaveValue("128");
     await expect(page.locator("#applied-group")).toBeHidden();
     const name = page.getByLabel("Название подключения");
     const address = page.getByLabel("Адрес сервиса 1С");
@@ -2034,8 +2034,8 @@ test("edit and reuse a connection to a native publication", async ({page, contex
     await secret.fill(password);
     await probe(page);
     await expect(summary).toContainText(configurationName, {timeout: 10_000});
-    const timeout = page.getByLabel("Таймаут запроса к 1С, с");
-    const maxResponse = page.getByLabel("Максимальный размер ответа 1С, МБ");
+    const timeout = page.getByLabel("Таймаут запроса к 1С, с", {exact: true});
+    const maxResponse = page.getByLabel("Максимальный размер ответа 1С, МБ", {exact: true});
     await page.locator("#connection-advanced > summary").click();
     await timeout.fill("9223372036854775807");
     await maxResponse.fill("9223372036854775807");
@@ -2086,7 +2086,7 @@ test("edit and reuse a connection to a native publication", async ({page, contex
     editors.push(editor);
     await openEditor(page, editor.launcher);
     await expect(name).toHaveValue("Учебная база");
-    await expect(page.getByLabel("Таймаут запроса к 1С, с")).toHaveValue("17");
+    await expect(page.getByLabel("Таймаут запроса к 1С, с", {exact: true})).toHaveValue("17");
     await expect(page.locator("#saved-label")).toHaveText("Сохранённое подключение применено");
     await expect(page.locator("#saved-settings [data-profile-timeout]")).toHaveText("17 с");
     await expect(page.locator("#saved-settings [data-profile-size]")).toHaveText("8 МБ");
@@ -4246,8 +4246,8 @@ test("source choices keep drafts and reveal invalid advanced settings", async ({
     const address = page.getByLabel("Адрес сервиса 1С");
     const advanced = page.locator("#connection-advanced");
     const summary = advanced.locator("summary");
-    const timeout = page.getByLabel("Таймаут запроса к 1С, с");
-    const maxResponse = page.getByLabel("Максимальный размер ответа 1С, МБ");
+    const timeout = page.getByLabel("Таймаут запроса к 1С, с", {exact: true});
+    const maxResponse = page.getByLabel("Максимальный размер ответа 1С, МБ", {exact: true});
     const sourceActions = [];
     page.on("request", request => {
       if (request.method() === "POST" && /\/(epf|dump-action|save|probe)$/.test(new URL(request.url()).pathname)) sourceActions.push(request.url().split("/").at(-1));
@@ -4324,15 +4324,21 @@ test("source choices keep drafts and reveal invalid advanced settings", async ({
         await expect(advanced).toHaveJSProperty("open", true);
         expect(await layout()).toEqual(closed);
         if (width === 1366) {
+          const timeoutHelp = advanced.locator('[aria-controls="timeout-help"]');
+          const sizeHelp = advanced.locator('[aria-controls="max-response-help"]');
+          for (const control of [timeoutHelp, timeout, sizeHelp, maxResponse]) {
+            await page.keyboard.press("Tab");
+            await expect(control).toBeFocused();
+          }
+          for (const control of [sizeHelp, timeout, timeoutHelp, summary]) {
+            await page.keyboard.press("Shift+Tab");
+            await expect(control).toBeFocused();
+          }
+          await page.keyboard.press("Tab");
+          await expect(timeoutHelp).toBeFocused();
           await page.keyboard.press("Tab");
           await expect(timeout).toBeFocused();
-          await page.keyboard.press("Tab");
-          await expect(maxResponse).toBeFocused();
           await page.keyboard.press("Shift+Tab");
-          await page.keyboard.press("Shift+Tab");
-          await expect(summary).toBeFocused();
-          await page.keyboard.press("Tab");
-          await expect(timeout).toBeFocused();
           await page.keyboard.press("Shift+Tab");
           await page.locator(".workspace").evaluate((node, scrollTop) => { node.scrollTop = scrollTop; }, closed.scrollTop);
         }
@@ -5165,6 +5171,8 @@ test("keep controls accessible and animate client disclosures", async ({page, br
         expect(themeBox.height).toBeGreaterThanOrEqual(40);
         const boxes = await Promise.all([noPassword, marketplace].map(box => box.boundingBox()));
         expect(boxes.map(box => [box.width, box.height])).toEqual([[33, 20], [33, 20]]);
+        const caption = await page.locator("#connection-marketplace .label-text").boundingBox();
+        expect((await page.locator(".plugin-note").boundingBox()).x).toBeCloseTo(caption.x, 0);
         for (const box of [noPassword, marketplace]) await expect(box).toHaveCSS("flex-shrink", "0");
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
         await page.mouse.move(0, 0);
@@ -12844,6 +12852,7 @@ exit 9
     expect((await a.call("register_schema", {...register, manifest_path: "combined.json"})).error).toBe(false);
     await expect(stat(join(dump, "combined.json"))).rejects.toMatchObject({code: "ENOENT"});
     expect((await readFile(join(project, "combined.json"), "utf8"))).toContain("owned.xsd");
+    await page.locator("#project-designer-options > summary").click();
     await page.getByLabel("Разрешить общей службе сборку справки").check();
     await save();
     await expect(page.locator("#project-active-build")).toHaveText("Сборка выключена");
@@ -12890,6 +12899,7 @@ exit 9
       await expect.poll(() => stat(nativeReceipt).then(() => true, () => false)).toBe(true);
       await rename(fileDB, join(home, "unavailable-file-db"));
     }
+    await page.locator("#project-designer-options > summary").click();
     const sharedWrite = page.getByLabel("Разрешить общей службе запись в проект");
     const sharedBuild = page.getByLabel("Разрешить общей службе сборку справки");
     await expect(sharedBuild).toBeChecked();
