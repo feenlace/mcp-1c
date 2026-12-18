@@ -9,8 +9,12 @@ import (
 )
 
 func TestIssue106PathDiagnostics(t *testing.T) {
+	absolute, err := filepath.Abs(filepath.Join("private", "secret"))
+	if err != nil || !filepath.IsAbs(absolute) {
+		t.Fatalf("cannot construct absolute path: %v", err)
+	}
 	cases := []struct{ value, reason string }{
-		{filepath.Join(string(filepath.Separator), "private", "secret"), "absolute"},
+		{absolute, "absolute"},
 		{"../secret", "traversal"}, {"./secret", "canonical"}, {"a//secret", "canonical"},
 		{"a/../secret", "canonical"}, {`sub\secret`, "forward slash"},
 	}
