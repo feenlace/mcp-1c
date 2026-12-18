@@ -392,6 +392,26 @@ func runtimeExpectTool(t *testing.T, session *mcp.ClientSession, tool string, ar
 	}
 }
 
+func TestBuiltDirectResponseSizeByteRange(t *testing.T) {
+	binary := os.Getenv("MCP_1C_TEST_BINARY")
+	if binary == "" || strconv.IntSize < 64 {
+		t.Skip("requires MCP_1C_TEST_BINARY and a 64-bit int")
+	}
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"name":"ByteRangeFixture","version":"0.4.10"}`)
+	}))
+	defer target.Close()
+	for _, size := range []string{"8796093022207", "8796093022208"} {
+		t.Run(size, func(t *testing.T) {
+			cmd := isolatedCommand(binary, t.TempDir(), "--base", target.URL+"/owned/hs/mcp", "--max-response-size", size)
+			cmd.Env = append(cmd.Env, "MCP_1C_MAX_RESPONSE_SIZE=257")
+			session := runtimeConnect(t, &mcp.CommandTransport{Command: cmd}, "direct-size")
+			runtimeExpectTool(t, session, "get_configuration_info", nil, "ByteRangeFixture", false)
+		})
+	}
+}
+
 type runtimeClientView struct {
 	Name, Last, Passport string
 	Sessions, Active     int

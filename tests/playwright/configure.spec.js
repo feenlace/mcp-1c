@@ -1900,7 +1900,13 @@ test("compose a settings window from a separate Go module", async ({page}) => {
     await page.goForward();
     await expect(second).toBeFocused();
 
-    const choice = page.getByRole("checkbox", {name: "Хранить <черновик>"});
+    const choice = page.getByRole("switch", {name: "Хранить <черновик>"});
+    await expect(choice).toHaveAttribute("type", "checkbox");
+    expect(await page.evaluate(async () => {
+      const {createSwitch} = await import("/ui.js");
+      const input = createSwitch();
+      return [input.type, input.getAttribute("role"), input.checked];
+    })).toEqual(["checkbox", "switch", false]);
     await expect(choice).not.toBeChecked();
     await choice.check();
     await page.getByRole("button", {name: "Сохранить"}).click();
@@ -1988,7 +1994,7 @@ test("edit and reuse a connection to a native publication", async ({page, contex
     const address = page.getByLabel("Адрес сервиса 1С");
     const user = page.getByLabel("Логин", {exact: true});
     const secret = page.getByLabel("Пароль", {exact: true});
-    const noPassword = page.getByRole("checkbox", {name: "Подключаться без пароля"});
+    const noPassword = page.getByRole("switch", {name: "Подключаться без пароля"});
     await expect(secret).not.toHaveAttribute("aria-describedby", /\bpassword-hint\b/);
     await save(page);
     await expect(name).toBeFocused();
@@ -2239,7 +2245,7 @@ test("ignore an older overview and keep inactive clients’ history inspectable"
       await openSection(page, "connection");
       await page.getByLabel("Название подключения").fill("Учебная база");
       await page.getByLabel("Адрес сервиса 1С").fill("http://127.0.0.1:1/1c/hs/mcp-1c");
-      await page.getByRole("checkbox", {name: "Подключаться без пароля"}).check();
+      await page.getByRole("switch", {name: "Подключаться без пароля"}).check();
       await save(page);
       await expect(page.locator("#saved-label")).toHaveText("Сохранённое подключение применено");
     } finally {
@@ -2628,6 +2634,61 @@ test("service Stop confirms once and cancellation leaves the running editor alon
     await openSection(page, "service");
     await expect(page.locator("#mcp-ready")).toHaveText("Готова принимать подключения");
     await expect(page.locator("#saved-settings [data-profile-base]")).toHaveText(savedURL);
+  } finally {
+    if (editor) await stopEditor(editor.app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
+test("recent service events scroll independently of the refresh button", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-recent-events-"));
+  let editor;
+  try {
+    editor = await startEditor(home);
+    await openEditor(page, editor.launcher, editor.app);
+    await openSection(page, "service");
+    await page.setViewportSize({width: 320, height: 568});
+    await page.locator("#diagnostics-title").click();
+    const refresh = page.getByRole("button", {name: "Обновить журнал"});
+    const events = page.getByRole("list", {name: "Последние события"});
+    await expect(events).toContainText("Запуск службы");
+    let count = 12;
+    await page.route("**/diagnostics", async route => {
+      if (count === null) return route.fulfill({status: 503});
+      const response = await route.fetch();
+      const json = await response.json();
+      json.Diagnostics.Recent = Array(count).fill({...json.Diagnostics.Recent[0], operation: "x".repeat(90)});
+      await route.fulfill({response, json});
+    });
+    await refresh.click();
+    await expect(events.locator("li")).toHaveCount(12);
+    await expect(refresh).toBeEnabled();
+    await refresh.press("Tab");
+    await expect(events).toBeFocused();
+    expect(await events.evaluate(list => list.clientHeight <= 180 && list.scrollHeight > list.clientHeight &&
+      list.scrollWidth === list.clientWidth)).toBe(true);
+    await expect(events).toHaveCSS("outline-style", "solid");
+    const top = (await refresh.boundingBox()).y;
+    await events.press("End");
+    await expect.poll(() => events.evaluate(list => list.scrollTop)).toBeGreaterThan(0);
+    await expect(refresh).toBeInViewport();
+    expect((await refresh.boundingBox()).y).toBeCloseTo(top, 0);
+    const open = page.getByRole("link", {name: "Открыть журнал", exact: true});
+    await events.press("Tab");
+    await expect(open).toBeFocused();
+    count = 0;
+    await refresh.click();
+    await expect(events).toBeHidden();
+    await expect(page.locator("#diagnostics-recent-state")).toHaveText("В журнале пока нет событий.");
+    await refresh.press("Tab");
+    await expect(open).toBeFocused();
+    count = null;
+    await refresh.click();
+    await expect(page.locator("#diagnostics-recent-state")).toContainText("Не удалось прочитать");
+    await page.unroute("**/diagnostics");
+    await refresh.click();
+    await expect(events.locator("li")).toHaveCount(1);
+    expect(await events.evaluate(list => list.clientHeight < 180 && list.scrollHeight === list.clientHeight)).toBe(true);
   } finally {
     if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
@@ -3076,7 +3137,10 @@ test("return to the running service, retry the same port and keep editor actions
     await retryWarning.getByRole("button", {name: "Закрыть уведомление"}).click();
     const occupiedPage = await page.request.get(page.url());
     const occupiedHTML = await occupiedPage.text();
-    expect(occupiedHTML).toContain('<code id="mcp-endpoint"></code>');
+    const occupiedEndpoint = await page.evaluate(html =>
+      new DOMParser().parseFromString(html, "text/html").querySelector("#mcp-endpoint")?.textContent,
+      occupiedHTML);
+    expect(occupiedEndpoint).toBe("");
     expect(occupiedHTML.match(/id="mcp-support-issue">([^<]*)/)[1]).toContain("Проверьте, свободен ли порт.");
     await openSection(page, "clients");
     await page.locator(".service-instructions summary").click();
@@ -4317,7 +4381,7 @@ test("source choices keep drafts and reveal invalid advanced settings", async ({
     await expect(timeout).toBeFocused();
     await timeout.fill("17");
     await maxResponse.fill("8");
-    await page.getByRole("checkbox", {name: "Подключаться без пароля"}).check();
+    await page.getByRole("switch", {name: "Подключаться без пароля"}).check();
     await save(page);
     await expect(page.locator("#status")).toContainText("Настройки подключения сохранены. Связь с 1С не проверена.");
     await stopEditor(editor.app);
@@ -5055,8 +5119,8 @@ test("keep controls accessible and animate client disclosures", async ({page, br
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await expect(theme).toHaveAttribute("aria-pressed", "true");
 
-    const noPassword = page.getByRole("checkbox", {name: "Подключаться без пароля"});
-    const marketplace = page.getByRole("checkbox", {name: "Разрешить плагинам Codex и Claude Code использовать это подключение"});
+    const noPassword = page.getByRole("switch", {name: "Подключаться без пароля"});
+    const marketplace = page.getByRole("switch", {name: "Разрешить плагинам Codex и Claude Code использовать это подключение"});
     const password = page.getByLabel("Пароль", {exact: true});
     await expect(noPassword).toHaveAttribute("name", "no-password");
     await expect(marketplace).toHaveAttribute("name", "use-in-marketplace");
@@ -5100,7 +5164,7 @@ test("keep controls accessible and animate client disclosures", async ({page, br
         expect(themeBox.width).toBeGreaterThanOrEqual(40);
         expect(themeBox.height).toBeGreaterThanOrEqual(40);
         const boxes = await Promise.all([noPassword, marketplace].map(box => box.boundingBox()));
-        expect(boxes.map(box => [box.width, box.height])).toEqual([[16, 16], [16, 16]]);
+        expect(boxes.map(box => [box.width, box.height])).toEqual([[33, 20], [33, 20]]);
         for (const box of [noPassword, marketplace]) await expect(box).toHaveCSS("flex-shrink", "0");
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
         await page.mouse.move(0, 0);
@@ -5297,7 +5361,7 @@ test("disclosure arrows follow the first line across service and nested settings
     await page.emulateMedia({reducedMotion: "reduce"});
     await page.getByLabel("Название подключения").fill("Учебное подключение");
     await page.getByLabel("Адрес сервиса 1С").fill("http://127.0.0.1:1/training/hs/mcp-1c");
-    await page.getByRole("checkbox", {name: "Подключаться без пароля"}).check();
+    await page.getByRole("switch", {name: "Подключаться без пароля"}).check();
     await save(page);
     for (const theme of ["light", "dark"]) {
       await page.emulateMedia({colorScheme: theme});
@@ -6793,6 +6857,7 @@ test("native select menus and checkboxes keep keyboard actions in their forms", 
     const checkboxes = page.locator('label.checkbox > input[type="checkbox"], label.toggle > input[type="checkbox"]');
     await expect(checkboxes).toHaveCount(9);
     expect(await checkboxes.evaluateAll(inputs => inputs.every(input => input.labels[0]?.querySelector("span")))).toBe(true);
+    for (const input of await checkboxes.all()) await expect(input).toHaveRole("switch");
     const firstLineAlignment = control => control.evaluate(input => {
       const text = input.labels[0].querySelector("span");
       const textBox = text.getBoundingClientRect();
@@ -6809,6 +6874,7 @@ test("native select menus and checkboxes keep keyboard actions in their forms", 
     expect(multiline.offset).toBeLessThan(1);
     await expect(page.locator("#project-shared-build")).toBeDisabled();
     await openSection(page, "service");
+    if (!await page.locator("#diagnostics").evaluate(node => node.open)) await page.locator("#diagnostics-title").click();
     const debug = page.locator("#diagnostics-debug");
     await expect(debug).toHaveRole("switch");
     await expect(debug).toHaveAccessibleName("Подробный файловый журнал");
@@ -7174,7 +7240,7 @@ test("space EPF and service groups in real local states", async ({page}, testInf
     const profileURL = `http://127.0.0.1:1/${"long-path-segment-".repeat(4)}/hs/mcp-1c`;
     await page.getByLabel("Название подключения").fill(profileName);
     await page.getByLabel("Адрес сервиса 1С").fill(profileURL);
-    await page.getByRole("checkbox", {name: "Подключаться без пароля"}).check();
+    await page.getByRole("switch", {name: "Подключаться без пароля"}).check();
     await save(page);
     await expect(page.locator("#summary")).toContainText("Связь с 1С не проверена");
     await openSection(page, "service");
@@ -8139,7 +8205,7 @@ test("client cards and settings shell stay spacious and usable on desktop and na
     await expect(page.locator("#clients h1")).toHaveCount(1);
     await page.getByLabel("Название подключения").fill("Учебная база");
     await page.getByLabel("Адрес сервиса 1С").fill("http://127.0.0.1:1/hs/mcp-1c");
-    await page.getByRole("checkbox", {name: "Подключаться без пароля"}).check();
+    await page.getByRole("switch", {name: "Подключаться без пароля"}).check();
     await save(page);
     await expect(page.locator("#summary")).toContainText("Связь с 1С не проверена");
     await openSection(page, "service");
@@ -11008,6 +11074,8 @@ test("journal refresh remains fully visible after the notice stack grows", async
 
     const openJournal = page.getByRole("link", {name: "Открыть журнал", exact: true});
     await whileReading(() => refresh.press("Enter"), async () => {
+      await page.keyboard.press("Tab");
+      await expect(page.locator("#diagnostics-events")).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(openJournal).toBeFocused();
     });

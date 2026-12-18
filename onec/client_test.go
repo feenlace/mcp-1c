@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -163,6 +164,21 @@ func TestClientOptions(t *testing.T) {
 	}
 	if c2.HTTPClient.Timeout != DefaultRequestTimeout {
 		t.Errorf("expected default timeout kept on zero option, got %s", c2.HTTPClient.Timeout)
+	}
+}
+
+func TestClientResponseSizeByteRange(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("every positive int on this platform fits when converted to bytes")
+	}
+	last := int64(8796093022207)
+	c := NewClient("http://localhost", "", "", WithMaxResponseSize(int(last)))
+	if c.maxResponseSize != last*mib || c.maxResponseSize+1 <= 0 {
+		t.Fatalf("last valid size: got %d bytes", c.maxResponseSize)
+	}
+	c = NewClient("http://localhost", "", "", WithMaxResponseSize(257), WithMaxResponseSize(int(last+1)))
+	if c.maxResponseSize != 257*mib {
+		t.Fatalf("invalid option replaced previous valid size: got %d bytes", c.maxResponseSize)
 	}
 }
 

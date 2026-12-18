@@ -92,6 +92,14 @@ func TestLoadMaxResponseSize(t *testing.T) {
 			t.Errorf("expected default %d on zero value, got %d", DefaultMaxResponseSizeMiB, cfg.MaxResponseSizeMiB)
 		}
 	})
+
+	t.Run("byte overflow is not an explicit override", func(t *testing.T) {
+		t.Setenv("MCP_1C_MAX_RESPONSE_SIZE", "8796093022208")
+		cfg := Load(os.Getenv)
+		if cfg.MaxResponseSizeMiB != DefaultMaxResponseSizeMiB || cfg.MaxResponseSizeExplicit {
+			t.Errorf("invalid size retained: size=%d explicit=%t", cfg.MaxResponseSizeMiB, cfg.MaxResponseSizeExplicit)
+		}
+	})
 }
 
 func TestLoadRequestTimeout(t *testing.T) {

@@ -312,9 +312,9 @@ func main() {
 	if *password != "" {
 		cfg.Password = *password
 	}
-	if _, valid := config.ResponseSizeMiB(strconv.Itoa(*maxResponseSize)); valid || (*profileName == "" && *maxResponseSize > 0) {
-		cfg.MaxResponseSizeMiB = *maxResponseSize
-		cfg.MaxResponseSizeExplicit = valid
+	if size, ok := config.ResponseSizeMiB(strconv.Itoa(*maxResponseSize)); ok {
+		cfg.MaxResponseSizeMiB = size
+		cfg.MaxResponseSizeExplicit = true
 	}
 	if d, ok := config.RequestTimeoutSeconds(strconv.Itoa(*requestTimeout)); ok {
 		cfg.RequestTimeout = d

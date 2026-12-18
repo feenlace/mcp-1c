@@ -651,14 +651,16 @@
     <details class="disclosure" id="diagnostics">
       <summary id="diagnostics-title">Журнал службы</summary>
       <div class="diagnostics-body">
-      <div class="action-panel"><p class="hint" id="diagnostics-refresh-status" role="status" hidden></p></div>
-      <div class="diagnostics-heading">
-        <h2>Последние события</h2>
-        <button class="button button-secondary" id="diagnostics-refresh" type="button">Обновить журнал</button>
+      <div class="status-block">
+        <div class="action-panel"><p class="hint" id="diagnostics-refresh-status" role="status" hidden></p></div>
+        <div class="diagnostics-heading">
+          <h2 id="diagnostics-events-title">Последние события</h2>
+          <button class="button button-secondary" id="diagnostics-refresh" type="button">Обновить журнал</button>
+        </div>
+        <div class="action-panel"><p class="hint" id="diagnostics-recent-state" role="status">Уточняем последние события…</p></div>
+        <div class="action-panel"><ul class="diagnostics-events" id="diagnostics-events" role="list" aria-labelledby="diagnostics-events-title" tabindex="0" hidden></ul></div>
+        <div class="action-panel"><p class="error" id="diagnostics-issue" role="alert" {{if not .Diagnostics.Issue}}hidden{{end}}>{{.Diagnostics.Issue}}</p></div>
       </div>
-      <div class="action-panel"><p class="hint" id="diagnostics-recent-state" role="status">Уточняем последние события…</p></div>
-      <div class="action-panel"><ul class="diagnostics-events" id="diagnostics-events" aria-label="Последние события" hidden></ul></div>
-      <div class="action-panel"><p class="error" id="diagnostics-issue" role="alert" {{if not .Diagnostics.Issue}}hidden{{end}}>{{.Diagnostics.Issue}}</p></div>
       <div class="action-panel"><p class="hint" id="diagnostics-copy-status" role="status" hidden></p></div>
       <div class="actions">
         <a class="button button-primary" id="diagnostics-open" href="/service-log" target="_blank" rel="noopener" {{if not .Diagnostics.CanRead}}hidden{{end}}>Открыть журнал</a>
@@ -967,7 +969,7 @@
                 </div>
               </fieldset>
               </div>
-              <label class="toggle"><input id="stdio-use-dump" type="checkbox" name="use-dump"><span><span class="label-text" id="stdio-dump-label">Подключить сохранённую выгрузку</span></span></label>
+              <label class="toggle"><input id="stdio-use-dump" type="checkbox" role="switch" name="use-dump"><span><span class="label-text" id="stdio-dump-label">Подключить сохранённую выгрузку</span></span></label>
               <p id="stdio-dump-path" class="hint stdio-path{{if .Dump.Choice.Path}} displayed-value{{end}}">{{if .Dump.Choice.Path}}{{.Dump.Choice.Path}}{{else}}Выгрузка не выбрана{{end}}</p>
               <p id="stdio-dump-unavailable" class="hint" hidden>Сохранённая папка недоступна. Подключите её ещё раз в разделе <a href="{{if $.ChatRoute}}/chat{{end}}/dump" data-start-route>«Выгрузка»</a>.</p>
               <div class="field">
@@ -987,7 +989,7 @@
                   <dt>Файловая база 1С для проверки</dt><dd class="displayed-value" id="stdio-native-file-db"></dd>
                   <dt>Папка для готового файла EPF или ERF</dt><dd class="displayed-value" id="stdio-native-output"></dd>
                 </dl>
-                <label class="toggle"><input type="checkbox" name="native" disabled aria-describedby="stdio-native-help"><span><span class="label-text">Разрешить сборку справки отдельному клиенту</span></span></label>
+                <label class="toggle"><input type="checkbox" role="switch" name="native" disabled aria-describedby="stdio-native-help"><span><span class="label-text">Разрешить сборку справки отдельному клиенту</span></span></label>
                 <p class="hint" id="stdio-native-help">При явном запросе patch_and_check показанный Конфигуратор соберёт обработку или отчёт со справкой. Используйте доверенный Конфигуратор и отдельную тестовую базу.</p>
               </div>
               </div>
@@ -1000,7 +1002,7 @@
                   <option value="quiet" {{if eq .Diagnostics.Settings.Verbosity "quiet"}}selected{{end}}>Только ошибки</option>
                 </select>
               </div>
-              <label class="toggle"><input type="checkbox" name="debug" {{if .Diagnostics.Settings.Debug}}checked{{end}}><span><span class="label-text">Подробный файловый журнал этого процесса</span></span></label>
+              <label class="toggle"><input type="checkbox" role="switch" name="debug" {{if .Diagnostics.Settings.Debug}}checked{{end}}><span><span class="label-text">Подробный файловый журнал этого процесса</span></span></label>
               <div class="action-panel"><p id="stdio-error" class="error" role="alert" hidden></p></div>
               <button class="button button-primary" type="submit">Подготовить запись stdio</button>
             </fieldset>
@@ -1168,7 +1170,7 @@
               <p id="project-root-error" class="field-error" hidden></p>
               <p id="project-root-help" class="hint">Сохраните папку проекта, чтобы проверить исходники или добавить справку. Для подключения к 1С и индексации проект не нужен. При подключённой выгрузке MCP берёт метаданные и код из неё.</p>
             </div>
-            <label class="toggle"><input id="project-shared-write" type="checkbox" name="shared-write" {{if .Saved.SharedWrite}}checked{{end}}><span><span class="label-text">Разрешить общей службе запись в проект</span></span></label>
+            <label class="toggle"><input id="project-shared-write" type="checkbox" role="switch" name="shared-write" {{if .Saved.SharedWrite}}checked{{end}}><span><span class="label-text">Разрешить общей службе запись в проект</span></span></label>
             <p class="hint">После перезапуска это разрешение действует для всех клиентов общей службы. У клиента stdio свои настройки доступа.</p>
             <details class="disclosure" id="project-designer-options">
               <summary>Проверка сборки обработки или отчёта со справкой</summary>
@@ -1198,7 +1200,7 @@
                   </div>
                   <p class="hint">Выберите существующую папку вне папки проекта. Сборка создаст в ней новый файл.</p>
                 </div>
-                <label class="toggle"><input id="project-shared-build" type="checkbox" name="shared-build" {{if .Saved.SharedBuild}}checked{{end}} {{if not .Saved.SharedWrite}}disabled{{end}}><span><span class="label-text">Разрешить общей службе сборку справки</span></span></label>
+                <label class="toggle"><input id="project-shared-build" type="checkbox" role="switch" name="shared-build" {{if .Saved.SharedBuild}}checked{{end}} {{if not .Saved.SharedWrite}}disabled{{end}}><span><span class="label-text">Разрешить общей службе сборку справки</span></span></label>
                 <p class="hint">Оставьте все три пути пустыми, если проверка сборки не нужна. Для сборки укажите все три и выберите доверенный Конфигуратор. Открытие справки проверяется в 1С.</p>
                 <div class="action-panel"><p id="project-native-error" class="error" role="alert" tabindex="-1" hidden></p></div>
               </div>

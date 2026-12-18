@@ -789,8 +789,16 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-#diagnostics-preview:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-.diagnostics-events { margin-block: 14px 0; padding-inline-start: 22px; overflow-wrap: anywhere; }
+:is(#diagnostics-preview, #diagnostics-events):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+#diagnostics #diagnostics-events {
+  max-block-size: 180px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overflow-wrap: anywhere;
+  margin-block: 8px 0;
+  padding: 0;
+  list-style: none;
+}
 
 #epf-expert { margin-block-start: 24px; }
 #epf-options { padding: 12px; }
@@ -813,7 +821,6 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .epf-state > :not([hidden]) ~ .action-panel #epf-error { margin-block: 10px 0; }
 #diagnostics-technical + form { margin-top: 16px; }
 #diagnostics-technical #diagnostics-preview { margin: 0; border: 0; border-radius: 0 0 9px 9px; }
-#diagnostics .diagnostics-events { margin-block: 0; }
 
 /* The Open edition uses the frame and setup sheet from the selected start design. */
 body:has(#start) {

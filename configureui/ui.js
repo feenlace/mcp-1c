@@ -4,6 +4,13 @@ const csrf = document.querySelector('meta[name="csrf-token"]').content;
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 let chosenTheme = document.documentElement.dataset.theme;
 
+export function createSwitch() {
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.setAttribute("role", "switch");
+  return input;
+}
+
 const toastHost = document.getElementById("action-toasts");
 const toastCounter = toastHost?.querySelector("#toast-queue-count");
 const toastList = toastHost?.querySelector("#toast-list") ?? toastHost;

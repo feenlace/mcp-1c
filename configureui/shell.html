@@ -42,7 +42,7 @@
 </body>
 </html>
 
-{{define "checkbox"}}<label class="checkbox"><input type="checkbox" name="{{.Name}}" id="{{.ID}}"{{if .Checked}} checked{{end}}><span><span class="label-text">{{.Label}}</span></span></label>{{end}}
+{{define "checkbox"}}<label class="checkbox"><input type="checkbox" role="switch" name="{{.Name}}" id="{{.ID}}"{{if .Checked}} checked{{end}}><span><span class="label-text">{{.Label}}</span></span></label>{{end}}
 
 {{define "epf-origin-help"}}В веб-клиенте скопируйте из адресной строки схему, имя сервера и порт, если он указан. Например, для https://server.example:8443/base/ укажите https://server.example:8443. Для настольной 1С оставьте поле пустым.{{end}}
 

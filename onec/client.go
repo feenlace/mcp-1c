@@ -69,10 +69,11 @@ type Client struct {
 type Option func(*Client)
 
 // WithMaxResponseSize задаёт лимит размера ответа 1С в мебибайтах (MiB).
-// Значения <= 0 игнорируются — используется DefaultMaxResponseSizeMiB.
+// Неположительные размеры и размеры без места для проверочного байта
+// игнорируются, сохраняя ранее заданный лимит или значение по умолчанию.
 func WithMaxResponseSize(mibLimit int) Option {
 	return func(c *Client) {
-		if mibLimit > 0 {
+		if mibLimit > 0 && int64(mibLimit) <= (1<<63-2)/mib {
 			c.maxResponseSize = int64(mibLimit) * mib
 		}
 	}

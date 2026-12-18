@@ -49,9 +49,9 @@ func Load(getenv func(string) string) *Config {
 	// MCP_1C_MAX_RESPONSE_SIZE задаётся в мебибайтах (MiB). Некорректные или
 	// неположительные значения игнорируются — остаётся значение по умолчанию.
 	if v := getenv("MCP_1C_MAX_RESPONSE_SIZE"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		if n, ok := ResponseSizeMiB(v); ok {
 			cfg.MaxResponseSizeMiB = n
-			_, cfg.MaxResponseSizeExplicit = ResponseSizeMiB(v)
+			cfg.MaxResponseSizeExplicit = true
 		}
 	}
 	// MCP_1C_REQUEST_TIMEOUT задаётся в секундах. Некорректные или
