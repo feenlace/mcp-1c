@@ -345,6 +345,9 @@ input[role="switch"] {
   [role="switch"]::before { transition: background-color .15s; }
   [role="switch"]::after { transition: transform .15s; }
 }
+@media (prefers-reduced-motion: reduce) {
+  [role="switch"]::before, [role="switch"]::after { transition: none; }
+}
 @media (forced-colors: active) {
   [role="switch"]::before { outline: 1px solid ButtonText; }
   [role="switch"]::after { background: ButtonText; }
@@ -374,17 +377,33 @@ input[role="switch"] {
 }
 .button:active { transform: translateY(1px); }
 .button:disabled { opacity: .5; cursor: wait; }
-.button-primary { background: var(--brand); color: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 10%); }
-.button-primary:hover:not(:disabled) { background: var(--brand-hover); }
-.button-secondary { background: var(--brand-soft); color: var(--brand-text); }
-.button-secondary:hover:not(:disabled) { background: var(--brand-soft-hover); }
-.button-quiet { background: var(--surface); color: var(--ink-muted); border-color: var(--border); }
-.button-quiet:hover:not(:disabled) { background: var(--muted); }
-.button-danger { background: var(--error); color: var(--on-error); }
-.button-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--error) 88%, #000); }
+/* Animate only the hover fraction. Theme and disabled palettes must change as a pair. */
+@property --control-hover {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+.button, #toast-queue-count { --control-hover: 0%; }
+.button:hover:not(:disabled), #toast-queue-count:hover { --control-hover: 100%; }
+.button-primary { background: color-mix(in srgb, var(--brand), var(--brand-hover) var(--control-hover)); color: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 10%); }
+.button-secondary { background: color-mix(in srgb, var(--brand-soft), var(--brand-soft-hover) var(--control-hover)); color: var(--brand-text); }
+.button-quiet { background: color-mix(in srgb, var(--surface), var(--muted) var(--control-hover)); color: var(--ink-muted); border-color: var(--border); }
+.button-danger { background: color-mix(in srgb, var(--error), #000 calc(.12 * var(--control-hover))); color: var(--on-error); }
 #theme[aria-pressed="true"] { background: var(--brand-soft); border-color: var(--brand-text); color: var(--brand-text); }
 #theme { width: 40px; height: 40px; padding: 0; }
 #theme[aria-pressed="false"] .theme-sun, #theme[aria-pressed="true"] .theme-moon { display: none; }
+#theme[aria-pressed="true"] svg { rotate: 45deg; }
+@media (prefers-reduced-motion: no-preference) {
+  .button, #toast-queue-count { transition: --control-hover 100ms ease-out, transform 80ms ease-out, border-color 100ms; }
+  .button:disabled { transition: transform 80ms ease-out, border-color 100ms, opacity 100ms; }
+  .help-trigger { transition: border-color 100ms; }
+  button[data-close-icon]::before { transition: background-color 100ms; }
+  #theme { transition-property: --control-hover, transform, opacity; }
+  #theme.theme-transition svg { transition: rotate 100ms; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .button, #toast-queue-count, .help-trigger, button[data-close-icon]::before, #theme svg { transition: none; }
+}
 .status, .error {
   padding: 11px 13px;
   border: 1px solid var(--hairline);
@@ -430,13 +449,12 @@ input[role="switch"] {
   padding: 2px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface), var(--muted) var(--control-hover));
   color: var(--ink-muted);
   font: 600 12px/16px system-ui, sans-serif;
   pointer-events: auto;
   cursor: pointer;
 }
-#toast-queue-count:hover { background: var(--muted); }
 #toast-list { position: relative; display: flex; flex-direction: column; gap: 8px; scrollbar-width: none; }
 #toast-list::-webkit-scrollbar { display: none; }
 @media (max-width: 760px) {

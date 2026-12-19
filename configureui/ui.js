@@ -652,6 +652,7 @@ showSection(false);
 
 function setTheme() {
   const selected = chosenTheme || (systemTheme.matches ? "dark" : "light");
+  if (document.documentElement.dataset.theme) theme.classList.add("theme-transition");
   document.documentElement.dataset.theme = selected;
   theme.setAttribute("aria-pressed", String(selected === "dark"));
 }
