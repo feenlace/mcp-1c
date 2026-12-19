@@ -31,6 +31,15 @@ func TestNativeQueryReferencesMatchHTTPContract(t *testing.T) {
 		return strings.TrimSpace(text[start:end])
 	}
 	expected := boundary(httpText, "// GET /configuration")
+	// The HTTP-only preparation is outside this block. Only its call and the
+	// resulting constructor argument differ from the EPF query execution.
+	const preparation = "    ТекстДляВыполнения = ПодготовитьТекстЗапросаСЛимитом(ТекстЗапроса, Лимит, Параметры, ВыдатьСсылки);\n"
+	const constructor = "Новый Запрос(ТекстДляВыполнения)"
+	if strings.Count(expected, preparation) != 1 || strings.Count(expected, constructor) != 1 {
+		t.Fatal("expected exactly one HTTP preparation and prepared query constructor")
+	}
+	expected = strings.Replace(expected, preparation, "", 1)
+	expected = strings.Replace(expected, constructor, "Новый Запрос(ТекстЗапроса)", 1)
 	expected = strings.NewReplacer(
 		"Параметры.", "ПараметрыЗапроса.",
 		"ОтветОшибка(400, ОписаниеОшибки());", `ОтветОшибка(400, "native operation refused; check query syntax and native rights");`,

@@ -73,7 +73,7 @@ func QueryTool() *mcp.Tool {
 				},
 				"limit": {
 					"type": "integer",
-					"description": "Максимальное количество строк результата (по умолчанию 100, максимум 1000)"
+					"description": "Максимальное количество строк выдачи (по умолчанию 100, максимум 1000). Запрос может выполниться целиком. Для явного ограничения числа строк результата указывай ПЕРВЫЕ N или TOP N в тексте запроса."
 				},
 				"parameters": {
 					"type": "object",
@@ -287,7 +287,7 @@ func formatQueryResult(r *onec.QueryResult) string {
 	var b strings.Builder
 	b.Grow(len(r.Columns) * len(r.Rows) * 50)
 
-	fmt.Fprintf(&b, "## Результат запроса (%d записей)\n\n", r.Total)
+	fmt.Fprintf(&b, "## Результат запроса (показано строк: %d)\n\n", len(r.Rows))
 
 	if len(r.Columns) == 0 || len(r.Rows) == 0 {
 		b.WriteString("Нет данных.\n")
@@ -324,7 +324,7 @@ func formatQueryResult(r *onec.QueryResult) string {
 	}
 
 	if r.Truncated {
-		b.WriteString("\n> Результат усечён. Показаны первые записи. Используйте параметр `limit` для увеличения.\n")
+		b.WriteString("\n> Результат усечён. Показаны первые записи. Параметр `limit` ограничивает число показанных строк (максимум 1000).\n")
 	}
 
 	return b.String()
