@@ -163,7 +163,7 @@ func TestRedirectDoesNotReachTheModelThroughTheFormNote(t *testing.T) {
 		http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
 		http.StatusTemporaryRedirect, http.StatusPermanentRedirect,
 	} {
-		note := formServiceCallFailedNote(&onec.StatusError{
+		note := formServiceCallFailedNote(onec.BaseUnspecified, &onec.StatusError{
 			StatusCode: code, Endpoint: "/form/Catalog/Товары", Base: "http://1c.corp.local",
 			BodyKind: onec.BodyKindExtension, Detail: payload,
 			ContentType: "text/html", BodyBytes: 64,
@@ -176,7 +176,7 @@ func TestRedirectDoesNotReachTheModelThroughTheFormNote(t *testing.T) {
 
 	// CONTROL: on a status that IS the publication answering, the extension's own
 	// diagnostic still reaches this note. It is the reason the note exists.
-	note := formServiceCallFailedNote(&onec.StatusError{
+	note := formServiceCallFailedNote(onec.BaseUnspecified, &onec.StatusError{
 		StatusCode: http.StatusBadRequest, Endpoint: "/form/Catalog/Товары",
 		Base: "http://1c.corp.local", BodyKind: onec.BodyKindExtension,
 		Detail: "Поле объекта не обнаружено",

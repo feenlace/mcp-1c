@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,6 +44,10 @@ func mock1CHandler() http.Handler {
 		"Document/РеализацияТоваровУслуг": {
 			Name:    "РеализацияТоваровУслуг",
 			Synonym: "Реализация (акты, накладные, УПД)",
+			StandardAttributes: []onec.Attribute{
+				{Name: "Номер", Type: "Строка"},
+				{Name: "Дата", Type: "Дата"},
+			},
 			Attributes: []onec.Attribute{
 				{Name: "Контрагент", Synonym: "Контрагент", Type: "СправочникСсылка.Контрагенты"},
 				{Name: "СуммаДокумента", Synonym: "Сумма", Type: "Число"},
@@ -50,6 +55,10 @@ func mock1CHandler() http.Handler {
 			TabularParts: []onec.TabularPart{
 				{
 					Name: "Товары",
+					StandardAttributes: []onec.Attribute{
+						{Name: "НомерСтроки", Type: "Число"},
+						{Name: "Ссылка", Type: "Документ.РеализацияТоваровУслуг"},
+					},
 					Attributes: []onec.Attribute{
 						{Name: "Номенклатура", Synonym: "Номенклатура", Type: "СправочникСсылка.Номенклатура"},
 						{Name: "Количество", Synonym: "Количество", Type: "Число"},
@@ -571,7 +580,7 @@ func TestIntegration_ListTools(t *testing.T) {
 		"get_metadata_tree", "get_object_structure", "execute_query",
 		"search_code", "reload_dump", "get_form_structure", "validate_query",
 		"get_event_log", "get_configuration_info", "bsl_syntax_help",
-		"analyze_subsystems", "get_storage_structure", "count_records", "metadata_summary", "environment_passport",
+		"analyze_subsystems", "get_storage_structure", "count_records", "metadata_summary", "find_event_subscriptions", "environment_passport",
 		"form_patterns", "register_schema", "image_grid", "help_add",
 	}
 	for _, want := range expected {
@@ -583,6 +592,93 @@ func TestIntegration_ListTools(t *testing.T) {
 	if len(result.Tools) != len(expected) {
 		t.Errorf("expected %d tools, got %d: %v", len(expected), len(result.Tools), toolNames)
 	}
+}
+
+func TestIntegration_FindEventSubscriptions(t *testing.T) {
+	root := t.TempDir()
+	fixtures := map[string]string{
+		"Configuration.xml":            `<Configuration><Properties><Name>Fixture</Name></Properties><ChildObjects><Document>Orders</Document><EventSubscription>Write</EventSubscription></ChildObjects></Configuration>`,
+		"Documents/Orders.xml":         `<Document><Properties><Name>Orders</Name></Properties></Document>`,
+		"EventSubscriptions/Write.xml": `<EventSubscription xmlns:v8="urn:v8"><Properties><Name>Write</Name><Event>OnWrite</Event><Handler>CommonModule.Events.OnWrite</Handler><Source><v8:Type>cfg:DocumentObject.Orders</v8:Type></Source></Properties></EventSubscription>`,
+	}
+	for rel, data := range fixtures {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := NewWithOptions("test", nil, nil, Options{SourceRoot: root})
+	session, _, cleanup := connectLoggedSession(t, server, func() {})
+	defer cleanup()
+	call := func() (*mcp.CallToolResult, error) {
+		return session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "find_event_subscriptions", Arguments: map[string]string{"name": "Orders"},
+		})
+	}
+	checkSuccess := func(complete bool) {
+		t.Helper()
+		got, err := call()
+		if err != nil || got.IsError || len(got.Content) != 1 {
+			t.Fatalf("tool result: %+v, %v", got, err)
+		}
+		text, ok := got.Content[0].(*mcp.TextContent)
+		if !ok {
+			t.Fatalf("unexpected result content %T", got.Content[0])
+		}
+		heading, data, ok := strings.Cut(text.Text, "```json\n")
+		if !ok {
+			t.Fatalf("missing JSON: %s", text.Text)
+		}
+		data, _, _ = strings.Cut(data, "\n```")
+		if strings.Contains(heading, "результат неполный") == complete || !complete && (!strings.Contains(heading, "count") || !strings.Contains(heading, "warnings") || !strings.Contains(heading, "повторите вызов")) {
+			t.Fatalf("unexpected heading: %s", heading)
+		}
+		var result struct {
+			dump.EventSubscriptions
+			Complete *bool `json:"complete"`
+		}
+		if err := json.Unmarshal([]byte(data), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Complete == nil || *result.Complete != complete || result.Count != 1 || len(result.Subscriptions) != 1 || result.Selection.Name != "Orders" || len(result.Sources) != 2 || result.Sources[0].Path != "Configuration.xml" || result.Sources[1].Path != "Documents/Orders.xml" {
+			t.Fatalf("subscription response: %+v", result)
+		}
+		sub := result.Subscriptions[0]
+		if sub.Name != "Write" || sub.CommonModule != "Events" || sub.Procedure != "OnWrite" || sub.Event != "OnWrite" || sub.Handler != "CommonModule.Events.OnWrite" || sub.Source.Path != "EventSubscriptions/Write.xml" || len(sub.Matches) != 1 || sub.Matches[0].Kind != "direct" || strings.Contains(text.Text, root) || strings.Contains(text.Text, "ControlMarker") {
+			t.Fatalf("subscription response: %+v", sub)
+		}
+		if complete && (len(result.Warnings) != 0 || strings.Contains(data, `"warnings"`)) || !complete && (len(result.Warnings) != 1 || result.Warnings[0].Name != "Bad" || result.Warnings[0].Code != "subscription_xml" || result.Warnings[0].Message == "") {
+			t.Fatalf("unexpected warnings: %+v", result.Warnings)
+		}
+	}
+	checkSuccess(true)
+	config := filepath.Join(root, "Configuration.xml")
+	subPath := filepath.Join(root, "EventSubscriptions", "Write.xml")
+	badPath := filepath.Join(root, "EventSubscriptions", "Bad.xml")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(config, strings.Replace(fixtures["Configuration.xml"], "</ChildObjects>", "<EventSubscription>Bad</EventSubscription></ChildObjects>", 1))
+	write(badPath, "<ControlMarker")
+	checkSuccess(false)
+	write(subPath, "<ControlMarker")
+	got, err := call()
+	if err != nil || !got.IsError || len(got.Content) != 1 {
+		t.Fatalf("all failed: %+v, %v", got, err)
+	}
+	if content, ok := got.Content[0].(*mcp.TextContent); !ok || strings.Contains(content.Text, "```json") || strings.Contains(content.Text, root) || strings.Contains(content.Text, "ControlMarker") || got.StructuredContent != nil {
+		t.Fatalf("error exposed result data: %+v", got)
+	}
+	write(subPath, fixtures["EventSubscriptions/Write.xml"])
+	checkSuccess(false)
+	write(badPath, strings.ReplaceAll(strings.ReplaceAll(fixtures["EventSubscriptions/Write.xml"], "<Name>Write</Name>", "<Name>Bad</Name>"), "cfg:DocumentObject.Orders", "cfg:DocumentJournalManager"))
+	checkSuccess(true)
 }
 
 func TestIntegration_MetadataTree(t *testing.T) {
@@ -649,7 +745,7 @@ func TestIntegration_ObjectStructure(t *testing.T) {
 	}
 
 	text := result.Content[0].(*mcp.TextContent).Text
-	for _, want := range []string{"РеализацияТоваровУслуг", "Контрагент", "СуммаДокумента", "Товары", "Номенклатура"} {
+	for _, want := range []string{"РеализацияТоваровУслуг", "Контрагент", "СуммаДокумента", "Товары", "Номенклатура", "## Стандартные реквизиты", "**Номер** () — Строка", "**Дата** () — Дата", "#### Стандартные реквизиты", "**НомерСтроки** () — Число", "**Ссылка** () — Документ.РеализацияТоваровУслуг"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("expected %q in response, got:\n%s", want, text)
 		}
@@ -868,6 +964,9 @@ func TestIntegration_SearchCode(t *testing.T) {
 	}
 
 	text := result.Content[0].(*mcp.TextContent).Text
+	if result.IsError {
+		t.Fatal(text)
+	}
 	for _, want := range []string{
 		"ОбработкаПроведения",
 		"Документ.РеализацияТоваровУслуг.МодульОбъекта",
@@ -927,6 +1026,72 @@ func TestIntegration_ExecuteQuery(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("expected %q in response, got:\n%s", want, text)
 		}
+	}
+}
+
+func TestIntegration_QueryReferences(t *testing.T) {
+	const uuid = "3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11"
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Parameters        map[string]json.RawMessage `json:"parameters"`
+			IncludeReferences bool                       `json:"include_references"`
+		}
+		if r.URL.Path != "/query" || r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&request) != nil || !request.IncludeReferences || string(request.Parameters["n"]) != "9007199254740993" {
+			t.Error("new query request was not preserved")
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"columns":["Org"],"rows":[["A"]],"total":1,"truncated":false,"references":[{"row":1,"column":1,"reference":{"catalog_name":"Organizations","uuid":"`+uuid+`"}}]}`)
+	}))
+	session, cleanup := connectSession(t, New("test", onec.NewClient(mock.URL, "", ""), nil), mock.Close)
+	defer cleanup()
+	ctx := context.Background()
+	list, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tool := range list.Tools {
+		if tool.Name != "execute_query" {
+			continue
+		}
+		schema, _ := json.Marshal(tool.InputSchema)
+		for _, want := range []string{"include_references", "catalog_name", "document_name", "Склад.Наименование", "Даже корректная ссылка другого типа может дать пустую выборку.", "тип сравниваемого поля в get_object_structure", "справочника, допустимого для поля organization.field", "HTTP-расширение 0.4.12", "EPF"} {
+			if !strings.Contains(string(schema), want) {
+				t.Errorf("missing %s from tool schema", want)
+			}
+		}
+		found = true
+	}
+	if !found {
+		t.Fatal("execute_query not registered")
+	}
+	prompt, err := session.GetPrompt(ctx, &mcp.GetPromptParams{Name: "1c_query_syntax"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := prompt.Messages[0].Content.(*mcp.TextContent).Text
+	for _, want := range []string{
+		"include_references", "Склад.Наименование", "organization.reference", "ЗНАЧЕНИЕ()",
+		"ВЫБРАТЬ Ссылка, Наименование ИЗ Справочник.Склады",
+		"ВЫБРАТЬ Ссылка, Номер, Дата ИЗ Документ.РеализацияТоваровУслуг",
+		"reference именно из Справочник.Склады",
+		"тип которого допускает поле organization.field",
+		"Даже корректная ссылка другого типа может дать пустую выборку.",
+		"совместимую внешнюю обработку EPF", "открой обновлённый MCPConnector", "штатное сопряжение",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("prompt missing %s", want)
+		}
+	}
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "execute_query", Arguments: map[string]any{"query": "SELECT 1", "include_references": true, "parameters": map[string]any{"n": json.Number("9007199254740993")}}})
+	if err != nil || result.IsError {
+		t.Fatalf("query failed: %v", err)
+	}
+	got := result.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(got, "| A |") || !strings.Contains(got, uuid) || !strings.Contains(got, "catalog_name") {
+		t.Error("table or sidecar missing")
 	}
 }
 
@@ -997,6 +1162,9 @@ func TestIntegration_EventLog(t *testing.T) {
 	text := result.Content[0].(*mcp.TextContent).Text
 	for _, want := range []string{
 		"Журнал регистрации",
+		"Начало периода неизвестно",
+		"Конец периода неизвестен",
+		"Усечение по limit неизвестно",
 		"Ошибка",
 		"Администратор",
 		"РеализацияТоваровУслуг",

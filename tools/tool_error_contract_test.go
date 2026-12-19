@@ -58,50 +58,29 @@ const (
 	// package, and every count below would then be measuring nothing.
 	wantCensusFiles = 16
 
-	// wantSites is the total number of (nil, err) returns in handler position.
-	// Derivation: 31 at v1.12.1, plus the two InternalError marks the panic
-	// decision added, one in NewObjectStructureHandlerWithSource and one in
-	// NewAnalyzeSubsystemsHandlerWithSource, plus the two sites the unhonoured
-	// request repair added: the decode check NewMetadataHandler was missing
-	// altogether, and the level check NewEventLogHandler owed its own schema,
-	// plus one for the namespace enum search_code declares and now enforces,
-	// plus one for the empty event name get_event_log refuses before the call,
-	// plus one for the empty event LIST it refuses there too,
-	// plus the two refusals get_form_structure gives for a kind only the dump can
-	// answer: a server without --dump, and a dump that did not supply the form.
-	wantSites = 60
+	// wantSites counts every (nil, err) return in a handler.
+	wantSites = 70
 
-	// wantProtocolSites: 8 decode failures plus the 2 recovered-panic marks. The
-	// eighth decode failure is metadata's, which used to be discarded.
-	wantProtocolSites = 17
-
-	// wantOperationalSites: wantSites - wantProtocolSites. Four were added for
-	// the same reason: get_event_log refusing a level outside its declared enum,
-	// search_code refusing a namespace outside its declared enum, get_event_log
-	// refusing an empty event name, and get_event_log refusing an event list that
-	// is present and empty. All four sit on the operational side for the reason
-	// ProtocolError's doc gives, that a VALUE the caller chose is a mistake the
-	// caller can only fix from text it can read. Two more are get_form_structure's
-	// refusals for a kind only the dump can answer, which the caller fixes the
-	// same way: by starting the server with --dump or by correcting the name.
-	wantOperationalSites = 43
+	// Only protocol failures carry a JSON-RPC code. Operational failures are tool results.
+	wantProtocolSites    = 22
+	wantOperationalSites = 48
 
 	// wantToolHandlerFuncs is every top-level func in the package returning
 	// mcp.ToolHandler, INCLUDING the two wrappers that are not constructors. It is
 	// pinned because the enclosing-declaration rule below excludes exactly those
 	// two by name, and a third wrapper appearing without anyone noticing would
 	// silently change what the census counts.
-	wantToolHandlerFuncs = 28
+	wantToolHandlerFuncs = 29
 
 	// wantConstructors counts the exported New* wrappers and the shared private form constructor.
-	wantConstructors = 26
+	wantConstructors = 27
 
 	// wantDelegating counts handlers that forward to another checked constructor.
 	wantDelegating = 7
 
 	// wantDecorated: the remaining constructors, each of which must terminate in
 	// WithToolErrors, alone or inside withIndexProtectionNotice.
-	wantDecorated = 19
+	wantDecorated = 20
 )
 
 // wantPerConstructor is (protocol, operational) per constructor. It is compared
@@ -114,6 +93,7 @@ var wantPerConstructor = map[string]siteClasses{
 	"NewImageGridHandler":                     {protocol: 1, operational: 1},
 	"NewRecordCountHandler":                   {protocol: 1, operational: 1},
 	"NewMetadataSummaryHandler":               {protocol: 1, operational: 2},
+	"NewFindEventSubscriptionsHandler":        {protocol: 1, operational: 1},
 	"NewObservedEnvironmentPassportHandler":   {protocol: 0, operational: 1},
 	"NewAnalyzeSubsystemsHandlerWithSource":   {protocol: 2, operational: 5},
 	"NewConfigurationInfoHandler":             {protocol: 0, operational: 1},
@@ -121,9 +101,9 @@ var wantPerConstructor = map[string]siteClasses{
 	"newFormStructureHandler":                 {protocol: 1, operational: 6},
 	"NewMetadataHandler":                      {protocol: 1, operational: 1},
 	"NewObjectStructureHandlerWithConnection": {protocol: 2, operational: 4},
-	"NewQueryHandler":                         {protocol: 1, operational: 3},
-	"NewObservedReloadDumpHandler":            {protocol: 0, operational: 1},
-	"NewSearchCodeHandler":                    {protocol: 1, operational: 4},
+	"NewQueryHandler":                         {protocol: 5, operational: 5},
+	"NewObservedReloadDumpHandler":            {protocol: 0, operational: 2},
+	"NewSearchCodeHandler":                    {protocol: 1, operational: 5},
 	"NewStorageStructureHandler":              {protocol: 1, operational: 2},
 	"NewValidateQueryHandler":                 {protocol: 1, operational: 2},
 }

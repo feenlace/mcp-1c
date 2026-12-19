@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -96,6 +97,22 @@ func ValidateProjectRoot(path string) error {
 		return err
 	}
 	return root.Close()
+}
+
+// localPathError explains an already rejected path without exposing its value.
+func localPathError(field, path string) error {
+	reason := "must be a clean relative project path"
+	switch {
+	case filepath.IsAbs(path):
+		reason = "must be relative, not absolute"
+	case strings.Contains(path, "\\"):
+		reason = "must use forward slash separators"
+	case path == ".." || strings.HasPrefix(path, "../"):
+		reason = "must not use traversal outside the project root"
+	case filepath.ToSlash(filepath.Clean(path)) != path || path == ".":
+		reason = "must be canonical without redundant path components"
+	}
+	return fmt.Errorf("%s: %s", field, reason)
 }
 
 func openLocalRoot(path string) (*os.Root, error) {

@@ -150,7 +150,11 @@ func TestExistingClientEnvelope(t *testing.T) {
 		client := onec.NewClient("http://epf.invalid", "", "")
 		client.HTTPClient.Transport = b
 		var out onec.QueryResult
-		err := client.Post(context.Background(), "/query", onec.QueryRequest{Query: "SELECT 1", Limit: 1}, &out)
+		err := client.Post(context.Background(), "/query", onec.QueryRequest{Query: "SELECT 1", Limit: 1, Parameters: map[string]any{
+			"big":      json.Number("9007199254740993"),
+			"fraction": json.Number("0.12345678901234567891"),
+			"numbers":  []any{json.Number("9007199254740993")},
+		}}, &out)
 		if err == nil && (len(out.Rows) != 1 || out.Total != 1 || out.Columns[0] != "N") {
 			t.Error("lost existing client native envelope")
 		}
@@ -167,6 +171,14 @@ func TestExistingClientEnvelope(t *testing.T) {
 	}
 	if task.Capability != "community.query" {
 		t.Fatal("wrong capability")
+	}
+	for _, want := range []string{`"big":9007199254740993`, `"fraction":0.12345678901234567891`, `"numbers":[9007199254740993]`} {
+		if !bytes.Contains(task.Body, []byte(want)) {
+			t.Errorf("query task body lost %s", want)
+		}
+	}
+	if bytes.Contains(task.Body, []byte("include_references")) {
+		t.Error("legacy query task acquired feature flag")
 	}
 	w := request(b, "POST", "/result/"+task.ID, session, `{"identity":"native-owner","status":200,"body":{"columns":["N"],"rows":[[1]],"total":1,"truncated":false}}`)
 	if w.Code != 204 {

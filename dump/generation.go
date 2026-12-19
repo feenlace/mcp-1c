@@ -336,11 +336,19 @@ type generationInput struct {
 	ctx                context.Context
 	observedAt         time.Time
 	verifiedAt         *time.Time
+	checkedAt          *time.Time
 	progress           *IndexProgress
 	published          *bool
 	protected          *bool
 	source             *dumpSourceProbe
 	force              bool
+}
+
+func (input generationInput) checkTime() time.Time {
+	if input.checkedAt == nil {
+		return time.Time{}
+	}
+	return *input.checkedAt
 }
 
 func (input generationInput) context() context.Context {
@@ -391,6 +399,9 @@ func (opts IndexOptions) verifyGenerationSource(dir string, input generationInpu
 	}
 	if input.verifiedAt != nil {
 		*input.verifiedAt = current.observedAt
+	}
+	if input.checkedAt != nil && current.checkedAt != nil {
+		*input.checkedAt = current.checkTime()
 	}
 	return nil
 }
@@ -534,6 +545,8 @@ func signGenerationContext(ctx context.Context, dir string, layout extensionLayo
 	}
 	if observed != nil {
 		observed.files, observed.links, observed.regular, observed.hasIndexableModule = files, links, regular, hasIndexableModule
+		checkedAt := time.Now()
+		observed.checkedAt = &checkedAt
 	}
 	return sig, nil
 }
@@ -579,10 +592,10 @@ func OpenGenerationReadOnly(dir, cacheDir, gensig string) (*Index, error) {
 // held is a claim the caller already took on genDir, or nil; see
 // attachReadOnlyShards, which owns it from here on either way.
 func openReadOnlyFrom(dumpDir, cacheDir, genDir string, held *readerRegistration) (*Index, error) {
-	return openReadOnlyWithLayout(dumpDir, cacheDir, genDir, held, detectExtensionLayout(dumpDir), false)
+	return openReadOnlyWithLayout(dumpDir, cacheDir, genDir, held, detectExtensionLayout(dumpDir), false, time.Time{})
 }
 
-func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegistration, layout extensionLayout, sourceHasModules bool) (*Index, error) {
+func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegistration, layout extensionLayout, sourceHasModules bool, checkedAt time.Time) (*Index, error) {
 	start := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	idx := &Index{
@@ -622,6 +635,9 @@ func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegist
 		// Once ready, live writes and Reload can replace these slices.
 		shards, modules := len(idx.shards), len(idx.names)
 		writeDumpInfo(cpath, idx.dir, modules, time.Since(start))
+		if idx.ctx.Err() == nil {
+			idx.attachmentNotice.recordCheck(checkedAt)
+		}
 		idx.ready.Store(true)
 		slog.Info("Opened read-only index generation",
 			"shards", shards, "modules", modules, "gen", filepath.Base(genDir))
@@ -808,6 +824,9 @@ func (idx *Index) FinishServeOpen(cacheDir string, gen *ServeGeneration, prepErr
 	writeDumpInfo(cpath, idx.dir, modules, time.Since(idx.serveStartedAt))
 	// Publish readiness after the mapping: Reload must not swap in a new
 	// generation and write its mapping before this initial write finishes.
+	if idx.ctx.Err() == nil {
+		idx.attachmentNotice.recordCheck(gen.checkedAt)
+	}
 	idx.ready.Store(true) // release: publishes shards+names to acquire-side readers
 
 	slog.Info("Finished async serve index open",
@@ -2008,7 +2027,7 @@ func OpenForServe(dir, cacheDir string) (*Index, error) {
 	}
 	genDir := generationDir(cpath, input.sig)
 	if generationReadyDir(genDir) {
-		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout, input.hasIndexableModule)
+		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout, input.hasIndexableModule, input.checkTime())
 	}
 	if len(input.links) != 0 {
 		reg, err := opts.buildGeneration(dir, cpath, input, withClaim)
@@ -2058,7 +2077,7 @@ func openClaimedGeneration(dir, cacheDir string, input generationInput, reg *rea
 		return nil, fmt.Errorf("generation %q is not ready (no %s sentinel at %s)",
 			gensig, readySentinelName, genDir)
 	}
-	return openReadOnlyWithLayout(dir, cacheDir, genDir, reg, input.layout, input.hasIndexableModule)
+	return openReadOnlyWithLayout(dir, cacheDir, genDir, reg, input.layout, input.hasIndexableModule, input.checkTime())
 }
 
 // migrateFlatToGeneration migrates an existing LEGACY flat cache (shard_* directly

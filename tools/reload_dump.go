@@ -62,6 +62,9 @@ func NewReloadDumpHandler(index *dump.Index) mcp.ToolHandler {
 func NewObservedReloadDumpHandler(index *dump.Index, reload func(context.Context) (dump.ReloadReport, error)) mcp.ToolHandler {
 	return withIndexProtectionNotice(index, WithToolErrors(headingReload, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		rep, err := reload(ctx)
+		if errors.Is(err, dump.ErrReloadNotReady) {
+			return nil, &indexOpening{}
+		}
 		if err != nil {
 			// The Russian prefix this used to carry is now the heading, so
 			// repeating it here would print the same sentence twice.
@@ -134,7 +137,7 @@ func FormatReloadReport(rep dump.ReloadReport, dumpDir string) string {
 			"поэтому перестроение не потребовалось: он просто подключён вместо прежнего.\n\n")
 	}
 
-	b.WriteString("Поиск search_code во всех трёх режимах (smart, regex, exact) " +
+	b.WriteString("Поиск search_code во всех четырёх режимах (smart, regex, exact, all_of) " +
 		"работает по текущему содержимому выгрузки.\n")
 	return b.String()
 }

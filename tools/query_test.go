@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -271,4 +272,64 @@ func TestQueryTool(t *testing.T) {
 	if tool.Description == "" {
 		t.Error("expected non-empty description")
 	}
+}
+
+func TestQueryLimitContract(t *testing.T) {
+	_, description := instrLimitProperty(t, QueryTool())
+	for _, want := range []string{"строк выдачи", "может выполниться целиком", "ПЕРВЫЕ N", "TOP N"} {
+		if !strings.Contains(description, want) {
+			t.Errorf("limit description missing %q", want)
+		}
+	}
+
+	const query = "ВЫБРАТЬ Д.Номер КАК Номер ИЗ Документ.CountDocs КАК Д"
+	for _, tc := range []struct {
+		name, limit, rows  string
+		wantLimit, shown   int
+		truncated, invalid bool
+	}{
+		{"default", "", `[]`, 100, 0, false, false},
+		{"one", `,"limit":1`, `[["1"]]`, 1, 1, false, false},
+		{"truncated", `,"limit":1`, `[["1"]]`, 1, 1, true, false},
+		{"clamp", `,"limit":1001`, `[["1"],["2"]]`, 1000, 2, false, false},
+		{"fraction", `,"limit":1.5`, `[]`, 0, 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &queryReferenceTransport{status: 200, response: fmt.Sprintf(`{"columns":["Номер"],"rows":%s,"total":500,"truncated":%t}`, tc.rows, tc.truncated)}
+			client := onec.NewClient("http://example.test", "", "")
+			client.HTTPClient.Transport = tr
+			args := fmt.Sprintf(`{"query":%q%s}`, query, tc.limit)
+			result, err := NewQueryHandler(client)(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "execute_query", Arguments: []byte(args)}})
+			if tc.invalid {
+				if err == nil && (result == nil || !result.IsError) || tr.calls != 0 {
+					t.Fatal("fractional limit must be refused before transport")
+				}
+				return
+			}
+			if err != nil || result == nil || result.IsError {
+				t.Fatalf("query failed: %v", err)
+			}
+			var request onec.QueryRequest
+			if err := json.Unmarshal([]byte(tr.body), &request); err != nil || request.Query != query || request.Limit != tc.wantLimit || tr.calls != 1 {
+				t.Fatalf("wrong wire query or limit: %s (%v), calls=%d", tr.body, err, tr.calls)
+			}
+			out := result.Content[0].(*mcp.TextContent).Text
+			if !strings.Contains(out, fmt.Sprintf("## Результат запроса (показано строк: %d)", tc.shown)) {
+				t.Errorf("incorrect shown row count: %s", out)
+			}
+			if strings.Contains(out, "Результат усечён") != tc.truncated || strings.Contains(out, "Нет данных") != (tc.shown == 0) {
+				t.Errorf("incorrect truncation or empty result: %s", out)
+			}
+		})
+	}
+
+	t.Run("native rejection", func(t *testing.T) {
+		tr := &queryReferenceTransport{status: 400, response: `{"error":"native refusal"}`}
+		client := onec.NewClient("http://example.test", "", "")
+		client.HTTPClient.Transport = tr
+		result, err := NewQueryHandler(client)(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "execute_query", Arguments: []byte(fmt.Sprintf(`{"query":%q,"limit":1}`, query))}})
+		if (err == nil && (result == nil || !result.IsError)) || tr.calls != 1 {
+			t.Fatalf("expected one rejected request, calls=%d, error=%v", tr.calls, err)
+		}
+	})
 }

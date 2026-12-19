@@ -111,8 +111,14 @@ func recognizeXSD(ctx context.Context, data []byte) error {
 // URLs are opaque declarations: no network, imports or schema validation are performed.
 func RegisterSchema(ctx context.Context, projectRoot string, input SchemaRegistrationRequest) (SchemaRegistrationResult, error) {
 	var result SchemaRegistrationResult
-	if !localPath(input.XSDPath) || !localPath(input.ManifestPath) || input.XSDPath == input.ManifestPath {
-		return result, errors.New("select distinct relative XSD and manifest paths")
+	if !localPath(input.XSDPath) {
+		return result, localPathError("xsd_path", input.XSDPath)
+	}
+	if !localPath(input.ManifestPath) {
+		return result, localPathError("manifest_path", input.ManifestPath)
+	}
+	if input.XSDPath == input.ManifestPath {
+		return result, errors.New("xsd_path and manifest_path must be distinct")
 	}
 	if strings.TrimSpace(input.Version) == "" || !schemaText(input.Version, 256) || !schemaText(input.SourceURL, 2048) {
 		return result, errors.New("supply a nonempty schema version and bounded provenance text")
@@ -269,7 +275,7 @@ func replaceSchemaManifest(ctx context.Context, root *os.Root, path string, orig
 }
 
 func SchemaRegistrationTool() *mcp.Tool {
-	return &mcp.Tool{Name: "register_schema", Title: "Зарегистрировать локальную XSD", Description: "Записать SHA-256, размер и объявленные версию/источник локальной XSD в выбранный manifest проекта. Нужен --project-root (либо --dump); родительские каталоги должны существовать. source_url — только запись происхождения, без загрузки. Не валидирует XML и не подтверждает официальность схемы. Исходная XSD сохраняется; повтор без изменений — no-op, обновление manifest сохраняет backup.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"xsd_path":{"type":"string"},"version":{"type":"string"},"source_url":{"type":"string"},"expected_sha256":{"type":"string"},"manifest_path":{"type":"string"}},"required":["xsd_path","version","manifest_path"]}`)}
+	return &mcp.Tool{Name: "register_schema", Title: "Зарегистрировать локальную XSD", Description: "Записать SHA-256, размер и объявленные версию/источник локальной XSD в выбранный manifest проекта. Нужен --project-root (либо --dump); родительские каталоги должны существовать. source_url — только запись происхождения, без загрузки. Не валидирует XML и не подтверждает официальность схемы. Исходная XSD сохраняется; повтор без изменений — no-op, обновление manifest сохраняет backup.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"xsd_path":{"type":"string","description":"Канонический путь относительно --project-root или --dump, с разделителем / и без .."},"version":{"type":"string"},"source_url":{"type":"string"},"expected_sha256":{"type":"string"},"manifest_path":{"type":"string","description":"Канонический путь относительно --project-root или --dump, с разделителем / и без .."}},"required":["xsd_path","version","manifest_path"]}`)}
 }
 
 func NewSchemaRegistrationHandler(root string) mcp.ToolHandler {

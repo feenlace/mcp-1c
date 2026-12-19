@@ -6,8 +6,9 @@ import (
 )
 
 const (
-	MinimumExtensionVersion  = "0.4.10"
-	ExpectedExtensionVersion = "0.4.11"
+	MinimumExtensionVersion      = "0.4.10"
+	ReportSchemaExtensionVersion = "0.4.11"
+	ExpectedExtensionVersion     = "0.4.12"
 )
 
 type ExtensionVersionStatus uint8
@@ -15,6 +16,7 @@ type ExtensionVersionStatus uint8
 const (
 	ExtensionVersionUnknown ExtensionVersionStatus = iota
 	ExtensionTooOld
+	ExtensionBeforeReportSchema
 	ExtensionBeforeBundle
 	ExtensionCurrent
 	ExtensionNewer
@@ -28,6 +30,10 @@ func CheckExtensionVersion(version string) ExtensionVersionStatus {
 	}
 	if order < 0 {
 		return ExtensionTooOld
+	}
+	order, _ = CompareExtensionVersions(version, ReportSchemaExtensionVersion)
+	if order < 0 {
+		return ExtensionBeforeReportSchema
 	}
 	order, _ = CompareExtensionVersions(version, ExpectedExtensionVersion)
 	switch {

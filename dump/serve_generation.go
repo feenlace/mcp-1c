@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // ServeGeneration is a READY index generation this process has prepared for
@@ -40,6 +41,7 @@ type ServeGeneration struct {
 	sourceHasModules bool
 	source           *dumpSourceProbe
 	cacheUse         CacheDisposition
+	checkedAt        time.Time
 	reg              *readerRegistration
 }
 
@@ -243,6 +245,6 @@ func (opts IndexOptions) heldGeneration(cpath string, input generationInput, reg
 	}
 	return &ServeGeneration{
 		gensig: gensig, cachePath: cpath, options: opts, layout: input.layout, sourceHasModules: input.hasIndexableModule,
-		reg: reg, source: input.source, cacheUse: use,
+		reg: reg, source: input.source, cacheUse: use, checkedAt: input.checkTime(),
 	}, nil
 }

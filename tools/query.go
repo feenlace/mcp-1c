@@ -1,13 +1,16 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
+	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -20,7 +23,31 @@ const (
 // queryInput extends queryLimitInput with query parameters for execute_query.
 type queryInput struct {
 	queryLimitInput
-	Parameters map[string]any `json:"parameters,omitempty"`
+	Parameters        map[string]any  `json:"parameters,omitempty"`
+	IncludeReferences json.RawMessage `json:"include_references,omitempty"`
+}
+
+type queryRequest struct {
+	onec.QueryRequest
+	IncludeReferences bool `json:"include_references,omitempty"`
+}
+
+// queryResponse preserves JSON numbers only for execute_query.
+type queryResponse struct {
+	onec.QueryResult
+	References json.RawMessage `json:"references"`
+}
+
+func (r *queryResponse) UnmarshalJSON(data []byte) error {
+	type result queryResponse
+	var value result
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	*r = queryResponse(value)
+	return nil
 }
 
 // QueryTool returns the MCP tool definition for execute_query.
@@ -46,11 +73,15 @@ func QueryTool() *mcp.Tool {
 				},
 				"limit": {
 					"type": "integer",
-					"description": "Максимальное количество строк результата (по умолчанию 100, максимум 1000)"
+					"description": "Максимальное количество строк выдачи (по умолчанию 100, максимум 1000). Запрос может выполниться целиком. Для явного ограничения числа строк результата указывай ПЕРВЫЕ N или TOP N в тексте запроса."
 				},
 				"parameters": {
 					"type": "object",
-					"description": "Параметры запроса в виде пар ключ-значение. Ключ — имя параметра без амперсанда. Пример: {\"Контрагент\": \"ООО Ромашка\", \"ДатаНачала\": \"2026-01-01\"}"
+					"description": "Параметры без амперсанда: строки, числа, bool, null, ISO-даты и массивы простых значений для В (&Список). Ссылка передаётся отдельным параметром: {\"catalog_name\":\"Organizations\",\"uuid\":\"3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11\"} или {\"document_name\":\"CountDocs\",\"uuid\":\"3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11\"}. UUID берите из reference в результате include_references. Строка UUID или представления остаётся строкой, сравнение со ссылкой может дать пустую выборку. Уточните тип сравниваемого поля в get_object_structure. Даже корректная ссылка другого типа может дать пустую выборку. Если поле Склад допускает ссылку справочника Склады, передавайте reference из этого справочника. Для поиска склада по имени сравнивайте его реквизит, например Склад.Наименование = &ИмяСклада. Для предопределённых и пустых ссылок используйте ЗНАЧЕНИЕ(). Типизированные ссылки доступны через HTTP-расширение 0.4.12 и совместимую внешнюю обработку EPF."
+				},
+				"include_references": {
+					"type": "boolean",
+					"description": "Получить отдельный JSON-массив reference с типом и UUID непустых ссылок справочников и документов. Используйте объект reference как параметр запроса соответствующего типа или reference справочника, допустимого для поля organization.field, в count_records.organization.reference. По умолчанию false. Доступно через HTTP-расширение 0.4.12 и совместимую внешнюю обработку EPF."
 				}
 			},
 			"required": ["query"]
@@ -69,8 +100,13 @@ const queryNotSelectMsg = "разрешены только запросы, на�
 func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 	return WithToolErrors(headingQuery, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input queryInput
-		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
+		decoder.UseNumber()
+		if err := decoder.Decode(&input); err != nil {
 			return nil, InvalidParams(argumentDecodeError(err))
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			return nil, InvalidParams(fmt.Errorf("ожидался один JSON-объект аргументов"))
 		}
 		if input.Query == "" {
 			return nil, fmt.Errorf("query is required")
@@ -98,18 +134,152 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 
 		limit := clampLimit(int(input.Limit), defaultQueryLimit, maxQueryLimit)
 
-		body := onec.QueryRequest{
-			Query:      queryText,
-			Limit:      limit,
-			Parameters: input.Parameters,
+		includeReferences := false
+		if len(input.IncludeReferences) != 0 {
+			switch string(input.IncludeReferences) {
+			case "true":
+				includeReferences = true
+			case "false":
+			default:
+				return nil, InvalidParams(fmt.Errorf("include_references должен быть булевым значением"))
+			}
 		}
-		var result onec.QueryResult
+
+		hasReferences := false
+		for name, value := range input.Parameters {
+			if object, ok := value.(map[string]any); ok {
+				reference, valid := parseQueryReference(object)
+				if !valid {
+					return nil, InvalidParams(errors.New(queryReferenceShapeAdvice))
+				}
+				input.Parameters[name] = reference
+				hasReferences = true
+			} else if queryArrayContainsObject(value) {
+				return nil, InvalidParams(errors.New(queryReferenceShapeAdvice))
+			}
+		}
+		needsReferences := includeReferences || hasReferences
+		body := queryRequest{
+			QueryRequest:      onec.QueryRequest{Query: queryText, Limit: limit, Parameters: input.Parameters},
+			IncludeReferences: includeReferences,
+		}
+		var result queryResponse
 		if err := client.Post(ctx, "/query", body, &result); err != nil {
+			var status *onec.StatusError
+			if needsReferences && errors.As(err, &status) && status.StatusCode == 400 && queryReferenceRemedy(status.Detail) == "" {
+				return nil, queryReferenceFailure{err}
+			}
 			return nil, fmt.Errorf("executing query in 1C: %w", err)
 		}
 
-		return textResult(formatQueryResult(&result)), nil
+		text := formatQueryResult(&result.QueryResult)
+		if needsReferences {
+			refs, err := validateQueryReferences(&result, includeReferences, client.BaseSource())
+			if err != nil {
+				return nil, err
+			}
+			if len(refs) != 0 {
+				data, _ := json.MarshalIndent(refs, "", "  ") // positions contain only checked strings and integers
+				text += "\n```json\n" + string(data) + "\n```\n"
+			}
+		}
+		return textResult(text), nil
 	})
+}
+
+const queryReferenceShapeAdvice = "ссылка должна иметь ровно catalog_name или document_name и ненулевой UUID. Передавайте её отдельным параметром, массив ссылок не поддерживается"
+
+const queryReferenceUpgradeAdvice = "Проверьте поддержку типизированных ссылок и include_references. Обновите HTTP-обработчик целиком до версии из этой сборки, включая его вспомогательные функции."
+const queryReferenceEPFUpgradeAdvice = "Проверьте соответствие внешней обработки этой сборке. Откройте обновлённый MCPConnector.epf и заново выполните штатное сопряжение."
+
+func queryReferenceAdvice(source onec.BaseSource) string {
+	if source == onec.BaseEPF {
+		return queryReferenceEPFUpgradeAdvice
+	}
+	return queryReferenceUpgradeAdvice
+}
+
+// queryReferenceFailure preserves the transport classification while adding advice for older handlers.
+type queryReferenceFailure struct{ error }
+
+func (e queryReferenceFailure) Unwrap() error { return e.error }
+
+func parseQueryReference(object map[string]any) (map[string]string, bool) {
+	if len(object) != 2 {
+		return nil, false
+	}
+	uuid, ok := object["uuid"].(string)
+	if !ok {
+		return nil, false
+	}
+	for _, key := range []string{"catalog_name", "document_name"} {
+		if name, ok := object[key].(string); ok {
+			name = dump.NFC(name)
+			if onec.ValidReferenceIdentity(name, uuid) {
+				return map[string]string{key: name, "uuid": uuid}, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func queryArrayContainsObject(value any) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		return true
+	case []any:
+		for _, element := range value {
+			if queryArrayContainsObject(element) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type queryReferencePosition struct {
+	Row       int               `json:"row"`
+	Column    int               `json:"column"`
+	Reference map[string]string `json:"reference"`
+}
+
+func validateQueryReferences(result *queryResponse, include bool, source onec.BaseSource) ([]queryReferencePosition, error) {
+	response := "HTTP-ответ"
+	if source == onec.BaseEPF {
+		response = "Ответ внешней обработки EPF"
+	}
+	advice := queryReferenceAdvice(source)
+	if len(result.References) == 0 || bytes.Equal(result.References, []byte("null")) {
+		return nil, errors.New(response + " не подтвердил поддержку ссылок. " + advice)
+	}
+	invalid := errors.New(response + " содержит некорректный массив references. " + advice)
+	decoder := json.NewDecoder(bytes.NewReader(result.References))
+	decoder.UseNumber()
+	var entries []map[string]any
+	if err := decoder.Decode(&entries); err != nil || entries == nil || (!include && len(entries) != 0) {
+		return nil, invalid
+	}
+	positions := make([]queryReferencePosition, 0, len(entries))
+	seen := make(map[[2]int64]bool)
+	for _, entry := range entries {
+		rowNumber, rowOK := entry["row"].(json.Number)
+		columnNumber, columnOK := entry["column"].(json.Number)
+		object, refOK := entry["reference"].(map[string]any)
+		row, rowErr := rowNumber.Int64()
+		column, columnErr := columnNumber.Int64()
+		ref, valid := parseQueryReference(object)
+		if len(entry) != 3 || !rowOK || !columnOK || !refOK || rowErr != nil || columnErr != nil || !valid ||
+			row < 1 || row > int64(len(result.Rows)) || column < 1 || column > int64(len(result.Columns)) || column > int64(len(result.Rows[row-1])) {
+			return nil, invalid
+		}
+		coordinate := [2]int64{row, column}
+		if seen[coordinate] {
+			return nil, invalid
+		}
+		seen[coordinate] = true
+		positions = append(positions, queryReferencePosition{Row: int(row), Column: int(column), Reference: ref})
+	}
+	return positions, nil
 }
 
 // formatQueryResult formats the query result as a markdown table.
@@ -117,7 +287,7 @@ func formatQueryResult(r *onec.QueryResult) string {
 	var b strings.Builder
 	b.Grow(len(r.Columns) * len(r.Rows) * 50)
 
-	fmt.Fprintf(&b, "## Результат запроса (%d записей)\n\n", r.Total)
+	fmt.Fprintf(&b, "## Результат запроса (показано строк: %d)\n\n", len(r.Rows))
 
 	if len(r.Columns) == 0 || len(r.Rows) == 0 {
 		b.WriteString("Нет данных.\n")
@@ -130,7 +300,7 @@ func formatQueryResult(r *onec.QueryResult) string {
 		if i > 0 {
 			b.WriteString(" | ")
 		}
-		b.WriteString(strings.ReplaceAll(col, "|", `\|`))
+		b.WriteString(escapeQueryCell(col))
 	}
 	b.WriteString(" |\n")
 
@@ -154,7 +324,7 @@ func formatQueryResult(r *onec.QueryResult) string {
 	}
 
 	if r.Truncated {
-		b.WriteString("\n> Результат усечён. Показаны первые записи. Используйте параметр `limit` для увеличения.\n")
+		b.WriteString("\n> Результат усечён. Показаны первые записи. Параметр `limit` ограничивает число показанных строк (максимум 1000).\n")
 	}
 
 	return b.String()
@@ -180,5 +350,11 @@ func formatCell(v any) string {
 	default:
 		s = fmt.Sprint(v)
 	}
-	return strings.ReplaceAll(s, "|", `\|`)
+	return escapeQueryCell(s)
+}
+
+var queryCellReplacer = strings.NewReplacer("|", `\|`, "\r\n", "<br>", "\r", "<br>", "\n", "<br>")
+
+func escapeQueryCell(s string) string {
+	return queryCellReplacer.Replace(s)
 }

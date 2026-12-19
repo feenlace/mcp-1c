@@ -4,6 +4,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/feenlace/mcp-1c/onec"
 )
 
 func TestLoadDefaults(t *testing.T) {
@@ -15,7 +17,7 @@ func TestLoadDefaults(t *testing.T) {
 
 	cfg := Load(func(string) string { return "" })
 
-	if cfg.BaseURL != "http://localhost:8080/hs/mcp-1c" {
+	if cfg.BaseURL != "http://localhost:8080/hs/mcp-1c" || cfg.BaseSource != onec.BaseDefault {
 		t.Errorf("expected default base URL, got %s", cfg.BaseURL)
 	}
 	if cfg.User != "" {
@@ -29,6 +31,13 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.RequestTimeout != DefaultRequestTimeout {
 		t.Errorf("expected default request timeout %s, got %s", DefaultRequestTimeout, cfg.RequestTimeout)
+	}
+}
+
+func TestLoadExplicitDefaultAddress(t *testing.T) {
+	t.Setenv("MCP_1C_BASE_URL", DefaultBaseURL)
+	if cfg := Load(os.Getenv); cfg.BaseSource != onec.BaseEnvironment || cfg.BaseURL != DefaultBaseURL {
+		t.Fatal("explicit address mistaken for implicit default")
 	}
 }
 

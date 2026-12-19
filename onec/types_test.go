@@ -6,6 +6,28 @@ import (
 	"testing"
 )
 
+func TestEventLogResultAcceptsExtendedResponse(t *testing.T) {
+	// The public SDK form still supports positional literals and ignores new fields.
+	old := EventLogResult{nil, 0}
+	if err := json.Unmarshal([]byte(`{"events":[{"event":"one"}],"total":1,"truncated":true}`), &old); err != nil || old.Total != 1 || len(old.Events) != 1 || old.Events[0].Event != "one" {
+		t.Fatal("legacy result failed to decode extended response")
+	}
+}
+
+func TestObjectStructureStandardAttributesOmitempty(t *testing.T) {
+	obj := ObjectStructure{
+		Name:         "Items",
+		TabularParts: []TabularPart{{Name: "Lines"}},
+	}
+	data, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"standardAttributes"`) {
+		t.Errorf("unexpected standardAttributes key: %s", data)
+	}
+}
+
 // TestObjectStructure_TypesOmitempty proves an object without a DefinedType
 // composition serializes with no "types" key, so existing objects' JSON stays
 // byte-identical (omitempty).

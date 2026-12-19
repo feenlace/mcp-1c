@@ -5,19 +5,50 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
 	"github.com/feenlace/mcp-1c/dump"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func MetadataSummaryTool() *mcp.Tool {
-	return &mcp.Tool{Name: "metadata_summary", Title: "Краткая сводка XML метаданных", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, Description: "Прочитать краткую сводку объявленной XML-выгрузки без индекса кода: конфигурация, один объект или подсистема. Имена форм, макетов и команд указаны в forms, templates и commands, списки ссылок по именам свойств XML в reference_lists, дополнительные типы в type_properties. Нераспознанные сложные свойства и дочерние узлы отмечаются в warnings. Возвращает относительный источник и SHA-256, не утверждает соответствие текущей базе. Не читает модули и не строит граф влияния.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["configuration","object","subsystem"]},"object_type":{"type":"string","description":"Вид объекта при kind=object: ключ object_counts из ответа на kind=configuration, например Catalog, CommonModule или DefinedType. Подходят только ключи поддерживаемых видов: часть коллекций, например Interface, object_counts только подсчитывает, и объект такого вида не открывается. Принимается и множественное число (Catalogs), и русское название вида (Справочник, Справочники)."},"name":{"type":"string"}},"required":["kind"]}`)}
+	return &mcp.Tool{Name: "metadata_summary", Title: "Краткая сводка XML метаданных", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, Description: "Сводка XML-выгрузки без подключения к базе и без индекса кода. kind=configuration даёт сведения о конфигурации и количество объектов по видам (object_counts) без списка имён. Для состава одного объекта укажи kind=object, поддерживаемый object_type и name. Для подсистемы укажи kind=subsystem и name. Имена форм, макетов и команд указаны в forms, templates и commands, списки ссылок по именам свойств XML в reference_lists, дополнительные типы в type_properties. Для Catalog, ChartOfAccounts, ChartOfCharacteristicTypes и ChartOfCalculationTypes запрос kind=object автоматически возвращает predefined с предопределёнными элементами, группами, непосредственными родителями и типами значений ПВХ. predefined_offset (с нуля) и predefined_limit (1–500, по умолчанию 50) задают страницу. При status=ok или partial total учитывает всё дерево; продолжай с offset + len(items), пока не достигнут total. При смене пути или SHA-256 начни сначала. missing означает отсутствие файла в выгрузке; unavailable — недоступный путь, invalid — повреждённые данные, unsupported — неподдерживаемый формат. partial означает, что известны все элементы, но не все поля. Нераспознанные сложные свойства и дочерние узлы отмечаются в warnings. Возвращает относительный источник и SHA-256, не утверждает соответствие текущей базе. Не читает модули и не строит граф влияния.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["configuration","object","subsystem"]},"object_type":{"type":"string","description":"Вид объекта при kind=object: ключ object_counts из ответа на kind=configuration, например Catalog, CommonModule или DefinedType. Подходят только ключи поддерживаемых видов: часть коллекций, например Interface, object_counts только подсчитывает, и объект такого вида не открывается. Принимается и множественное число (Catalogs), и русское название вида (Справочник, Справочники)."},"name":{"type":"string"},"predefined_offset":{"type":"integer","minimum":0,"maximum":2147483647,"default":0},"predefined_limit":{"type":"integer","minimum":1,"maximum":500,"default":50}},"required":["kind"]}`)}
 }
+func decodeMetadataSummaryInput(data []byte, sel *dump.MetadataSelection) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	input := struct {
+		*dump.MetadataSelection
+		Offset json.RawMessage `json:"predefined_offset"`
+		Limit  json.RawMessage `json:"predefined_limit"`
+	}{MetadataSelection: sel}
+	if err := decoder.Decode(&input); err != nil {
+		return err
+	}
+	for _, field := range []struct {
+		name string
+		raw  json.RawMessage
+		dest **int
+	}{{"predefined_offset", input.Offset, &sel.PredefinedOffset}, {"predefined_limit", input.Limit, &sel.PredefinedLimit}} {
+		if field.raw == nil {
+			continue
+		}
+		if bytes.Equal(bytes.TrimSpace(field.raw), []byte("null")) {
+			return fmt.Errorf("%s must not be null", field.name)
+		}
+		var value JSONInteger
+		if err := value.unmarshalJSON(field.raw, field.name); err != nil {
+			return err
+		}
+		n := int(value)
+		*field.dest = &n
+	}
+	return nil
+}
+
 func NewMetadataSummaryHandler(root string) mcp.ToolHandler {
 	return WithToolErrors("Сводка XML метаданных не получена", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var sel dump.MetadataSelection
-		decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&sel); err != nil {
+		if err := decodeMetadataSummaryInput(req.Params.Arguments, &sel); err != nil {
 			return nil, InvalidParams(argumentDecodeError(err))
 		}
 		if sel.Kind == "" {

@@ -189,6 +189,27 @@ func TestVersionProbe_SupportedPairingIsNotAnError(t *testing.T) {
 	}
 }
 
+func TestVersionProbe_ReportSchemaWarningUsesHandlerFloor(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		warn    bool
+	}{
+		{"0.4.9", false},
+		{"0.4.10", true},
+		{"0.4.11", false},
+		{"0.4.12", false},
+		{"0.4.13", false},
+		{"unknown", false},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			got := versionAnswer(t, tc.version)
+			if strings.Contains(got, "Report schema details require an updated HTTP handler") != tc.warn {
+				t.Errorf("unexpected report schema verdict: %s", got)
+			}
+		})
+	}
+}
+
 // TestVersionProbe_TooOldIsStillReported keeps the fix from becoming useless.
 // Below the constant the pairing is genuinely broken, and that must still speak.
 func TestVersionProbe_TooOldIsStillReported(t *testing.T) {

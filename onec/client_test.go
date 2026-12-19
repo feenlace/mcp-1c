@@ -426,3 +426,34 @@ func TestClientTrailingNewlineAtLimit(t *testing.T) {
 		t.Fatalf("expected one extension in decoded result, got: %#v", result["extensions"])
 	}
 }
+
+func TestClientBaseSource(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	address := strings.Replace(srv.URL, "://", "://test-user:test-password@", 1) + "/private"
+	flag := NewClient(address, "", "", WithBaseSource(BaseFlag))
+	env := NewClient(address, "", "", WithBaseSource(BaseEnvironment))
+	embedded := NewClient(address, "", "")
+	for _, tc := range []struct {
+		client *Client
+		want   BaseSource
+	}{{flag, BaseFlag}, {env, BaseEnvironment}, {embedded, BaseUnspecified}} {
+		c := tc.client
+		var status *StatusError
+		if err := c.Get(t.Context(), "/configuration", nil); !errors.As(err, &status) || status.Source != tc.want || status.Base != srv.URL || c.BaseSource() != tc.want {
+			t.Fatalf("wrong status source or display address for %v", tc.want)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var transport *TransportError
+		if err := c.Post(ctx, "/query", nil, nil); !errors.As(err, &transport) || !errors.Is(err, context.Canceled) || transport.Source != tc.want || transport.Base != srv.URL {
+			t.Fatalf("wrong transport cause, source or display address for %v", tc.want)
+		}
+		for _, err := range []error{c.Get(t.Context(), "/%zz", nil), c.Post(t.Context(), "/%zz", nil, nil)} {
+			var request *RequestError
+			if !errors.As(err, &request) || request.Source != tc.want || request.Base != srv.URL {
+				t.Fatalf("wrong request source or display address for %v", tc.want)
+			}
+		}
+	}
+}

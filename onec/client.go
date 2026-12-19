@@ -29,6 +29,17 @@ const DefaultRequestTimeout = 5 * time.Minute
 
 const mib = 1 << 20
 
+// BaseSource records how the caller selected the endpoint, never its value.
+type BaseSource uint8
+
+const (
+	BaseUnspecified BaseSource = iota
+	BaseDefault
+	BaseEnvironment
+	BaseFlag
+	BaseEPF
+)
+
 // Client is an HTTP client for communicating with 1C:Enterprise.
 type Client struct {
 	// BaseURL никогда не содержит учётных данных: NewClient снимает их с адреса
@@ -48,6 +59,7 @@ type Client struct {
 	// запроса, ни пути. Вычисляется здесь, потому что здесь единственное место,
 	// где адрес ещё разобран; читают его типизированные ошибки onec.
 	displayBase string
+	baseSource  BaseSource
 
 	// sendAuth решает, отправлять ли Basic. Именно он, а не «User != \"\"»:
 	// адрес http://:pw@host имеет ПУСТОЙ логин и сегодня аутентифицируется,
@@ -67,6 +79,13 @@ type Client struct {
 
 // Option настраивает Client при создании через NewClient.
 type Option func(*Client)
+
+// WithBaseSource annotates diagnostics without changing the address or credentials.
+func WithBaseSource(source BaseSource) Option {
+	return func(c *Client) { c.baseSource = source }
+}
+
+func (c *Client) BaseSource() BaseSource { return c.baseSource }
 
 // WithMaxResponseSize задаёт лимит размера ответа 1С в мебибайтах (MiB).
 // Неположительные размеры и размеры без места для проверочного байта
@@ -240,7 +259,7 @@ func (c *Client) Get(ctx context.Context, endpoint string, result any) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+endpoint, nil)
 	if err != nil {
-		return &RequestError{Base: c.displayBase, Endpoint: endpoint, Err: ScrubbedURLError(err)}
+		return &RequestError{Base: c.displayBase, Source: c.baseSource, Endpoint: endpoint, Err: ScrubbedURLError(err)}
 	}
 	return c.do(req, endpoint, result)
 }
@@ -257,7 +276,7 @@ func (c *Client) Post(ctx context.Context, endpoint string, body any, result any
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+endpoint, bytes.NewReader(data))
 	if err != nil {
-		return &RequestError{Base: c.displayBase, Endpoint: endpoint, Err: ScrubbedURLError(err)}
+		return &RequestError{Base: c.displayBase, Source: c.baseSource, Endpoint: endpoint, Err: ScrubbedURLError(err)}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	return c.do(req, endpoint, result)
@@ -318,7 +337,7 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 		// в адресе учётных данных уже нет, но вызывающий мог присвоить BaseURL
 		// напрямую, поэтому очистка остаётся.
 		return &TransportError{
-			Base: c.displayBase, Endpoint: endpoint, Err: ScrubbedURLError(err),
+			Base: c.displayBase, Source: c.baseSource, Endpoint: endpoint, Err: ScrubbedURLError(err),
 			Timeout: c.HTTPClient.Timeout,
 		}
 	}
@@ -376,6 +395,7 @@ func (c *Client) statusError(resp *http.Response, endpoint string) *StatusError 
 		StatusCode:  resp.StatusCode,
 		Endpoint:    endpoint,
 		Base:        c.displayBase,
+		Source:      c.baseSource,
 		BodyKind:    BodyKindForeign,
 		RawBody:     string(raw),
 		ContentType: resp.Header.Get("Content-Type"),

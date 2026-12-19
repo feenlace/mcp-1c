@@ -986,8 +986,8 @@ func presentCheck(c profile.Check) statusView {
 				switch config.CheckExtensionVersion(c.Version) {
 				case config.ExtensionTooOld:
 					s.Version += " устарело. Можно продолжить, но часть инструментов может не работать. Минимальная версия — " + config.MinimumExtensionVersion + "."
-				case config.ExtensionBeforeBundle:
-					s.Version += ". Для просмотра деталей схемы отчёта обновите HTTP-обработчик до версии " + config.ExpectedExtensionVersion + "."
+				case config.ExtensionBeforeReportSchema:
+					s.Version += ". Для просмотра деталей схемы отчёта обновите HTTP-обработчик до версии " + config.ReportSchemaExtensionVersion + "."
 				}
 			}
 		}

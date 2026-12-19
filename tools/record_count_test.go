@@ -45,6 +45,7 @@ func TestRecordCountNotFoundKeepsDomainDiagnostic(t *testing.T) {
 		status  int
 		install bool
 	}{
+		{`{"error":"selected count object not found"}`, 400, false},
 		{`{"error":"selected count object not found"}`, 404, false},
 		{`{"error":"selected count table is denied"}`, 403, false},
 		{`<html>not found</html>`, 404, true},

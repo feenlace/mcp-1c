@@ -209,6 +209,7 @@ func TestQueryBodyFaultSetMatchesTheShippedModule(t *testing.T) {
 		switch {
 		case isQueryBodyFault(text):
 		case aboutTheQueryItself[text]:
+		case queryReferenceRemedy(text) != "":
 		default:
 			t.Errorf("ЗапросPOST can answer 400 %q, and this repository classifies it as neither "+
 				"a body fault nor a statement about the query. It will be given "+
@@ -291,4 +292,28 @@ func bslAnswerArguments(body string, status int) []string {
 		pos = i
 	}
 	return out
+}
+
+func TestQueryReferenceFailureAdvice(t *testing.T) {
+	for _, detail := range []string{
+		"include_references must be a boolean",
+		"query reference must have catalog_name or document_name and a nonempty UUID",
+		"query reference unavailable",
+		"query reference result unavailable",
+		"query references are unavailable in a privileged context",
+	} {
+		status := 400
+		if detail == "query references are unavailable in a privileged context" {
+			status = 403
+		}
+		advice := queryReferenceRemedy(detail)
+		got := renderFailure(headingQuery, &onec.StatusError{StatusCode: status, BodyKind: onec.BodyKindExtension, Detail: detail})
+		if advice == "" || !strings.Contains(got, advice) || !strings.Contains(got, strconv.Itoa(status)) || strings.Contains(got, "Имена таблиц и полей") {
+			t.Errorf("missing focused advice for %s", detail)
+		}
+	}
+	got := renderFailure(headingQuery, queryReferenceFailure{&onec.StatusError{StatusCode: 400, BodyKind: onec.BodyKindExtension, Detail: "old handler"}})
+	if !strings.Contains(got, queryReferenceUpgradeAdvice) || !strings.Contains(got, "400") {
+		t.Error("old handler advice missing")
+	}
 }

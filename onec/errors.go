@@ -112,6 +112,7 @@ const maxErrorBodyBytes = 65536
 // показа не знает ни Content-Type, ни того, разобрался ли конверт, а решение
 // «показывать текст или не показывать» без этого принять нельзя.
 type StatusError struct {
+	Source     BaseSource
 	StatusCode int
 	// Endpoint — метод HTTP-сервиса, например "/query". Приходит от Get и Post,
 	// потому что ниже по стеку его уже никто не знает.
@@ -328,6 +329,7 @@ func isMediaTypeName(s string) bool {
 // TransportError — ответ от 1С не получен вовсе: соединение не установилось,
 // оборвалось или истёк таймаут.
 type TransportError struct {
+	Source   BaseSource
 	Base     string
 	Endpoint string
 	Err      error
@@ -379,9 +381,10 @@ func (e *DecodeError) Error() string {
 
 func (e *DecodeError) Unwrap() error { return e.Err }
 
-// RequestError — запрос не удалось даже собрать: адрес, полученный из --base и
-// имени метода, не является корректным URL.
+// RequestError — запрос не удалось даже собрать: из базового адреса и имени
+// метода не удалось получить корректный URL.
 type RequestError struct {
+	Source   BaseSource
 	Base     string
 	Endpoint string
 	Err      error

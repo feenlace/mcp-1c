@@ -577,3 +577,31 @@ func TestDocsBSLReportDCSRequiresUse(t *testing.T) {
 		})
 	}
 }
+
+func TestQueryLimitPreparationBeforeSingleExecution(t *testing.T) {
+	raw, err := Source.ReadFile(embeddedModul)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := bslRoutines(string(raw))
+	doc, err := os.ReadFile(filepath.Join(docsBSLDir, "query.bsl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	documented := bslRoutines(string(doc))
+	for _, routines := range []map[string][]string{module, documented} {
+		handler := strings.Join(routines["ЗапросPOST"], "\n")
+		prepare := strings.Index(handler, "ПодготовитьТекстЗапросаСЛимитом(ТекстЗапроса, Лимит, Параметры, ВыдатьСсылки)")
+		construct := strings.Index(handler, "Новый Запрос(ТекстДляВыполнения)")
+		execute := strings.Index(handler, "Запрос1С.Выполнить()")
+		if prepare < 0 || construct <= prepare || execute <= construct || strings.Count(handler, ".Выполнить(") != 1 || strings.Count(handler, "Новый Запрос(") != 1 {
+			t.Error("query preparation must precede the single native execution")
+		}
+		for _, name := range []string{"ПодготовитьТекстЗапросаСЛимитом", "ТройкаПростойВыборки", "ИмяСтандартногоПоляПростойВыборки"} {
+			body := strings.Join(routines[name], "\n")
+			if body == "" || strings.Contains(body, ".Выполнить(") || strings.Contains(body, "Новый Запрос(") || strings.Contains(body, "ПолучитьТекстЗапроса(") {
+				t.Errorf("%s must be defined without native execution or text generation", name)
+			}
+		}
+	}
+}

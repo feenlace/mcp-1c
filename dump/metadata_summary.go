@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,9 +19,11 @@ import (
 
 // MetadataSelection selects configuration, object, or subsystem XML, never code modules.
 type MetadataSelection struct {
-	Kind       string `json:"kind"`
-	ObjectType string `json:"object_type,omitempty"`
-	Name       string `json:"name,omitempty"`
+	Kind             string `json:"kind"`
+	ObjectType       string `json:"object_type,omitempty"`
+	Name             string `json:"name,omitempty"`
+	PredefinedOffset *int   `json:"predefined_offset,omitempty"`
+	PredefinedLimit  *int   `json:"predefined_limit,omitempty"`
 }
 type MetadataSource struct {
 	Kind   string `json:"kind"`
@@ -65,10 +68,13 @@ type MetadataSummary struct {
 	Children       []string            `json:"children,omitempty"`
 	Sources        []MetadataSource    `json:"sources"`
 	Warnings       []string            `json:"warnings,omitempty"`
+	Predefined     *MetadataPredefined `json:"predefined,omitempty"`
 }
 
 var (
 	errMetadataSource = errors.New("XML-выгрузка или её файлы недоступны. Проверьте путь в параметре --dump или --project-root, если он указан вместо --dump. Укажите папку выгрузки с файлом Configuration.xml, проверьте доступность файлов и права на чтение, затем перезапустите AI-клиент")
+	// Layout failures invalidate a whole kind of metadata objects.
+	errMetadataLayout = fmt.Errorf("%w", errMetadataSource)
 	errMetadataMatch  = errors.New("selected metadata XML is missing or ambiguous")
 )
 
@@ -80,6 +86,9 @@ type summaryXML struct {
 	children       []*summaryXML
 	singletonNames map[string]bool
 	outsideText    bool
+	space          string
+	xsiType        *string
+	predefined     *summaryPredefinedSource
 }
 
 func (n *summaryXML) child(name string) *summaryXML {
@@ -170,6 +179,18 @@ func summaryRead(ctx context.Context, root *os.Root, rel string) (*summaryXML, M
 				return nil, source, errors.New("metadata XML depth or element limit exceeded")
 			}
 			n := &summaryXML{name: t.Name.Local}
+			if len(stack) == 1 {
+				n.space = t.Name.Space
+				for _, attr := range t.Attr {
+					if attr.Name.Space == "http://www.w3.org/2001/XMLSchema-instance" && attr.Name.Local == "type" {
+						if n.xsiType != nil && n.name == "PredefinedData" {
+							return nil, source, errors.New("duplicate predefined document type")
+						}
+						value := attr.Value
+						n.xsiType = &value
+					}
+				}
+			}
 			parent := stack[len(stack)-1]
 			if parent.name == "Properties" || n.name == "Properties" || n.name == "ChildObjects" {
 				if parent.singletonNames == nil {
@@ -350,6 +371,9 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	if err := validatePredefinedSelection(sel); err != nil {
+		return result, err
+	}
 	if dir == "" {
 		return result, errMetadataSource
 	}
@@ -423,6 +447,11 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		return result, err
 	}
 	result.Sources = append(result.Sources, source)
+	if predefinedType(kind) != "" {
+		if err := readSummaryPredefined(ctx, root, folder, kind, source, obj.predefined, sel, &result); err != nil {
+			return result, err
+		}
+	}
 	props := obj.child("Properties")
 	result.Name = props.value("Name")
 	for _, p := range props.children {
@@ -655,11 +684,11 @@ func summaryFixedDir(root *os.Root, parent, name string, entries []os.DirEntry) 
 	return "", errMetadataSource
 }
 
-func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind, name string) (primary, legacy []string, err error) {
+func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (primary, legacy []string, err error) {
 	prefix = filepath.Join(prefix, ".")
-	layout, err := readDirInRoot(root, prefix)
+	layout, err := readDir(prefix)
 	if err != nil {
-		return nil, nil, errMetadataSource
+		return nil, nil, errMetadataLayout
 	}
 	folders := []string{folder}
 	if kind != folder {
@@ -672,14 +701,14 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 		}
 		parent, err := summaryFixedDir(root, prefix, folderName, layout)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, errMetadataLayout
 		}
 		if parent == "" {
 			continue
 		}
-		entries, err := readDirInRoot(root, parent)
+		entries, err := readDir(parent)
 		if err != nil {
-			return nil, nil, errMetadataSource
+			return nil, nil, errMetadataLayout
 		}
 		for _, entry := range entries {
 			if SameName(entry.Name(), filename) {
@@ -695,7 +724,7 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 				return nil, nil, errMetadataSource
 			}
 			objectDir := filepath.Join(parent, entry.Name())
-			children, err := readDirInRoot(root, objectDir)
+			children, err := readDir(objectDir)
 			if err != nil {
 				return nil, nil, errMetadataSource
 			}
@@ -706,7 +735,7 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 			if ext == "" {
 				continue
 			}
-			files, err := readDirInRoot(root, ext)
+			files, err := readDir(ext)
 			if err != nil {
 				return nil, nil, errMetadataSource
 			}
@@ -721,7 +750,13 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 }
 
 func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folder, kind, name string) (*summaryXML, MetadataSource, error) {
-	primary, legacy, err := summaryObjectPaths(ctx, root, prefix, folder, kind, name)
+	return readSummarySelectedObjectWithListing(ctx, root, prefix, folder, kind, name, func(dir string) ([]os.DirEntry, error) {
+		return readDirInRoot(root, dir)
+	})
+}
+
+func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (*summaryXML, MetadataSource, error) {
+	primary, legacy, err := summaryObjectPaths(ctx, root, prefix, folder, kind, name, readDir)
 	if err != nil {
 		return nil, MetadataSource{}, err
 	}
@@ -745,6 +780,17 @@ func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folde
 				continue
 			}
 		}
+		if i > 0 && len(primary) == 1 && selected != nil &&
+			SameName(filepath.Base(rel), "Predefined.xml") &&
+			filepath.Dir(filepath.Dir(filepath.Dir(rel))) == filepath.Dir(primary[0]) &&
+			SameName(filepath.Base(filepath.Dir(filepath.Dir(rel))), strings.TrimSuffix(filepath.Base(primary[0]), filepath.Ext(primary[0]))) &&
+			predefinedType(kind) != "" && predefinedRootMatches(doc, kind) {
+			if selectedOutsideText || doc.outsideText || selected.predefined != nil {
+				return nil, MetadataSource{}, errMetadataMatch
+			}
+			selected.predefined = &summaryPredefinedSource{doc: doc, source: current}
+			continue
+		}
 		object, err := summaryObject(doc, kind)
 		if err != nil {
 			return nil, MetadataSource{}, err
@@ -760,6 +806,7 @@ func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folde
 	if selected == nil {
 		return nil, MetadataSource{}, errMetadataMatch
 	}
+	selected.outsideText = selectedOutsideText
 	return selected, source, nil
 }
 

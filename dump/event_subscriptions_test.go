@@ -1,0 +1,446 @@
+package dump
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func eventConfigXML(children string) string {
+	return `<MetaDataObject><Configuration><Properties><Name>Fixture</Name></Properties><ChildObjects>` + children + `</ChildObjects></Configuration></MetaDataObject>`
+}
+
+func eventObjectXML(kind, name, properties string) string {
+	return fmt.Sprintf(`<MetaDataObject xmlns:v8="urn:v8" xmlns:cfg="urn:cfg" xmlns:xs="http://www.w3.org/2001/XMLSchema"><%s><Properties><Name>%s</Name>%s</Properties></%s></MetaDataObject>`, kind, name, properties, kind)
+}
+
+func eventSubXML(name, types string) string {
+	return eventObjectXML("EventSubscription", name, `<Event>BeforeWrite</Event><Handler>CommonModule.Events.OnWrite</Handler><Source>`+types+`</Source>`)
+}
+
+func TestEventSubscriptions(t *testing.T) {
+	root := t.TempDir()
+	fixtures := map[string]string{
+		"Configuration.xml": eventConfigXML(`
+			<Document>Orders</Document><Catalog>Orders</Catalog><Catalog>Новый</Catalog><InformationRegister>Sales</InformationRegister><CalculationRegister>Payroll</CalculationRegister>
+			<EventSubscription>Register</EventSubscription><EventSubscription>None</EventSubscription><EventSubscription>Mixed</EventSubscription><EventSubscription>All</EventSubscription><EventSubscription>Direct</EventSubscription><EventSubscription>Catalog</EventSubscription>
+			<DefinedType>A</DefinedType><DefinedType>B</DefinedType><DefinedType>Shared</DefinedType><DefinedType>Unused</DefinedType><DefinedType>ς</DefinedType>`),
+		"Documents/Orders.xml":             eventObjectXML("Document", "Orders", ""),
+		"Catalogs/Orders.xml":              eventObjectXML("Catalog", "Orders", ""),
+		"Catalogs/Новыи\u0306.xml":         eventObjectXML("Catalog", "Новый", ""),
+		"InformationRegisters/Sales.xml":   eventObjectXML("InformationRegister", "Sales", ""),
+		"CalculationRegisters/Payroll.xml": eventObjectXML("CalculationRegister", "Payroll", ""),
+		"EventSubscriptions/Direct.xml":    eventSubXML("Direct", `<v8:Type>cfg:DocumentObject.Orders</v8:Type><v8:Type>cfg:DocumentJournalManager</v8:Type><v8:Type>cfg:DocumentJournalManager.Sales</v8:Type><v8:Type>cfg:DocumentManager</v8:Type>`),
+		"EventSubscriptions/All.xml":       eventSubXML("All", `<v8:TypeSet>cfg:DocumentObject</v8:TypeSet>`),
+		"EventSubscriptions/Mixed.xml":     eventSubXML("Mixed", `<v8:TypeSet>cfg:DefinedType.A</v8:TypeSet><v8:TypeSet>cfg:DefinedType.B</v8:TypeSet><v8:Type>cfg:DocumentObject.ORDERS</v8:Type><v8:Type>cfg:DocumentObject.Orders</v8:Type><v8:TypeSet>cfg:DocumentObject</v8:TypeSet>`),
+		"EventSubscriptions/Register.xml":  eventSubXML("Register", `<v8:Type>cfg:InformationRegisterRecordSet.Sales</v8:Type><v8:TypeSet>cfg:InformationRegisterRecordSet</v8:TypeSet>`),
+		"EventSubscriptions/None.xml":      eventSubXML("None", `<v8:Type>cfg:DocumentManager.Orders</v8:Type><v8:TypeSet>cfg:DocumentManager</v8:TypeSet><v8:Type>cfg:DocumentRef.Orders</v8:Type><v8:Type>cfg:ConstantValueManager.Test</v8:Type><v8:Type>cfg:RecalculationRecordSet.Payroll.Order</v8:Type><v8:TypeSet>cfg:DefinedType.Σ</v8:TypeSet>`),
+		"EventSubscriptions/Catalog.xml":   eventObjectXML("EventSubscription", "Catalog", `<Event>OnWrite</Event><Handler>UnparsedHandler</Handler><Source><v8:Type>cfg:CatalogObject.Orders</v8:Type><v8:Type>cfg:CatalogObject.Новыи&#x306;</v8:Type></Source>`),
+		"EventSubscriptions/Orphan.xml":    eventSubXML("Orphan", `<v8:TypeSet>cfg:DocumentObject</v8:TypeSet>`),
+		"DefinedTypes/A.xml":               eventObjectXML("DefinedType", "A", `<Type><v8:TypeSet>cfg:DefinedType.shared</v8:TypeSet><v8:TypeSet>cfg:DefinedType.B</v8:TypeSet><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>9</v8:Length></v8:StringQualifiers></Type>`),
+		"DefinedType/B/Ext/B.xml":          eventObjectXML("DefinedType", "B", `<Type><v8:TypeSet>cfg:DefinedType.Shared</v8:TypeSet></Type>`),
+		"DefinedTypes/Shared.xml":          eventObjectXML("DefinedType", "Shared", `<Type><v8:Type>cfg:DocumentObject.Orders</v8:Type></Type>`),
+		"DefinedTypes/ς.xml":               eventObjectXML("DefinedType", "ς", `<Type><v8:Type>xs:boolean</v8:Type></Type>`),
+		"DefinedTypes/Unused.xml":          `broken unused XML`,
+	}
+	for path, xml := range fixtures {
+		writeSummarySelectionXML(t, root, path, xml)
+	}
+	got, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: "orders", ObjectType: "Документ"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Complete || len(got.Warnings) != 0 || got.Selection != (EventSubscriptionSelection{Name: "Orders", ObjectType: "Document"}) || got.Count != 3 || len(got.Subscriptions) != 3 || len(got.Sources) != 2 || got.Sources[0].Path != "Configuration.xml" || got.Sources[1].Path != "Documents/Orders.xml" {
+		t.Fatalf("selection, sources and count: %+v", got)
+	}
+	want := map[string][]EventSubscriptionMatch{
+		"All":    {{Kind: "type_set", Path: []string{"cfg:DocumentObject"}}},
+		"Direct": {{Kind: "direct", Path: []string{"cfg:DocumentObject.Orders"}}},
+		"Mixed": {
+			{Kind: "direct", Path: []string{"cfg:DefinedType.A", "cfg:DefinedType.Shared", "cfg:DocumentObject.Orders"}},
+			{Kind: "direct", Path: []string{"cfg:DefinedType.B", "cfg:DefinedType.Shared", "cfg:DocumentObject.Orders"}},
+			{Kind: "direct", Path: []string{"cfg:DocumentObject.ORDERS"}},
+			{Kind: "type_set", Path: []string{"cfg:DocumentObject"}},
+		},
+	}
+	for i, sub := range got.Subscriptions {
+		if sub.Name != []string{"All", "Direct", "Mixed"}[i] || !reflect.DeepEqual(sub.Matches, want[sub.Name]) || sub.Event != "BeforeWrite" || sub.Handler != "CommonModule.Events.OnWrite" || sub.CommonModule != "Events" || sub.Procedure != "OnWrite" || sub.Source.Path != "EventSubscriptions/"+sub.Name+".xml" || len(sub.Source.SHA256) != 64 {
+			t.Errorf("unexpected subscription: %+v", sub)
+		}
+	}
+	wantGraph := map[string][]string{
+		"cfg:DefinedType.A":      {"cfg:DefinedType.Shared", "cfg:DefinedType.B"},
+		"cfg:DefinedType.B":      {"cfg:DefinedType.Shared"},
+		"cfg:DefinedType.Shared": {"cfg:DocumentObject.Orders"},
+	}
+	if !reflect.DeepEqual(got.DefinedTypeSources, wantGraph) {
+		t.Errorf("defined type edges %v, want %v", got.DefinedTypeSources, wantGraph)
+	}
+	for _, tc := range []struct {
+		name, kind, sub string
+		matches         int
+	}{
+		{"Orders", "Catalogs", "Catalog", 1},
+		{"Новыи\u0306", "", "Catalog", 1},
+		{"Sales", "InformationRegister", "Register", 2},
+		{"Payroll", "CalculationRegister", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: tc.name, ObjectType: tc.kind})
+			if err != nil || !res.Complete || len(res.Warnings) != 0 || tc.sub == "" && (res.Count != 0 || res.Subscriptions == nil) || tc.sub != "" && (res.Count != 1 || res.Subscriptions[0].Name != tc.sub || len(res.Subscriptions[0].Matches) != tc.matches) {
+				t.Fatalf("result %+v, error %v", res, err)
+			}
+			if tc.sub == "Catalog" && (res.Subscriptions[0].Handler != "UnparsedHandler" || res.Subscriptions[0].CommonModule != "" || res.Subscriptions[0].Procedure != "") {
+				t.Fatalf("unexpected handler parsing: %+v", res.Subscriptions[0])
+			}
+		})
+	}
+	for _, tc := range []struct{ name, kind, err string }{
+		{"Orders", "", "неоднозначное объявление"},
+		{"Ghost", "Document", "не объявлен"},
+		{"Orders", "DocumentManager", "неподдерживаемый object_type"},
+	} {
+		_, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: tc.name, ObjectType: tc.kind})
+		if err == nil || !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("selecting %s/%s returned %v; want %q", tc.kind, tc.name, err, tc.err)
+		}
+	}
+}
+
+func TestEventSubscriptionsFailuresAndRecovery(t *testing.T) {
+	root := t.TempDir()
+	config := eventConfigXML(`<Document>Orders</Document><DefinedType>A</DefinedType><DefinedType>B</DefinedType><EventSubscription>First</EventSubscription>`)
+	writeSummarySelectionXML(t, root, "Configuration.xml", config)
+	writeSummarySelectionXML(t, root, "Documents/Orders.xml", eventObjectXML("Document", "Orders", ""))
+	const sub = "EventSubscriptions/First.xml"
+	const fixed = `<v8:Type>cfg:DocumentObject.Orders</v8:Type>`
+	writeSummarySelectionXML(t, root, sub, eventSubXML("First", `<v8:TypeSet>cfg:DefinedType.A</v8:TypeSet>`))
+	writeSummarySelectionXML(t, root, "DefinedTypes/A.xml", eventObjectXML("DefinedType", "A", `<Type><v8:TypeSet>cfg:DefinedType.B</v8:TypeSet></Type>`))
+	writeSummarySelectionXML(t, root, "DefinedTypes/B.xml", eventObjectXML("DefinedType", "B", `<Type><v8:Type>cfg:DefinedType.A</v8:Type></Type>`))
+	selection := EventSubscriptionSelection{Name: "Orders"}
+	checkError := func(root, want string) {
+		t.Helper()
+		got, err := ReadEventSubscriptions(t.Context(), root, selection)
+		if err == nil || !strings.Contains(err.Error(), want) || !reflect.DeepEqual(got, EventSubscriptions{}) || root != "" && strings.Contains(err.Error(), root) {
+			t.Fatalf("got %+v and %v, want error %q and no partial matches", got, err, want)
+		}
+	}
+	checkError(root, "цикл определяемых типов")
+	writeSummarySelectionXML(t, root, "DefinedTypes/B.xml", eventObjectXML("DefinedType", "B", `<Type>`+fixed+`</Type>`))
+	if got, err := ReadEventSubscriptions(t.Context(), root, selection); err != nil || got.Count != 1 || len(got.Subscriptions[0].Matches[0].Path) != 3 {
+		t.Fatalf("repair returned %+v, %v", got, err)
+	}
+	writeSummarySelectionXML(t, root, "Configuration.xml", strings.Replace(config, `</ChildObjects>`, `<DefinedType>a</DefinedType></ChildObjects>`, 1))
+	checkError(root, "неоднозначное объявление DefinedType.A")
+	writeSummarySelectionXML(t, root, "Configuration.xml", config)
+	for _, tc := range []struct{ xml, want string }{
+		{"<bad", "malformed metadata XML"},
+		{eventSubXML("First", fixed) + "outside", "malformed metadata XML"},
+		{eventSubXML("Second", fixed), "identity does not match"},
+		{eventSubXML("First", fixed+`<v8:Future>Unknown</v8:Future>`), "описание типов"},
+		{eventSubXML("First", `<v8:TypeSet>cfg:DefinedType.Undeclared</v8:TypeSet>`), "DefinedType.Undeclared не объявлен"},
+		{eventSubXML("First", fixed+`<v8:Type>cfg:UnknownManager</v8:Type>`), "неподдерживаемый тип"},
+		{eventSubXML("First", fixed+`<v8:Type>cfg:DocumentJournalManager.Bad.Name</v8:Type>`), "неподдерживаемый тип"},
+		{eventSubXML("First", `<v8:Type>cfg:NewObject.Orders</v8:Type>`), "неподдерживаемый тип"},
+		{eventSubXML("First", `<v8:Type>cfg:DocumentObject.Orders.Invalid</v8:Type>`), "неподдерживаемый тип"},
+		{eventObjectXML("EventSubscription", "First", ""), "описание типов"},
+	} {
+		writeSummarySelectionXML(t, root, sub, tc.xml)
+		checkError(root, tc.want)
+	}
+	writeSummarySelectionXML(t, root, sub, eventSubXML("First", fixed))
+	writeSummarySelectionXML(t, root, "EventSubscription/First/Ext/First.xml", eventSubXML("First", fixed))
+	checkError(root, "missing or ambiguous")
+	if err := os.Remove(filepath.Join(root, "EventSubscription/First/Ext/First.xml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, sub)); err != nil {
+		t.Fatal(err)
+	}
+	checkError(root, "missing or ambiguous")
+	writeSummarySelectionXML(t, root, "EventSubscriptions/Actual.xml", eventSubXML("First", fixed))
+	if err := os.Symlink("Actual.xml", filepath.Join(root, sub)); err != nil {
+		t.Fatal(err)
+	}
+	checkError(root, "symlinks are unsupported")
+	writeSummarySelectionXML(t, root, "Configuration.xml", strings.Replace(config, "</ChildObjects>", "<EventSubscription>Second</EventSubscription></ChildObjects>", 1))
+	writeSummarySelectionXML(t, root, "EventSubscriptions/Second.xml", eventSubXML("Second", fixed))
+	got, err := ReadEventSubscriptions(t.Context(), root, selection)
+	wantMatches := []EventSubscriptionMatch{{Kind: "direct", Path: []string{"cfg:DocumentObject.Orders"}}}
+	if err != nil || got.Complete || got.Count != 1 || len(got.Subscriptions) != 1 || got.Subscriptions[0].Name != "Second" || !reflect.DeepEqual(got.Subscriptions[0].Matches, wantMatches) || len(got.Warnings) != 1 || got.Warnings[0].Name != "First" || got.Warnings[0].Code != "subscription_xml" {
+		t.Fatalf("mixed symlink refusal: %+v, %v", got, err)
+	}
+	checkError("", "--dump")
+	wrapped := t.TempDir()
+	writeSummarySelectionXML(t, wrapped, "First/Configuration.xml", config)
+	writeSummarySelectionXML(t, wrapped, "Second/Configuration.xml", config)
+	checkError(wrapped, "root is missing or ambiguous")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := ReadEventSubscriptions(ctx, root, selection); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled request: %v", err)
+	}
+}
+
+func TestEventSubscriptionsEmptyAndSequence(t *testing.T) {
+	root := t.TempDir()
+	writeSummarySelectionXML(t, root, "Wrapper/Configuration.xml", eventConfigXML(`<Sequence>Processing</Sequence>`))
+	writeSummarySelectionXML(t, root, "Wrapper/Sequence/Processing/Ext/Processing.xml", eventObjectXML("Sequence", "Processing", ""))
+	selection := EventSubscriptionSelection{Name: "Processing", ObjectType: "Последовательность"}
+	got, err := ReadEventSubscriptions(t.Context(), root, selection)
+	if err != nil || !got.Complete || len(got.Warnings) != 0 || got.Count != 0 || got.Subscriptions == nil || got.Sources[1].Path != "Wrapper/Sequence/Processing/Ext/Processing.xml" {
+		t.Fatalf("empty collection: %+v, %v", got, err)
+	}
+	writeSummarySelectionXML(t, root, "Wrapper/Configuration.xml", eventConfigXML(`<Sequence>Processing</Sequence><EventSubscription>One</EventSubscription>`))
+	writeSummarySelectionXML(t, root, "Wrapper/EventSubscriptions/One.xml", eventSubXML("One", `<v8:Type>cfg:SequenceRecordSet.Processing</v8:Type><v8:TypeSet>cfg:SequenceRecordSet</v8:TypeSet>`))
+	got, err = ReadEventSubscriptions(t.Context(), root, selection)
+	if err != nil || got.Count != 1 || len(got.Subscriptions[0].Matches) != 2 {
+		t.Fatalf("sequence subscription: %+v, %v", got, err)
+	}
+}
+
+func TestEventSubscriptionsPartial(t *testing.T) {
+	root := t.TempDir()
+	const match = "<v8:Type>cfg:DocumentObject.Orders</v8:Type>"
+	const secret = "ControlMarker"
+	objects := map[string]string{
+		"Before":      eventSubXML("Before", match),
+		"Broken":      "<" + secret,
+		"BadEvent":    eventObjectXML("EventSubscription", "BadEvent", "<Source>"+match+"</Source>"),
+		"BadSource":   eventSubXML("BadSource", "<v8:Future>"+secret+"</v8:Future>"),
+		"BrokenToken": eventSubXML("BrokenToken", match+"<v8:Type>cfg:"+secret+"Manager</v8:Type>"),
+		"DependsOne":  eventSubXML("DependsOne", "<v8:TypeSet>cfg:DefinedType.Damaged</v8:TypeSet>"),
+		"DependsTwo":  eventSubXML("DependsTwo", "<v8:TypeSet>cfg:DefinedType.Damaged</v8:TypeSet>"),
+		"Undeclared":  eventSubXML("Undeclared", "<v8:TypeSet>cfg:DefinedType.Missing</v8:TypeSet>"),
+		"Last":        eventSubXML("Last", match),
+	}
+	children := "<Document>Orders</Document><DefinedType>Damaged</DefinedType><EventSubscription>Missing</EventSubscription>"
+	for name, xml := range objects {
+		children += "<EventSubscription>" + name + "</EventSubscription>"
+		writeSummarySelectionXML(t, root, "EventSubscriptions/"+name+".xml", xml)
+	}
+	writeSummarySelectionXML(t, root, "Configuration.xml", eventConfigXML(children))
+	writeSummarySelectionXML(t, root, "Documents/Orders.xml", eventObjectXML("Document", "Orders", ""))
+	writeSummarySelectionXML(t, root, "DefinedTypes/Damaged.xml", "<"+secret)
+	selection := EventSubscriptionSelection{Name: "Orders"}
+	got, err := ReadEventSubscriptions(t.Context(), root, selection)
+	if err != nil || got.Complete || got.Count != 2 || len(got.Subscriptions) != 2 || got.Subscriptions[0].Name != "Before" || got.Subscriptions[1].Name != "Last" {
+		t.Fatalf("independent matches lost: %+v, %v", got, err)
+	}
+	want := [][2]string{
+		{"BadEvent", "event_handler"},
+		{"BadSource", "source"},
+		{"Broken", "subscription_xml"},
+		{"BrokenToken", "unsupported_source"},
+		{"DependsOne", "defined_type"},
+		{"DependsTwo", "defined_type"},
+		{"Missing", "subscription_xml"},
+		{"Undeclared", "defined_type"},
+	}
+	data, err := json.Marshal(got)
+	if err != nil || strings.Contains(string(data), secret) || strings.Contains(string(data), root) {
+		t.Fatalf("unexpected JSON: %s, %v", data, err)
+	}
+	var raw struct {
+		Complete *bool
+		Warnings []map[string]string
+	}
+	if err := json.Unmarshal(data, &raw); err != nil || raw.Complete == nil || *raw.Complete || len(raw.Warnings) != len(want) {
+		t.Fatalf("partial JSON: %s, %v", data, err)
+	}
+	for i, warning := range raw.Warnings {
+		if len(warning) != 3 || warning["name"] != want[i][0] || warning["code"] != want[i][1] || warning["message"] == "" {
+			t.Fatalf("unexpected warning %d: %+v", i, warning)
+		}
+	}
+	// A fully checked nonmatching subscription still establishes partial success.
+	for _, name := range []string{"Before", "Last"} {
+		writeSummarySelectionXML(t, root, "EventSubscriptions/"+name+".xml", eventSubXML(name, ""))
+	}
+	got, err = ReadEventSubscriptions(t.Context(), root, selection)
+	if err != nil || got.Complete || got.Count != 0 || got.Subscriptions == nil || len(got.Warnings) != len(want) {
+		t.Fatalf("partial zero: %+v, %v", got, err)
+	}
+	writeSummarySelectionXML(t, root, "Configuration.xml", eventConfigXML(strings.ReplaceAll(strings.ReplaceAll(children, "<EventSubscription>Before</EventSubscription>", ""), "<EventSubscription>Last</EventSubscription>", "")))
+	got, err = ReadEventSubscriptions(t.Context(), root, selection)
+	if err == nil || !strings.Contains(err.Error(), "BadEvent.xml: требуются свойства Event и Handler") || !reflect.DeepEqual(got, EventSubscriptions{}) {
+		t.Fatalf("all failed, first error: %+v, %v", got, err)
+	}
+	writeSummarySelectionXML(t, root, "Configuration.xml", eventConfigXML(children+"<DefinedType>Missing</DefinedType>"))
+	for _, name := range []string{"BadEvent", "BadSource", "Broken", "BrokenToken", "Missing"} {
+		writeSummarySelectionXML(t, root, "EventSubscriptions/"+name+".xml", eventSubXML(name, match))
+	}
+	for _, name := range []string{"Damaged", "Missing"} {
+		writeSummarySelectionXML(t, root, "DefinedTypes/"+name+".xml", eventObjectXML("DefinedType", name, "<Type>"+match+"</Type>"))
+	}
+	got, err = ReadEventSubscriptions(t.Context(), root, selection)
+	if err != nil || !got.Complete || got.Count != 8 || len(got.Warnings) != 0 {
+		t.Fatalf("recovered: %+v, %v", got, err)
+	}
+}
+
+func TestEventSubscriptionsPartialGraph(t *testing.T) {
+	root := t.TempDir()
+	const match = "<v8:Type>cfg:DocumentObject.Orders</v8:Type>"
+	defined := func(name string) string { return "<v8:TypeSet>cfg:DefinedType." + name + "</v8:TypeSet>" }
+	writeSummarySelectionXML(t, root, "Configuration.xml", eventConfigXML("<Document>Orders</Document><DefinedType>Unique</DefinedType><DefinedType>Shared</DefinedType><DefinedType>Branch</DefinedType><DefinedType>Cycle</DefinedType><EventSubscription>Broken</EventSubscription><EventSubscription>Cycle</EventSubscription><EventSubscription>Valid</EventSubscription>"))
+	writeSummarySelectionXML(t, root, "Documents/Orders.xml", eventObjectXML("Document", "Orders", ""))
+	for name, types := range map[string]string{
+		"Unique": match, "Shared": match + defined("Branch"), "Branch": match, "Cycle": match + defined("Cycle"),
+	} {
+		writeSummarySelectionXML(t, root, "DefinedTypes/"+name+".xml", eventObjectXML("DefinedType", name, "<Type>"+types+"</Type>"))
+	}
+	writeSummarySelectionXML(t, root, "EventSubscriptions/Broken.xml", eventSubXML("Broken", defined("Unique")+defined("Shared")+"<v8:Type>cfg:UnknownManager</v8:Type>"))
+	writeSummarySelectionXML(t, root, "EventSubscriptions/Cycle.xml", eventSubXML("Cycle", defined("Cycle")))
+	writeSummarySelectionXML(t, root, "EventSubscriptions/Valid.xml", eventSubXML("Valid", defined("Shared")))
+	got, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: "Orders"})
+	want := map[string][]string{
+		"cfg:DefinedType.Shared": {"cfg:DocumentObject.Orders", "cfg:DefinedType.Branch"},
+		"cfg:DefinedType.Branch": {"cfg:DocumentObject.Orders"},
+	}
+	if err != nil || got.Complete || got.Count != 1 || got.Subscriptions[0].Name != "Valid" || len(got.Warnings) != 2 || !reflect.DeepEqual(got.DefinedTypeSources, want) {
+		t.Fatalf("partial graph: %+v, %v", got, err)
+	}
+}
+
+func TestEventSubscriptionsCommonLayoutFailure(t *testing.T) {
+	for _, folder := range []string{"DefinedTypes", "DefinedType"} {
+		for _, alias := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/alias=%v", folder, alias), func(t *testing.T) {
+				dir := t.TempDir()
+				const match = "<v8:Type>cfg:DocumentObject.Orders</v8:Type>"
+				writeSummarySelectionXML(t, dir, "Configuration.xml", eventConfigXML("<Document>Orders</Document><DefinedType>A</DefinedType><EventSubscription>First</EventSubscription><EventSubscription>Interim</EventSubscription><EventSubscription>Last</EventSubscription>"))
+				writeSummarySelectionXML(t, dir, "Documents/Orders.xml", eventObjectXML("Document", "Orders", ""))
+				writeSummarySelectionXML(t, dir, "EventSubscriptions/First.xml", eventSubXML("First", match))
+				writeSummarySelectionXML(t, dir, "EventSubscriptions/Interim.xml", eventSubXML("Interim", "<v8:Type>cfg:UnknownManager</v8:Type>"))
+				writeSummarySelectionXML(t, dir, "EventSubscriptions/Last.xml", eventSubXML("Last", "<v8:TypeSet>cfg:DefinedType.A</v8:TypeSet>"))
+				actual := folder
+				if alias {
+					actual = strings.ToLower(folder)
+				}
+				writeSummarySelectionXML(t, dir, actual, "file instead of directory")
+				root, err := os.OpenRoot(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				entries, err := readDirInRoot(root, ".")
+				if err != nil {
+					t.Fatal(err)
+				}
+				parent, resolveErr := summaryFixedDir(root, ".", folder, entries)
+				if alias && resolveErr == nil {
+					// Case-sensitive filesystem: inject a listing missing the exact entry.
+					t.Log("case alias unavailable; checking fixed-directory resolution with omitted entry")
+					if err := os.Rename(filepath.Join(dir, actual), filepath.Join(dir, folder)); err != nil {
+						t.Fatal(err)
+					}
+					_, _, err := summaryObjectPaths(t.Context(), root, ".", "DefinedTypes", "DefinedType", "A", func(rel string) ([]os.DirEntry, error) {
+						if rel == "." {
+							return entries, nil
+						}
+						return readDirInRoot(root, rel)
+					})
+					if !errors.Is(err, errMetadataLayout) || !errors.Is(err, errMetadataSource) {
+						t.Fatalf("resolution: %v", err)
+					}
+					t.Skip("case alias cannot be reproduced end-to-end on this filesystem")
+				}
+				if alias {
+					if !errors.Is(resolveErr, errMetadataSource) {
+						t.Fatalf("resolution: %q, %v", parent, resolveErr)
+					}
+				} else {
+					if resolveErr != nil || parent == "" {
+						t.Fatalf("resolution: %q, %v", parent, resolveErr)
+					}
+					if _, err := readDirInRoot(root, parent); err == nil {
+						t.Fatal("expected directory read failure")
+					}
+				}
+				got, err := ReadEventSubscriptions(t.Context(), dir, EventSubscriptionSelection{Name: "Orders"})
+				if !errors.Is(err, errMetadataSource) || !errors.Is(err, errMetadataLayout) || !reflect.DeepEqual(got, EventSubscriptions{}) {
+					t.Fatalf("common failure: %+v, %v", got, err)
+				}
+				writeSummarySelectionXML(t, dir, "EventSubscriptions/Interim.xml", eventSubXML("Interim", ""))
+				if err := os.Remove(filepath.Join(dir, actual)); err != nil {
+					t.Fatal(err)
+				}
+				path := folder + "/A.xml"
+				if folder == "DefinedType" {
+					path = folder + "/A/Ext/A.xml"
+				}
+				writeSummarySelectionXML(t, dir, path, eventObjectXML("DefinedType", "A", "<Type>"+match+"</Type>"))
+				got, err = ReadEventSubscriptions(t.Context(), dir, EventSubscriptionSelection{Name: "Orders"})
+				if err != nil || !got.Complete || got.Count != 2 || len(got.Warnings) != 0 {
+					t.Fatalf("absent alternate layout: %+v, %v", got, err)
+				}
+				if folder == "DefinedType" {
+					if err := os.Remove(filepath.Join(dir, path)); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Remove(filepath.Join(dir, folder, "A", "Ext")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				writeSummarySelectionXML(t, dir, folder+"/A/Ext", "file instead of directory")
+				got, err = ReadEventSubscriptions(t.Context(), dir, EventSubscriptionSelection{Name: "Orders"})
+				if err != nil || got.Complete || got.Count != 1 || len(got.Warnings) != 1 || got.Warnings[0].Name != "Last" || got.Warnings[0].Code != "defined_type" {
+					t.Fatalf("local Ext failure: %+v, %v", got, err)
+				}
+			})
+		}
+	}
+}
+
+// A context that expires at a specified Err check makes cancellation during XML
+// traversal deterministic, including after a valid subscription was processed.
+type eventCheckContext struct {
+	context.Context
+	checks, failAt int
+	failure        error
+}
+
+func (ctx *eventCheckContext) Err() error {
+	ctx.checks++
+	if ctx.failAt > 0 && ctx.checks >= ctx.failAt {
+		return ctx.failure
+	}
+	return ctx.Context.Err()
+}
+
+func TestEventSubscriptionsCancellation(t *testing.T) {
+	root := t.TempDir()
+	writeSummarySelectionXML(t, root, "Configuration.xml", eventConfigXML("<Document>Orders</Document><EventSubscription>First</EventSubscription><EventSubscription>Last</EventSubscription>"))
+	writeSummarySelectionXML(t, root, "Documents/Orders.xml", eventObjectXML("Document", "Orders", ""))
+	writeSummarySelectionXML(t, root, "EventSubscriptions/First.xml", eventSubXML("First", "<v8:Type>cfg:DocumentObject.Orders</v8:Type>"))
+	writeSummarySelectionXML(t, root, "EventSubscriptions/Last.xml", eventSubXML("Last", "<v8:Type>cfg:UnknownManager</v8:Type>"))
+	selection := EventSubscriptionSelection{Name: "Orders"}
+	probe := &eventCheckContext{Context: t.Context()}
+	got, err := ReadEventSubscriptions(probe, root, selection)
+	if err != nil || got.Complete || got.Count != 1 {
+		t.Fatalf("baseline: %+v, %v", got, err)
+	}
+	for _, failure := range []error{context.Canceled, context.DeadlineExceeded} {
+		for i := 1; i <= probe.checks; i++ {
+			ctx := &eventCheckContext{Context: t.Context(), failAt: i, failure: failure}
+			got, err := ReadEventSubscriptions(ctx, root, selection)
+			if !errors.Is(err, failure) || !reflect.DeepEqual(got, EventSubscriptions{}) {
+				t.Fatalf("check %d of %d: %+v, %v", i, probe.checks, got, err)
+			}
+		}
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	got, err = ReadEventSubscriptions(ctx, root, selection)
+	if !errors.Is(err, context.DeadlineExceeded) || !reflect.DeepEqual(got, EventSubscriptions{}) {
+		t.Fatalf("expired: %+v, %v", got, err)
+	}
+}

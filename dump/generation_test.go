@@ -1,6 +1,8 @@
 package dump
 
 import (
+	"context"
+
 	"errors"
 	"fmt"
 	"io/fs"
@@ -347,6 +349,7 @@ func TestOpenForServe_PrefersReadyGeneration(t *testing.T) {
 		t.Fatalf("BuildGeneration: %v", err)
 	}
 
+	openStart := time.Now()
 	idx, err := OpenForServe(dir, cacheDir)
 	if err != nil {
 		t.Fatalf("OpenForServe: %v", err)
@@ -356,6 +359,7 @@ func TestOpenForServe_PrefersReadyGeneration(t *testing.T) {
 	if err := idx.BuildError(); err != nil {
 		t.Fatalf("build error: %v", err)
 	}
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent), openStart, time.Now())
 	if !idx.readOnly {
 		t.Fatal("OpenForServe did not open the READY generation read-only")
 	}
@@ -1062,6 +1066,7 @@ func TestOpenForServe_MigratesAndServesFlatCacheReadOnly(t *testing.T) {
 		t.Fatal("expected a flat cache before serve")
 	}
 
+	openStart := time.Now()
 	idx, err := OpenForServe(dir, cacheDir)
 	if err != nil {
 		t.Fatalf("OpenForServe: %v", err)
@@ -1071,6 +1076,7 @@ func TestOpenForServe_MigratesAndServesFlatCacheReadOnly(t *testing.T) {
 	if err := idx.BuildError(); err != nil {
 		t.Fatalf("serve build error: %v", err)
 	}
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent), openStart, time.Now())
 	if !idx.readOnly {
 		t.Fatal("OpenForServe did not migrate the flat cache to a read-only generation")
 	}
@@ -1282,4 +1288,40 @@ func TestReapStaleBuildDirs_KeepsFreshReadylessGeneration(t *testing.T) {
 	if _, err := os.Stat(genDir); err != nil {
 		t.Fatalf("fresh READY-less dir was removed (must survive this pass): %v", err)
 	}
+}
+
+func TestGenerationCheckTimeSurvivesDelayedServeOpen(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/Original/Ext/Module.bsl", "// OriginalMarker\n")
+	original := observeGenerationForVerification
+	defer func() { observeGenerationForVerification = original }()
+	var verified time.Time
+	observeGenerationForVerification = func(opts IndexOptions, ctx context.Context, path string) (generationInput, error) {
+		input, err := original(opts, ctx, path)
+		verified = input.checkTime()
+		if err == nil && !verified.After(input.observedAt) {
+			t.Error("source verification recorded its beginning instead of its completion")
+		}
+		return input, err
+	}
+	gen := mustPrepareServeGeneration(t, dir, cache)
+	if !gen.checkedAt.Equal(verified) || verified.IsZero() {
+		t.Fatalf("cold generation check time %v does not equal final verification %v", gen.checkedAt, verified)
+	}
+	idx := NewServePlaceholder(dir)
+	idx.FinishServeOpen(cache, gen, nil)
+	defer idx.Close()
+	if !idx.Ready() {
+		t.Fatal(idx.BuildError())
+	}
+	requireCheckTime(t, refreshSearch(t, idx, SearchModeSmart, 0, SearchCurrent), verified, verified)
+	start := time.Now()
+	warm := mustPrepareServeGeneration(t, dir, cache)
+	warmIdx := NewServePlaceholder(dir)
+	warmIdx.FinishServeOpen(cache, warm, nil)
+	defer warmIdx.Close()
+	if !warmIdx.Ready() {
+		t.Fatal(warmIdx.BuildError())
+	}
+	requireCheckTime(t, refreshSearch(t, warmIdx, SearchModeSmart, 0, SearchCurrent), start, time.Now())
 }

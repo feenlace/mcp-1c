@@ -3,8 +3,8 @@ package bsl
 import "testing"
 
 func TestBuiltinFunctionsCount(t *testing.T) {
-	if len(BuiltinFunctions) < 120 {
-		t.Fatalf("expected at least 120 builtin functions, got %d", len(BuiltinFunctions))
+	if len(BuiltinFunctions) != 177 {
+		t.Fatalf("expected 177 help articles, got %d", len(BuiltinFunctions))
 	}
 }
 
@@ -78,8 +78,8 @@ func TestSearchNewFunction_BeginTransaction(t *testing.T) {
 
 func TestSearchStringFunctions(t *testing.T) {
 	results := Search("Стр")
-	if len(results) < 8 {
-		t.Fatalf("expected at least 8 string functions matching 'Стр', got %d", len(results))
+	if len(results) != 31 {
+		t.Fatalf("expected 31 articles matching 'Стр', got %d", len(results))
 	}
 }
 
@@ -126,6 +126,9 @@ func TestAllFunctionsHaveRequiredFields(t *testing.T) {
 		}
 		if f.Syntax == "" {
 			t.Errorf("function %s has empty Syntax", f.Name)
+		}
+		if f.Parameters == "" || f.ReturnType == "" {
+			t.Errorf("function %s has missing parameters or result", f.Name)
 		}
 		if f.Example == "" {
 			t.Errorf("function %s has empty Example", f.Name)

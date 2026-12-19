@@ -10,8 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
@@ -249,38 +251,86 @@ func planGenerationEdits(input generationInput, dumpDir string, old, target *Man
 	}
 	defer root.Close()
 	ctx := input.context()
-	buf := make([]byte, 32<<10)
-	for _, f := range input.files {
+	workers := min(count, runtime.GOMAXPROCS(0), 4)
+	results := make([]struct {
+		digest string
+		err    error
+		buf    []byte
+	}, workers)
+	for i := range results {
+		results[i].buf = make([]byte, 32<<10)
+	}
+	for start := 0; start < len(input.files); start += workers {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		entry := target.Files[f.rel]
-		prior := old.Files[f.rel]
-		path := filepath.FromSlash(f.rel)
-		entry.SHA256, err = retryModuleRead(path, func() (string, error) {
-			return fingerprintModule(root, path, fileStamp{modTime: entry.ModTime, size: entry.Size}, buf)
-		})
-		if err != nil {
-			return nil, generationSourceError{err}
+		batch := input.files[start:min(start+workers, len(input.files))]
+		read := func(i int) {
+			result := &results[i]
+			if err := ctx.Err(); err != nil {
+				result.err = err
+				return
+			}
+			rel := batch[i].rel
+			entry := target.Files[rel]
+			path := filepath.FromSlash(rel)
+			result.digest, result.err = retryModuleRead(path, func() (string, error) {
+				return fingerprintModule(root, path, fileStamp{modTime: entry.ModTime, size: entry.Size}, result.buf)
+			})
 		}
-		target.Files[f.rel] = entry
-		if prior.SHA256 == entry.SHA256 {
-			continue
+		if len(batch) == 1 {
+			read(0)
+		} else {
+			var readers sync.WaitGroup
+			for i := range batch {
+				readers.Go(func() { read(i) })
+			}
+			readers.Wait()
 		}
-		if !changedStamps[f.rel] && !budget.add(prior.Size, entry.Size) {
-			return nil, errGenerationDeltaIneligible
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		content, err := retryModuleRead(path, func() ([]byte, error) {
-			return readBoundedModule(root, path, entry.Size)
-		})
-		if err != nil {
-			return nil, generationSourceError{err}
+		// Prefer a known source movement to errors that could allow a full rebuild.
+		var readErr error
+		for i := range batch {
+			err := results[i].err
+			if errors.Is(err, ErrGenerationSourceMoved) {
+				return nil, generationSourceError{err}
+			}
+			if err != nil && readErr == nil {
+				readErr = err
+			}
 		}
-		if generationDigest(content) != entry.SHA256 {
-			return nil, fmt.Errorf("%w: content of %q changed after fingerprinting", ErrGenerationSourceMoved, f.rel)
+		if readErr != nil {
+			return nil, generationSourceError{readErr}
 		}
-		shard := shardForID(entry.DocID, count)
-		edits[shard] = append(edits[shard], generationEdit{id: entry.DocID, content: stripBOM(string(content))})
+		for i, f := range batch {
+			entry := target.Files[f.rel]
+			prior := old.Files[f.rel]
+			entry.SHA256 = results[i].digest
+			target.Files[f.rel] = entry
+			if prior.SHA256 == entry.SHA256 {
+				continue
+			}
+			if !changedStamps[f.rel] && !budget.add(prior.Size, entry.Size) {
+				return nil, errGenerationDeltaIneligible
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			path := filepath.FromSlash(f.rel)
+			content, err := retryModuleRead(path, func() ([]byte, error) {
+				return readBoundedModule(root, path, entry.Size)
+			})
+			if err != nil {
+				return nil, generationSourceError{err}
+			}
+			if generationDigest(content) != entry.SHA256 {
+				return nil, fmt.Errorf("%w: content of %q changed after fingerprinting", ErrGenerationSourceMoved, f.rel)
+			}
+			shard := shardForID(entry.DocID, count)
+			edits[shard] = append(edits[shard], generationEdit{id: entry.DocID, content: stripBOM(string(content))})
+		}
 	}
 	return edits, nil
 }

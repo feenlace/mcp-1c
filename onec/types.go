@@ -2,16 +2,17 @@ package onec
 
 // ObjectStructure represents the structure of a 1C metadata object.
 type ObjectStructure struct {
-	Name         string          `json:"name"`
-	Synonym      string          `json:"synonym"`
-	Attributes   []Attribute     `json:"attributes"`
-	TabularParts []TabularPart   `json:"tabularParts,omitempty"`
-	Dimensions   []Attribute     `json:"dimensions,omitempty"`
-	Resources    []Attribute     `json:"resources,omitempty"`
-	Values       []EnumValue     `json:"values,omitempty"`
-	Types        []string        `json:"types,omitempty"`      // состав ОпределяемогоТипа (DefinedType)
-	Content      []string        `json:"content,omitempty"`    // Состав подсистемы (Subsystem): полные имена объектов
-	Subsystems   []SubsystemNode `json:"subsystems,omitempty"` // вложенные подсистемы (Subsystem)
+	Name               string          `json:"name"`
+	Synonym            string          `json:"synonym"`
+	Attributes         []Attribute     `json:"attributes"`
+	StandardAttributes []Attribute     `json:"standardAttributes,omitempty"`
+	TabularParts       []TabularPart   `json:"tabularParts,omitempty"`
+	Dimensions         []Attribute     `json:"dimensions,omitempty"`
+	Resources          []Attribute     `json:"resources,omitempty"`
+	Values             []EnumValue     `json:"values,omitempty"`
+	Types              []string        `json:"types,omitempty"`      // состав ОпределяемогоТипа (DefinedType)
+	Content            []string        `json:"content,omitempty"`    // Состав подсистемы (Subsystem): полные имена объектов
+	Subsystems         []SubsystemNode `json:"subsystems,omitempty"` // вложенные подсистемы (Subsystem)
 	// Ambiguous carries the full metadata names of every subsystem matching an
 	// ambiguous short Subsystem name (get_object_structure). When set, the server
 	// could not resolve a single subsystem and the caller must retry with a full
@@ -84,8 +85,9 @@ type Attribute struct {
 
 // TabularPart represents a tabular part of a metadata object.
 type TabularPart struct {
-	Name       string      `json:"name"`
-	Attributes []Attribute `json:"attributes"`
+	Name               string      `json:"name"`
+	Attributes         []Attribute `json:"attributes"`
+	StandardAttributes []Attribute `json:"standardAttributes,omitempty"`
 }
 
 // EnumValue represents a single value of a 1C Enum metadata object.

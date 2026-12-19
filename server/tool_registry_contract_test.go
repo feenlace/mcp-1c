@@ -54,25 +54,26 @@ type toolExpect struct {
 // table as the single place the split is written down is what makes the 9-without
 // -a-dump count derived rather than a second literal that can drift from this one.
 var wantTools = map[string]toolExpect{
-	"get_metadata_tree":      {},
-	"get_object_structure":   {},
-	"execute_query":          {},
-	"get_form_structure":     {},
-	"validate_query":         {},
-	"get_event_log":          {},
-	"get_configuration_info": {},
-	"get_storage_structure":  {},
-	"count_records":          {},
-	"metadata_summary":       {},
-	"environment_passport":   {},
-	"form_patterns":          {},
-	"register_schema":        {},
-	"image_grid":             {},
-	"help_add":               {},
-	"analyze_subsystems":     {},
-	"bsl_syntax_help":        {protocolOnly: true},
-	"search_code":            {needsDump: true},
-	"reload_dump":            {needsDump: true},
+	"get_metadata_tree":        {},
+	"get_object_structure":     {},
+	"execute_query":            {},
+	"get_form_structure":       {},
+	"validate_query":           {},
+	"get_event_log":            {},
+	"get_configuration_info":   {},
+	"get_storage_structure":    {},
+	"count_records":            {},
+	"metadata_summary":         {},
+	"find_event_subscriptions": {},
+	"environment_passport":     {},
+	"form_patterns":            {},
+	"register_schema":          {},
+	"image_grid":               {},
+	"help_add":                 {},
+	"analyze_subsystems":       {},
+	"bsl_syntax_help":          {protocolOnly: true},
+	"search_code":              {needsDump: true},
+	"reload_dump":              {needsDump: true},
 }
 
 const (
@@ -80,11 +81,11 @@ const (
 	// against len(wantTools) would let an emptied table agree with an empty
 	// server, which is the vacuous pass this guard is written to be unable to
 	// produce.
-	wantToolsWithDump = 19
+	wantToolsWithDump = 20
 
 	// wantToolsWithoutDump is the same fact measured the other way: server.go
 	// registers the search_code / reload_dump pair together or not at all.
-	wantToolsWithoutDump = 17
+	wantToolsWithoutDump = 18
 )
 
 // registryContract is what a live session reported.
@@ -224,7 +225,7 @@ func TestToolRegistryContract(t *testing.T) {
 	// relied on is that a placeholder reaches none of them.
 	index := dump.NewServePlaceholder(t.TempDir())
 
-	withDump, _, cleanupA := connectLoggedSession(t, New("guard", client, index), func() {})
+	withDump, logA, cleanupA := connectLoggedSession(t, New("guard", client, index), func() {})
 	defer cleanupA()
 	withoutDump, logB, cleanupB := connectLoggedSession(t, New("guard", client, nil), func() {})
 	defer cleanupB()
@@ -240,6 +241,17 @@ func TestToolRegistryContract(t *testing.T) {
 	}
 	if len(findings) > 0 {
 		t.Fatalf("the tool registry contract has %d violations, listed above", len(findings))
+	}
+
+	// Both tools are listed before the first open completes. Reload never waits.
+	_, reloadErr, reloadFrame := call(t, withDump, logA, "reload_dump", map[string]any{})
+	if reloadErr != nil {
+		t.Fatal(reloadErr)
+	}
+	assertFrameIsError(t, reloadFrame)
+	if text := frameText(t, reloadFrame); !strings.Contains(text, "Повторите вызов через несколько секунд") ||
+		strings.Contains(text, "Операция не выполнена") || strings.Contains(text, "building") {
+		t.Fatal(text)
 	}
 
 	// R4 — the protocol channel is still there. Without it, a blanket conversion

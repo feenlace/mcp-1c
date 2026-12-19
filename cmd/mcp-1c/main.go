@@ -125,7 +125,7 @@ func main() {
 	deepScanLimit := flag.Int("extension-deep-scan-limit", dump.DefaultExtensionDeepScanLimit, "Positive limit on deep extension directory manifest probes across the dump after shallow discovery")
 	cacheDir := flag.String("cache-dir", "", "Directory for index cache and logs (default: platform cache dir)")
 	reindex := flag.Bool("reindex", false, "Force rebuild of search index cache")
-	buildIndex := flag.Bool("build-index", false, "Build (or refresh) the search index cache for --dump and exit. Pre-warms the on-disk cache so a later start opens it instantly instead of doing an in-memory cold build. Requires --dump and a writable cache dir (--cache-dir or MCP_1C_CACHE_DIR).")
+	buildIndex := flag.Bool("build-index", false, "Build (or refresh) the search index cache for --dump and exit. On later starts, the server checks the dump and opens a compatible, up-to-date cache in the background without rebuilding it. Search may wait for the index to open. Requires --dump and a writable cache dir (--cache-dir or MCP_1C_CACHE_DIR).")
 	installDB := flag.String("install", "", "Install extension into 1C database at given path")
 	serverMode := flag.Bool("server", false, `Treat --install value as server connection string (server\database)`)
 	platformPath := flag.String("platform", "", "Path to 1C platform executable (auto-detected if omitted)")
@@ -305,6 +305,7 @@ func main() {
 	// CLI flags take highest priority (override env vars).
 	if *baseURL != "" {
 		cfg.BaseURL = *baseURL
+		cfg.BaseSource = onec.BaseFlag
 	}
 	if *user != "" {
 		cfg.User = *user
@@ -321,7 +322,7 @@ func main() {
 		cfg.RequestTimeoutExplicit = true
 	}
 
-	explicitBase := *baseURL != "" || getenv("MCP_1C_BASE_URL") != ""
+	explicitBase := cfg.BaseSource != onec.BaseDefault
 
 	// Отказ выносится ЗДЕСЬ, на границе флага, и только здесь.
 	//
@@ -378,11 +379,18 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	clientBase := cfg.BaseURL
+	clientBase, source := cfg.BaseURL, cfg.BaseSource
 	if len(connections) > 0 {
-		clientBase = connections[0].Endpoint
+		clientBase, source = connections[0].Endpoint, onec.BaseEPF
 	}
-	clientOpts := []onec.Option{onec.WithMaxResponseSize(cfg.MaxResponseSizeMiB), onec.WithRequestTimeout(cfg.RequestTimeout)}
+	if *profileName != "" && !explicitBase {
+		source = onec.BaseUnspecified
+	}
+	clientOpts := []onec.Option{
+		onec.WithBaseSource(source),
+		onec.WithMaxResponseSize(cfg.MaxResponseSizeMiB),
+		onec.WithRequestTimeout(cfg.RequestTimeout),
+	}
 	if *profileName != "" {
 		clientOpts = append(clientOpts, onec.WithPublicationScope())
 	}
@@ -1196,7 +1204,7 @@ func checkExtensionVersion(ctx context.Context, client *onec.Client, noticeOutpu
 		return
 	}
 
-	if status == config.ExtensionBeforeBundle {
+	if status == config.ExtensionBeforeReportSchema {
 		fmt.Fprintf(noticeOutput, "%s INFO Report schema details require an updated HTTP handler. "+
 			"Ordinary object structure remains available. If you need report schema details, "+
 			"use the bundled extension %s or update the manual BSL installation. Installed HTTP version: %s.\n",

@@ -48,8 +48,14 @@ type ImageGridResult struct {
 // JPEG orientation is stored-pixel order: EXIF rotation is not applied or preserved.
 func CreateImageGrid(ctx context.Context, projectRoot string, input ImageGridRequest) (ImageGridResult, error) {
 	var result ImageGridResult
-	if !localPath(input.InputPath) || !localPath(input.OutputPath) || input.InputPath == input.OutputPath {
-		return result, errors.New("select distinct relative input and output paths")
+	if !localPath(input.InputPath) {
+		return result, localPathError("input_path", input.InputPath)
+	}
+	if !localPath(input.OutputPath) {
+		return result, localPathError("output_path", input.OutputPath)
+	}
+	if input.InputPath == input.OutputPath {
+		return result, errors.New("input_path and output_path must be distinct")
 	}
 	if input.Spacing < 16 || input.Spacing > 8192 {
 		return result, errors.New("spacing must be an integer from 16 through 8192 pixels")
@@ -167,7 +173,7 @@ func gridDigits(dst *image.RGBA, x, y int, label string) {
 }
 
 func ImageGridTool() *mcp.Tool {
-	return &mcp.Tool{Name: "image_grid", Title: "Пронумерованная сетка изображения", Description: "Наложить красную сетку с номерами строк/столбцов на локальный PNG/JPEG, записать отдельный новый PNG. spacing:16–8192 пикселей; до16MiB/16M пикселей,8192 на сторону и1024 линий. Оригинал сохраняется. Номера находятся в белых полях: по24px слева/справа,12px сверху/снизу; исходник начинается в(24,12). JPEG читается без поворота EXIF, метаданные не переносятся. Нужен выбранный project-root/dump, родитель output должен существовать. Не преобразует изображение в MXL и ничего не загружает в сеть.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"input_path":{"type":"string"},"output_path":{"type":"string"},"spacing":{"type":"integer","minimum":16,"maximum":8192}},"required":["input_path","output_path","spacing"]}`)}
+	return &mcp.Tool{Name: "image_grid", Title: "Пронумерованная сетка изображения", Description: "Наложить красную сетку с номерами строк/столбцов на локальный PNG/JPEG, записать отдельный новый PNG. spacing:16–8192 пикселей; до16MiB/16M пикселей,8192 на сторону и1024 линий. Оригинал сохраняется. Номера находятся в белых полях: по24px слева/справа,12px сверху/снизу; исходник начинается в(24,12). JPEG читается без поворота EXIF, метаданные не переносятся. Нужен выбранный project-root/dump, родитель output должен существовать. Не преобразует изображение в MXL и ничего не загружает в сеть.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"input_path":{"type":"string","description":"Канонический путь относительно --project-root или --dump, с разделителем / и без .."},"output_path":{"type":"string","description":"Канонический путь относительно --project-root или --dump, с разделителем / и без .."},"spacing":{"type":"integer","minimum":16,"maximum":8192}},"required":["input_path","output_path","spacing"]}`)}
 }
 
 func NewImageGridHandler(root string) mcp.ToolHandler {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/feenlace/mcp-1c/dump"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,20 +29,29 @@ func SearchCodeTool() *mcp.Tool {
 		Title:       "Поиск по коду модулей",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Полнотекстовый поиск по коду всех модулей конфигурации 1С. " +
-			"Поддерживает три режима: smart (полнотекстовый с ранжированием BM25, " +
-			"по умолчанию), regex (регулярные выражения), exact (точная подстрока). " +
+			"Поддерживает четыре режима: smart (полнотекстовый с ранжированием BM25, " +
+			"по умолчанию), regex (регулярные выражения), exact (точная подстрока), all_of (все признаки в одном методе). " +
 			"Фильтрация по типу метаданных (category), типу модуля (module) и " +
 			"пространству имён (namespace: 'ext' отбирает только модули расширений). " +
 			"BSL-синонимы: поиск по английским именам находит русские и наоборот " +
 			"(StrFind -> СтрНайти, Procedure -> Процедура). " +
+			"В all_of передайте terms вместо query: от 2 до 16 строк длиной до 256 символов, повторы без учёта регистра считаются одним признаком. " +
+			"Поиск буквальный по строкам тела метода, включая строковые литералы и текст всех ветвей препроцессора, исключая комментарии и директивы. " +
+			"Если при полном просмотре совпадений всех признаков нет, возвращаются ближайшие методы и недостающие признаки. При неполном просмотре ближайшие не выдаются. " +
 			"Работает по локальной выгрузке конфигурации (DumpConfigToFiles). " +
+			"Если для совпадения удалось однозначно определить файл, под именем модуля указан путь относительно каталога --dump с разделителем «/» (в all_of путь указан рядом с диапазоном строк метода). " +
 			"Режим smart находит модули, где встречается хотя бы одно слово запроса или его BSL-синоним. " +
 			"Регистр не важен, но словоформа должна совпасть, а смысл фразы он не ищет, поэтому в query передавай имена и слова так, как они написаны в коде. " +
 			"Точка между двумя буквами русского или латинского алфавита слово не делит: модуль, где Номенклатура стоит только внутри имён вроде Справочники.Номенклатура.НайтиПоКоду, по запросу Номенклатура этот режим не находит, а такие вхождения находит режим exact.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"query": {
+				"terms": {
+					"type": "array", "minItems": 2, "maxItems": 16,
+					"items": {"type": "string", "minLength": 1, "maxLength": 256},
+					"description": "Только в режиме all_of, вместо query. Буквальные признаки без перевода строки. Повторы без учёта регистра сворачиваются, нужно хотя бы два различных признака. Сохраняются пробелы, кавычки и знаки."
+				},
+    "query": {
 					"type": "string",
 					"description": "Поисковый запрос. В режиме smart — слова для полнотекстового поиска. В режиме regex — регулярное выражение (Go regexp), ^ и $ означают начало и конец строки. В режиме exact — буквальная подстрока без учёта регистра, ^ и $ ищутся как обычные символы. В режимах regex и exact запрос сравнивается с каждой строкой модуля отдельно, совпадение не может переходить на соседнюю строку."
 				},
@@ -64,11 +74,13 @@ func SearchCodeTool() *mcp.Tool {
 				},
 				"mode": {
 					"type": "string",
-					"enum": ["smart", "regex", "exact"],
-					"description": "Режим поиска. smart — полнотекстовый с BM25-ранжированием и поддержкой BSL-синонимов (по умолчанию). regex — регулярное выражение. exact — точная подстрока."
+					"enum": ["smart", "regex", "exact", "all_of"],
+					"description": "Режим поиска. smart — полнотекстовый с BM25-ранжированием и поддержкой BSL-синонимов (по умолчанию). regex — регулярное выражение. exact — точная подстрока. all_of — все буквальные признаки в теле одного метода, вместо query используется terms."
 				}
 			},
-			"required": ["query"]
+			"if": {"required": ["mode"], "properties": {"mode": {"const": "all_of"}}},
+			"then": {"required": ["terms"], "not": {"required": ["query"]}},
+			"else": {"required": ["query"], "not": {"required": ["terms"]}}
 		}`),
 	}
 }
@@ -94,6 +106,41 @@ const emptyIndexMessage = "Индекс пуст: в каталоге, указ�
 	"1. Указан ли в --dump путь к каталогу выгрузки конфигурации.\n" +
 	"2. Выполнена ли сама выгрузка: Конфигуратор, Конфигурация -> Выгрузить конфигурацию в файлы."
 
+type indexOpening struct {
+	waited time.Duration
+}
+
+func (e *indexOpening) Error() string {
+	msg := "После запуска сервер ещё готовит индекс. Поиск по выгрузке пока не отвечает."
+	if e.waited > 0 {
+		msg += fmt.Sprintf(" Время ожидания: %.0f с.", e.waited.Seconds())
+	}
+	return msg + " Повторите вызов через несколько секунд."
+}
+
+func waitForInitialIndex(ctx context.Context, index *dump.Index) error {
+	if index.Ready() || index.BuildError() != nil {
+		return nil
+	}
+	start := time.Now()
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-index.Done():
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// The timer may fire alongside Done. Let SearchWithSelection report a
+	// completed build failure or use the newly attached generation.
+	if !index.Ready() && index.BuildError() == nil {
+		return &indexOpening{waited: time.Since(start)}
+	}
+	return nil
+}
+
 // NewSearchCodeHandler returns a ToolHandler that searches BSL code in a local dump.
 //
 // The handler is wrapped so every answer it gives carries the index-protection
@@ -105,8 +152,9 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
 			return nil, InvalidParams(argumentDecodeError(err))
 		}
-		if input.Query == "" {
-			return nil, fmt.Errorf("query is required")
+		terms, err := validateSearchTerms(req.Params.Arguments, input)
+		if err != nil {
+			return nil, err
 		}
 
 		limit := clampLimit(int(input.Limit), defaultSearchLimit, maxSearchLimit)
@@ -116,10 +164,11 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 			mode = dump.SearchModeRegex
 		case "exact":
 			mode = dump.SearchModeExact
+		case "all_of":
 		case "smart", "":
 			mode = dump.SearchModeSmart
 		default:
-			return nil, fmt.Errorf("unknown mode: %q (allowed: smart, regex, exact)", input.Mode)
+			return nil, fmt.Errorf("unknown mode: %q (allowed: smart, regex, exact, all_of)", input.Mode)
 		}
 
 		// A namespace outside the declared enum is REFUSED rather than filtered
@@ -132,28 +181,53 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 			return nil, fmt.Errorf("unknown namespace: %q (allowed: %s)", input.Namespace, extNamespaceValue)
 		}
 
-		matches, stats, selection, err := index.SearchWithSelection(dump.SearchParams{
+		if err := waitForInitialIndex(ctx, index); err != nil {
+			return nil, err
+		}
+		params := dump.SearchParams{
 			Query:     input.Query,
 			Namespace: input.Namespace,
 			Category:  input.Category,
 			Module:    input.Module,
 			Mode:      mode,
 			Limit:     limit,
-		})
+		}
+		if input.Mode == "all_of" {
+			return searchAllOf(ctx, index, terms, params)
+		}
+		matches, stats, selection, err := index.SearchWithSelection(params)
 		if err != nil {
 			return nil, fmt.Errorf("search: %w", err)
 		}
 
 		body := emptyIndexMessage
 		if stats.Total != 0 || !selection.Empty() {
-			body = FormatSearchResultWithStats(matches, stats, input.Query, mode, nil)
+			paths := index.SearchResultPaths(selection, matches)
+			body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths)
+		}
+		freshness := selection.Freshness()
+		if freshness == dump.SearchCurrent && !selection.Empty() && stats.Total == 0 && len(matches) == 0 && stats.Unreadable == 0 && stats.Unscanned == 0 {
+			age, known := selection.CheckAge()
+			body += "\n" + searchCheckHint(age, known)
 		}
 		result := textResult(body)
-		if notice := searchFreshnessNotice(selection.Freshness()); notice != "" {
+		if notice := searchFreshnessNotice(freshness); notice != "" {
 			result = prependNotice(result, notice)
 		}
 		return result, nil
 	}))
+}
+
+func searchCheckHint(age time.Duration, known bool) string {
+	message := "Время последней сверки индекса с выгрузкой неизвестно."
+	if known {
+		if age < time.Second {
+			message = "Состав выгрузки сверяли с индексом менее секунды назад."
+		} else {
+			message = fmt.Sprintf("Состав выгрузки сверяли с индексом %d с назад.", age/time.Second)
+		}
+	}
+	return message + " Если выгрузку недавно обновили, после завершения выгрузки вызовите reload_dump и повторите поиск.\n"
 }
 
 func searchFreshnessNotice(status dump.SearchFreshness) string {
@@ -279,6 +353,10 @@ const smartOneLinePerModuleNote = "> Режим smart ранжирует мод�
 // The fenced module body is the one change that is NOT in this list, because it is
 // byte-identical on a body carrying no backtick; see tools/toolerror.go:fencedAs.
 func FormatSearchResultWithStats(matches []dump.Match, stats dump.SearchStats, query string, mode dump.SearchMode, displayFn MatchDisplayFunc) string {
+	return formatSearchResultWithPaths(matches, stats, query, mode, displayFn, nil)
+}
+
+func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, query string, mode dump.SearchMode, displayFn MatchDisplayFunc, paths map[string]string) string {
 	var b strings.Builder
 	noun := countNoun(stats.Unit, mode)
 
@@ -361,6 +439,9 @@ func FormatSearchResultWithStats(matches []dump.Match, stats dump.SearchStats, q
 		// queries, and on no scale a reader can act on. The ranking it expressed is
 		// still in the answer, as the ORDER of the rows, which is now deterministic.
 		b.WriteString(searchHitHeading(prefix, displayName, lineLabel))
+		if path := paths[m.Module]; path != "" {
+			b.WriteString("Файл в выгрузке " + inlineCode(path) + "\n")
+		}
 
 		if m.Line == 0 {
 			b.WriteString("Модуль найден полнотекстовым поиском, точная строка в текущем содержимом файла не определена.\n\n")

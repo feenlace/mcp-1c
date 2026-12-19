@@ -119,6 +119,9 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 	register(tools.MetadataSummaryTool(), bound(func(src DumpSource) mcp.ToolHandler {
 		return tools.NewMetadataSummaryHandler(src.MetadataRoot)
 	}))
+	register(tools.FindEventSubscriptionsTool(), bound(func(src DumpSource) mcp.ToolHandler {
+		return tools.NewFindEventSubscriptionsHandler(src.MetadataRoot)
+	}))
 	passport := opts.Passport
 	if passport.Mode == "" {
 		passport.Mode = tools.ModeLive
