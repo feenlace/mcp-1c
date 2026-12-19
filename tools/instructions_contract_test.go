@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -316,42 +315,27 @@ func TestInstructionsQueryRendererKeepsEveryColumnAndCell(t *testing.T) {
 // get_event_log rendering (paragraph 5).
 // ---------------------------------------------------------------------------
 
-// TestInstructionsEventLogRendererHasNoTruncationNote is paragraph 5's guard. The
-// sentence tells the model that this answer carries no truncation note and that
-// the «Всего» line is at the end, so both halves are rendered and read here.
-//
-// THE EMPTY CASE IS ASSERTED TOO, because the sentence opens with «Когда записи
-// есть»: without records the renderer returns early and prints no «Всего» at all,
-// and a sentence that did not say so would be wrong about that answer.
-func TestInstructionsEventLogRendererHasNoTruncationNote(t *testing.T) {
-	full := formatEventLog(&onec.EventLogResult{
+// The renderer reports the 1C metadata even when the result is empty.
+func TestInstructionsEventLogRenderer(t *testing.T) {
+	full := formatEventLog(&eventLogResult{EventLogResult: onec.EventLogResult{
 		Events: []onec.EventLogEntry{
 			{Date: "2026-03-01T10:00:00", Level: "Ошибка", Event: "Событие1", User: "Иванов"},
 			{Date: "2026-03-01T11:00:00", Level: "Ошибка", Event: "Событие2", User: "Петров"},
 		},
 		Total: 900,
-	})
-
-	if !strings.Contains(full, "\nВсего: 900\n") {
-		t.Errorf("the «Всего» line the text tells the model to compare against is not in the answer:\n%s", full)
+	}}, 50)
+	for _, want := range []string{"Начало периода неизвестно", "Конец периода неизвестен", "Усечение по limit неизвестно"} {
+		if !strings.Contains(full, want) {
+			t.Errorf("missing %q", want)
+		}
 	}
-	if !strings.HasSuffix(strings.TrimRight(full, "\n"), "Всего: 900") {
-		t.Errorf("«Всего» is no longer the last line, so «в конце отдельную строку» is stale:\n%s", full)
+	if !strings.HasSuffix(full, "\nВсего: 900\n") {
+		t.Errorf("legacy total must remain the last line: %s", full)
 	}
-	if strings.Contains(strings.ToLower(full), "усеч") {
-		t.Errorf("the answer now carries a truncation note, and the text says it does not:\n%s", full)
-	}
-
-	// Control: the scan for the note can see one. Without it a renderer that
-	// started emitting «Результат усечён» could pass on a broken comparison.
-	if !strings.Contains(strings.ToLower(full+"Результат усечён."), "усеч") {
-		t.Fatal("control failed: the truncation-note scan cannot see a note even when one is appended")
-	}
-
-	empty := formatEventLog(&onec.EventLogResult{Total: 900})
-	if strings.Contains(empty, "Всего") {
-		t.Errorf("an answer with no records now prints «Всего», so the sentence's «Когда записи есть» "+
-			"qualifier is wrong in the opposite direction:\n%s", empty)
+	empty := formatEventLog(&eventLogResult{EventLogResult: onec.EventLogResult{Total: 900}}, 50)
+	if strings.Contains(empty, "Всего") || !strings.Contains(empty, "Записей не найдено") ||
+		!strings.Contains(empty, "Усечение по limit неизвестно") {
+		t.Errorf("empty legacy answer: %s", empty)
 	}
 }
 
@@ -748,46 +732,41 @@ func TestInstructionsLimitIsDeclaredAsACount(t *testing.T) {
 // get_event_log's wire type (paragraph 5).
 // ---------------------------------------------------------------------------
 
-// TestInstructionsEventLogResultCannotCarryTruncation is the static half of
-// «Пометки об усечении в этом ответе нет».
-//
-// The renderer guard proves today's renderer prints no note. This one proves the
-// wire type cannot grow the field a note would be rendered from: onec.QueryResult
-// carries Truncated and tools/query.go renders «> Результат усечён…» off it, so
-// the shape exists in this codebase and the day it is copied onto EventLogResult
-// the sentence stops being true.
-func TestInstructionsEventLogResultCannotCarryTruncation(t *testing.T) {
-	fields := func(v any) map[string]bool {
-		out := map[string]bool{}
-		rt := reflect.TypeOf(v)
-		for i := 0; i < rt.NumField(); i++ {
-			out[rt.Field(i).Name] = true
-		}
-		return out
+// Decode both generations of the response with the ordinary JSON decoder.
+func TestInstructionsEventLogResultMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name, body   string
+		want, absent []string
+	}{
+		{"legacy", `{"events":[],"total":900}`, []string{"Начало периода неизвестно", "Конец периода неизвестен", "Усечение по limit неизвестно"}, nil},
+		{"null", `{"events":[],"total":0,"start_date":null,"end_date":null,"truncated":null}`, []string{"Начало периода неизвестно", "Конец периода неизвестен", "Усечение по limit неизвестно"}, nil},
+		{"empty", `{"events":[],"total":0,"start_date":"2026-03-01T10:00:00","start_date_defaulted":true,"end_date":"","truncated":false}`, []string{"Начало периода: 2026-03-01T10:00:00", "7 дней", "Верхняя граница не задана", "Усечения по limit в этом отборе нет", "Записей не найдено"}, []string{"Всего"}},
+		{"exact", `{"events":[{"event":"one"}],"total":1,"start_date":"2026-03-01T10:00:00","start_date_defaulted":false,"end_date":"2026-03-07T10:00:00","truncated":false}`, []string{"Начало периода: 2026-03-01T10:00:00", "Конец периода: 2026-03-07T10:00:00", "Усечения по limit в этом отборе нет", "Всего: 1"}, []string{"7 дней", "есть ещё"}},
+		{"more", `{"events":[{"event":"one"}],"total":1,"start_date":"2026-03-01T10:00:00","end_date":"2026-03-07T10:00:00","truncated":true}`, []string{"Показаны последние 1", "есть ещё подходящие записи", "Всего: 1", "увеличьте limit"}, []string{"Усечения по limit в этом отборе нет", "7 дней"}},
+		{"partial", `{"events":[],"total":0,"start_date":"2026-03-01T10:00:00","end_date":null}`, []string{"Начало периода: 2026-03-01T10:00:00", "Конец периода неизвестен", "Усечение по limit неизвестно"}, []string{"7 дней"}},
+		{"malformed dates", `{"events":[],"total":0,"start_date":"2026-02-31T10:00:00","end_date":"2026-03-01T00:00:00\nforged","truncated":false}`, []string{"Начало периода неизвестно", "Конец периода неизвестен", "Усечения по limit в этом отборе нет"}, []string{"2026-02-31", "forged"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var result eventLogResult
+			if err := json.Unmarshal([]byte(tc.body), &result); err != nil {
+				t.Fatal(err)
+			}
+			text := formatEventLog(&result, 50)
+			for _, want := range tc.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("missing %q in %s", want, text)
+				}
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(text, absent) {
+					t.Errorf("unexpected %q in %s", absent, text)
+				}
+			}
+		})
 	}
-
-	// Control: the same reflection over the type that DOES carry the flag must
-	// report it, so a walk that found nothing cannot report agreement.
-	if !fields(onec.QueryResult{})["Truncated"] {
-		t.Fatal("control failed: the reflection does not see onec.QueryResult.Truncated, so a clean " +
-			"report about EventLogResult means nothing")
-	}
-
-	got := fields(onec.EventLogResult{})
-	want := map[string]bool{"Events": true, "Total": true}
-	if len(got) != len(want) {
-		t.Errorf("onec.EventLogResult now holds %d fields, want %d: %v", len(got), len(want), got)
-	}
-	for name := range want {
-		if !got[name] {
-			t.Errorf("onec.EventLogResult no longer holds %s", name)
-		}
-	}
-	for name := range got {
-		if !want[name] {
-			t.Errorf("onec.EventLogResult grew the field %s. If it can carry truncation, the sentence "+
-				"«Пометки об усечении в этом ответе нет» is now a promise about a renderer rather than "+
-				"about a wire type, and the text has to say so.", name)
-		}
+	// The public SDK form still supports positional literals and ignores new fields.
+	old := onec.EventLogResult{nil, 0}
+	if err := json.Unmarshal([]byte(`{"events":[{"event":"one"}],"total":1,"truncated":true}`), &old); err != nil || old.Total != 1 || len(old.Events) != 1 || old.Events[0].Event != "one" {
+		t.Fatal("legacy result failed to decode extended response")
 	}
 }

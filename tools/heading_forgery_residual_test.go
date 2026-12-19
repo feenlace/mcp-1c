@@ -297,14 +297,14 @@ func residualSinks() []residualSite {
 			mustContain: "## Журнал регистрации",
 			forged:      9,
 			render: func() string {
-				return formatEventLog(&onec.EventLogResult{
+				return formatEventLog(&eventLogResult{EventLogResult: onec.EventLogResult{
 					Total: 1,
 					Events: []onec.EventLogEntry{{
 						Date: forgeryPayload, Level: forgeryPayload, Event: forgeryPayload,
 						User: forgeryPayload, Computer: forgeryPayload, Metadata: forgeryPayload,
 						Data: forgeryPayload, Comment: forgeryPayload, Transaction: forgeryPayload,
 					}},
-				})
+				}}, 50)
 			},
 		},
 		{

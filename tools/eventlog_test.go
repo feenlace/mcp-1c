@@ -1,12 +1,14 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/feenlace/mcp-1c/onec"
@@ -27,7 +29,7 @@ func TestEventLogTool(t *testing.T) {
 }
 
 func TestFormatEventLog(t *testing.T) {
-	result := &onec.EventLogResult{
+	result := &eventLogResult{EventLogResult: onec.EventLogResult{
 		Events: []onec.EventLogEntry{
 			{
 				Date:     "2026-03-07T10:00:00",
@@ -45,9 +47,9 @@ func TestFormatEventLog(t *testing.T) {
 			},
 		},
 		Total: 2,
-	}
+	}}
 
-	text := formatEventLog(result)
+	text := formatEventLog(result, 50)
 
 	for _, want := range []string{
 		"Журнал регистрации",
@@ -67,15 +69,15 @@ func TestFormatEventLog(t *testing.T) {
 }
 
 func TestFormatEventLog_Empty(t *testing.T) {
-	result := &onec.EventLogResult{Events: nil, Total: 0}
-	text := formatEventLog(result)
+	result := &eventLogResult{EventLogResult: onec.EventLogResult{Events: nil, Total: 0}}
+	text := formatEventLog(result, 50)
 	if !strings.Contains(text, "Записей не найдено") {
 		t.Errorf("expected empty message, got:\n%s", text)
 	}
 }
 
 func TestFormatEventLog_OptionalFields(t *testing.T) {
-	result := &onec.EventLogResult{
+	result := &eventLogResult{EventLogResult: onec.EventLogResult{
 		Events: []onec.EventLogEntry{
 			{
 				Date:        "2026-03-07T10:00:00",
@@ -90,9 +92,9 @@ func TestFormatEventLog_OptionalFields(t *testing.T) {
 			},
 		},
 		Total: 1,
-	}
+	}}
 
-	text := formatEventLog(result)
+	text := formatEventLog(result, 50)
 
 	for _, want := range []string{
 		"Компьютер: SERVER01",
@@ -118,7 +120,11 @@ func TestNewEventLogHandler(t *testing.T) {
 				"metadata": "Документ.РеализацияТоваровУслуг"
 			}
 		],
-		"total": 1
+		"total": 1,
+		"start_date":"2026-03-01T10:00:00",
+		"start_date_defaulted":true,
+		"end_date":"",
+		"truncated":true
 	}`
 
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +192,10 @@ func TestNewEventLogHandler(t *testing.T) {
 	}
 
 	for _, want := range []string{
+		"2026-03-01T10:00:00",
+		"7 дней",
+		"Верхняя граница не задана",
+		"Показаны последние 1",
 		"Журнал регистрации",
 		"Ошибка",
 		"Администратор",
@@ -194,5 +204,84 @@ func TestNewEventLogHandler(t *testing.T) {
 		if !strings.Contains(tc.Text, want) {
 			t.Errorf("expected text to contain %q, got:\n%s", want, tc.Text)
 		}
+	}
+}
+
+func TestEventLogHandlerBoundsMetadataAndRecovery(t *testing.T) {
+	entries := make([]onec.EventLogEntry, 500)
+	for i := range entries {
+		entries[i].Event = "synthetic-duplicate"
+	}
+	entries[0].Event = "first-synthetic"
+	entries[499].Event = "last-synthetic"
+
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/eventlog" {
+			t.Error("eventlog request route changed")
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		want := []byte(`{"start_date":"2026-03-01","end_date":"2026-03-02","level":"Ошибка","event":["demo"],"user":"fixture","limit":500}`)
+		if !bytes.Equal(raw, want) {
+			t.Errorf("request changed: %s", raw)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		n := calls.Add(1)
+		var flag any = n == 3
+		if n == 1 {
+			flag = "invalid"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"events": entries, "total": len(entries),
+			"start_date": "2026-03-01T00:00:00", "end_date": "2026-03-02T00:00:00",
+			"start_date_defaulted": false, "truncated": flag,
+		})
+	}))
+	defer server.Close()
+	handler := NewEventLogHandler(onec.NewClient(server.URL, "", ""))
+	call := func(args string) (*mcp.CallToolResult, error) {
+		return handler(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "get_event_log", Arguments: json.RawMessage(args)},
+		})
+	}
+	for _, bad := range []string{`{"limit":1.5}`, `{"event":[]}`, `{"limit":null}`, `{"unknown":true}`, `{"level":"bad"}`} {
+		result, err := call(bad)
+		if err == nil && (result == nil || !result.IsError) {
+			t.Errorf("invalid input accepted: %s", bad)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("invalid inputs reached HTTP")
+	}
+	const args = `{"start_date":"2026-03-01","end_date":"2026-03-02","level":"Ошибка","event":["demo"],"user":"fixture","limit":501}`
+	for i := 1; i <= 3; i++ {
+		result, err := call(args)
+		if err != nil || result == nil || len(result.Content) != 1 {
+			t.Fatalf("call %d failed: %v", i, err)
+		}
+		text := result.Content[0].(*mcp.TextContent).Text
+		if i == 1 {
+			if !result.IsError || strings.Contains(text, "Всего:") || strings.Contains(text, "Начало периода:") || strings.Contains(text, "first-synthetic") {
+				t.Fatal("invalid wire flag produced a partial success")
+			}
+			continue
+		}
+		if result.IsError || !strings.HasSuffix(text, "\nВсего: 500\n") ||
+			strings.Count(text, "synthetic-duplicate") != 498 ||
+			strings.Index(text, "first-synthetic") >= strings.Index(text, "last-synthetic") ||
+			strings.Count(text, "first-synthetic") != 1 || strings.Count(text, "last-synthetic") != 1 {
+			t.Fatal("bounded reply changed records, order or total")
+		}
+		if i == 2 && !strings.Contains(text, "Усечения по limit в этом отборе нет") ||
+			i == 3 && (!strings.Contains(text, "Показаны последние 500") || !strings.Contains(text, "Сузьте период") || strings.Contains(text, "увеличьте limit")) {
+			t.Fatal("truncation note is incorrect at maximum limit")
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected one POST per accepted request, got %d", calls.Load())
 	}
 }

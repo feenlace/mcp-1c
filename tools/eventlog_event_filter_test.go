@@ -266,7 +266,7 @@ func TestEventLogHandlerRefusesAnEmptyEventName(t *testing.T) {
 // «Данные. Изменение», and nothing connects the two. That matters twice over
 // here, because the identifier is also the only thing the filter accepts.
 func TestFormatEventLogShowsTheReadableEventName(t *testing.T) {
-	text := formatEventLog(&onec.EventLogResult{
+	text := formatEventLog(&eventLogResult{EventLogResult: onec.EventLogResult{
 		Events: []onec.EventLogEntry{{
 			Date:              "2026-03-07T10:00:00",
 			Level:             "Ошибка",
@@ -275,7 +275,7 @@ func TestFormatEventLogShowsTheReadableEventName(t *testing.T) {
 			User:              "Администратор",
 		}},
 		Total: 1,
-	})
+	}}, 50)
 
 	for _, want := range []string{"_$Data$_.Update", "Данные. Изменение"} {
 		if !strings.Contains(text, want) {
@@ -286,13 +286,13 @@ func TestFormatEventLogShowsTheReadableEventName(t *testing.T) {
 	// AND IT MUST NOT INVENT ONE. A record whose representation is empty has to
 	// render without the line, not with an empty one, exactly as computer,
 	// metadata and the rest already do.
-	bare := formatEventLog(&onec.EventLogResult{
+	bare := formatEventLog(&eventLogResult{EventLogResult: onec.EventLogResult{
 		Events: []onec.EventLogEntry{{
 			Date: "2026-03-07T10:00:00", Level: "Ошибка", Event: "_$Data$_.Update",
 			User: "Администратор",
 		}},
 		Total: 1,
-	})
+	}}, 50)
 	if strings.Contains(bare, eventPresentationLabel) {
 		t.Errorf("a record with no representation still prints the %s line:\n%s",
 			eventPresentationLabel, bare)

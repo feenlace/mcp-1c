@@ -332,6 +332,23 @@ func TestInstructionsEventLogPeriodParametersExist(t *testing.T) {
 			t.Fatalf("control failed: %s's schema claims to declare %q", owner.Name, p+"x")
 		}
 	}
+	if len(props) != 6 || owner.Annotations == nil || !owner.Annotations.ReadOnlyHint ||
+		!strings.Contains(owner.Description, "последние 7 дней") ||
+		!strings.Contains(owner.Description, "последние записи") ||
+		!strings.Contains(owner.Description, "усечение") {
+		t.Fatal("event log tool listing changed its input surface or lost the new description")
+	}
+	for name, want := range map[string]string{
+		"start_date": "последние 7 дней",
+		"end_date":   "верхняя граница не задана",
+		"limit":      "Максимальное количество последних записей",
+	} {
+		var prop struct{ Description string }
+		if err := json.Unmarshal(props[name], &prop); err != nil || !strings.Contains(prop.Description, want) {
+			t.Errorf("event log property %s has no description %q", name, want)
+		}
+	}
+
 }
 
 // TestInstructionsDumpParagraphMatchesTheRegistry pins the last paragraph: the

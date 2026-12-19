@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -69,7 +70,8 @@ func EventLogTool() *mcp.Tool {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Прочитать журнал регистрации 1С — лог ошибок, действий пользователей и системных событий. " +
 			"Фильтрация по дате, уровню важности (Ошибка/Предупреждение/Информация/Примечание), " +
-			"пользователю и событию.",
+			"пользователю и событию. В обработчиках этой сборки без начала периода читаются последние 7 дней, " +
+			"при ограничении возвращаются последние записи и сообщаются применённый период и усечение.",
 		// The "enum" below and eventLogLevels are pinned to each other by
 		// TestDeclaredEnumsAreEnforced, which reads this schema rather than a
 		// copy of it.
@@ -79,11 +81,11 @@ func EventLogTool() *mcp.Tool {
 			"properties": {
 				"start_date": {
 					"type": "string",
-					"description": "Начало периода в формате ISO 8601 (например 2026-03-01T00:00:00)"
+					"description": "Начало периода в формате ISO 8601 (например 2026-03-01T00:00:00). Без начала периода обработчик этой сборки читает последние 7 дней"
 				},
 				"end_date": {
 					"type": "string",
-					"description": "Конец периода в формате ISO 8601"
+					"description": "Конец периода в формате ISO 8601. Без конца верхняя граница не задана"
 				},
 				"level": {
 					"type": "string",
@@ -101,7 +103,7 @@ func EventLogTool() *mcp.Tool {
 				},
 				"limit": {
 					"type": "integer",
-					"description": "Максимальное количество записей (по умолчанию 50, максимум 500)"
+					"description": "Максимальное количество последних записей (по умолчанию 50, максимум 500)"
 				}
 			}
 		}`),
@@ -187,18 +189,65 @@ func NewEventLogHandler(client *onec.Client) mcp.ToolHandler {
 		}
 		body.Limit = clampLimit(body.Limit, defaultEventLogLimit, maxEventLogLimit)
 
-		var result onec.EventLogResult
+		var result eventLogResult
 		if err := client.Post(ctx, "/eventlog", body, &result); err != nil {
 			return nil, fmt.Errorf("reading event log from 1C: %w", err)
 		}
 
-		return textResult(formatEventLog(&result)), nil
+		return textResult(formatEventLog(&result, body.Limit)), nil
 	})
 }
 
-func formatEventLog(r *onec.EventLogResult) string {
+type eventLogResult struct {
+	onec.EventLogResult
+	StartDate          string  `json:"start_date"`
+	StartDateDefaulted *bool   `json:"start_date_defaulted"`
+	EndDate            *string `json:"end_date"`
+	Truncated          *bool   `json:"truncated"`
+}
+
+func validEventLogDate(value string) bool {
+	const layout = "2006-01-02T15:04:05"
+	date, err := time.Parse(layout, value)
+	return err == nil && date.Format(layout) == value
+}
+
+func formatEventLog(r *eventLogResult, limit int) string {
 	var b strings.Builder
 	b.WriteString("## Журнал регистрации\n\n")
+
+	if validEventLogDate(r.StartDate) {
+		fmt.Fprintf(&b, "Начало периода: %s", r.StartDate)
+		if r.StartDateDefaulted != nil && *r.StartDateDefaulted {
+			b.WriteString(" (по умолчанию, последние 7 дней)")
+		}
+		b.WriteByte('\n')
+	} else {
+		b.WriteString("Начало периода неизвестно.\n")
+	}
+	switch {
+	case r.EndDate == nil:
+		b.WriteString("Конец периода неизвестен.\n")
+	case *r.EndDate == "":
+		b.WriteString("Верхняя граница не задана.\n")
+	case validEventLogDate(*r.EndDate):
+		fmt.Fprintf(&b, "Конец периода: %s\n", *r.EndDate)
+	default:
+		b.WriteString("Конец периода неизвестен.\n")
+	}
+	switch {
+	case r.Truncated == nil:
+		b.WriteString("Усечение по limit неизвестно.\n")
+	case *r.Truncated:
+		fmt.Fprintf(&b, "Показаны последние %d записей, есть ещё подходящие записи. «Всего» относится к выданным записям. Сузьте период", len(r.Events))
+		if limit < maxEventLogLimit {
+			b.WriteString(" или увеличьте limit")
+		}
+		b.WriteString(".\n")
+	default:
+		b.WriteString("Усечения по limit в этом отборе нет.\n")
+	}
+	b.WriteByte('\n')
 
 	if len(r.Events) == 0 {
 		b.WriteString("Записей не найдено.\n")

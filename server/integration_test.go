@@ -1154,6 +1154,9 @@ func TestIntegration_EventLog(t *testing.T) {
 	text := result.Content[0].(*mcp.TextContent).Text
 	for _, want := range []string{
 		"Журнал регистрации",
+		"Начало периода неизвестно",
+		"Конец периода неизвестен",
+		"Усечение по limit неизвестно",
 		"Ошибка",
 		"Администратор",
 		"РеализацияТоваровУслуг",

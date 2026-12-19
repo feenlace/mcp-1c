@@ -81,11 +81,11 @@ func TestEventLogRefusalIsNotAnAnswer(t *testing.T) {
 
 	// CONTROL: those same strings DO appear on a success, so their absence above
 	// is a property of the refusal and not of the assertion.
-	ok := formatEventLog(&onec.EventLogResult{
+	ok := formatEventLog(&eventLogResult{EventLogResult: onec.EventLogResult{
 		Events: []onec.EventLogEntry{{Date: "2026-08-03T00:00:00", Level: "Информация",
 			Event: "_$Data$_.Update", User: "Demo"}},
 		Total: 1,
-	})
+	}}, 50)
 	for _, want := range []string{"## Журнал регистрации\n", "\nВсего: ", "- Пользователь: "} {
 		if !strings.Contains(ok, want) {
 			t.Errorf("CONTROL: a successful answer does not contain %q, so its absence in the "+

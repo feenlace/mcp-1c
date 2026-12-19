@@ -26,8 +26,9 @@ func TestStorageEventLogRoutes(t *testing.T) {
 }
 
 func TestStorageEventLogExistingClient(t *testing.T) {
-	for _, storage := range []bool{true, false} {
-		t.Run(map[bool]string{true: "storage", false: "eventlog"}[storage], func(t *testing.T) {
+	for _, name := range []string{"storage", "eventlog", "eventlog-metadata"} {
+		t.Run(name, func(t *testing.T) {
+			storage := name == "storage"
 			b, _ := New(token, nil)
 			defer b.Close()
 			session := pair(t, b)
@@ -44,10 +45,25 @@ func TestStorageEventLogExistingClient(t *testing.T) {
 					}
 					done <- err
 				} else {
-					var out onec.EventLogResult
+					var out struct {
+						onec.EventLogResult
+						StartDate string `json:"start_date"`
+						EndDate   string `json:"end_date"`
+						Defaulted *bool  `json:"start_date_defaulted"`
+						Truncated *bool  `json:"truncated"`
+					}
 					err := c.Post(ctx, "/eventlog", onec.EventLogRequest{StartDate: "2026-11-08T00:00:00", EndDate: "2026-11-08T23:59:59", Level: "Ошибка", Event: []string{"MCP.Probe"}, User: "synthetic", Limit: 1}, &out)
 					if err == nil && (out.Total != 1 || len(out.Events) != 1 || out.Events[0].EventPresentation != "Probe") {
 						t.Error("event result lost")
+					}
+					if err == nil {
+						if name == "eventlog-metadata" &&
+							(out.StartDate != "2026-11-08T00:00:00" || out.EndDate != "2026-11-08T23:59:59" || out.Defaulted == nil || *out.Defaulted || out.Truncated == nil || !*out.Truncated) {
+							t.Error("event log metadata lost through EPF bridge")
+						}
+						if name == "eventlog" && (out.StartDate != "" || out.EndDate != "" || out.Defaulted != nil || out.Truncated != nil) {
+							t.Error("legacy response gained unsupported metadata")
+						}
 					}
 					done <- err
 				}
@@ -80,6 +96,9 @@ func TestStorageEventLogExistingClient(t *testing.T) {
 				if json.Unmarshal(task.Body, &got) != nil || len(got.Event) != 1 || got.Event[0] != "MCP.Probe" || got.Level != "Ошибка" || got.User != "synthetic" || got.Limit != 1 || got.StartDate == "" || got.EndDate == "" {
 					t.Fatal("event filters dropped")
 				}
+			}
+			if name == "eventlog-metadata" {
+				body = strings.TrimSuffix(body, "}") + `,"start_date":"2026-11-08T00:00:00","end_date":"2026-11-08T23:59:59","start_date_defaulted":false,"truncated":true}`
 			}
 			if request(b, "POST", "/result/"+task.ID, session, `{"identity":"native-owner","status":200,"body":`+body+`}`).Code != 204 {
 				t.Fatal("result refused")
@@ -114,9 +133,33 @@ func TestStorageEventLogNativeContract(t *testing.T) {
 	if right < 0 || parse < right || export < parse {
 		t.Fatal("event read does not check Administration first")
 	}
-	if !strings.Contains(event, "ВыгрузитьЖурналРегистрации(ЖЛТаблицаЖурнала, ЖЛОтбор, , , ЖЛЛимит)") || !strings.Contains(event, `"total",  ЖЛМассивСобытий.Количество()`) {
+	if !strings.Contains(event, "ВыгрузитьЖурналРегистрации(ЖЛТаблицаЖурнала, ЖЛОтбор, , , ЖЛЛимит + 1)") || !strings.Contains(event, `"total",  ЖЛМассивСобытий.Количество()`) {
 		t.Fatal("event read/output bounds changed")
 	}
+	if strings.Count(event, "ВыгрузитьЖурналРегистрации(") != 1 {
+		t.Fatal("EPF event log must be read once")
+	}
+	for _, want := range []string{
+		"ЖЛЛимит = 50;",
+		"ЖЛЛимит = Мин(ЖЛПараметры.limit, 500);",
+		"ЖЛКоличествоСтрок = ЖЛТаблицаЖурнала.Количество();",
+		"Для ЖЛИндекс = Макс(0, ЖЛКоличествоСтрок - ЖЛЛимит) По ЖЛКоличествоСтрок - 1 Цикл",
+		"ЖЛСтрока = ЖЛТаблицаЖурнала[ЖЛИндекс];",
+		"ЖЛНачалоПоУмолчанию = НЕ ЖЛОтбор.Свойство(\"ДатаНачала\");",
+		"Если ЖЛНачалоПоУмолчанию Тогда\n        ЖЛОтбор.Вставить(\"ДатаНачала\", ТекущаяДата() - 7 * 86400);",
+		`ЖЛРезультат.Вставить("start_date", XMLСтрока(ЖЛОтбор.ДатаНачала));`,
+		`ЖЛРезультат.Вставить("start_date_defaulted", ЖЛНачалоПоУмолчанию);`,
+		`ЖЛКонецПериода = "";`,
+		`Если ЖЛОтбор.Свойство("ДатаОкончания") Тогда`,
+		`ЖЛКонецПериода = XMLСтрока(ЖЛОтбор.ДатаОкончания);`,
+		`ЖЛРезультат.Вставить("end_date", ЖЛКонецПериода);`,
+		`ЖЛРезультат.Вставить("truncated", ЖЛКоличествоСтрок > ЖЛЛимит);`,
+	} {
+		if !strings.Contains(event, want) {
+			t.Errorf("missing event log bound or metadata: %s", want)
+		}
+	}
+
 	if !strings.Contains(text, "ПолучитьСтруктуруХраненияБазыДанных(ХРОбъектыМД, Истина)") || !strings.Contains(text, "native platform returned no storage map for this stored object") {
 		t.Fatal("storage became a fabricated fallback")
 	}
