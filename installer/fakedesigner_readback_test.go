@@ -115,13 +115,13 @@ func fakeExport(dir string, edited []byte, format string) bool {
 		return false
 	}
 	var version string
-	switch extractXMLTag(string(edited), "Version") {
+	switch sourceVersion := extractXMLTag(string(edited), "Version"); sourceVersion {
 	case "0.4.8":
 		version = "published-0.4.8"
 	case "0.4.10":
 		version = "current"
-	case "0.4.11":
-		version = "bundled-0.4.11"
+	case "0.4.11", "0.4.12":
+		version = "bundled-" + sourceVersion
 	default:
 		return false
 	}
@@ -137,7 +137,7 @@ func fakeExport(dir string, edited []byte, format string) bool {
 			return false
 		}
 		if name == "Configuration.xml" {
-			if version == "bundled-0.4.11" && (!roles || !runMode) {
+			if (version == "bundled-0.4.11" || version == "bundled-0.4.12") && (!roles || !runMode) {
 				role, mode := "declared", "managed"
 				if !roles {
 					role = "stripped"

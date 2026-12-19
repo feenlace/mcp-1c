@@ -1,4 +1,5 @@
-import {setActionBlock, updateFeedback, post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, editorStopped, fetchEditor, lockEditorControls} from "./ui.js";
+import {installServiceJournal} from "./service-journal.js";
+import {setActionBlock, updateFeedback, post, notifyAction, notifyFailure, clearActionNotice, editorStopped, fetchEditor, lockEditorControls} from "./ui.js";
 import {setFolderBusy} from "./folder_picker.js";
 import {followAction, showFieldError, focusFieldError, setSelectValue, settingsContentVisible as visible} from "./inputs.js";
 
@@ -17,32 +18,16 @@ const cacheViews = new Map([
 ]);
 const optionsError = document.getElementById("diagnostics-options-error");
 const optionsStatus = document.getElementById("diagnostics-options-status");
-const copyStatus = document.getElementById("diagnostics-copy-status");
 const refreshStatus = document.getElementById("diagnostics-refresh-status");
 const optionsNoticeKey = "diagnostics-options";
 const cacheNoticeKey = "diagnostics-cache";
 const refreshNoticeKey = "diagnostics-refresh";
 const refreshWarningKey = "diagnostics-refresh-warning";
-const issue = document.getElementById("diagnostics-issue");
-const path = document.getElementById("diagnostics-path");
-const pathRow = document.getElementById("diagnostics-path-row");
-const technical = document.getElementById("diagnostics-technical");
 const preview = document.getElementById("diagnostics-preview");
 const previewRefresh = document.getElementById("diagnostics-refresh");
-const events = document.getElementById("diagnostics-events");
+const recentPanel = document.getElementById("diagnostics-recent");
 const recentState = document.getElementById("diagnostics-recent-state");
-const copy = document.getElementById("diagnostics-copy");
 const open = document.getElementById("diagnostics-open");
-const kinds = {
-  service_started: "Запуск службы", service_stopped: "Остановка службы",
-  client_initialized: "Подключение клиента", source_apply: "Источник данных",
-  index_prepare: "Индекс", request: "Запрос MCP", sdk: "Сбой протокола", http: "Сбой HTTP",
-};
-const eventSources = new Map([["http", "1С по HTTP"], ["epf", "EPF"], ["dump", "Только выгрузка"]]);
-const outcomes = {
-  ok: "выполнено", failed: "ошибка", unavailable: "недоступно",
-  protocol_error: "ошибка протокола", tool_error: "ошибка инструмента", cancelled: "отменено",
-};
 let optionsDirty = false;
 let optionsEditVersion = 0;
 let cacheDirty = false;
@@ -54,25 +39,11 @@ let applying;
 let lastCacheNoticeKey;
 let timer;
 let refreshVersion = 0;
-let previewVersion = 0;
-let copyVersion = 0;
-let previewReadable = !open.hidden;
-
-async function loadLogPreview() {
-  if (editorStopped || !visible(preview)) return;
-  const version = ++previewVersion;
-  preview.textContent = "Загружаем журнал…";
-  try {
-    const response = await fetchEditor("service-log");
-    if (!response.ok) throw new Error("unavailable");
-    const text = await response.text();
-    if (version !== previewVersion || !visible(preview)) return;
-    const start = text.length > 16384 ? text.indexOf("\n", text.length - 16384) + 1 : 0;
-    preview.textContent = (start > 0 || text.length <= 16384 ? text.slice(start) : "") || "В журнале пока нет записей.";
-  } catch {
-    if (version === previewVersion && visible(preview)) preview.textContent = "Не удалось прочитать журнал. Проверьте доступ и обновите журнал.";
-  }
-}
+const log = installServiceJournal(async () => {
+  const response = await fetchEditor("service-log");
+  if (!response.ok) throw new Error("unavailable");
+  return response.text();
+});
 
 function show(element, message) {
   setActionBlock(element, message, message);
@@ -143,8 +114,6 @@ function confirmCache(operation, view) {
 }
 
 function render(view, adoptOptionsRevision = false) {
-  const pathChanged = path.textContent !== view.Path;
-  const logChanged = pathChanged || previewReadable !== view.CanRead;
   const applyingBefore = Boolean(applying);
   if (!optionsDirty || adoptOptionsRevision) options.elements.revision.value = view.Settings.Revision;
   if (!optionsDirty) {
@@ -152,20 +121,6 @@ function render(view, adoptOptionsRevision = false) {
     setSelectValue(options.elements.verbosity, view.Settings.Verbosity);
   }
   showCacheValue(view);
-  show(issue, view.Issue);
-  if (logChanged) {
-    previewVersion++;
-  }
-  if (pathChanged) {
-    copyVersion++;
-    pathRow.hidden = !view.Path;
-    clearActionNotice(copy);
-    show(copyStatus, "");
-    path.textContent = view.Path;
-  }
-  previewReadable = view.CanRead;
-  open.hidden = !view.CanRead;
-  copy.hidden = !view.Path;
   dumpBusy = view.DumpBusy || Boolean(view.Applying?.Running);
   if (applying && view.Applying?.ID !== applying.id) {
     cacheUnconfirmed();
@@ -188,26 +143,12 @@ function render(view, adoptOptionsRevision = false) {
     }
   }
   updateCacheButtons();
-  if (logChanged || (applyingBefore && !applying)) loadLogPreview();
-  const recent = view.Recent || [];
-  const entries = recent.map(event => {
-    const row = document.createElement("li");
-    const source = event.event === "source_apply" ? eventSources.get(event.transport) : "";
-    const kind = source ? `Источник данных — ${source}` : kinds[event.event];
-    const details = [kind, event.client, event.operation, outcomes[event.outcome]].filter(Boolean).join(", ");
-    row.textContent = `${new Date(event.Time).toLocaleTimeString("ru-RU")} ${details}`;
-    return row;
-  });
-  updateFeedback(events.parentElement, () => {
-    events.replaceChildren(...entries);
-    events.hidden = !recent.length;
-  });
-  show(recentState, recent.length ? "" : "В журнале пока нет событий.");
+  log.render(view, applyingBefore && !applying);
 }
 
 async function refresh(explicit = false) {
   clearTimeout(timer);
-  if (editorStopped || submitting || (!visible(events.parentElement) && !visible(dumpPanel) && !applying)) return;
+  if (editorStopped || submitting || (!visible(recentPanel) && !visible(dumpPanel) && !applying)) return;
   const version = ++refreshVersion;
   let received = false;
   const finish = explicit && document.activeElement === previewRefresh
@@ -254,7 +195,7 @@ async function refresh(explicit = false) {
       previewRefresh.removeAttribute("aria-disabled");
       updateCacheButtons();
     }
-    if (!editorStopped && version === refreshVersion && (visible(events.parentElement) || visible(dumpPanel) || applying)) {
+    if (!editorStopped && version === refreshVersion && (visible(recentPanel) || visible(dumpPanel) || applying)) {
       timer = setTimeout(() => refresh().catch(() => {}), 800);
     }
   }
@@ -278,8 +219,7 @@ for (const form of cacheForms) {
     if (editorStopped || submitting || applying || dumpBusy || dumpSending) return;
     const origin = document.activeElement;
     submitting = form;
-    const previewAtSubmit = ++previewVersion;
-    preview.textContent = "Применяем папку кеша…";
+    const resume = log.suspend("Применяем папку кеша…");
     showCacheStatus("");
     show(error, "");
     showFieldError(input, "");
@@ -326,7 +266,7 @@ for (const form of cacheForms) {
       submitting = undefined;
       updateCacheButtons();
       if (!applying) notifyCachePending(false);
-      if (!applying && previewAtSubmit === previewVersion) loadLogPreview();
+      if (!applying) resume();
       refresh();
       if (invalidField) focusFieldError(invalidField, origin);
     }
@@ -381,21 +321,10 @@ options.addEventListener("submit", async event => {
   }
 });
 
-copy.addEventListener("click", () => {
-  const copiedPath = path.textContent;
-  const version = ++copyVersion;
-  copyDisplayed({text: copiedPath, target: path, trigger: copy, status: copyStatus,
-    isCurrent: () => version === copyVersion && path.textContent === copiedPath && visible(path),
-    success: "Путь к журналу скопирован.", failure: "Выделите и скопируйте путь из поля «Файл журнала»."});
-});
-technical.addEventListener("toggle", () => {
-  if (technical.open) loadLogPreview();
-  else previewVersion++;
-});
 previewRefresh.addEventListener("click", () => {
   if (previewRefresh.disabled || previewRefresh.getAttribute("aria-disabled") === "true") return;
   refresh(true).catch(() => {});
-  loadLogPreview();
+  log.loadLogPreview();
 });
 addEventListener("dump-request-pending", ({detail}) => {
   dumpSending = detail;
@@ -404,7 +333,7 @@ addEventListener("dump-request-pending", ({detail}) => {
 });
 addEventListener("editor-stopped", () => {
   refreshVersion++;
-  previewVersion++;
+  log.suspend();
   clearTimeout(timer);
   if (submitting === options) show(optionsStatus, "");
   show(refreshStatus, "");
@@ -418,15 +347,12 @@ addEventListener("editor-stopped", () => {
   if (preview.textContent === "Загружаем журнал…") preview.textContent = "Журнал можно обновить после запуска службы.";
 });
 function journalVisibilityChanged() {
-  copyVersion++;
   if (visible(options)) {
     if (!submitting) refresh().catch(() => {});
-    loadLogPreview();
+    log.loadLogPreview();
   } else {
-    clearActionNotice(copy);
-    show(copyStatus, "");
+    log.leave();
     show(refreshStatus, "");
-    previewVersion++;
     if (!visible(dumpPanel) && !applying) clearTimeout(timer);
     else refresh().catch(() => {});
   }
@@ -434,5 +360,5 @@ function journalVisibilityChanged() {
 journal.addEventListener("toggle", journalVisibilityChanged);
 addEventListener("settings-section-change", journalVisibilityChanged);
 addEventListener("start-panel-change", journalVisibilityChanged);
-loadLogPreview();
+log.loadLogPreview();
 refresh().catch(() => {});

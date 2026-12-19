@@ -88,6 +88,7 @@
   --brand-soft-hover: #dce3f9;
   --brand-text: #2f428e;
   --focus: #34489c;
+  --primary-button-border: var(--ink);
   --logo-a: #0c7a6d;
   --logo-b: #3d51b8;
   --logo-c: #7c829a;
@@ -123,6 +124,7 @@
   --brand-soft-hover: #363a58;
   --brand-text: #aab6f2;
   --focus: #aab6f2;
+  --primary-button-border: var(--brand-text);
   --logo-a: #43bfad;
   --logo-b: #8c9de9;
   --logo-c: #787e98;
@@ -157,6 +159,7 @@ body {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
 }
+.heading h1:focus-visible, [data-section-target]:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .topbar {
   background: var(--surface);
   border-bottom: 1px solid var(--hairline);
@@ -285,6 +288,8 @@ main { grid-column: 2; grid-row: 1; width: min(1120px, calc(100% - 48px)); margi
 fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .field { min-width: 0; margin-bottom: 17px; }
 .field label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 650; }
+label:has(.label-text) { pointer-events: none; }
+.label-text, label:has(.label-text) > input[type="checkbox"] { pointer-events: auto; }
 .form-input {
   display: block;
   width: 100%;
@@ -298,6 +303,10 @@ fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
   font: inherit;
   font-size: 14px;
 }
+input.form-input[type="number"] { appearance: textfield; }
+input.form-input[type="number"]::-webkit-inner-spin-button,
+input.form-input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.form-input:disabled { background-color: var(--muted); cursor: not-allowed; }
 .form-input[aria-invalid="true"] { border-color: var(--error); }
 .field-error { color: var(--error); font-size: 13px; margin: 6px 0 0; }
 .form-input::placeholder { color: var(--ink-muted); opacity: 1; }
@@ -361,6 +370,198 @@ input[role="switch"] {
   accent-color: var(--brand);
 }
 :is(.checkbox, .toggle) > span { min-width: 0; overflow-wrap: anywhere; }
+.auth-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
+.auth-fields .field { margin-bottom: 0; }
+@media (max-width: 660px) {
+  .auth-fields { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+@media (min-width: 661px) {
+  .auth-fields.limits { grid-template-rows: auto auto auto; }
+  .auth-fields.limits .field { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 0; }
+}
+select.form-input, button.select-trigger {
+  width: min(100%, var(--choice-width, 18rem));
+  height: auto;
+  min-height: 40px;
+  line-height: 20px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+select.form-input {
+  appearance: none;
+  padding-right: 34px;
+  background-image:
+    linear-gradient(var(--select-left, 45deg), transparent 38%, var(--ink-muted) 41% 59%, transparent 62%),
+    linear-gradient(var(--select-right, 135deg), transparent 38%, var(--ink-muted) 41% 59%, transparent 62%);
+  background-position: calc(100% - 18px) calc(50% + 1px), calc(100% - 13px) calc(50% + 1px);
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+select.form-input:open { --select-left: 135deg; --select-right: 45deg; }
+/* Unsupported picker pseudo-elements must not invalidate the popover trigger rules. */
+.select-trigger::after {
+  content: "";
+  flex: 0 0 7px;
+  block-size: 7px;
+  margin-inline-end: 2px;
+  border: solid var(--ink-muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: scaleY(1) translateY(-2px) rotate(45deg);
+}
+.select-trigger[aria-expanded="true"]::after { transform: scaleY(-1) translateY(-2px) rotate(45deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .select-trigger::after { transition: transform 200ms ease-in-out; }
+}
+@supports (appearance: base-select) and selector(::picker(select)) {
+  @media (forced-colors: none) {
+    select.form-input::picker-icon {
+      content: "";
+      flex: 0 0 7px;
+      block-size: 7px;
+      margin-inline: 8px 2px;
+      border: solid var(--ink-muted);
+      border-width: 0 1.5px 1.5px 0;
+      transform: scaleY(1) translateY(-2px) rotate(45deg);
+    }
+    select.form-input:open::picker-icon { transform: scaleY(-1) translateY(-2px) rotate(45deg); }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    select.form-input::picker-icon { transition: transform 200ms ease-in-out; }
+  }
+}
+select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+@supports (appearance: base-select) and selector(::picker(select)) {
+  select.form-input, select.form-input::picker(select) { appearance: base-select; }
+  select.form-input {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-right: 12px;
+    background-image: none;
+  }
+  select.form-input::picker(select) {
+    margin-block: 4px;
+    max-inline-size: anchor-size(width);
+    max-height: min(240px, calc((100dvh - anchor-size(height)) / 2 - 8px));
+    padding: 4px;
+    border: 1px solid var(--input-border);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    select.form-input::picker(select) {
+      opacity: 0;
+      transition: opacity 150ms ease, display 150ms allow-discrete, overlay 150ms allow-discrete;
+    }
+    select.form-input:open::picker(select) { opacity: 1; }
+    @starting-style { select.form-input:open::picker(select) { opacity: 0; } }
+  }
+  select.form-input option {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    min-height: 34px;
+    padding: 7px 8px;
+    border-radius: 6px;
+    color: var(--ink);
+    font: inherit;
+  }
+  select.form-input option:checked { color: var(--brand-text); }
+  select.form-input option:hover, select.form-input option:focus { background: var(--brand-soft); }
+  select.form-input option:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+  @media (forced-colors: none) {
+    select.form-input:open { border-color: var(--brand-text); background-color: var(--brand-soft); }
+  }
+}
+@media (forced-colors: active) {
+  select.form-input { display: block; appearance: auto; background-image: none; }
+  @supports selector(::picker(select)) {
+    select.form-input::picker(select) { appearance: auto; }
+    select.form-input option:focus { outline: revert; outline-offset: revert; }
+  }
+}
+select.form-input[multiple][data-multiselect] {
+  display: block;
+  appearance: auto;
+  background-image: none;
+  padding: 4px;
+}
+.select-trigger {
+  appearance: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+  cursor: pointer;
+}
+.select-trigger > span { min-width: 0; overflow-wrap: anywhere; }
+.select-trigger[aria-expanded="true"] { border-color: var(--brand-text); background-color: var(--brand-soft); }
+.select-panel {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  font-size: 14px;
+}
+.select-panel [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.select-panel [role="option"]::before { content: ""; flex: 0 0 14px; }
+.select-panel [aria-selected="true"] { color: var(--brand-text); }
+.select-panel [aria-selected="true"]::before { content: "✓" / ""; }
+.select-panel [aria-disabled="true"] { color: var(--ink-muted); opacity: .6; cursor: not-allowed; }
+.select-panel [role="option"]:hover:not([aria-disabled="true"]),
+.select-panel [data-active] { background: var(--brand-soft); }
+.select-panel [data-active] { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .select-panel:popover-open { opacity: 1; transition: opacity 150ms ease; }
+  .select-panel:popover-open[inert] { opacity: 0; }
+  @starting-style { .select-panel:popover-open { opacity: 0; } }
+}
+.password-input { position: relative; }
+.password-input .form-input { width: 100%; padding-inline-end: 48px; }
+:is(#password-visibility, #extension-password-visibility) {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--ink-muted);
+  cursor: pointer;
+  outline-offset: -3px;
+}
+:is(#password-visibility, #extension-password-visibility):hover:enabled { color: var(--brand-text); }
+:is(#password-visibility, #extension-password-visibility):disabled { cursor: default; opacity: .6; }
+:is(#password-visibility, #extension-password-visibility) .password-slash { opacity: 0; }
+.password-input input[type="text"] + :is(#password-visibility, #extension-password-visibility) .password-slash { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  #password-visibility { transition: color 100ms, opacity 100ms; }
+  #password-visibility .password-slash { transition: opacity 100ms; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #password-visibility, #password-visibility .password-slash { transition: none; }
+}
+
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 23px 0 16px; }
 .button {
   display: inline-flex;
@@ -389,6 +590,28 @@ input[role="switch"] {
 .button-secondary { background: color-mix(in srgb, var(--brand-soft), var(--brand-soft-hover) var(--control-hover)); color: var(--brand-text); }
 .button-quiet { background: color-mix(in srgb, var(--surface), var(--muted) var(--control-hover)); color: var(--ink-muted); border-color: var(--border); }
 .button-danger { background: color-mix(in srgb, var(--error), #000 calc(.12 * var(--control-hover))); color: var(--on-error); }
+main .button:is(:link, :visited, :hover, :focus-visible) { text-decoration: none; }
+main .button-primary:is(:link, :visited) { color: #fff; }
+main .button-quiet:is(:link, :visited) { color: var(--ink-muted); }
+main .button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  border-color: var(--ink-muted);
+  border-radius: 7px;
+  text-align: center;
+}
+main .button-primary { border-color: var(--primary-button-border); }
+main .button-danger { border-color: color-mix(in srgb, var(--error), var(--ink) 35%); }
+main .button:is(:disabled, [aria-disabled="true"]) {
+  opacity: 1;
+  color: var(--ink-muted);
+  background: var(--muted);
+  border-color: var(--input-border);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
 #theme[aria-pressed="true"] { background: var(--brand-soft); border-color: var(--brand-text); color: var(--brand-text); }
 #theme { width: 40px; height: 40px; padding: 0; }
 #theme[aria-pressed="false"] .theme-sun, #theme[aria-pressed="true"] .theme-moon { display: none; }
@@ -540,6 +763,11 @@ footer code { color: var(--brand-text); font-size: 13px; overflow-wrap: anywhere
 @media (max-width: 760px) { .workspace > .version-footer { grid-column: 1; grid-row: 3; width: calc(100% - 32px); } }
 .support { color: var(--ink-muted); font-size: 13px; overflow-wrap: anywhere; }
 .support summary { cursor: pointer; }
+@media (max-width: 660px) {
+  main :is(.button, .form-input), .topbar-inner :is(#menu, #theme) { min-height: 44px; }
+  .topbar-inner #theme { width: 44px; }
+  .actions.actions-stack { display: grid; grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 480px) {
   .topbar-inner { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
   .brand-group { grid-area: 2 / 1 / auto / -1; }
@@ -591,46 +819,3 @@ footer code { color: var(--brand-text); font-size: 13px; overflow-wrap: anywhere
 }
 
 .hint.field-help[role="tooltip"] { user-select: text; -webkit-user-select: text; }
-
-select.form-input {
-  appearance: none;
-  padding-right: 34px;
-  background-image:
-    linear-gradient(var(--select-left, 45deg), transparent 38%, var(--ink-muted) 41% 59%, transparent 62%),
-    linear-gradient(var(--select-right, 135deg), transparent 38%, var(--ink-muted) 41% 59%, transparent 62%);
-  background-position: calc(100% - 18px) calc(50% + 1px), calc(100% - 13px) calc(50% + 1px);
-  background-size: 5px 5px, 5px 5px;
-  background-repeat: no-repeat;
-}
-select.form-input:open { --select-left: 135deg; --select-right: 45deg; }
-/* Unsupported picker pseudo-elements must not invalidate the popover trigger rules. */
-.select-trigger::after {
-  content: "";
-  flex: 0 0 7px;
-  block-size: 7px;
-  margin-inline-end: 2px;
-  border: solid var(--ink-muted);
-  border-width: 0 1.5px 1.5px 0;
-  transform: scaleY(1) translateY(-2px) rotate(45deg);
-}
-.select-trigger[aria-expanded="true"]::after { transform: scaleY(-1) translateY(-2px) rotate(45deg); }
-@media (prefers-reduced-motion: no-preference) {
-  .select-trigger::after { transition: transform 200ms ease-in-out; }
-}
-@supports (appearance: base-select) and selector(::picker(select)) {
-  @media (forced-colors: none) {
-    select.form-input::picker-icon {
-      content: "";
-      flex: 0 0 7px;
-      block-size: 7px;
-      margin-inline: 8px 2px;
-      border: solid var(--ink-muted);
-      border-width: 0 1.5px 1.5px 0;
-      transform: scaleY(1) translateY(-2px) rotate(45deg);
-    }
-    select.form-input:open::picker-icon { transform: scaleY(-1) translateY(-2px) rotate(45deg); }
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    select.form-input::picker-icon { transition: transform 200ms ease-in-out; }
-  }
-}

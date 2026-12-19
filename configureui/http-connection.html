@@ -1,0 +1,41 @@
+{{define "http-connection-fields"}}
+          <div class="field">
+            <label for="base"><span class="label-text">Адрес сервиса 1С</span></label>
+            <input class="form-input" id="base" name="base" data-section-target type="url" value="{{.Base}}" spellcheck="false" required aria-describedby="base-hint" placeholder="https://сервер/база/hs/mcp-1c" data-normalize="token">
+            <p id="base-error" class="field-error" hidden></p>
+            <p id="base-hint" class="hint">{{block "http-base-help" .}}Полный адрес сервиса MCP вашей базы можно запросить у администратора 1С.{{end}}</p>
+          </div>
+          <div class="auth-fields">
+            <div class="field">
+              <label for="user"><span class="label-text">Логин</span></label>
+              <input class="form-input" id="user" name="user" autocomplete="username" value="{{.User}}">
+              <p id="user-error" class="field-error" hidden></p>
+            </div>
+            <div class="field">
+              <label for="password"><span class="label-text">Пароль</span></label>
+              <div class="password-input">
+                <input class="form-input" id="password" name="password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" {{if .HasPassword}}aria-describedby="password-hint"{{end}}>
+                <button id="password-visibility" type="button" aria-controls="password" aria-label="Показать пароль" disabled>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.7-6 10-6 10 6 10 6-3.7 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/><path class="password-slash" d="m4 4 16 16"/></svg>
+                </button>
+              </div>
+              <p id="password-error" class="field-error" hidden></p>
+            </div>
+          </div>
+          <p id="password-hint" class="hint" {{if not .HasPassword}}hidden{{end}}>Если адрес и логин прежние, оставьте поле пустым, чтобы сохранить пароль.</p>
+{{end}}
+
+{{define "http-request-limits"}}
+              <div class="auth-fields limits">
+                <div class="field">
+                  <label for="timeout"><span class="label-text">Таймаут запроса к 1С, с</span></label>
+                  <input class="form-input" id="timeout"{{block "http-timeout-help" .}}{{end}} name="timeout" type="number" min="1" step="1" required value="{{.TimeoutSeconds}}">
+                  <p id="timeout-error" class="field-error" hidden></p>
+                </div>
+                <div class="field">
+                  <label for="max-response"><span class="label-text">Максимальный размер ответа 1С, МБ</span></label>
+                  <input class="form-input" id="max-response"{{block "http-max-response-help" .}}{{end}} name="max-response" type="number" min="1" step="1" required value="{{.MaxResponseMiB}}">
+                  <p id="max-response-error" class="field-error" hidden></p>
+                </div>
+              </div>
+{{end}}

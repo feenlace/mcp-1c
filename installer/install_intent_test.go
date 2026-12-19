@@ -53,7 +53,7 @@ func installIntentFixture(t *testing.T, input FirstInstallInput, version string)
 }
 
 func TestInstallRoleIntentRefusesAnOldPreviewAndAStaleConfirmation(t *testing.T) {
-	target, input, dir := installIntentFixture(t, FirstInstallInput{Intent: InstallRoleIntent, StripDefaultRoles: true}, "0.4.11")
+	target, input, dir := installIntentFixture(t, FirstInstallInput{Intent: InstallRoleIntent, StripDefaultRoles: true}, "0.4.12")
 	preview, err := prepareInstallOnTarget(t.Context(), target, input)
 	if err != nil || preview.Target == nil {
 		t.Fatalf("current role action unavailable: %v", err)
@@ -71,14 +71,14 @@ func TestInstallRoleIntentRefusesAnOldPreviewAndAStaleConfirmation(t *testing.T)
 }
 
 func TestInstallRoleIntentPreservesMissingRunModeAndSkipsTheSameValue(t *testing.T) {
-	target, input, dir := installIntentFixture(t, FirstInstallInput{Intent: InstallRoleIntent, StripDefaultRoles: true}, "0.4.11")
+	target, input, dir := installIntentFixture(t, FirstInstallInput{Intent: InstallRoleIntent, StripDefaultRoles: true}, "0.4.12")
 	for _, path := range []string{fakeInfobaseFile, "applied.xml"} {
 		if err := stripDefaultRunMode(filepath.Join(dir, path)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	preview, err := prepareInstallOnTarget(t.Context(), target, input)
-	if err != nil || preview.Target == nil || preview.InstalledVersion != "0.4.11" || !preview.InstalledRoleDeclared || preview.TargetRoleDeclared {
+	if err != nil || preview.Target == nil || preview.InstalledVersion != "0.4.12" || !preview.InstalledRoleDeclared || preview.TargetRoleDeclared {
 		t.Fatalf("unexpected role preview: %v", err)
 	}
 	if applied, err := InstallConfirmed(t.Context(), extension.Source, preview.Target, input, func(InstallStage) {}); err != nil || !applied {
@@ -86,7 +86,7 @@ func TestInstallRoleIntentPreservesMissingRunModeAndSkipsTheSameValue(t *testing
 	}
 	for _, path := range []string{fakeInfobaseFile, "applied.xml"} {
 		data, err := os.ReadFile(filepath.Join(dir, path))
-		if err != nil || extractXMLTag(string(data), "Version") != "0.4.11" || strings.Contains(string(data), "<DefaultRunMode>") || declaresOurRoleAsDefault(filepath.Join(dir, path)) {
+		if err != nil || extractXMLTag(string(data), "Version") != "0.4.12" || strings.Contains(string(data), "<DefaultRunMode>") || declaresOurRoleAsDefault(filepath.Join(dir, path)) {
 			t.Fatal("role-only change did not preserve the extension version and absent run mode")
 		}
 	}
@@ -113,7 +113,7 @@ func TestInstallUpdateIntentKeepsRoleAndUsesTheConfirmedXMLHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	preview, err := prepareInstallOnTarget(t.Context(), target, input)
-	if err != nil || preview.Target == nil || !preview.UpdateAvailable || preview.InstalledVersion != "0.4.8" || preview.BundledVersion != "0.4.11" || !preview.TargetRoleDeclared {
+	if err != nil || preview.Target == nil || !preview.UpdateAvailable || preview.InstalledVersion != "0.4.8" || preview.BundledVersion != "0.4.12" || !preview.TargetRoleDeclared {
 		t.Fatalf("unexpected update preview: %v", err)
 	}
 	nativeCount := len(fakeCalls(t, dir))
@@ -131,7 +131,7 @@ func TestInstallUpdateIntentKeepsRoleAndUsesTheConfirmedXMLHint(t *testing.T) {
 		t.Fatalf("the confirmed update failed: %v", err)
 	}
 	config := loadedConfiguration(t, dir, 1)
-	if !strings.Contains(config, `version="2.8"`) || extractXMLTag(config, "Version") != "0.4.11" ||
+	if !strings.Contains(config, `version="2.8"`) || extractXMLTag(config, "Version") != "0.4.12" ||
 		extractXMLTag(config, "ConfigurationExtensionCompatibilityMode") != "Version8_3_14" || !declaresOurRoleAsDefault(filepath.Join(dir, "applied.xml")) ||
 		!slices.Equal(writtenOps(fakeCalls(t, dir)), []string{"/LoadConfigFromFiles", "/UpdateDBCfg"}) {
 		t.Fatal("upgrade did not keep default role or extension compatibility with the chosen XML hint")
@@ -139,35 +139,39 @@ func TestInstallUpdateIntentKeepsRoleAndUsesTheConfirmedXMLHint(t *testing.T) {
 }
 
 func TestInstallUpdateIntentPreservesStrippedRoleAndOmittedRunMode(t *testing.T) {
-	target, input, dir := installIntentFixture(t, FirstInstallInput{Intent: InstallUpdateIntent}, "0.4.10")
-	for _, name := range []string{fakeInfobaseFile, "applied.xml"} {
-		path := filepath.Join(dir, name)
-		if err := stripDefaultRunMode(path); err != nil {
-			t.Fatal(err)
-		}
-		if err := stripDefaultRoles(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	preview, err := prepareInstallOnTarget(t.Context(), target, input)
-	if err != nil || preview.Target == nil || !preview.UpdateAvailable || preview.InstalledVersion != "0.4.10" || preview.BundledVersion != "0.4.11" ||
-		preview.InstalledRoleDeclared || preview.TargetRoleDeclared || len(writtenOps(fakeCalls(t, dir))) != 0 {
-		t.Fatalf("unexpected 0.4.10 update preview: %+v, %v", preview, err)
-	}
-	if applied, err := InstallConfirmed(t.Context(), extension.Source, preview.Target, input, func(InstallStage) {}); err != nil || !applied {
-		t.Fatalf("the confirmed 0.4.10 update failed: %v", err)
-	}
-	repeat, err := prepareInstallOnTarget(t.Context(), target, input)
-	if err != nil || !repeat.Unchanged || repeat.UpdateAvailable || repeat.Target != nil || repeat.InstalledVersion != "0.4.11" {
-		t.Fatalf("the current extension still offered an update: %v", err)
-	}
-	if got := writtenOps(fakeCalls(t, dir)); !slices.Equal(got, []string{"/LoadConfigFromFiles", "/UpdateDBCfg"}) {
-		t.Fatalf("unexpected writes: %v", got)
-	}
-	config := loadedConfiguration(t, dir, 1)
-	if extractXMLTag(config, "Version") != "0.4.11" || strings.Contains(config, "<DefaultRunMode>") ||
-		declaresOurRoleAsDefault(filepath.Join(dir, "applied.xml")) {
-		t.Fatal("update changed the omitted run mode or restored the stripped role")
+	for _, oldVersion := range []string{"0.4.10", "0.4.11"} {
+		t.Run(oldVersion, func(t *testing.T) {
+			target, input, dir := installIntentFixture(t, FirstInstallInput{Intent: InstallUpdateIntent}, oldVersion)
+			for _, name := range []string{fakeInfobaseFile, "applied.xml"} {
+				path := filepath.Join(dir, name)
+				if err := stripDefaultRunMode(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := stripDefaultRoles(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			preview, err := prepareInstallOnTarget(t.Context(), target, input)
+			if err != nil || preview.Target == nil || !preview.UpdateAvailable || preview.InstalledVersion != oldVersion || preview.BundledVersion != "0.4.12" ||
+				preview.InstalledRoleDeclared || preview.TargetRoleDeclared || len(writtenOps(fakeCalls(t, dir))) != 0 {
+				t.Fatalf("unexpected %s update preview: %+v, %v", oldVersion, preview, err)
+			}
+			if applied, err := InstallConfirmed(t.Context(), extension.Source, preview.Target, input, func(InstallStage) {}); err != nil || !applied {
+				t.Fatalf("the confirmed %s update failed: %v", oldVersion, err)
+			}
+			repeat, err := prepareInstallOnTarget(t.Context(), target, input)
+			if err != nil || !repeat.Unchanged || repeat.UpdateAvailable || repeat.Target != nil || repeat.InstalledVersion != "0.4.12" {
+				t.Fatalf("the current extension still offered an update: %v", err)
+			}
+			if got := writtenOps(fakeCalls(t, dir)); !slices.Equal(got, []string{"/LoadConfigFromFiles", "/UpdateDBCfg"}) {
+				t.Fatalf("unexpected writes: %v", got)
+			}
+			config := loadedConfiguration(t, dir, 1)
+			if extractXMLTag(config, "Version") != "0.4.12" || strings.Contains(config, "<DefaultRunMode>") ||
+				declaresOurRoleAsDefault(filepath.Join(dir, "applied.xml")) {
+				t.Fatal("update changed the omitted run mode or restored the stripped role")
+			}
+		})
 	}
 }
 
@@ -284,7 +288,7 @@ func TestWindowsServerUsesDirectCLIArgumentsAndPrivateFiles(t *testing.T) {
 					t.Fatalf("direct confirmed installation failed: %v", err)
 				}
 				occupied, err := prepareInstallOnTarget(t.Context(), target, input)
-				if err != nil || occupied.Target != nil || !occupied.FirstOnly || occupied.UpdateAvailable || occupied.InstalledVersion != "0.4.11" {
+				if err != nil || occupied.Target != nil || !occupied.FirstOnly || occupied.UpdateAvailable || occupied.InstalledVersion != "0.4.12" {
 					t.Fatalf("occupied first-install preview failed: %v", err)
 				}
 			}

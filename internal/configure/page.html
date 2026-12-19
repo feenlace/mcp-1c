@@ -1,8 +1,9 @@
-{{define "page-title"}}Настройки mcp-1c{{end}}
+{{define "setup-client-caption"}}Настройка клиента{{end}}
 {{define "shell-asset-prefix"}}/{{end}}
 
 {{define "assets"}}
   <meta name="mcp-settings-routes" content="{{if .ChatRoute}}/chat/{{else}}/{{end}}">
+  <link rel="stylesheet" href="/layout.css">
   <link rel="stylesheet" href="/settings.css">
   <script type="module" src="/settings.js"></script>
   {{if .Diagnostics}}<script type="module" src="/diagnostics.js"></script>{{end}}
@@ -10,35 +11,11 @@
   {{if .Project}}<script type="module" src="/stdio_export.js"></script>{{end}}
 {{end}}
 
-{{define "path-picker"}}<button type="button" class="button button-secondary" data-choose-folder="{{.ID}}" {{if .Purpose}}data-picker-purpose="{{.Purpose}}" {{end}}aria-labelledby="choose-{{.ID}} {{.ID}}-label-field"><span id="choose-{{.ID}}">{{.Label}}</span></button>{{end}}
 {{define "folder-button"}}{{template "path-picker" (pathPicker . "Выбрать папку…" "")}}{{end}}
 
-{{define "cache-form"}}
-      <form id="{{.ID}}" data-cache-form>
-        <input type="hidden" name="revision" value="{{.Revision}}">
-        <div class="field">
-          <label id="{{.InputID}}-label-field" for="{{.InputID}}"><span class="label-text">Общая папка кеша</span></label>
-          <div class="folder-field">
-            <input id="{{.InputID}}" class="form-input" name="cache" value="{{.Root}}" aria-describedby="{{.InputID}}-help" autocomplete="off" spellcheck="false" data-normalize="path">
-            {{template "path-picker" (pathPicker .InputID "Выбрать папку…" .PickerPurpose)}}
-          </div>
-          <p id="{{.InputID}}-error" class="field-error" hidden></p>
-          <p id="{{.InputID}}-help" class="hint">{{.Help}}</p>
-        </div>
-        <div class="action-panel"><p class="hint" id="{{.StatusID}}" role="status" hidden></p></div>
-        <div class="action-panel"><p class="error" id="{{.ErrorID}}" role="alert" hidden></p></div>
-        <button class="button button-primary" type="submit">Применить папку кеша</button>
-      </form>
-{{end}}
-
-{{define "confirm-actions"}}
-          {{$remove := eq . "remove"}}
-          {{$type := "submit"}}{{if $remove}}{{$type = "button"}}{{end}}
-          <div class="actions">
-            <button type="{{$type}}" class="button button-secondary" value="cancel" autofocus>Отмена</button>
-            <button type="{{$type}}" class="button {{if $remove}}button-danger{{else}}button-primary{{end}}" value="confirm">{{if $remove}}Удалить{{else}}Продолжить{{end}}</button>
-          </div>
-{{end}}
+{{define "http-base-help"}}Вставьте полный адрес с http:// или https://. Логин и пароль укажите отдельно.{{end}}
+{{define "http-timeout-help"}} data-help="Сколько секунд ждать ответа 1С на один запрос."{{end}}
+{{define "http-max-response-help"}} data-help="Самый большой ответ 1С, который примет MCP. Укажите целое число МБ больше нуля."{{end}}
 
 {{define "first-query-actions"}}<a class="button button-primary" href="{{if .ChatRoute}}/chat{{end}}/clients">Перейти к клиентам</a>{{if .FirstChat}} <button class="button button-primary" type="button" data-start-app hidden>Выбрать приложение</button>{{end}}{{end}}
 
@@ -65,25 +42,14 @@
 {{end}}
 
 {{define "shell-notices"}}
-      <div id="action-toasts">
-        <div class="toast-announcement" role="status" aria-atomic="true" data-announcement="polite"></div>
-        <div class="toast-announcement" role="alert" aria-atomic="true" data-announcement="assertive"></div>
-        <button id="toast-queue-count" type="button" aria-controls="toast-list" aria-expanded="false" hidden></button>
-        <div id="toast-list"></div>
-      </div>
+      {{template "action-toasts" .}}
 {{end}}
 
 {{define "screens"}}
       <p class="toast-announcement" id="field-announcement" role="alert" aria-atomic="true"></p>
       <p class="error" id="connection-error" role="alert" hidden></p>
       <p class="hint" id="overview-loading" role="status" hidden>Уточняем состояние службы…</p>
-      <dialog class="confirm-client" id="source-confirmation" aria-labelledby="source-confirmation-title" aria-describedby="source-confirmation-note">
-        <form method="dialog">
-          <h3 id="source-confirmation-title"></h3>
-          <p id="source-confirmation-note"></p>
-          {{template "confirm-actions" "source"}}
-        </form>
-      </dialog>
+      {{template "source-confirmation" .}}
     {{if .FirstChat}}{{template "start" .}}{{end}}
     {{template "connection" .}}
     {{template "dump" .}}
@@ -101,22 +67,7 @@
 {{define "start"}}
     <section id="start" class="b-layout" aria-labelledby="start-title" data-source="{{if or .Overview.DumpSelected (and (eq .Overview.Source "offline") (not .Overview.LocalProject))}}dump{{else if eq .Overview.Source "epf"}}epf{{else if .Connection.Revision}}http{{end}}" {{if ne .Section "start"}}hidden{{end}}>
       <div class="b-sheet" data-step="1">
-        <div class="b-progress">
-          <ol class="b-steps" aria-label="Быстрый старт">
-            <li class="b-step" aria-current="step"><button class="visit-step" type="button" data-start-step="1" disabled>
-              <span class="b-index" aria-hidden="true">1</span><span class="b-step-text"><strong class="b-label">Источник 1С</strong><span class="b-caption">Адрес, обработка или файлы</span></span>
-            </button></li>
-            <li class="b-step"><button class="visit-step" type="button" data-start-step="2" disabled>
-              <span class="b-index" aria-hidden="true">2</span><span class="b-step-text"><strong class="b-label">Проверка доступа</strong><span class="b-caption">Ответ от базы или чтение файлов</span></span>
-            </button></li>
-            <li class="b-step"><button class="visit-step" type="button" data-start-step="3" disabled>
-              <span class="b-index" aria-hidden="true">3</span><span class="b-step-text"><strong class="b-label">Приложение</strong><span class="b-caption">Настройка клиента</span></span>
-            </button></li>
-            <li class="b-step"><button class="visit-step" type="button" data-start-step="4" disabled>
-              <span class="b-index" aria-hidden="true">4</span><span class="b-step-text"><strong class="b-label">Первый вопрос</strong><span class="b-caption">Ответ в чате</span></span>
-            </button></li>
-          </ol>
-        </div>
+        {{template "setup-steps" .}}
         <div class="b-task">
           <header class="b-heading" id="source-choices-title" tabindex="-1" data-section-target>
             <div class="b-title"><h1 id="start-title" tabindex="-1">Как подключиться к 1С?</h1></div>
@@ -190,30 +141,7 @@
             <input class="form-input" id="name" name="name" data-section-target value="{{.Connection.Name}}" required maxlength="120" placeholder="Например, Учебная база" data-normalize="edges">
             <p id="name-error" class="field-error" hidden></p>
           </div>
-          <div class="field">
-            <label for="base"><span class="label-text">Адрес сервиса 1С</span></label>
-            <input class="form-input" id="base" name="base" data-section-target type="url" value="{{.Connection.Base}}" spellcheck="false" required aria-describedby="base-hint" placeholder="https://сервер/база/hs/mcp-1c" data-normalize="token">
-            <p id="base-error" class="field-error" hidden></p>
-            <p id="base-hint" class="hint">Вставьте полный адрес с http:// или https://. Логин и пароль укажите отдельно.</p>
-          </div>
-          <div class="auth-fields">
-            <div class="field">
-              <label for="user"><span class="label-text">Логин</span></label>
-              <input class="form-input" id="user" name="user" autocomplete="username" value="{{.Connection.User}}">
-              <p id="user-error" class="field-error" hidden></p>
-            </div>
-            <div class="field">
-              <label for="password"><span class="label-text">Пароль</span></label>
-              <div class="password-input">
-                <input class="form-input" id="password" name="password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" {{if .Connection.Password}}aria-describedby="password-hint"{{end}}>
-                <button id="password-visibility" type="button" aria-controls="password" aria-label="Показать пароль" disabled>
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.7-6 10-6 10 6 10 6-3.7 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/><path class="password-slash" d="m4 4 16 16"/></svg>
-                </button>
-              </div>
-              <p id="password-error" class="field-error" hidden></p>
-            </div>
-          </div>
-          <p id="password-hint" class="hint" {{if not .Connection.Password}}hidden{{end}}>Если адрес и логин прежние, оставьте поле пустым, чтобы сохранить пароль.</p>
+          {{template "http-connection-fields" .HTTPFields}}
           {{template "checkbox" (checkbox "no-password" "no-password" "Подключаться без пароля" false)}}
           <div id="connection-marketplace">
             {{template "checkbox" (checkbox "use-in-marketplace" "use-in-marketplace" "Разрешить плагинам Codex и Claude Code использовать это подключение" .Connection.UseInMarketplace)}}
@@ -222,18 +150,7 @@
           <details class="disclosure" id="connection-advanced">
             <summary>Дополнительные настройки</summary>
             <div class="connection-advanced-body">
-              <div class="auth-fields limits">
-                <div class="field">
-                  <label for="timeout"><span class="label-text">Таймаут запроса к 1С, с</span></label>
-                  <input class="form-input" id="timeout" data-help="Сколько секунд ждать ответа 1С на один запрос." name="timeout" type="number" min="1" step="1" required value="{{.Connection.TimeoutSeconds}}">
-                  <p id="timeout-error" class="field-error" hidden></p>
-                </div>
-                <div class="field">
-                  <label for="max-response"><span class="label-text">Максимальный размер ответа 1С, МБ</span></label>
-                  <input class="form-input" id="max-response" data-help="Самый большой ответ 1С, который примет MCP. Укажите целое число МБ больше нуля." name="max-response" type="number" min="1" step="1" required value="{{.Connection.MaxResponseMiB}}">
-                  <p id="max-response-error" class="field-error" hidden></p>
-                </div>
-              </div>
+              {{template "http-request-limits" .HTTPFields}}
             </div>
           </details>
         </fieldset>
@@ -569,15 +486,6 @@
     </section>
 {{end}}
 
-{{define "check-facts"}}
-  <p data-check-result data-tone="{{if .CheckCurrent}}{{.Check.Tone}}{{end}}">{{.Check.Summary}}</p>
-  <div class="check-facts">
-    <span {{if not .CheckConfiguration}}hidden{{end}}>Конфигурация: <span data-check-name>{{.CheckConfiguration}}</span></span>
-    <span data-check-version>{{.Check.Version}}</span>
-    <span data-check-timing>{{.Check.Timing}}</span>
-  </div>
-{{end}}
-
 {{define "service"}}
     <section id="service" aria-labelledby="service-title" {{if ne .Section "service"}}hidden{{end}}>
       <div class="service-layout service-cards">
@@ -595,34 +503,7 @@
         <div class="action-panel"><p id="retry-error" class="error" role="alert" hidden></p></div>
         <div class="action-panel"><button id="retry" class="button button-secondary" type="button" {{if .Overview.Ready}}hidden{{end}}>Повторить запуск</button></div>
         {{template "service-address" .}}
-        {{$emptyHTTP := and .Overview.Ready (eq .Overview.Source "http") (not .Overview.Saved) (not .Overview.Applied) (not .Overview.SavedUnavailable)}}
-        <div class="service-section" id="service-source">
-          <h2 id="service-source-title">{{if $emptyHTTP}}Источник данных{{else}}Действующий источник{{end}}</h2>
-          <div>
-            <strong id="service-source-label">{{if $emptyHTTP}}{{.Overview.SourceStatus.Label}}{{else}}{{.Overview.SourceLabel}}{{end}}</strong>
-            <p id="service-source-state" data-tone="{{.Overview.SourceStatus.Tone}}" {{if or $emptyHTTP (eq .Overview.SourceLabel .Overview.SourceStatus.Label)}}hidden{{end}}>{{.Overview.SourceStatus.Label}}</p>
-          </div>
-        </div>
-        <div class="service-section" id="service-saved-group" {{if $emptyHTTP}}hidden{{end}}>
-          <h2 id="saved-label">{{if .Overview.SettingsMatch}}Сохранённое подключение применено{{else}}Сохранённое подключение через расширение{{end}}</h2>
-          <div id="saved-settings">
-            <span data-profile-note>{{if .Overview.SavedUnavailable}}Состояние недоступно{{else if not .Overview.Saved}}Подключение не настроено{{end}}</span>
-            {{template "profile-summary" .Overview.Saved}}
-          </div>
-        </div>
-        <div class="service-section" id="applied-group" {{if or .Overview.SettingsMatch (ne .Overview.Source "http") (not (or .Overview.Saved .Overview.Applied))}}hidden{{end}}>
-          <h2 id="applied-label">Подключение службы</h2>
-          <div id="applied-settings">
-            <span data-profile-note>{{if not .Overview.Applied}}Подключение не настроено{{end}}</span>
-            {{template "profile-summary" .Overview.Applied}}
-          </div>
-        </div>
-        <div class="service-section" id="check-group" {{if or (not .Overview.Saved) .Overview.SavedUnavailable}}hidden{{end}}>
-          <h2 id="last-probe-label">{{if and .Overview.CheckRevision (not .Overview.CheckCurrent)}}Предыдущая проверка HTTP{{else}}Проверка сохранённого подключения{{end}}</h2>
-          <div id="last-probe">
-            {{template "check-facts" .Overview}}
-          </div>
-        </div>
+        {{template "service-facts" .Overview}}
         {{if or .Shortcut .ShortcutLocation}}
         <div class="action-body shortcut-action">
         <div class="action-panel"><div id="shortcut-result" class="hint fact-pair" role="status" {{if not .ShortcutLocation}}hidden{{end}}>
@@ -643,53 +524,7 @@
     {{if .Diagnostics}}
     <div class="card service-settings">
       <h2>Настройки службы</h2>
-    <details class="disclosure" id="diagnostics">
-      <summary id="diagnostics-title">Журнал службы</summary>
-      <div class="diagnostics-body">
-      <div class="status-block">
-        <div class="action-panel"><p class="hint" id="diagnostics-refresh-status" role="status" hidden></p></div>
-        <div class="diagnostics-heading">
-          <h2 id="diagnostics-events-title">Последние события</h2>
-          <button class="button button-secondary" id="diagnostics-refresh" type="button">Обновить журнал</button>
-        </div>
-        <div class="action-panel"><p class="hint" id="diagnostics-recent-state" role="status">Уточняем последние события…</p></div>
-        <div class="action-panel"><ul class="diagnostics-events" id="diagnostics-events" role="list" aria-labelledby="diagnostics-events-title" tabindex="0" hidden></ul></div>
-        <div class="action-panel"><p class="error" id="diagnostics-issue" role="alert" {{if not .Diagnostics.Issue}}hidden{{end}}>{{.Diagnostics.Issue}}</p></div>
-      </div>
-      <div class="action-panel"><p class="hint" id="diagnostics-copy-status" role="status" hidden></p></div>
-      <div class="actions">
-        <a class="button button-primary" id="diagnostics-open" href="/service-log" target="_blank" rel="noopener" {{if not .Diagnostics.CanRead}}hidden{{end}}>Открыть журнал</a>
-        <button class="button button-secondary" id="diagnostics-copy" type="button" {{if not .Diagnostics.Path}}hidden{{end}}>Скопировать путь</button>
-      </div>
-      <dl class="overview-settings" id="diagnostics-path-row" {{if not .Diagnostics.Path}}hidden{{end}}>
-        <dt>Файл журнала</dt>
-        <dd><code class="displayed-value" id="diagnostics-path" tabindex="0">{{.Diagnostics.Path}}</code></dd>
-      </dl>
-      <details class="disclosure" id="diagnostics-technical">
-        <summary>Технический журнал</summary>
-        <pre id="diagnostics-preview" aria-label="Технический журнал" tabindex="0">Загружаем журнал…</pre>
-      </details>
-      <form id="diagnostics-options">
-        <input type="hidden" name="revision" value="{{.Diagnostics.Settings.Revision}}">
-        <div class="field">
-          <label for="diagnostics-verbosity"><span class="label-text">Сообщения в окне</span></label>
-          <select class="form-input" id="diagnostics-verbosity" data-help="Обычные сообщения показывают запуск и остановку службы, смену источника и ошибки. Подробные добавляют успешные запросы и построение индекса." name="verbosity">
-            <option value="default" {{if eq .Diagnostics.Settings.Verbosity "default"}}selected{{end}}>Обычные</option>
-            <option value="verbose" {{if eq .Diagnostics.Settings.Verbosity "verbose"}}selected{{end}}>Подробные</option>
-            <option value="quiet" {{if eq .Diagnostics.Settings.Verbosity "quiet"}}selected{{end}}>Только ошибки</option>
-          </select>
-        </div>
-        <label class="toggle"><input id="diagnostics-debug" name="debug" role="switch" type="checkbox" {{if .Diagnostics.Settings.Debug}}checked{{end}}><span><span class="label-text">Подробный файловый журнал</span></span></label>
-        <div class="action-panel"><p class="hint" id="diagnostics-options-status" role="status" hidden></p></div>
-        <div class="action-panel"><p class="error" id="diagnostics-options-error" role="alert" hidden></p></div>
-        <button class="button button-primary" type="submit">Применить настройки журнала</button>
-      </form>
-      {{with .Diagnostics}}
-        {{template "cache-form" (cacheForm "diagnostics-cache" "dump-cache" "" "diagnostics-status" "diagnostics-error"
-          .CacheRoot "Если поле пустое, служба использует MCP_1C_CACHE_DIR или системную папку кеша." .CacheRevision)}}
-      {{end}}
-      </div>
-    </details>
+    {{template "service-journal" .Diagnostics}}
     </div>
     {{end}}
     <div class="card stop-action" role="group" aria-labelledby="stop" tabindex="-1">
@@ -849,13 +684,7 @@
                 <p>Для подключения по Streamable HTTP укажите этот адрес в клиенте.</p>
                 <code id="mcp-endpoint">{{if .Overview.Ready}}{{.Overview.Endpoint}}{{end}}</code>
               </div>
-              <p id="mcp-destination" hidden></p>
-              <p id="mcp-merge" hidden></p>
-              <p id="mcp-name" hidden>Если mcp-1c уже есть, сверьте профиль и адрес. При смене порта обновите ту же запись. Если имя занято другой службой, выберите свободное имя в копии и используйте его при проверке.</p>
-              <pre id="mcp-entry" tabindex="0" hidden></pre>
-              <div class="action-panel"><p id="mcp-copy-status" class="hint" role="status" hidden></p></div>
-              <button id="mcp-copy" class="button button-secondary" type="button">Скопировать адрес</button>
-              <p id="mcp-verify" hidden></p>
+              {{template "manual-client-entry" "mcp-1c"}}
             </div>
             <div class="support-body" id="mcp-support-unavailable" {{if .Overview.Ready}}hidden{{end}}>
               <p id="mcp-support-issue">{{if not .Overview.Ready}}{{.Overview.Issue}}{{end}}</p>
@@ -1014,27 +843,6 @@
           </div>
         </div>
       </details>
-{{end}}
-
-{{define "profile-identity"}}
-  <div class="fact-pair">
-    <strong data-profile-name>{{with .}}{{.Name}}{{end}}</strong>
-    <span class="displayed-value" data-profile-base>{{with .}}{{.Base}}{{end}}</span>
-  </div>
-{{end}}
-
-{{define "profile-summary"}}
-  <div class="profile-summary" {{if not .}}hidden{{end}}>
-    {{template "profile-identity" .}}
-    <details class="disclosure profile-parameters">
-      <summary>Параметры подключения</summary>
-      <dl>
-        <dt>Время ожидания</dt><dd data-profile-timeout>{{with .}}{{.TimeoutSeconds}} с{{end}}</dd>
-        <dt>Максимальный размер ответа</dt><dd data-profile-size>{{with .}}{{.MaxResponseMiB}} МБ{{end}}</dd>
-        <dt>Версия настроек</dt><dd data-profile-revision>{{with .}}{{.Revision}}{{end}}</dd>
-      </dl>
-    </details>
-  </div>
 {{end}}
 
 {{define "dump"}}

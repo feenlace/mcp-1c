@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {focusFieldError, installInputNormalization, normalizedValue, showFieldError} from "./inputs.js";
+import {installInputNormalization, normalizedValue} from "../../configureui/form-inputs.js";
 
 test("absolute path normalization removes only whitespace before an absolute root", () => {
   for (const [value, expected] of [
@@ -96,47 +96,4 @@ test("pasted padding cannot truncate an otherwise valid maximum length token", (
     preventDefault() { prevented = true; },
   });
   assert.equal(prevented, false);
-});
-
-test("field feedback preserves help and only moves focus for the current action", () => {
-  const note = {id: "fixture-error", textContent: "", hidden: true};
-  const attrs = new Map([["aria-describedby", "help"]]);
-  const parent = {closest: () => null};
-  const transitionBypass = new Set();
-  const details = {open: false, matches: () => false, parentElement: parent, classList: {
-    add: name => transitionBypass.add(name), remove: name => transitionBypass.delete(name),
-  }, getBoundingClientRect() {
-    assert.equal(this.open && transitionBypass.has("instant-reveal"), true);
-  }};
-  const input = {
-    id: "fixture", ownerDocument: {getElementById: () => note},
-    getAttribute: name => attrs.get(name), setAttribute: (name, value) => attrs.set(name, value),
-    removeAttribute: name => attrs.delete(name),
-    closest: selector => selector === "details" ? details : null,
-    matches: () => false, getClientRects: () => [{}], focus() { this.focused = true; },
-  };
-  showFieldError(input, "Укажите путь");
-  assert.equal(note.hidden, false);
-  assert.equal(attrs.get("aria-invalid"), "true");
-  assert.equal(attrs.get("aria-describedby"), "help fixture-error");
-  const origin = {}, other = {}, body = {};
-  globalThis.document = {hasFocus: () => true, activeElement: other, body};
-  focusFieldError(input, origin);
-  assert.equal(details.open, false);
-  assert.equal(input.focused, undefined);
-  const closedOrigin = {closest: () => ({open: false})};
-  globalThis.document.activeElement = body;
-  focusFieldError(input, closedOrigin);
-  assert.equal(details.open, false);
-  assert.equal(input.focused, undefined);
-  globalThis.document.activeElement = origin;
-  focusFieldError(input, origin);
-  assert.equal(details.open, true);
-  assert.equal(transitionBypass.size, 0);
-  assert.equal(input.focused, true);
-  showFieldError(input, "");
-  assert.equal(note.hidden, true);
-  assert.equal(attrs.has("aria-invalid"), false);
-  assert.equal(attrs.get("aria-describedby"), "help");
-  delete globalThis.document;
 });

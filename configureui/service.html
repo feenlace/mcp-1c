@@ -1,0 +1,156 @@
+{{define "path-picker"}}<button type="button" class="button button-secondary" data-choose-folder="{{.ID}}" {{if .Purpose}}data-picker-purpose="{{.Purpose}}" {{end}}aria-labelledby="choose-{{.ID}} {{.ID}}-label-field"><span id="choose-{{.ID}}">{{.Label}}</span></button>{{end}}
+{{define "cache-form"}}
+      {{$suffix := "help"}}{{if eq .PickerPurpose "service-cache"}}{{$suffix = "hint"}}{{end}}
+      <form id="{{.ID}}" data-cache-form>
+        <input type="hidden" name="revision" value="{{.Revision}}">
+        <div class="field">
+          <label id="{{.InputID}}-label-field" for="{{.InputID}}"><span class="label-text">Общая папка кеша</span></label>
+          <div class="folder-field">
+            <input id="{{.InputID}}" class="form-input" name="cache" value="{{.Root}}" aria-describedby="{{.InputID}}-{{$suffix}}" autocomplete="off" spellcheck="false" data-normalize="path"{{if eq .PickerPurpose "service-cache"}} data-help="В этой папке служба хранит журнал и отдельные индексы баз. Нужны права на запись. Пустое поле возвращает журнал в системную папку кеша, а индексы — в папку профиля."{{end}}>
+            {{template "path-picker" (pathPicker .InputID "Выбрать папку…" .PickerPurpose)}}
+          </div>
+          <p id="{{.InputID}}-error" class="field-error" hidden></p>
+          <p id="{{.InputID}}-{{$suffix}}" class="hint">{{.Help}}</p>
+        </div>
+        {{if eq .PickerPurpose "service-cache"}}<div class="journal-feedback"><div>{{end}}
+          {{if ne .PickerPurpose "service-cache"}}<div class="action-panel">{{end}}<p class="hint" id="{{.StatusID}}" role="status" hidden></p>{{if ne .PickerPurpose "service-cache"}}</div>{{end}}
+          {{if ne .PickerPurpose "service-cache"}}<div class="action-panel">{{end}}<p class="error" id="{{.ErrorID}}" role="alert" hidden></p>{{if ne .PickerPurpose "service-cache"}}</div>{{end}}
+        {{if eq .PickerPurpose "service-cache"}}</div></div>{{end}}
+        <button class="button button-primary" type="submit">Применить папку кеша</button>
+      </form>
+{{end}}
+
+{{define "profile-identity"}}
+  <div class="fact-pair">
+    <strong data-profile-name>{{with .}}{{.Name}}{{end}}</strong>
+    <span class="displayed-value" data-profile-base>{{with .}}{{.Base}}{{end}}</span>
+  </div>
+{{end}}
+
+{{define "profile-summary"}}
+  <div class="profile-summary" {{if not .}}hidden{{end}}>
+    {{template "profile-identity" .}}
+    <details class="disclosure profile-parameters">
+      <summary>Параметры подключения</summary>
+      <dl>
+        <dt>Время ожидания</dt><dd data-profile-timeout>{{with .}}{{.TimeoutSeconds}} с{{end}}</dd>
+        <dt>Максимальный размер ответа</dt><dd data-profile-size>{{with .}}{{.MaxResponseMiB}} МБ{{end}}</dd>
+        <dt>Версия настроек</dt><dd data-profile-revision>{{with .}}{{.Revision}}{{end}}</dd>
+      </dl>
+    </details>
+  </div>
+{{end}}
+
+{{define "check-facts"}}
+  <p data-check-result data-tone="{{if and . .CheckCurrent}}{{with .}}{{.Check.Tone}}{{end}}{{end}}">{{with .}}{{.Check.Summary}}{{end}}</p>
+  <div class="check-facts">
+    <span {{if not (and . .CheckConfiguration)}}hidden{{end}}>Конфигурация: <span data-check-name>{{with .}}{{.CheckConfiguration}}{{end}}</span></span>
+    <span data-check-version>{{with .}}{{.Check.Version}}{{end}}</span>
+    <span data-check-timing>{{with .}}{{.Check.Timing}}{{end}}</span>
+  </div>
+{{end}}
+
+{{define "service-facts"}}
+        {{$emptyHTTP := and . .Ready (eq .Source "http") (not .Saved) (not .Applied) (not .SavedUnavailable)}}
+        <div class="service-section" id="service-source">
+          <h2 id="service-source-title">{{if $emptyHTTP}}Источник данных{{else}}Действующий источник{{end}}</h2>
+          <div>
+            <strong id="service-source-label">{{if $emptyHTTP}}{{with .}}{{.SourceStatus.Label}}{{end}}{{else}}{{with .}}{{.SourceLabel}}{{end}}{{end}}</strong>
+            <p id="service-source-state" data-tone="{{with .}}{{.SourceStatus.Tone}}{{end}}" {{if or (not .) $emptyHTTP (eq .SourceLabel .SourceStatus.Label)}}hidden{{end}}>{{with .}}{{.SourceStatus.Label}}{{end}}</p>
+          </div>
+        </div>
+        <div class="service-section" id="service-saved-group" {{if $emptyHTTP}}hidden{{end}}>
+          <h2 id="saved-label">{{if and . .SettingsMatch}}Сохранённое подключение применено{{else}}Сохранённое подключение через расширение{{end}}</h2>
+          <div id="saved-settings">
+            <span data-profile-note>{{if and . .SavedUnavailable}}Состояние недоступно{{else if not (and . .Saved)}}Подключение не настроено{{end}}</span>
+            {{template "profile-summary" (and . .Saved)}}
+          </div>
+        </div>
+        <div class="service-section" id="applied-group" {{if or (not .) .SettingsMatch (ne .Source "http") (not (or .Saved .Applied))}}hidden{{end}}>
+          <h2 id="applied-label">Подключение службы</h2>
+          <div id="applied-settings">
+            <span data-profile-note>{{if not (and . .Applied)}}Подключение не настроено{{end}}</span>
+            {{template "profile-summary" (and . .Applied)}}
+          </div>
+        </div>
+        <div class="service-section" id="check-group" {{if or (not .) (not .Saved) .SavedUnavailable}}hidden{{end}}>
+          <h2 id="last-probe-label">{{if and . .CheckRevision (not .CheckCurrent)}}Предыдущая проверка HTTP{{else}}Проверка сохранённого подключения{{end}}</h2>
+          <div id="last-probe">
+            {{template "check-facts" .}}
+          </div>
+        </div>
+{{end}}
+
+{{define "service-journal"}}
+    <details class="disclosure" id="diagnostics">
+      <summary id="diagnostics-title">Журнал службы</summary>
+      <div class="diagnostics-body">
+      <div class="status-block">
+        <div class="journal-feedback">
+          <p class="hint" id="diagnostics-refresh-status" role="status" hidden></p>
+        </div>
+        <div class="diagnostics-heading">
+          <h2 id="diagnostics-events-title">Последние события</h2>
+          <button class="button button-secondary" id="diagnostics-refresh" type="button">Обновить журнал</button>
+        </div>
+        <div class="journal-feedback" id="diagnostics-recent"><div>
+          <p class="hint" id="diagnostics-recent-state" role="status">Уточняем последние события…</p>
+          <ul class="diagnostics-events" id="diagnostics-events" role="list" aria-labelledby="diagnostics-events-title" tabindex="0" hidden></ul>
+          <p class="error" id="diagnostics-issue" role="alert" {{if not (and . .Issue)}}hidden{{end}}>{{with .}}{{.Issue}}{{end}}</p>
+        </div></div>
+      </div>
+      <div class="action-panel">
+        <p class="hint" id="diagnostics-copy-status" role="status" hidden></p>
+      </div>
+      <div class="journal-feedback" id="diagnostics-file"><div>
+        <div class="actions">
+          {{if .}}
+          <a class="button button-primary" id="diagnostics-open" href="/service-log" target="_blank" rel="noopener" {{if not (and . .CanRead)}}hidden{{end}}>Открыть журнал</a>
+          {{else}}
+          <button class="button button-primary" type="button" id="diagnostics-open" hidden>Открыть журнал</button>
+          {{end}}
+          <button class="button button-secondary" id="diagnostics-copy" type="button" {{if not (and . .Path)}}hidden{{end}}>Скопировать путь</button>
+        </div>
+        <dl class="overview-settings" id="diagnostics-path-row" {{if not (and . .Path)}}hidden{{end}}>
+          <dt>Файл журнала</dt>
+          <dd><code class="displayed-value" id="diagnostics-path" tabindex="0">{{with .}}{{.Path}}{{end}}</code></dd>
+        </dl>
+      </div></div>
+      <details class="disclosure" id="diagnostics-technical" data-dynamic-disclosure>
+        <summary>Технический журнал</summary>
+        <pre id="diagnostics-preview" aria-label="Технический журнал" tabindex="0">Загружаем журнал…</pre>
+      </details>
+      <form id="diagnostics-options">
+        <input type="hidden" name="revision" value="{{with .}}{{.Settings.Revision}}{{end}}">
+        <div class="field">
+          <label for="diagnostics-verbosity"><span class="label-text">Сообщения в окне</span></label>
+          <select class="form-input" id="diagnostics-verbosity" name="verbosity"{{if .}} data-help="Обычные сообщения показывают запуск и остановку службы, смену источника и ошибки. Подробные добавляют успешные запросы и построение индекса."{{else}} data-help="Обычные сообщения показывают запуск, смену источника и ошибки. Подробные добавляют успешные подключения и запросы. Выбор влияет только на новые события в окне."{{end}}>
+            <option value="default" {{if and . (eq .Settings.Verbosity "default")}}selected{{end}}>Обычные</option>
+            <option value="verbose" {{if and . (eq .Settings.Verbosity "verbose")}}selected{{end}}>Подробные</option>
+            <option value="quiet" {{if and . (eq .Settings.Verbosity "quiet")}}selected{{end}}>Только ошибки</option>
+          </select>
+        </div>
+        <label class="toggle"><input id="diagnostics-debug" name="debug" role="switch"{{if not .}} data-help="Включает запись успешных запросов MCP в файл. Тексты запросов и данные баз в журнал не попадают."{{end}} type="checkbox" {{if and . .Settings.Debug}}checked{{end}}><span><span class="label-text">Подробный файловый журнал</span></span></label>
+        {{if not .}}<div class="journal-feedback"><div>
+          <p id="applied-options" class="hint" hidden></p>{{end}}
+          {{if .}}<div class="action-panel">{{end}}<p class="hint" id="diagnostics-options-status" role="status" hidden></p>{{if .}}</div>{{end}}
+          {{if .}}<div class="action-panel">{{end}}<p class="error" id="diagnostics-options-error" role="alert" hidden></p>{{if .}}</div>{{end}}
+        {{if not .}}</div></div>{{end}}
+        <button class="button button-primary" type="submit">{{if .}}Применить настройки журнала{{else}}Применить подробность{{end}}</button>
+      </form>
+      {{with .}}
+        {{template "cache-form" (cacheForm "diagnostics-cache" "dump-cache" "" "diagnostics-status" "diagnostics-error"
+          .CacheRoot "Если поле пустое, служба использует MCP_1C_CACHE_DIR или системную папку кеша." .CacheRevision)}}
+      {{else}}
+        <div class="service-section" id="cache-settings">
+          <dl class="overview-settings" id="cache-location" hidden>
+            <dt>Папка индексов</dt>
+            <dd><code class="displayed-value" id="index-location" tabindex="0"></code></dd>
+          </dl>
+          {{template "cache-form" (cacheForm "diagnostics-cache" "dump-cache" "service-cache" "diagnostics-status" "diagnostics-error"
+            "" "Чтобы вернуть настройки по умолчанию, очистите поле и примените папку. Файлы из прежней папки останутся на месте." 0)}}
+        </div>
+      {{end}}
+      </div>
+    </details>
+{{end}}

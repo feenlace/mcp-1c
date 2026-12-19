@@ -281,7 +281,7 @@ func TestMarketplaceBuilt(t *testing.T) {
 	httpMCP := runtimeConnect(t, &mcp.StreamableClientTransport{Endpoint: endpoint}, "restarted-http")
 	runtimeExpectTool(t, httpMCP, "environment_passport", nil, "Selected publication", false)
 	active := open(codex, "Codex", codexAddress)
-	assertEditorSource(active, "использовалось подключение «Runtime fixture», ревизия 1")
+	assertEditorSource(active, "использовалось подключение «Runtime fixture», версия настроек 1.")
 	assertEditorSource(active, "Сохранено подключение «Stopped service fixture».")
 	runtimeExpectTool(t, codex, "apply_1c_settings", nil, "вкладке из этого чата", true)
 	versionsBefore := selectedVersions.Load()

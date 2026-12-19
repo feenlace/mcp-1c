@@ -54,7 +54,7 @@ func (intent InstallIntent) accepts(state nativeExtensionState) bool {
 		return state.listed && state.count == 0
 	case InstallUpdateIntent:
 		return state.count == 1 && state.editor.valid() && state.editor == state.applied &&
-			(state.content.version == "0.4.8" || state.content.version == "0.4.10")
+			(state.content.version == "0.4.8" || state.content.version == "0.4.10" || state.content.version == "0.4.11")
 	case InstallRoleIntent:
 		return state.count == 1 && state.editor.valid() && state.editor == state.applied && state.content.version == bundledExtensionVersion
 	}
@@ -223,9 +223,9 @@ func prepareInstallOnTarget(ctx context.Context, target FirstInstallTarget, inpu
 				preview.Unchanged = true
 				return preview, nil
 			}
-			return preview, errors.New("Обновление доступно для проверенных версий 0.4.8 и 0.4.10.")
+			return preview, errors.New("Обновление доступно для проверенных версий 0.4.8, 0.4.10 и 0.4.11.")
 		case InstallRoleIntent:
-			return preview, errors.New("Изменение объявления роли доступно для проверенной версии " + bundledExtensionVersion + ". Для версии 0.4.8 или 0.4.10 сначала проверьте отдельное обновление.")
+			return preview, errors.New("Изменение объявления роли доступно для проверенной версии " + bundledExtensionVersion + ". Для версий 0.4.8, 0.4.10 и 0.4.11 сначала проверьте отдельное обновление.")
 		default:
 			return preview, errors.New("Проверьте выбранное действие заново.")
 		}

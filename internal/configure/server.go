@@ -31,7 +31,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-//go:embed page.html settings.css settings.js first_chat.js inputs.js dump.js diagnostics.js project.js stdio_export.js folder_picker.js chat_entry.html chat_entry.js
+//go:embed page.html settings.css settings.js first_chat.js dump.js diagnostics.js project.js stdio_export.js folder_picker.js chat_entry.html chat_entry.js
 var assets embed.FS
 
 var settingsPage = template.Must(configureui.Parse(assets, "page.html"))
@@ -335,8 +335,7 @@ func settingsSection(name string) bool {
 }
 
 func (e *editor) serveChatEntry(w http.ResponseWriter, legacySection string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	chatEntryPage.Execute(w, legacySection)
+	configureui.WriteHTML(w, func(out io.Writer) error { return chatEntryPage.Execute(out, legacySection) })
 }
 
 func (e *editor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -366,10 +365,10 @@ func (e *editor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		// Native module loads cannot carry a tab header. These assets contain no profile data.
 		switch name {
-		case "ui.css", "settings.css":
+		case "ui.css", "layout.css", "settings.css":
 			serveAsset(w, name, "text/css; charset=utf-8")
 			return
-		case "chat_entry.js", "ui.js", "settings.js", "first_chat.js", "inputs.js", "dump.js", "diagnostics.js", "folder_picker.js":
+		case "chat_entry.js", "ui.js", "form-inputs.js", "select-choices.js", "service-facts.js", "service-journal.js", "folder-picker.js", "settings.js", "first_chat.js", "inputs.js", "dump.js", "diagnostics.js", "folder_picker.js":
 			serveAsset(w, name, "text/javascript; charset=utf-8")
 			return
 		}
@@ -610,6 +609,16 @@ type pageView struct {
 	Project            *projectView
 }
 
+func (v pageView) HTTPFields() configureui.HTTPConnectionFields {
+	return configureui.HTTPConnectionFields{
+		Base:           v.Connection.Base,
+		User:           v.Connection.User,
+		HasPassword:    v.Connection.Password != "",
+		TimeoutSeconds: v.Connection.TimeoutSeconds,
+		MaxResponseMiB: v.Connection.MaxResponseMiB,
+	}
+}
+
 type releaseLinks struct {
 	Page, Downloads string
 }
@@ -699,8 +708,7 @@ func (e *editor) page(w http.ResponseWriter, r *http.Request, chat chatEntry, cs
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	settingsPage.Execute(w, data)
+	configureui.WriteHTML(w, func(out io.Writer) error { return settingsPage.Execute(out, data) })
 }
 
 func (e *editor) currentView(ctx context.Context) (profile.Connection, overview, error) {

@@ -111,6 +111,24 @@ func TestPageShowsUnavailableStoredCheckBeforePolling(t *testing.T) {
 	}
 }
 
+func TestSettingsDocumentTitle(t *testing.T) {
+	const title = "<title>Настройки MCP-1C</title>"
+	for _, chat := range []bool{false, true} {
+		var body strings.Builder
+		if err := settingsPage.Execute(&body, pageView{ChatRoute: chat}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(body.String(), title) {
+			t.Errorf("wrong settings title for chat=%t", chat)
+		}
+	}
+	w := httptest.NewRecorder()
+	(&editor{}).serveChatEntry(w, "start")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), title) {
+		t.Error("wrong chat entry page or title")
+	}
+}
+
 func TestSettingsReleaseLinks(t *testing.T) {
 	const root = "https://github.com/feenlace/mcp-1c/releases"
 	for _, tt := range []struct {

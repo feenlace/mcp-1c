@@ -1,10 +1,32 @@
 const disconnectedMessage = "Окно потеряло связь со службой. Откройте настройки заново.";
+export let editorStopped = false;
+let currentUI;
+export let refreshToastLayout, notifyAction, clearActionNotice, copyDisplayed, installServiceAddress,
+  notifyFailure, notifyInvalidForm, fragmentID, settingsHref, plainSettingsClick, openDisclosure,
+  navigateSettings, confirmEditorStop, lockEditorControls, createSwitch;
+
+export function installUI() {
+  const root = document.documentElement;
+  if (currentUI?.root === root) return currentUI;
+  if (currentUI) {
+    throw new TypeError("Запрос к настройкам недоступен.");
+  }
+  const controller = new AbortController();
+  const ui = bindUI(root, controller.signal);
+  ({refreshToastLayout, notifyAction, clearActionNotice, copyDisplayed, installServiceAddress,
+    notifyFailure, notifyInvalidForm, fragmentID, settingsHref, plainSettingsClick, openDisclosure,
+    navigateSettings, confirmEditorStop, lockEditorControls, createSwitch} = ui);
+  return currentUI = {root, fetchEditor:ui.fetchEditor, post:ui.post, signal:controller.signal, finish:() => controller.abort()};
+}
+
+function bindUI(root, signal) {
+const active = () => !signal.aborted && root === document.documentElement;
 const theme = document.querySelector("#theme");
 const csrf = document.querySelector('meta[name="csrf-token"]').content;
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 let chosenTheme = document.documentElement.dataset.theme;
 
-export function createSwitch() {
+function createSwitch() {
   const input = document.createElement("input");
   input.type = "checkbox";
   input.setAttribute("role", "switch");
@@ -275,14 +297,20 @@ if (toastCounter) {
   });
 }
 
-export function refreshToastLayout() {
-  if (!toastHost) return;
+function refreshToastLayout() {
+  if (!active() || !toastHost) return;
   const viewport = window.visualViewport;
   const height = viewport?.height ?? innerHeight;
   const space = height + (viewport?.offsetTop ?? 0) - toastHost.getBoundingClientRect().top - 12;
   toastBudget = Math.max(0, Math.min(height / 3, space));
   fillToasts();
 }
+
+const topbarObserver = new ResizeObserver(([{target}]) => {
+  document.documentElement.style.setProperty("--topbar-height", `${target.offsetHeight}px`);
+  refreshToastLayout();
+});
+topbarObserver.observe(document.querySelector(".topbar"));
 
 if (toastHost) {
   motion.addEventListener("change", () => {
@@ -294,15 +322,15 @@ if (toastHost) {
     }
     // This also cancels the list animation and announces newly visible rows exactly once.
     fillToasts();
-  });
+  }, {signal});
   addEventListener("resize", refreshToastLayout);
-  window.visualViewport?.addEventListener("resize", refreshToastLayout);
+  window.visualViewport?.addEventListener("resize", refreshToastLayout, {signal});
   refreshToastLayout();
 }
 
 // Actions pass fixed copy and indicate when an existing live region or focused field speaks for it.
-export function notifyAction(kind, text, {key, announced = false} = {}) {
-  if (!toastHost) return;
+function notifyAction(kind, text, {key, announced = false} = {}) {
+  if (!active() || !toastHost) return;
   const item = {kind, text, key, announced, order: nextToastOrder++, remaining: urgent(kind) ? 10000 : 4500, trigger: document.activeElement};
   changeToasts(() => insertToast(item));
 }
@@ -325,7 +353,7 @@ function insertToast(item) {
   fillToasts();
 }
 
-export function clearActionNotice(key, immediate = false) {
+function clearActionNotice(key, immediate = false) {
   const queued = toastQueue.findIndex(row => row.key === key);
   if (queued >= 0) toastQueue.splice(queued, 1);
   const shown = shownToasts.find(row => row.key === key);
@@ -344,11 +372,11 @@ export function clearActionNotice(key, immediate = false) {
 
 const copyAttempts = new WeakMap();
 
-export async function copyDisplayed({text, target, trigger, status, isCurrent, success, failure}) {
+async function copyDisplayed({text, target, trigger, status, isCurrent, success, failure}) {
   if (!isCurrent()) return;
   const attempt = {};
   copyAttempts.set(trigger, attempt);
-  const current = () => copyAttempts.get(trigger) === attempt && isCurrent();
+  const current = () => active() && copyAttempts.get(trigger) === attempt && isCurrent();
   clearActionNotice(trigger, true);
   const showStatus = message => {
     if (status.parentElement?.classList.contains("action-panel") || status.id === "service-copy-status") {
@@ -375,12 +403,16 @@ export async function copyDisplayed({text, target, trigger, status, isCurrent, s
       }
     }
     showStatus(failure);
+    // Keep the manual-copy instruction visible while the user is still on this value.
+    if (document.activeElement === trigger || document.activeElement === target) {
+      status.scrollIntoView({block: "nearest"});
+    }
     return;
   }
   if (current()) notifyAction("success", success, {key: trigger});
 }
 
-export function installServiceAddress() {
+function installServiceAddress() {
   const row = document.getElementById("service-address");
   const target = document.getElementById("service-url");
   const trigger = document.getElementById("service-copy");
@@ -402,12 +434,12 @@ export function installServiceAddress() {
   };
 }
 
-export function notifyFailure(failure, text, options) {
+function notifyFailure(failure, text, options) {
   notifyAction(failure.response ? "error" : "warning",
     failure.response ? text : "Исход действия не подтверждён. Проверьте состояние в настройках.", options);
 }
 
-export function notifyInvalidForm(form, message) {
+function notifyInvalidForm(form, message) {
   let pending = false;
   form.addEventListener("invalid", () => {
     if (pending) return;
@@ -462,6 +494,7 @@ function exposeMenuFocus() {
 }
 
 function showMenu(open) {
+  if (!active()) return;
   const changed = menu.getAttribute("aria-expanded") !== String(open);
   menu.setAttribute("aria-expanded", String(open));
   sidebar.dataset.open = String(open);
@@ -491,9 +524,10 @@ function showMenu(open) {
   exposeMenuFocus();
 }
 
-motion.addEventListener("change", settleMenu);
-addEventListener("pagehide", settleMenu);
+motion.addEventListener("change", settleMenu, {signal});
+addEventListener("pagehide", settleMenu, {signal});
 function syncMenuMode(focused) {
+  if (!active()) return;
   const next = compactMenu();
   if (compact === next) return exposeMenuFocus();
   compact = next;
@@ -509,10 +543,10 @@ function syncMenuMode(focused) {
 // Chrome can blur the now-hidden control before dispatching resize.
 addEventListener("focusout", ({target, relatedTarget}) => {
   if (!relatedTarget && (target === menu || sidebar.contains(target))) syncMenuMode(target);
-});
-addEventListener("resize", () => syncMenuMode(document.activeElement));
-addEventListener("scroll", exposeMenuFocus, true);
-export function fragmentID(hash) {
+}, {signal});
+addEventListener("resize", () => syncMenuMode(document.activeElement), {signal});
+addEventListener("scroll", exposeMenuFocus, {capture:true, signal});
+function fragmentID(hash) {
   try {
     return decodeURIComponent(hash.slice(1));
   } catch {
@@ -529,14 +563,14 @@ function stopSectionAnimation() {
   sectionAnimation = undefined;
 }
 
-motion.addEventListener("change", stopSectionAnimation);
-addEventListener("pagehide", stopSectionAnimation);
+motion.addEventListener("change", stopSectionAnimation, {signal});
+addEventListener("pagehide", stopSectionAnimation, {signal});
 
-export function settingsHref(section, fragment = "") {
+function settingsHref(section, fragment = "") {
   return settingsRoot ? settingsRoot + section + fragment : fragment || "#" + section;
 }
 
-export function plainSettingsClick(event) {
+function plainSettingsClick(event) {
   return !event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
 }
 
@@ -544,7 +578,7 @@ function sectionAtPath(path) {
   return sections.find(section => settingsHref(section.id) === path);
 }
 
-export function openDisclosure(details) {
+function openDisclosure(details) {
   details.classList.add("instant-reveal");
   details.open = true;
   if (details.matches(".grid-disclosure, [data-dynamic-disclosure]")) details.lastElementChild.inert = false;
@@ -553,17 +587,23 @@ export function openDisclosure(details) {
 }
 
 function showSection(focus) {
+  if (!active()) return;
   const id = fragmentID(location.hash);
   const anchor = document.getElementById(id);
   const sourceChoice = settingsRoot && id === "source-choices-title" && !anchor
-    ? document.getElementById("start-title") : null;
-  const sectionTarget = anchor?.matches("[data-section-target]") ? anchor : sourceChoice;
+    ? document.querySelector(".b-layout h1") : null;
+  let sectionTarget = anchor?.matches("[data-section-target]") ? anchor : sourceChoice;
   const home = sectionTarget?.closest("[data-section-home]")?.dataset.sectionHome;
   const pathSection = settingsRoot ? sectionAtPath(location.pathname) : null;
   const hashSection = sections.find(section => section.id === id);
-  const activeSection = sections.find(section => section.id === home) ?? sectionTarget?.closest("main > section") ??
+  let activeSection = sections.find(section => section.id === home) ?? sectionTarget?.closest("main > section") ??
     hashSection ?? pathSection ?? sections[0];
-  if (settingsRoot && (hashSection || sectionTarget && activeSection !== pathSection || !pathSection && location.pathname !== "/")) {
+  const redirect = activeSection.dataset.settingsFallback;
+  if (settingsRoot && redirect) {
+    activeSection = document.getElementById(redirect);
+    sectionTarget = null;
+    history.replaceState(history.state, "", settingsHref(redirect));
+  } else if (settingsRoot && (hashSection || sectionTarget && activeSection !== pathSection || !pathSection && location.pathname !== "/")) {
     const canonical = hashSection ? settingsHref(activeSection.id)
       : sectionTarget ? settingsHref(activeSection.id, location.hash) : "/";
     history.replaceState(history.state, "", canonical);
@@ -586,19 +626,20 @@ function showSection(focus) {
     }
     dispatchEvent(new CustomEvent("settings-section-change", {detail: {section: activeSection, target: sectionTarget, fragment: id}}));
   }
-  if (displayedSection !== activeSection) return;
+  if (!active() || displayedSection !== activeSection) return;
   for (let details = sectionTarget?.closest("details"); details; details = details.parentElement.closest("details")) {
     if (!details.open) openDisclosure(details);
   }
   if (focus) (sectionTarget ?? document.getElementById(activeSection.getAttribute("aria-labelledby"))).focus();
-  if (changed && displayedSection === activeSection && !sectionAnimation && motion.matches && activeSection.getClientRects().length &&
+  if (changed && active() && displayedSection === activeSection && !sectionAnimation && motion.matches && activeSection.getClientRects().length &&
       CSS.registerProperty && activeSection.animate) {
     sectionAnimation = activeSection.animate([{"--section-opacity": .94}, {"--section-opacity": 1}],
       {duration: 160, easing: "ease-out"});
   }
 }
 
-export function navigateSettings(href, focus = true) {
+function navigateSettings(href, focus = true) {
+  if (!active()) return;
   const target = new URL(href, location.href);
   if (target.href !== location.href) history.pushState(history.state, "", target);
   showSection(focus);
@@ -610,7 +651,7 @@ addEventListener("focusin", event => {
     showMenu(false);
   }
   exposeMenuFocus();
-});
+}, {signal});
 addEventListener("keydown", event => {
   if (menu.getAttribute("aria-expanded") !== "true") return;
   if (event.key === "Escape") {
@@ -619,7 +660,7 @@ addEventListener("keydown", event => {
     return;
   }
   if (event.key !== "Tab" || !toastList?.firstElementChild) return;
-  const first = navLinks[0];
+  const first = document.querySelector("#sections a:not([hidden])");
   const previous = theme.disabled ? menu : theme;
   const next = event.target === previous && !event.shiftKey ? first
     : event.target === first && event.shiftKey ? previous : null;
@@ -627,7 +668,7 @@ addEventListener("keydown", event => {
     event.preventDefault();
     next.focus();
   }
-});
+}, {signal});
 if (settingsRoot) {
   document.addEventListener("click", event => {
     if (!plainSettingsClick(event)) return;
@@ -656,19 +697,65 @@ function setTheme() {
   document.documentElement.dataset.theme = selected;
   theme.setAttribute("aria-pressed", String(selected === "dark"));
 }
-export let editorStopped = false;
 
-export function confirmEditorStop() {
+function confirmEditorStop() {
   editorStopped = true;
   document.documentElement.dataset.editorStopped = "true";
   window.dispatchEvent(new Event("editor-stopped"));
 }
 
-export function lockEditorControls(root) {
+function lockEditorControls(root) {
   for (const control of root.querySelectorAll("button, input, select, textarea")) control.disabled = true;
 }
 
-export function fetchEditor(action, options) {
+const {fetchEditor, post} = bindTransport(root, signal, settingsRoot, csrf);
+
+const themeError = document.querySelector("#theme-error");
+setTheme();
+systemTheme.addEventListener("change", setTheme, {signal});
+addEventListener("editor-stopped", () => { theme.disabled = true; });
+theme.addEventListener("click", async () => {
+  if (editorStopped) return;
+  theme.disabled = true;
+  themeError.hidden = true;
+  try {
+    const next = theme.getAttribute("aria-pressed") === "true" ? "light" : "dark";
+    const data = await post("theme", {theme: next});
+    if (!active()) return;
+    chosenTheme = data.Theme;
+    setTheme();
+    if (chosenTheme !== next) notifyAction("warning", "Сохранение темы не подтверждено.");
+  } catch (failure) {
+    if (!active()) return;
+    themeError.textContent = failure instanceof TypeError ? disconnectedMessage : failure.message;
+    themeError.hidden = false;
+    notifyFailure(failure, "Не удалось сохранить тему.", {announced: true});
+  } finally {
+    if (active()) theme.disabled = editorStopped;
+  }
+});
+
+motionPreference.addEventListener("change", stopReducedMotion, {signal});
+signal.addEventListener("abort", () => {
+  settleMenu();
+  stopSectionAnimation();
+  topbarObserver.disconnect();
+  toastAnimation?.cancel();
+  for (const item of [...shownToasts]) detachToast(item);
+  for (const shell of moving.keys()) stopMotion(shell);
+});
+return {fetchEditor, post, refreshToastLayout, notifyAction, clearActionNotice, copyDisplayed, installServiceAddress,
+  notifyFailure, notifyInvalidForm, fragmentID, settingsHref, plainSettingsClick, openDisclosure,
+  navigateSettings, confirmEditorStop, lockEditorControls, createSwitch};
+}
+
+// A retained initial import must neither follow a later login nor keep its old DOM alive.
+function bindTransport(root, lifetime, settingsRoot, csrf) {
+  lifetime.addEventListener("abort", () => { root = null; });
+  const active = () => root === document.documentElement && !lifetime.aborted;
+
+function fetchEditor(action, options) {
+  if (!active()) throw new TypeError("Запрос к настройкам недоступен.");
   if (editorStopped) throw new TypeError("Служба остановлена.");
   if (settingsRoot !== "/chat/") return fetch(action, options);
   const tab = history.state?.settingsTab;
@@ -682,7 +769,7 @@ export function fetchEditor(action, options) {
 }
 
 // Post to a relative action and preserve the JSON error details for its caller.
-export async function post(action, fields, signal) {
+async function post(action, fields, signal) {
   const result = await fetchEditor(action, {
     method: "POST",
     headers: {"X-CSRF-Token": csrf},
@@ -692,6 +779,7 @@ export async function post(action, fields, signal) {
   let resultData;
   try { resultData = await result.json(); }
   catch { throw new Error("Не удалось прочитать ответ. Откройте настройки заново."); }
+  if (!active()) throw new TypeError("Запрос к настройкам недоступен.");
   if (!result.ok) {
     const failure = new Error(resultData.Error);
     failure.response = resultData;
@@ -700,28 +788,8 @@ export async function post(action, fields, signal) {
   return resultData;
 }
 
-const themeError = document.querySelector("#theme-error");
-setTheme();
-systemTheme.addEventListener("change", setTheme);
-addEventListener("editor-stopped", () => { theme.disabled = true; });
-theme.addEventListener("click", async () => {
-  if (editorStopped) return;
-  theme.disabled = true;
-  themeError.hidden = true;
-  try {
-    const next = theme.getAttribute("aria-pressed") === "true" ? "light" : "dark";
-    const data = await post("theme", {theme: next});
-    chosenTheme = data.Theme;
-    setTheme();
-    if (chosenTheme !== next) notifyAction("warning", "Сохранение темы не подтверждено.");
-  } catch (failure) {
-    themeError.textContent = failure instanceof TypeError ? disconnectedMessage : failure.message;
-    themeError.hidden = false;
-    notifyFailure(failure, "Не удалось сохранить тему.", {announced: true});
-  } finally {
-    theme.disabled = editorStopped;
-  }
-});
+return {fetchEditor, post};
+}
 
 const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 const moving = new Map();
@@ -730,11 +798,11 @@ function stopMotion(shell, keepFade = false) {
   const active = moving.get(shell);
   if (!active) return;
   shell.removeEventListener("focus", revealFocusedControl, true);
-  shell.classList.remove("resizing");
   active.size?.cancel();
+  shell.classList.remove("resizing");
   if (keepFade && active.fade?.playState === "running") {
     active.fade.onfinish = active.size.onfinish;
-    active.size = undefined;
+    active.size.onfinish = null;
     return;
   }
   moving.delete(shell);
@@ -745,16 +813,16 @@ function stopMotion(shell, keepFade = false) {
 // A moved panel must not carry a previous container's fade or resize into its new home.
 export {stopMotion as stopFeedbackMotion};
 
-// Only a live resizing panel can clip a new focus target. Finish it before focusin, including keyboard navigation.
+// A resize can clip a control on focus or when a later response changes its height.
 function revealFocusedControl({currentTarget: shell, target}) {
   const panel = shell.getBoundingClientRect();
   const field = target.getBoundingClientRect();
   if (field.top < panel.top || field.bottom > panel.bottom) stopMotion(shell, true);
 }
 
-motionPreference.addEventListener("change", () => {
+function stopReducedMotion() {
   if (motionPreference.matches) for (const shell of moving.keys()) stopMotion(shell);
-});
+}
 
 // The content changes immediately. Only its container keeps the previous frame's height.
 export function updateFeedback(shell, render, fresh = false, from = shell.getBoundingClientRect().height) {
@@ -790,6 +858,9 @@ export function updateFeedback(shell, render, fresh = false, from = shell.getBou
     active.size = shell.animate([{height: from + "px"}, {height: to + "px"}], {duration: 220, easing: "ease"});
   }
   (active.size || active.fade).onfinish = finish;
+  if (resize && shell.contains(document.activeElement)) {
+    revealFocusedControl({currentTarget: shell, target: document.activeElement});
+  }
 }
 
 // Only the surrounding panel keeps space during removal. Hidden controls leave the tab order immediately.
@@ -848,7 +919,7 @@ export function installDisclosureMotion(root) {
   }
 }
 
-export function installFieldHelp(document, selectControl) {
+export function installFieldHelp(document, selectControl, signal) {
   let active, closing;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   function finishExit() {
@@ -997,7 +1068,7 @@ export function installFieldHelp(document, selectControl) {
     if (!active.input && active.button.matches(":focus-visible")) position();
     else hide();
   }, true);
-  view.addEventListener("resize", position);
+  view.addEventListener("resize", position, {signal});
   function dismiss() {
     hide();
     finishExit();
@@ -1006,7 +1077,10 @@ export function installFieldHelp(document, selectControl) {
     if (!reduced.matches) return;
     active?.animation?.finish();
     finishExit();
-  });
+  }, {signal});
+  signal?.addEventListener("abort", dismiss);
   window.addEventListener("settings-section-change", dismiss);
   window.addEventListener("start-panel-change", dismiss);
 }
+
+export const {fetchEditor, post} = installUI();

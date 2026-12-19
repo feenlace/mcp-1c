@@ -1,21 +1,19 @@
-import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, installServiceAddress, refreshToastLayout, installFieldHelp, installDisclosureMotion, updateFeedback, stopFeedbackMotion, setActionBlock,
+import {renderServiceFacts, showProfileIdentity, updateCheckFacts, setText} from "./service-facts.js";
+import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, installServiceAddress, installFieldHelp, installDisclosureMotion, updateFeedback, stopFeedbackMotion, setActionBlock,
   editorStopped, confirmEditorStop, lockEditorControls, fetchEditor, settingsHref, navigateSettings, plainSettingsClick, fragmentID} from "./ui.js";
 import {cancelFolderChoice, setFolderBusy} from "./folder_picker.js";
 import {firstChat} from "./first_chat.js";
 import {dumpAccessReady, waitForDumpAfterEPF} from "./dump.js";
-import {installInputNormalization, normalizeFields, showFieldError, focusFieldError, revealField, followAction,
+import {installInputNormalization, installPasswordVisibility, normalizeFields} from "./form-inputs.js";
+import {selectControl} from "./select-choices.js";
+import {showFieldError, focusFieldError, revealField, followAction,
   confirmSource, settingsContentVisible, openDisclosure, installSelectChoices, setSelectValue,
-  updateWorkspaceLayout, selectControl} from "./inputs.js";
+  installWorkspace, renderSetupSteps, stopStepMotion, manualClientJSON, renderManualClientEntry} from "./inputs.js";
 
 installInputNormalization(document);
 installFieldHelp(document, selectControl);
 installDisclosureMotion(document);
-installSelectChoices(document);
-
-new ResizeObserver(([{target}]) => {
-  document.documentElement.style.setProperty("--topbar-height", `${target.offsetHeight}px`);
-  refreshToastLayout();
-}).observe(document.querySelector(".topbar"));
+installSelectChoices(document, {onInvalid: focusFieldError});
 
 const disconnectedMessage = "Окно потеряло связь со службой. Откройте настройки заново.";
 const form = document.querySelector("#settings");
@@ -24,6 +22,7 @@ const password = document.querySelector("#password");
 const passwordEye = document.querySelector("#password-visibility");
 const noPassword = document.querySelector("#no-password");
 password.disabled = noPassword.checked;
+const passwordVisibility = installPasswordVisibility(password, passwordEye);
 const useInMarketplace = document.querySelector("#use-in-marketplace");
 let savedMarketplaceChoice = useInMarketplace.checked;
 const error = document.querySelector("#error");
@@ -72,28 +71,6 @@ function showDraft() {
   renderAfterCheck();
   renderGlobalSourceStatus(latestOverview);
 }
-function setPasswordVisible(visible) {
-  const type = visible ? "text" : "password";
-  if (password.type === type) return;
-  const {selectionStart, selectionEnd, selectionDirection} = password;
-  password.type = type;
-  password.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
-  passwordEye.setAttribute("aria-label", visible ? "Скрыть пароль" : "Показать пароль");
-}
-
-passwordEye.addEventListener("pointerdown", event => {
-  if (document.activeElement === password) event.preventDefault();
-});
-passwordEye.addEventListener("click", () => setPasswordVisible(password.type === "password"));
-for (const control of [password, passwordEye]) control.addEventListener("focusout", event => {
-  if (event.relatedTarget !== password && event.relatedTarget !== passwordEye) setPasswordVisible(false);
-});
-addEventListener("settings-section-change", () => setPasswordVisible(false));
-addEventListener("pagehide", () => setPasswordVisible(false));
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) setPasswordVisible(false);
-});
-
 function canKeepRejectedAddress(value) {
   // Keep only an editable address with no ambiguous authority, credentials, query, or fragment.
   if (!/^https?:\/\/[^\s/@?#\\]+(?:\/|$)/i.test(value) || /[?#\\]/.test(value)) return false;
@@ -109,6 +86,7 @@ const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const resultMotion = new Map();
 reduceMotion.addEventListener("change", () => {
   for (const effect of resultMotion.values()) effect.cancel();
+  stopSourceMotion();
 });
 
 function accentResult(element, duration) {
@@ -151,8 +129,7 @@ function renderConnectionButtons() {
   probeOnly.textContent = repeatCheck ? "Повторить проверку" : "Проверить без сохранения";
   fields.disabled = editorStopped || connectionWorking;
   passwordEye.hidden = noPassword.checked;
-  passwordEye.disabled = fields.disabled || !password.value;
-  if (passwordEye.disabled) setPasswordVisible(false);
+  passwordVisibility.sync();
   for (const button of connectionButtons) {
     button.disabled = editorStopped || connectionWorking || (offline && button !== saveOnly);
   }
@@ -160,7 +137,7 @@ function renderConnectionButtons() {
 
 fields.addEventListener("input", (event) => {
   if (event.target === noPassword) {
-    setPasswordVisible(false);
+    passwordVisibility.mask();
     password.disabled = noPassword.checked;
     if (noPassword.checked) password.value = "";
   }
@@ -346,7 +323,7 @@ form.addEventListener("submit", async event => {
     }
   } finally {
     connectionWorking = false;
-    setPasswordVisible(false);
+    passwordVisibility.mask();
     showDraft();
     if (accent) renderAfterCheck(true);
     const fallback = probeOnly.hidden ? saveOnly : probeOnly;
@@ -374,8 +351,6 @@ let latestOverview;
 let promptedRevision = Number(afterCheck?.dataset.checkedRevision ?? 0);
 const quickStart = document.querySelector("#start");
 const startSheet = quickStart?.querySelector(".b-sheet");
-const startTask = quickStart?.querySelector(".b-task");
-const startProgress = quickStart?.querySelector(".b-progress");
 const startTitle = quickStart?.querySelector("#start-title");
 const startLead = quickStart?.querySelector("#start-lead");
 const startSource = quickStart?.querySelector("#start-source");
@@ -396,59 +371,18 @@ const startPanels = new Map([["http", connectionCard], ["epf", document.querySel
   ["dump", document.querySelector("#dump-content")], ["clients", clients.parentElement], ...clientPanels].filter(([, element]) => element)
   .map(([name, element]) => [name, {element, home: element.parentElement, following: element.nextSibling}]));
 let startPanel;
-let stepAnimation, hintAnimation;
+let sourceAnimation, hintAnimation;
 let editorContext = 0;
 const marketplace = document.querySelector("#connection-marketplace");
 const connectionAdvanced = document.querySelector("#connection-advanced");
-const workspace = document.querySelector(".workspace");
-const mobileNotices = matchMedia("(max-width: 760px)");
-const desktopNoticeBand = matchMedia("(760px < width < 1920px)");
-const noticesInFlow = () => mobileNotices.matches || (quickStart && desktopNoticeBand.matches);
-let workspaceBounds = workspace.getBoundingClientRect();
-let lastScroll = workspace.scrollTop;
-let contentTop = workspaceBounds.top - lastScroll;
-workspace.addEventListener("scroll", () => {
-  // Only a new scroll changes the anchor. Keep fractional pixels across animation frames.
-  if (!noticesInFlow() || workspace.scrollTop === lastScroll ||
-      workspace.getBoundingClientRect().top !== workspaceBounds.top) return;
-  lastScroll = workspace.scrollTop;
-  contentTop = workspaceBounds.top - lastScroll;
-}, {passive: true});
-new ResizeObserver(() => {
-  const previous = workspaceBounds;
-  workspaceBounds = workspace.getBoundingClientRect();
-  const inFlow = noticesInFlow();
-  const desktop = inFlow && desktopNoticeBand.matches;
-  if (inFlow && workspaceBounds.top > previous.top && workspace.scrollTop !== lastScroll) {
-    // A new scroll position can precede its scroll event.
-    contentTop = previous.top - workspace.scrollTop;
-  }
-  if (inFlow && !workspace.scrollTop && document.activeElement.closest(".b-progress, #action-toasts")) {
-    // Shift+Tab reaches the step bar before the notices. Keep the top through both focus changes.
-    contentTop = workspaceBounds.top;
-  }
-  if (inFlow && workspaceBounds.top < previous.top && workspace.contains(document.activeElement)) {
-    // Keep the keyboard focus return. Only the new scroll limit can move the page without it.
-    const clamped = Math.min(lastScroll, workspace.scrollHeight - workspace.clientHeight);
-    if (Math.abs(workspace.scrollTop - clamped) > 1) contentTop = workspaceBounds.top - workspace.scrollTop;
-  }
-  if (inFlow) updateWorkspaceLayout(workspace, previous, workspaceBounds, contentTop, desktop);
-  lastScroll = workspace.scrollTop;
-  if (!inFlow || (desktop && !lastScroll) || previous.width !== workspaceBounds.width || previous.bottom !== workspaceBounds.bottom) {
-    contentTop = workspaceBounds.top - lastScroll;
-  }
-}).observe(workspace);
+const workspace = installWorkspace(document);
 let startMethod = quickStart?.dataset.source;
 let startClient = "codex";
 let startStep = startMethod && fragmentID(location.hash) !== "source-choices-title" ? 2 : 1;
 
-function refreshStartOffset() {
-  const pinned = !quickStart.hidden && getComputedStyle(startProgress).position === "sticky";
-  workspace.style.setProperty("--start-progress-height", `${pinned ? startProgress.offsetHeight : 0}px`);
-}
-
 function mountStartPanel(panel) {
   if (panel === startPanel) return false;
+  stopSourceMotion();
   stopFeedbackMotion(startWork);
   editorContext++;
   cancelFolderChoice();
@@ -458,7 +392,7 @@ function mountStartPanel(panel) {
     home.insertBefore(element, following);
   }
   if (startPanel === "http") {
-    setPasswordVisible(false);
+    passwordVisibility.mask();
     connectionAdvanced.before(marketplace);
     draftHome.append(draftState);
     if (startInstall.open) startInstall.open = false;
@@ -477,8 +411,8 @@ function mountStartPanel(panel) {
   return true;
 }
 
-function stopStepMotion() {
-  stepAnimation?.cancel();
+function stopSourceMotion() {
+  sourceAnimation?.cancel();
   hintAnimation?.cancel();
 }
 
@@ -524,26 +458,7 @@ function renderStart() {
   setText("#start-passport", startStep !== 4 ? "" : startMethod === "dump" ? "Ответ по файлам проверяйте в чате приложения."
     : reading ? `Последняя успешная проверка конфигурации из ${clientName} — ${reading}.`
       : `Успешных проверок конфигурации из ${clientName} пока нет.`);
-  startStepButtons.forEach((button, index) => {
-    const step = index + 1;
-    const row = button.parentElement;
-    const done = step < available;
-    if (step === startStep) row.setAttribute("aria-current", "step");
-    else row.removeAttribute("aria-current");
-    row.classList.toggle("b-done", done);
-    button.disabled = step > available || step === startStep;
-    button.firstElementChild.textContent = done ? "✓" : String(step);
-    if (done) button.setAttribute("aria-label", `${button.querySelector(".b-label").textContent}, пройдено`);
-    else button.removeAttribute("aria-label");
-  });
-  if (!active || Number(startSheet.dataset.step) !== startStep) {
-    stopStepMotion();
-    startSheet.dataset.step = startStep;
-    if (active && !reduceMotion.matches) stepAnimation = startTask.animate([
-      {opacity: 0.4, transform: "translateY(4px)"}, {opacity: 1, transform: "none"},
-    ], {duration: 155, easing: "ease-out"});
-  }
-  refreshStartOffset();
+  renderSetupSteps(startSheet, startStep, available);
   if (mounted) {
     renderFirstChat();
     dispatchEvent(new Event("start-panel-change"));
@@ -551,7 +466,7 @@ function renderStart() {
 }
 
 function visitStartStep(step, announce = false) {
-  setPasswordVisible(false);
+  passwordVisibility.mask();
   startStep = step;
   renderStart();
   workspace.scrollTop = 0;
@@ -593,8 +508,6 @@ addEventListener("settings-section-change", () => {
 addEventListener("editor-stopped", () => { if (sourceConfirmation.open) sourceConfirmation.close("cancel"); });
 
 if (quickStart) {
-  reduceMotion.addEventListener("change", stopStepMotion);
-  new ResizeObserver(refreshStartOffset).observe(startProgress);
   addEventListener("settings-section-change", ({detail: {section, fragment}}) => {
     if (fragment === "source-choices-title") startStep = 1;
     const returningToClient = section === quickStart && !startPanel && startStep >= 3;
@@ -634,7 +547,7 @@ if (quickStart) {
       stopStepMotion();
       updateFeedback(startWork, () => visitStartStep(2));
       if (!reduceMotion.matches && !startWork.classList.contains("resizing")) {
-        stepAnimation = startWork.animate([{transform: "translateY(4px)"}, {transform: "none"}], {duration: 155, easing: "ease-out"});
+        sourceAnimation = startWork.animate([{transform: "translateY(4px)"}, {transform: "none"}], {duration: 155, easing: "ease-out"});
       }
     } else visitStartStep(2);
     const field = document.getElementById(link.hash.slice(1));
@@ -1022,10 +935,7 @@ for (const clientForm of clientForms) {
 }
 
 function manualClientEntry(format, url) {
-  const json = (server, section = "mcpServers") => {
-    const entries = {"mcp-1c": server};
-    return JSON.stringify(section === "mcp.servers" ? {mcp: {servers: entries}} : {mcpServers: entries}, null, 2);
-  };
+  const json = (server, section) => manualClientJSON("mcp-1c", server, section);
   switch (format) {
     case "zcode":
       return {
@@ -1132,17 +1042,8 @@ function installManualClients() {
     const preset = url ? manualClientEntry(format, url) : undefined;
     address.textContent = url;
     address.parentElement.hidden = !url || !!preset;
-    entry.hidden = !preset;
-    entry.textContent = preset?.entry || "";
+    renderManualClientEntry("mcp-1c", preset);
     copy.disabled = !url;
-    copy.textContent = preset ? "Скопировать запись" : "Скопировать адрес";
-    document.querySelector("#mcp-name").hidden = !preset;
-    const merge = preset?.section && `В существующем файле добавьте только запись mcp-1c в раздел ${preset.section}. Сохраните другие записи и комментарии.`;
-    for (const [id, text] of [["mcp-destination", preset?.destination], ["mcp-merge", merge], ["mcp-verify", preset?.verify]]) {
-      const node = document.getElementById(id);
-      node.hidden = !text;
-      node.textContent = text || "";
-    }
   }
   select.addEventListener("change", () => show(current.url, current.issue));
   copy.addEventListener("click", () => {
@@ -1206,19 +1107,6 @@ function showClientSource(view, statusLabel) {
     setText("[data-check-timing]", view.Check.Timing, check);
   }
 }
-function showProfileIdentity(node, settings) {
-  setText("[data-profile-name]", settings?.Name ?? "", node);
-  setText("[data-profile-base]", settings?.Base ?? "", node);
-}
-
-function showProfile(node, settings, fallback = "Подключение не настроено") {
-  node.querySelector(".profile-summary").hidden = !settings;
-  setText("[data-profile-note]", settings ? "" : fallback, node);
-  showProfileIdentity(node, settings);
-  setText("[data-profile-timeout]", settings ? `${settings.TimeoutSeconds} с` : "", node);
-  setText("[data-profile-size]", settings ? `${settings.MaxResponseMiB} МБ` : "", node);
-  setText("[data-profile-revision]", settings ? String(settings.Revision) : "", node);
-}
 function showClientActivity(row, client) {
   const details = row.querySelector(".client-activity");
   const active = Boolean(client && (client.Sessions || client.Active));
@@ -1269,10 +1157,6 @@ let serviceReady = clients.dataset.ready === "true";
 let pairingCode;
 let codeTimer;
 
-function setText(selector, value, root = document) {
-  const node = root.querySelector(selector);
-  if (node.textContent !== value) node.textContent = value;
-}
 function clearCode(restoreFocus = false) {
   const copyFocused = restoreFocus && document.hasFocus() && document.activeElement === epfCopyCode;
   clearActionNotice(epfCopyCode);
@@ -1575,15 +1459,6 @@ if (epfOptions) {
 }
 renderEPF();
 
-function updateCheckFacts(node, view) {
-  setText("[data-check-result]", view?.Check.Summary ?? "", node);
-  node.querySelector("[data-check-result]").dataset.tone = view?.CheckCurrent ? view.Check.Tone : "";
-  setText("[data-check-name]", view?.CheckConfiguration ?? "", node);
-  node.querySelector("[data-check-name]").parentElement.hidden = !view?.CheckConfiguration;
-  setText("[data-check-version]", view?.Check.Version ?? "", node);
-  setText("[data-check-timing]", view?.Check.Timing ?? "", node);
-}
-
 function updateHistoryVisibility(view) {
   const shown = shownProbe?.check && !hasDraft() && view?.CheckRevision === Number(form.elements.revision.value);
   document.querySelector("#connection-history").hidden = !view?.Saved || view.SavedUnavailable || Boolean(shown);
@@ -1660,7 +1535,6 @@ function showOverview(view) {
     connectionError.hidden = !disconnected;
     connectionError.textContent = disconnected ? disconnectedMessage : "";
   }
-  const match = view?.SettingsMatch === true && view.Saved && view.Applied;
   const unknown = "Состояние недоступно";
   const sourceStatus = view?.SourceStatus;
   const sourceLabel = sourceStatus?.Label ?? (editorStopped ? "Служба MCP завершена" : "Источник 1С недоступен");
@@ -1682,29 +1556,7 @@ function showOverview(view) {
   showManualClients(ready ? view.Endpoint : "", view?.Issue);
   setActionBlock(serviceIssue, view?.Issue, view?.Issue ?? "");
   setActionBlock(retry, Boolean(view) && !ready);
-  const focusedParameters = document.activeElement?.closest(".profile-parameters");
-  setText("#saved-label", match ? "Сохранённое подключение применено" : "Сохранённое подключение через расширение");
-  const saved = document.querySelector("#saved-settings");
-  if (!view || view.SavedUnavailable) showProfile(saved, null, unknown);
-  else showProfile(saved, view.Saved);
-  document.querySelector("#applied-group").hidden = !view || view.Source !== "http" || Boolean(match) || !(view.Saved || view.Applied);
-  showProfile(document.querySelector("#applied-settings"), view?.Applied, view ? undefined : unknown);
-  document.querySelector("#check-group").hidden = !view?.Saved || view.SavedUnavailable;
-  setText("#last-probe-label", view?.CheckRevision && !view.CheckCurrent
-    ? "Предыдущая проверка HTTP" : "Проверка сохранённого подключения");
-  updateCheckFacts(document.querySelector("#last-probe"), view);
-  const emptyHTTP = ready && view.Source === "http" && !view.Saved && !view.Applied && !view.SavedUnavailable;
-  const serviceSource = emptyHTTP ? sourceLabel : view?.SourceLabel || sourceLabel;
-  setText("#service-source-title", emptyHTTP ? "Источник данных" : "Действующий источник");
-  setText("#service-source-label", serviceSource);
-  document.querySelector("#service-saved-group").hidden = emptyHTTP;
-  const serviceState = document.querySelector("#service-source-state");
-  serviceState.dataset.tone = sourceStatus?.Tone || "";
-  serviceState.hidden = sourceLabel === serviceSource;
-  setText("#service-source-state", sourceLabel);
-  if (focusedParameters && !focusedParameters.getClientRects().length && document.hasFocus()) {
-    document.getElementById("service-title").focus();
-  }
+  renderServiceFacts(view, ready, sourceLabel);
   const revision = document.querySelector("#form-revision");
   if (view && !view.SavedUnavailable) {
     const savedRevision = String(view.Saved?.Revision ?? 0);

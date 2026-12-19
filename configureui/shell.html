@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{.CSRF}}">
-  <title>{{block "page-title" .}}Настройки mcp-1c{{end}}</title>
+  <title>{{block "page-title" .}}Настройки MCP-1C{{end}}</title>
   <link rel="stylesheet" href="{{block "shell-asset-prefix" .}}{{end}}ui.css">
   <script type="module" src="{{block "shell-asset-prefix" .}}{{end}}ui.js"></script>
   {{template "assets" .}}
@@ -46,6 +46,24 @@
 
 {{define "epf-origin-help"}}В веб-клиенте скопируйте из адресной строки схему, имя сервера и порт, если он указан. Например, для https://server.example:8443/base/ укажите https://server.example:8443. Для настольной 1С оставьте поле пустым.{{end}}
 
+{{define "version-footer"}}
+<footer class="version-footer">
+  <span>{{if .ProductVersion}}Версия MCP <code>{{.ProductVersion}}</code>{{else}}Версия MCP не указана{{end}}</span>
+  {{block "version-action" .}}{{end}}
+</footer>
+{{end}}
+
+{{define "icon-refresh"}}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v5h-5M4 19v-5h5"/><path d="M20 10a8.25 8.25 0 0 0-14.2-3.5L4 8.5M4 14a8.25 8.25 0 0 0 14.2 3.5l1.8-2"/></svg>{{end}}
+{{define "manual-client-entry"}}
+              <p id="mcp-destination" hidden></p>
+              <p id="mcp-merge" hidden></p>
+              <p id="mcp-name" hidden>Если {{.}} уже есть, сверьте профиль и адрес. При смене порта обновите ту же запись. Если имя занято другой службой, выберите свободное имя в копии и используйте его при проверке.</p>
+              <pre id="mcp-entry" tabindex="0" hidden></pre>
+              <div class="action-panel"><p id="mcp-copy-status" class="hint" role="status" hidden></p></div>
+              <button id="mcp-copy" class="button button-secondary" type="button">Скопировать адрес</button>
+              <p id="mcp-verify" hidden></p>
+{{end}}
+
 {{define "service-address"}}
         <div class="service-section" id="service-address" hidden>
           <h2>Адрес службы MCP</h2>
@@ -59,7 +77,7 @@
         </div>
 {{end}}
 {{define "icon-copy"}}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15.5 5.5V5A2 2 0 0 0 13.5 3H5a2 2 0 0 0-2 2v8.5a2 2 0 0 0 2 2h.5"/></svg>{{end}}
-
+{{define "icon-connection"}}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>{{end}}
 {{define "icon-start"}}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14.4 4.1c2-1.6 4.4-1.9 6.7-1.4.4 2.3.2 4.7-1.4 6.7l-6.3 7-6-6 7-6.3Z"/><circle cx="15.7" cy="8.1" r="1.7"/><path d="M10.8 7.3 6 7 2.5 10.5l4.8 1.1M16.4 13l.4 4.9-3.5 3.5-1.2-4.9M5 15.4c-2 .8-2.2 3.4-2.5 5.7 2.1-.4 5-.9 5.7-2.7"/></svg>{{end}}
 {{define "icon-bases"}}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5.6" rx="8" ry="3.1"/><path d="M4 5.6v12.7c0 1.8 3.6 3.2 8 3.2s8-1.4 8-3.2V5.6M4 12c0 1.8 3.6 3.2 8 3.2s8-1.4 8-3.2"/></svg>{{end}}
 {{define "icon-development"}}<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m7 6-5 6 5 6M17 6l5 6-5 6M14 4l-4 16"/></svg>{{end}}
@@ -70,9 +88,49 @@
 {{define "icon-dump"}}<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6m-2-2 2 2 2-2"/></svg>{{end}}
 {{define "icon-epf"}}<svg width="18" height="18" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M26 7H15a3 3 0 0 0-3 3v24a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3V13zM26 7v6h6M17 22h10M17 27h7"/></svg>{{end}}
 
-{{define "version-footer"}}
-<footer class="version-footer">
-  <span>{{if .ProductVersion}}Версия MCP <code>{{.ProductVersion}}</code>{{else}}Версия MCP не указана{{end}}</span>
-  {{block "version-action" .}}{{end}}
-</footer>
+{{define "action-toasts"}}
+      <div id="action-toasts">
+        <div class="toast-announcement" role="status" aria-atomic="true" data-announcement="polite"></div>
+        <div class="toast-announcement" role="alert" aria-atomic="true" data-announcement="assertive"></div>
+        <button id="toast-queue-count" type="button" aria-controls="toast-list" aria-expanded="false" hidden></button>
+        <div id="toast-list"></div>
+      </div>
+{{end}}
+
+{{define "confirm-actions"}}
+          {{$remove := eq . "remove"}}
+          {{$type := "submit"}}{{if $remove}}{{$type = "button"}}{{end}}
+          <div class="actions">
+            <button type="{{$type}}" class="button button-secondary" value="cancel" autofocus>Отмена</button>
+            <button type="{{$type}}" class="button {{if $remove}}button-danger{{else}}button-primary{{end}}" value="confirm">{{if $remove}}Удалить{{else}}Продолжить{{end}}</button>
+          </div>
+{{end}}
+
+{{define "source-confirmation"}}
+      <dialog class="confirm-client" id="source-confirmation" aria-labelledby="source-confirmation-title" aria-describedby="source-confirmation-note">
+        <form method="dialog">
+          <h3 id="source-confirmation-title"></h3>
+          <p id="source-confirmation-note"></p>
+          {{template "confirm-actions" "source"}}
+        </form>
+      </dialog>
+{{end}}
+
+{{define "setup-steps"}}
+        <div class="b-progress">
+          <ol class="b-steps" aria-label="Быстрый старт">
+            <li class="b-step" aria-current="step"><button class="visit-step" type="button" data-start-step="1" disabled>
+              <span class="b-index" aria-hidden="true">1</span><span class="b-step-text"><strong class="b-label">Источник 1С</strong><span class="b-caption">{{block "setup-source-caption" .}}Адрес, обработка или файлы{{end}}</span></span>
+            </button></li>
+            <li class="b-step"><button class="visit-step" type="button" data-start-step="2" disabled>
+              <span class="b-index" aria-hidden="true">2</span><span class="b-step-text"><strong class="b-label">Проверка доступа</strong><span class="b-caption">{{block "setup-access-caption" .}}Ответ от базы или чтение файлов{{end}}</span></span>
+            </button></li>
+            <li class="b-step"><button class="visit-step" type="button" data-start-step="3" disabled>
+              <span class="b-index" aria-hidden="true">3</span><span class="b-step-text"><strong class="b-label">Приложение</strong><span class="b-caption">{{block "setup-client-caption" .}}Codex или Claude Code{{end}}</span></span>
+            </button></li>
+            <li class="b-step"><button class="visit-step" type="button" data-start-step="4" disabled>
+              <span class="b-index" aria-hidden="true">4</span><span class="b-step-text"><strong class="b-label">Первый вопрос</strong><span class="b-caption">Ответ в чате</span></span>
+            </button></li>
+          </ol>
+        </div>
 {{end}}

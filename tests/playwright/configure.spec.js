@@ -230,6 +230,7 @@ test("standalone direct routes open selected documents and follow browser histor
     const document = await page.goto(origin + "/connection");
     expect.soft(document?.status(), "one direct GET serves the selected document").toBe(200);
     if (document?.status() !== 200) await openEditor(page, editor.launcher, editor.app);
+    await expect(page).toHaveTitle("Настройки MCP-1C");
     await expect(page.locator("#settings-title")).toBeVisible();
     const nav = page.getByRole("navigation", {name: "Разделы настроек"});
     const toService = nav.getByRole("link", {name: "Служба MCP", exact: true});
@@ -240,10 +241,12 @@ test("standalone direct routes open selected documents and follow browser histor
     if (pathname !== "/service") return;
     await expect(toService).toHaveAttribute("aria-current", "page");
     await page.goBack();
+    await expect(page).toHaveTitle("Настройки MCP-1C");
     await expect(page.locator("#settings-title")).toBeVisible();
     await page.goForward();
     await expect(page.locator("#service-title")).toBeVisible();
     await page.reload();
+    await expect(page).toHaveTitle("Настройки MCP-1C");
     await expect(page.locator("#service-title")).toBeVisible();
     for (const [name, title] of [["start", "#start-title"], ["dump", "#dump-title"], ["epf", "#epf-title"], ["clients", "#clients-title"]]) {
       const loaded = await page.goto(origin + "/" + name);
@@ -1571,7 +1574,8 @@ test("dump cache in quick start tracks another settings tab and keeps a local dr
 async function checkSettingsAssets(page, request) {
   const pageURL = new URL(page.url());
   for (const [file, type] of [
-    ["ui.css", "text/css"], ["settings.css", "text/css"],
+    ["ui.css", "text/css"], ["layout.css", "text/css"], ["settings.css", "text/css"],
+    ...["form-inputs", "select-choices", "service-facts", "service-journal", "folder-picker"].map(name => [name + ".js", "text/javascript"]),
     ["ui.js", "text/javascript"], ["settings.js", "text/javascript"], ["first_chat.js", "text/javascript"], ["inputs.js", "text/javascript"],
   ]) {
     const url = new URL("/" + file, pageURL);
@@ -3778,6 +3782,7 @@ for (const fresh of [true, false]) test(fresh ? "choose every unsaved chat sourc
     const launcher = (await readFile(launch, "utf8")).trim();
     openedPages.push(page);
     await openEditor(page, launcher, chat.app);
+    await expect(page).toHaveTitle("Настройки MCP-1C");
     if (fresh) await checkMenuBoundary(page, 800);
     await expect(page.getByText("Открыто из чата Claude Code.")).toBeVisible();
     const peerPage = await page.context().newPage();
@@ -5571,6 +5576,8 @@ test("keep controls accessible and animate client disclosures", async ({page, br
     await codex.getByRole("button", {name: "Проверить запись"}).click();
     const manual = codex.locator("[data-manual]");
     await expect(manual).toBeVisible();
+    // The check result becomes visible before its panel reaches full height.
+    await codex.evaluate(row => Promise.allSettled(row.getAnimations({subtree: true}).map(a => a.finished)));
     const activity = page.locator(".service-instructions");
     // Measure the content height while the compact list overflows the viewport.
     await page.setViewportSize({width: 1180, height: 480});
@@ -8921,6 +8928,51 @@ test("dump path whitespace and field errors stay tied to the submitted input", a
   }
 });
 
+test("field feedback preserves help and only opens the current action's disclosure", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-feedback-"));
+  const editor = await startEditor(home);
+  try {
+    await openEditor(page, editor.launcher, editor.app);
+    await openSection(page, "service");
+    const cache = page.locator("#dump-cache");
+    await expect(cache).toHaveAttribute("aria-describedby", "dump-cache-help");
+    await expect(page.locator("#dump-cache-help")).not.toBeEmpty();
+    const result = await page.evaluate(async () => {
+      const {showFieldError, focusFieldError} = await import("/inputs.js");
+      const field = document.getElementById("dump-cache");
+      const panel = field.closest("details");
+      const origin = document.getElementById("stop");
+      const summary = panel.querySelector("summary");
+      panel.open = false;
+      showFieldError(field, "Укажите путь");
+      summary.focus();
+      focusFieldError(field, origin);
+      const stayed = !panel.open && document.activeElement === summary;
+      summary.blur();
+      focusFieldError(field, panel.querySelector("button"));
+      const closed = !panel.open && document.activeElement === document.body;
+      origin.focus();
+      focusFieldError(field, origin);
+      return {stayed, closed, revealed: panel.open && !panel.classList.contains("instant-reveal") && !field.closest("[inert]")};
+    });
+    expect(result).toEqual({stayed: true, closed: true, revealed: true});
+    await expect(cache).toBeFocused();
+    await expect(cache).toHaveAttribute("aria-invalid", "true");
+    await expect(cache).toHaveAttribute("aria-describedby", "dump-cache-help dump-cache-error");
+    await expect(page.locator("#dump-cache-error")).toBeVisible();
+    await cache.fill("local");
+    await expect(page.locator("#dump-cache-error")).toBeHidden();
+    await expect(cache).not.toHaveAttribute("aria-invalid");
+    await expect(cache).toHaveAttribute("aria-describedby", "dump-cache-help");
+    await openSection(page, "dump");
+    await expect(page.locator("#dump-cache-directory")).toHaveAttribute("aria-describedby", "dump-cache-directory-help");
+    await expect(page.locator("#dump-cache-directory-help")).not.toBeEmpty();
+  } finally {
+    await stopEditor(editor.app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
 test("client, EPF, project and cache errors identify the affected control", async ({page}) => {
   test.skip(process.platform === "win32", "The browser launch test uses a controlled Unix PATH.");
   test.setTimeout(60_000);
@@ -11804,6 +11856,24 @@ test("journal preview stays bounded and follows the selected cache", async ({pag
     await expect(copied).toHaveCount(0);
     await expect(page.locator("#diagnostics-copy-status")).toBeHidden();
     await expect(page.locator("#diagnostics-path-row")).toBeVisible();
+
+    await page.locator("#diagnostics-title").click();
+    await expect(preview).toBeHidden();
+    await expect(page.locator("#diagnostics-technical")).toHaveAttribute("open", "");
+    await openSection(page, "dump");
+    await page.locator("#dump-advanced > summary").click();
+    const cache = join(home, "hidden-journal-cache");
+    await page.locator("#dump-cache-directory").fill(cache);
+    await page.locator("#diagnostics-cache-dump button[type=submit]").click();
+    await expect(page.locator("#diagnostics-path")).toContainText(cache);
+    await openSection(page, "service");
+    const beforeReopen = logRequests;
+    const reopened = page.waitForResponse(response => response.url().endsWith("/service-log"));
+    await page.locator("#diagnostics-title").click();
+    expect((await reopened).ok()).toBe(true);
+    await expect(preview).toBeVisible();
+    await page.waitForResponse(response => response.url().endsWith("/diagnostics"));
+    expect(logRequests - beforeReopen).toBe(1);
   } finally {
     releaseOld?.();
     if (editor) await stopEditor(editor.app);
