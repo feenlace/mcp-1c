@@ -569,7 +569,13 @@ func GenerationReady(dir, cacheDir, gensig string) bool {
 // is trusted to match its gensig by construction. Returns an error if the
 // generation has no READY sentinel (partial / absent build).
 func OpenGenerationReadOnly(dir, cacheDir, gensig string) (*Index, error) {
-	cpath, err := cachePath(dir, cacheDir)
+	return (IndexOptions{}).OpenGenerationReadOnly(dir, cacheDir, gensig)
+}
+
+// OpenGenerationReadOnly opens a READY generation in the cache selected by opts.
+// It returns an error if that generation is unavailable and never builds it.
+func (opts IndexOptions) OpenGenerationReadOnly(dir, cacheDir, gensig string) (*Index, error) {
+	cpath, err := opts.CacheDir(dir, cacheDir)
 	if err != nil {
 		return nil, err
 	}
@@ -578,7 +584,7 @@ func OpenGenerationReadOnly(dir, cacheDir, gensig string) (*Index, error) {
 		return nil, fmt.Errorf("generation %q is not ready (no %s sentinel at %s)",
 			gensig, readySentinelName, genDir)
 	}
-	return openReadOnlyFrom(dir, cacheDir, genDir, nil)
+	return opts.openReadOnlyFrom(dir, cacheDir, genDir, nil)
 }
 
 // openReadOnlyFrom builds an Index serving the already-built shards under genDir
@@ -592,15 +598,20 @@ func OpenGenerationReadOnly(dir, cacheDir, gensig string) (*Index, error) {
 // held is a claim the caller already took on genDir, or nil; see
 // attachReadOnlyShards, which owns it from here on either way.
 func openReadOnlyFrom(dumpDir, cacheDir, genDir string, held *readerRegistration) (*Index, error) {
-	return openReadOnlyWithLayout(dumpDir, cacheDir, genDir, held, detectExtensionLayout(dumpDir), false, time.Time{})
+	return (IndexOptions{}).openReadOnlyFrom(dumpDir, cacheDir, genDir, held)
 }
 
-func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegistration, layout extensionLayout, sourceHasModules bool, checkedAt time.Time) (*Index, error) {
+func (opts IndexOptions) openReadOnlyFrom(dumpDir, cacheDir, genDir string, held *readerRegistration) (*Index, error) {
+	return opts.openReadOnlyWithLayout(dumpDir, cacheDir, genDir, held, opts.detectExtensionLayout(dumpDir), false, time.Time{})
+}
+
+func (opts IndexOptions) openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegistration, layout extensionLayout, sourceHasModules bool, checkedAt time.Time) (*Index, error) {
 	start := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	idx := &Index{
 		dir:           dumpDir,
 		cacheDir:      cacheDir,
+		options:       opts,
 		alias:         bleve.NewIndexAlias(),
 		contentByName: make(map[string]cachedModule),
 		pathByName:    make(map[string]string),
@@ -613,7 +624,7 @@ func openReadOnlyWithLayout(dumpDir, cacheDir, genDir string, held *readerRegist
 
 	idx.reloadLayout.Store(&layout)
 
-	cpath, err := cachePath(dumpDir, cacheDir)
+	cpath, err := opts.CacheDir(dumpDir, cacheDir)
 	if err == nil {
 		idx.metadata, _ = openDumpInfoMetadata(cpath, dumpDir)
 	}
@@ -2027,7 +2038,7 @@ func OpenForServe(dir, cacheDir string) (*Index, error) {
 	}
 	genDir := generationDir(cpath, input.sig)
 	if generationReadyDir(genDir) {
-		return openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout, input.hasIndexableModule, input.checkTime())
+		return (IndexOptions{}).openReadOnlyWithLayout(dir, cacheDir, genDir, nil, input.layout, input.hasIndexableModule, input.checkTime())
 	}
 	if len(input.links) != 0 {
 		reg, err := opts.buildGeneration(dir, cpath, input, withClaim)
@@ -2077,7 +2088,7 @@ func openClaimedGeneration(dir, cacheDir string, input generationInput, reg *rea
 		return nil, fmt.Errorf("generation %q is not ready (no %s sentinel at %s)",
 			gensig, readySentinelName, genDir)
 	}
-	return openReadOnlyWithLayout(dir, cacheDir, genDir, reg, input.layout, input.hasIndexableModule, input.checkTime())
+	return (IndexOptions{}).openReadOnlyWithLayout(dir, cacheDir, genDir, reg, input.layout, input.hasIndexableModule, input.checkTime())
 }
 
 // migrateFlatToGeneration migrates an existing LEGACY flat cache (shard_* directly
