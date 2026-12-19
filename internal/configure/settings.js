@@ -628,7 +628,10 @@ if (quickStart) {
     startMethod = section === "connection" ? "http" : section;
     if (startStep === 2 && startPanel !== startMethod) {
       stopStepMotion();
-      updateFeedback(startWork, () => visitStartStep(2), true);
+      updateFeedback(startWork, () => visitStartStep(2));
+      if (!reduceMotion.matches && !startWork.classList.contains("resizing")) {
+        stepAnimation = startWork.animate([{transform: "translateY(4px)"}, {transform: "none"}], {duration: 155, easing: "ease-out"});
+      }
     } else visitStartStep(2);
     const field = document.getElementById(link.hash.slice(1));
     if (field?.matches("[data-section-target]:is(input, select)") && startWork.contains(field)) {

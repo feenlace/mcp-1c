@@ -985,16 +985,19 @@ test("quick start runs EPF and dump operations with confirmation and a private c
     const wizardURL = page.url();
     const work = start.locator("#start-work");
     const watchSwitch = () => work.evaluateHandle(panel => {
-      const heights = [panel.offsetHeight];
+      const frames = {heights: [panel.offsetHeight], opaque: true};
       window.addEventListener("start-panel-change", () => requestAnimationFrame(function tick() {
-        heights.push(panel.offsetHeight);
+        frames.heights.push(panel.offsetHeight);
+        frames.opaque &&= getComputedStyle(panel.lastElementChild).opacity === "1";
         if (panel.getAnimations().length) requestAnimationFrame(tick);
       }), {once: true});
-      return heights;
+      return frames;
     });
     const expectSwitch = async recording => {
       await expect.poll(() => work.evaluate(panel => panel.getAnimations().length)).toBe(0);
-      expect(new Set(await recording.jsonValue()).size).toBeGreaterThan(2);
+      const {heights, opaque} = await recording.jsonValue();
+      expect(new Set(heights).size).toBeGreaterThan(2);
+      expect(opaque).toBe(true);
       await expect(start.locator("#start-title")).toBeFocused();
       expect(page.url()).toBe(wizardURL);
     };
