@@ -121,7 +121,7 @@ test("first hash route settles immediately and history keeps the hovered primary
     const apply = page.locator('#dump-form button[value="apply"]');
     await apply.hover();
     await page.goBack();
-    const result = await apply.evaluateHandle(button => {
+    const observe = () => apply.evaluateHandle(button => {
       const frames = [];
       window.addEventListener("settings-section-change", () => requestAnimationFrame(function tick() {
         let opacity = 1;
@@ -131,13 +131,21 @@ test("first hash route settles immediately and history keeps the hovered primary
       }), {once: true});
       return frames;
     });
-    await page.goForward();
-    await expect(page.locator("#dump-title")).toBeFocused();
-    await expect.poll(() => page.locator("#dump").evaluate(node => node.getAnimations().length)).toBe(0);
-    const frames = await result.jsonValue();
-    expect(frames.length).toBeGreaterThan(1);
-    expect(frames.every(([hover, opacity]) => hover && opacity === 1)).toBe(true);
-    await result.dispose();
+    for (const hover of [true, false]) {
+      if (!hover) {
+        await page.mouse.move(1, 1);
+        await openSection(page, "clients");
+      }
+      const result = await observe();
+      if (hover) await page.goForward();
+      else await page.goBack();
+      await expect(page.locator("#dump-title")).toBeFocused();
+      await expect.poll(() => page.locator("#dump").evaluate(node => node.getAnimations().length)).toBe(0);
+      const frames = await result.jsonValue();
+      expect(frames.length).toBeGreaterThan(1);
+      expect(frames.every(([over, opacity]) => over === hover && opacity === 1)).toBe(true);
+      await result.dispose();
+    }
   } finally {
     if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
@@ -161,7 +169,7 @@ test("section navigation reveals just the incoming content and respects reduced 
     const visit = async (id, action) => {
       const sample = await page.evaluateHandle(id => {
         const section = document.getElementById(id);
-        const body = section.querySelector(".overview, .client");
+        const body = section.querySelector(".overview, .client > summary");
         const frames = [];
         const observe = () => {
           frames.push(Number(getComputedStyle(body).opacity));
