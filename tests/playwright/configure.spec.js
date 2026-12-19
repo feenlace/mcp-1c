@@ -9856,6 +9856,16 @@ test("service card separates the saved connection, its check and its technical s
         await capture.dispose();
         if (reducedMotion === "reduce") expect(frames).toEqual([Number(opening)]);
         else expect(frames.some(value => value > 0 && value < 1)).toBe(true);
+        if (opening && reducedMotion !== "reduce") {
+          const [before, after] = await tip.evaluate(async tip => {
+            document.querySelector("#service-title").focus();
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            const before = getComputedStyle(tip).opacity;
+            tip.parentElement.focus();
+            return [before, getComputedStyle(tip).opacity];
+          });
+          expect(after).toBe(before);
+        }
       }
     }
     await page.emulateMedia({reducedMotion: "no-preference"});

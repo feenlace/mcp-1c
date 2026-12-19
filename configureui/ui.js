@@ -846,7 +846,10 @@ export function installFieldHelp(document, selectControl) {
     if (closing?.tip === tip && !reduced.matches) {
       active = closing;
       closing = null;
+      // Re-entry before the first exit frame must not rewind a fully visible tip.
+      const time = active.animation.currentTime;
       active.animation.reverse();
+      active.animation.currentTime = time;
     } else {
       finishExit();
       active = {button, tip, input};
