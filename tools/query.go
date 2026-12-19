@@ -199,6 +199,8 @@ func formatCell(v any) string {
 	return escapeQueryCell(s)
 }
 
+var queryCellReplacer = strings.NewReplacer("|", `\|`, "\r\n", "<br>", "\r", "<br>", "\n", "<br>")
+
 func escapeQueryCell(s string) string {
-	return strings.NewReplacer("|", `\|`, "\r\n", "<br>", "\r", "<br>", "\n", "<br>").Replace(s)
+	return queryCellReplacer.Replace(s)
 }
