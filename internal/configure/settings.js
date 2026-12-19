@@ -423,8 +423,8 @@ new ResizeObserver(() => {
     // A new scroll position can precede its scroll event.
     contentTop = previous.top - workspace.scrollTop;
   }
-  if (inFlow && !workspace.scrollTop && document.activeElement.closest("#action-toasts")) {
-    // Shift+Tab reached the top. Growing the stack must not scroll the page away from it again.
+  if (inFlow && !workspace.scrollTop && document.activeElement.closest(".b-progress, #action-toasts")) {
+    // Shift+Tab reaches the step bar before the notices. Keep the top through both focus changes.
     contentTop = workspaceBounds.top;
   }
   if (inFlow && workspaceBounds.top < previous.top && workspace.contains(document.activeElement)) {
