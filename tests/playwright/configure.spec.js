@@ -11746,6 +11746,67 @@ test("journal preview stays bounded and follows the selected cache", async ({pag
   }
 });
 
+test("toast motion releases focus and completes interrupted queue changes once", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-toast-motion-"));
+  let editor;
+  try {
+    editor = await startEditor(home);
+    await page.setViewportSize({width: 1920, height: 1080});
+    await openEditor(page, editor.launcher, editor.app);
+    const list = page.locator("#toast-list");
+    const counter = page.locator("#toast-queue-count");
+    const notify = key => page.evaluate(async key => {
+      const {notifyAction} = await import(new URL("ui.js", location.href));
+      notifyAction("error", "Проверка " + key, {key});
+    }, key);
+    const announcements = await page.locator('[data-announcement="assertive"]').evaluateHandle(region => {
+      const log = [];
+      new MutationObserver(records => {
+        for (const change of records) for (const node of change.addedNodes) log.push(node.textContent);
+      }).observe(region, {childList: true});
+      return log;
+    });
+    await notify(1);
+    const first = list.locator(".action-toast").filter({hasText: "Проверка 1"});
+    await first.evaluate(node => Promise.all(node.getAnimations().map(a => a.finished)));
+    const positions = await first.evaluateHandle(row => {
+      const tops = [row.getBoundingClientRect().top];
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        requestAnimationFrame(function tick() {
+          tops.push(row.getBoundingClientRect().top);
+          if (row.getAnimations().length) requestAnimationFrame(tick);
+        });
+      });
+      observer.observe(row.parentElement, {childList: true});
+      return tops;
+    });
+    await notify(2);
+    await first.evaluate(node => Promise.all(node.getAnimations().map(a => a.finished)));
+    expect(new Set(await positions.jsonValue()).size).toBeGreaterThan(2);
+    for (const key of [3, 4, 5]) await notify(key);
+    await counter.press("Enter");
+    expect(await list.evaluate(node => node.getAnimations().length)).toBe(1);
+    await page.emulateMedia({reducedMotion: "reduce"});
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    expect(await list.evaluate(node => node.getAnimations({subtree: true}).length)).toBe(0);
+    await expect(list.locator(".action-toast")).toHaveCount(5);
+    expect(await announcements.jsonValue()).toEqual([1, 2, 3, 4, 5].map(key => "Проверка " + key));
+    await page.emulateMedia({reducedMotion: "no-preference"});
+    expect(await list.evaluate(node => node.getAnimations({subtree: true}).length)).toBe(0);
+    await list.getByRole("button").first().press("Enter");
+    expect(await list.evaluate(node => document.activeElement.closest(".action-toast")?.textContent)).toBe("Проверка 4");
+    await page.emulateMedia({reducedMotion: "reduce"});
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    expect(await list.locator(".action-toast").count()).toBe(4);
+    await expect(list.getByRole("button").first()).toBeFocused();
+    await expect(counter).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    if (editor) await stopEditor(editor.app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
 test("toast queue counts visible and waiting notifications across desktop and mobile", async ({page}) => {
   test.skip(process.platform === "win32", "The browser launch test uses a controlled Unix PATH.");
   const home = await mkdtemp(join(tmpdir(), "mcp-toast-queue-"));
