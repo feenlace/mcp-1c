@@ -39,6 +39,10 @@ func TestNativeQueryReferencesMatchHTTPContract(t *testing.T) {
 		"Форма.Ключ", "ФормаСсылки.Ключ",
 		"Форма.Имя", "ФормаСсылки.Имя",
 		"Форма.UUID", "ФормаСсылки.UUID",
+		// Native managed form rejects assignment to the bare UUID name.
+		"UUID = UUIDКоличество(Значение.uuid);", "ИдентификаторСсылки = UUIDКоличество(Значение.uuid);",
+		`Новый Структура("Ключ,Имя,UUID", Ключ, Значение[Ключ], UUID);`,
+		`Новый Структура("Ключ,Имя,UUID", Ключ, Значение[Ключ], ИдентификаторСсылки);`,
 		"\nФункция ", "\n&НаСервере\nФункция ",
 		"\nПроцедура ", "\n&НаСервере\nПроцедура ",
 	).Replace(expected)
