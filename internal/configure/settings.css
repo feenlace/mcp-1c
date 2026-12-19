@@ -141,8 +141,7 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
 #connection-source-link { justify-self: start; }
 .plugin-note { margin-inline-start: 43px; }
 #settings :is(#base, #name) { scroll-margin-block-start: 26px; }
-.button-text { color: var(--brand-text); background: transparent; }
-.button-text:hover:not(:disabled) { background: var(--brand-soft); }
+.button-text { color: var(--brand-text); background: color-mix(in srgb, transparent, var(--brand-soft) var(--control-hover)); }
 .status[data-tone="warning"] { color: var(--warning); background: var(--warning-bg); }
 .dump-source-actions { margin-block: 18px; }
 .dump-source-actions > :not(.action-panel, [hidden]) + :not([hidden]) { margin-block-start: 12px; }
@@ -378,9 +377,16 @@ main .button.action-icon { flex: none; width: 40px; height: 40px; padding: 0; }
 .source-choices { margin-bottom: 22px; }
 .source-choices h2 { margin: 0 0 8px; font-size: 18px; letter-spacing: -.01em; }
 .source-choices nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.source-choices .button { padding-inline: 8px; max-width: 100%; white-space: normal; background: var(--surface); }
-.source-choices [data-service-address="choose"] { background: var(--brand-soft); border-color: var(--brand); }
-.source-choices .button:hover { background: var(--brand-soft-hover); }
+.source-choices .button {
+  padding-inline: 8px;
+  max-width: 100%;
+  white-space: normal;
+  background: color-mix(in srgb, var(--surface), var(--brand-soft-hover) var(--control-hover));
+}
+.source-choices [data-service-address="choose"] {
+  background: color-mix(in srgb, var(--brand-soft), var(--brand-soft-hover) var(--control-hover));
+  border-color: var(--brand);
+}
 .source-choices .hint { margin: 8px 0 0; }
 #connection-feedback { margin-block-start: 16px; padding-block-start: 16px; border-block-start: 1px solid var(--hairline); }
 #connection-response > div { display: flow-root; }
@@ -553,8 +559,11 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .shortcut-action:has(> .button:not([hidden])) { padding-block-start: 16px; }
 .shortcut-action:has(> .button:not([hidden])) :is(#shortcut-result, #shortcut-update-result) { margin-block-end: 10px; }
 .stop-action:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-#service #stop:enabled { color: var(--error); background: var(--surface); border-color: var(--error); }
-#service #stop:hover:not(:disabled) { background: var(--error-bg); }
+#service #stop:enabled {
+  color: var(--error);
+  background: color-mix(in srgb, var(--surface), var(--error-bg) var(--control-hover));
+  border-color: var(--error);
+}
 .service-summary .error:not([hidden]) { margin-bottom: 12px; }
 #retry:not([hidden]) { margin-bottom: 10px; }
 .service-section, .stop-action { border-top: 1px solid var(--hairline); padding-block: 20px; }
@@ -1001,14 +1010,15 @@ body:has(#start) .workspace > .version-footer a { padding-block: 2px; }
   width: 100%;
   padding: 20px 12px;
   border: 0;
-  background: var(--surface);
+  --control-hover: 0%;
+  background: color-mix(in srgb, var(--surface), var(--brand-soft) var(--control-hover));
   color: var(--ink);
   font: inherit;
   text-align: start;
   cursor: pointer;
 }
 .b-task .choice + .choice { border-top: 1px solid var(--hairline); }
-.b-task .choice:hover { color: var(--brand-text); background: var(--brand-soft); }
+.b-task .choice:hover { color: var(--brand-text); --control-hover: 100%; }
 .b-task .choice:focus-visible { outline-offset: -2px; }
 .b-task .choice svg { color: var(--brand-text); }
 .b-task .choice strong, .b-task .choice small { display: block; }
@@ -1036,8 +1046,17 @@ body:has(#start) .workspace > .version-footer a { padding-block: 2px; }
 }
 #password-visibility:hover:enabled { color: var(--brand-text); }
 #password-visibility:disabled { cursor: default; opacity: .6; }
-#password-visibility .password-slash { display: none; }
-.password-input input[type="text"] + #password-visibility .password-slash { display: revert; }
+#password-visibility .password-slash { opacity: 0; }
+.password-input input[type="text"] + #password-visibility .password-slash { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .b-task .choice { transition: --control-hover 100ms ease-out; }
+  .visit-step .b-index { transition: box-shadow 100ms, border-color 100ms; }
+  #password-visibility { transition: color 100ms, opacity 100ms; }
+  #password-visibility .password-slash { transition: opacity 100ms; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .b-task .choice, .visit-step .b-index, #password-visibility, #password-visibility .password-slash { transition: none; }
+}
 
 @container setup-b (width < 740px) {
   .b-sheet { grid-template-columns: minmax(0, 1fr); align-content: start; }

@@ -448,6 +448,14 @@ test("quick start and the connection page share one HTTP draft", async ({page}, 
   }
 });
 
+// Chrome serializes color-mix() as fractional sRGB, even at the two endpoints.
+function buttonColor(css) {
+  const match = /^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)$/.exec(css);
+  if (!match) return css;
+  const channels = match.slice(1, 4).map(n => Math.round(Number(n) * 255)).join(", ");
+  return match[4] == null ? `rgb(${channels})` : `rgba(${channels}, ${match[4]})`;
+}
+
 test("settings action buttons keep visible borders without changing their size", async ({page}, testInfo) => {
   const home = await mkdtemp(join(tmpdir(), "mcp-action-borders-"));
   let editor;
@@ -468,7 +476,7 @@ test("settings action buttons keep visible borders without changing their size",
       expect.soft(rested.line, label).toBe("solid");
       expect.soft(rested.width, label).toBe("1px");
       expect.soft(rested.color, label).not.toBe("rgba(0, 0, 0, 0)");
-      expect.soft(rested.color, label).not.toBe(rested.fill);
+      expect.soft(rested.color, label).not.toBe(buttonColor(rested.fill));
       if (await button.isEnabled()) {
         await button.hover();
         expect.soft((await paint(button)).size, label).toEqual(rested.size);
@@ -484,7 +492,7 @@ test("settings action buttons keep visible borders without changing their size",
       const secondary = await assertBorder(page.getByRole("button", {name: "Проверить без сохранения", exact: true}));
       const saveOnly = await assertBorder(page.getByRole("button", {name: "Только сохранить", exact: true}));
       expect(primary.fill).not.toBe(secondary.fill);
-      expect(saveOnly.fill).toBe("rgba(0, 0, 0, 0)");
+      expect(buttonColor(saveOnly.fill)).toBe("rgba(0, 0, 0, 0)");
       expect((await paint(page.locator("#password-visibility"))).width).toBe("0px");
       expect((await paint(page.locator("#connection-advanced > summary"))).width).toBe("0px");
       await page.mouse.move(0, 0);
@@ -510,6 +518,54 @@ test("settings action buttons keep visible borders without changing their size",
       await assertBorder(page.getByRole("button", {name: "Только сохранить", exact: true}));
       await page.getByRole("button", {name: "К выбору источника", exact: true}).click();
     }
+  } finally {
+    if (editor) await stopEditor(editor.app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
+test("button hover keeps dark primary contrast and live reduced motion settles the switch", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-control-motion-"));
+  let editor;
+  try {
+    editor = await startEditor(home);
+    await page.emulateMedia({colorScheme: "dark", reducedMotion: "no-preference"});
+    await openEditor(page, editor.launcher, editor.app);
+    await openSection(page, "dump");
+    const apply = page.locator('#dump-form button[value="apply"]');
+    await page.mouse.move(1, 1);
+    for (const hover of [true, false]) {
+      const sample = await apply.evaluateHandle(button => {
+        const colors = new Set();
+        const record = () => colors.add(getComputedStyle(button).backgroundColor);
+        record();
+        const timer = () => {
+          record();
+          if (button.getAnimations().length) requestAnimationFrame(timer);
+        };
+        button.addEventListener("transitionstart", timer, {once: true});
+        return () => { record(); return [...colors]; };
+      });
+      if (hover) await apply.hover();
+      else await page.mouse.move(1, 1);
+      await apply.evaluate(button => Promise.allSettled(button.getAnimations().map(anim => anim.finished)));
+      const colors = await sample.evaluate(read => read());
+      await sample.dispose();
+      expect(colors.length).toBeGreaterThan(2);
+      for (const color of colors) expect(contrast("#ffffff", buttonColor(color))).toBeGreaterThanOrEqual(4.5);
+    }
+    await openSection(page, "connection");
+    const toggle = page.locator("#no-password");
+    await toggle.focus();
+    await page.keyboard.press("Space");
+    await expect(toggle).toBeChecked();
+    expect(await toggle.evaluate(node => node.getAnimations({subtree: true}).length)).toBeGreaterThan(0);
+    await page.emulateMedia({reducedMotion: "reduce"});
+    expect(await toggle.evaluate(node => node.getAnimations({subtree: true}).length)).toBe(0);
+    await page.keyboard.press("Space");
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle).toBeFocused();
+    expect(await toggle.evaluate(node => node.getAnimations({subtree: true}).length)).toBe(0);
   } finally {
     if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
@@ -542,9 +598,9 @@ test("password eye and failed HTTP options keep stable appearance and keyboard a
       await page.mouse.move(0, 0);
       const before = await paint();
       await eye.hover();
+      await expect.poll(async () => (await paint()).color).not.toBe(before.color);
       const hovered = await paint();
       expect.soft(hovered.background).toBe("rgba(0, 0, 0, 0)");
-      expect.soft(hovered.color).not.toBe(before.color);
       expect(hovered.width).toBeGreaterThanOrEqual(44);
       await password.focus();
       await page.keyboard.press("Tab");
@@ -4246,7 +4302,7 @@ enabled = false
           const remove = management.getByRole("button", {name: "Удалить запись"});
           await expect(remove).toBeVisible();
           await expect(remove).toHaveClass(/button-danger/);
-          expect(await remove.evaluate(button => getComputedStyle(button).backgroundColor)).toBe(
+          expect(buttonColor(await remove.evaluate(button => getComputedStyle(button).backgroundColor))).toBe(
             theme === "light" ? "rgb(174, 46, 46)" : "rgb(255, 152, 144)");
         }
         await page.screenshot({path: testInfo.outputPath(`client-cards-${width}-${theme}.png`), fullPage: true});
@@ -9074,7 +9130,7 @@ test("primary links retain text contrast in both themes", async ({page}, testInf
             const styles = getComputedStyle(node);
             return {color: styles.color, backgroundColor: styles.backgroundColor};
           });
-          const ratio = contrast(color, backgroundColor);
+          const ratio = contrast(color, buttonColor(backgroundColor));
           console.log(`contrast ${label} ${theme} ${state}: ${ratio.toFixed(3)}`);
           expect.soft(ratio, `${label} ${theme} ${state}`).toBeGreaterThanOrEqual(4.5);
         };
