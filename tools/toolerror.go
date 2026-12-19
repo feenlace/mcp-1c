@@ -905,13 +905,6 @@ func eventLogAccount(source onec.BaseSource) string {
 	return ""
 }
 
-// renderFailure builds the failure body for one error.
-//
-// The class is decided with errors.As on the typed onec errors rather than by
-// reading the message, because the message is exactly what is not trustworthy
-// here. Only the extension envelope is ever echoed: it is built by the extension
-// from ОписаниеОшибки() and is the only text on that side that is actually a 1С
-// diagnostic.
 func queryReferenceRemedy(detail string) string {
 	switch detail {
 	case "include_references must be a boolean":
@@ -929,6 +922,13 @@ func queryReferenceRemedy(detail string) string {
 	}
 }
 
+// renderFailure builds the failure body for one error.
+//
+// The class is decided with errors.As on the typed onec errors rather than by
+// reading the message, because the message is exactly what is not trustworthy
+// here. Only the extension envelope is ever echoed: it is built by the extension
+// from ОписаниеОшибки() and is the only text on that side that is actually a 1С
+// diagnostic.
 func renderFailure(heading string, err error) string {
 	var p paragraphs
 	p.add("## " + heading)
@@ -1001,8 +1001,8 @@ func renderFailure(heading string, err error) string {
 	}
 
 	var referenceFailure queryReferenceFailure
-	if errors.As(err, &referenceFailure) {
-		p.add(queryReferenceUpgradeAdvice)
+	if errors.As(err, &referenceFailure) && se != nil {
+		p.add(queryReferenceAdvice(se.Source))
 	}
 
 	// The dump leg's own cause, when there was one, as a CODE from a closed set

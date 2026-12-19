@@ -77,11 +77,11 @@ func QueryTool() *mcp.Tool {
 				},
 				"parameters": {
 					"type": "object",
-					"description": "Параметры без амперсанда: строки, числа, bool, null, ISO-даты и массивы простых значений для В (&Список). Ссылка передаётся отдельным параметром: {\"catalog_name\":\"Organizations\",\"uuid\":\"3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11\"} или {\"document_name\":\"CountDocs\",\"uuid\":\"3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11\"}. UUID берите из reference в результате include_references. Строка UUID или представления остаётся строкой, сравнение со ссылкой может дать пустую выборку. Уточните тип сравниваемого поля в get_object_structure. Даже корректная ссылка другого типа может дать пустую выборку. Если поле Склад допускает ссылку справочника Склады, передавайте reference из этого справочника. Для поиска склада по имени сравнивайте его реквизит, например Склад.Наименование = &ИмяСклада. Для предопределённых и пустых ссылок используйте ЗНАЧЕНИЕ(). Типизированные ссылки доступны через HTTP."
+					"description": "Параметры без амперсанда: строки, числа, bool, null, ISO-даты и массивы простых значений для В (&Список). Ссылка передаётся отдельным параметром: {\"catalog_name\":\"Organizations\",\"uuid\":\"3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11\"} или {\"document_name\":\"CountDocs\",\"uuid\":\"3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11\"}. UUID берите из reference в результате include_references. Строка UUID или представления остаётся строкой, сравнение со ссылкой может дать пустую выборку. Уточните тип сравниваемого поля в get_object_structure. Даже корректная ссылка другого типа может дать пустую выборку. Если поле Склад допускает ссылку справочника Склады, передавайте reference из этого справочника. Для поиска склада по имени сравнивайте его реквизит, например Склад.Наименование = &ИмяСклада. Для предопределённых и пустых ссылок используйте ЗНАЧЕНИЕ(). Типизированные ссылки доступны через HTTP-расширение 0.4.12 и совместимую внешнюю обработку EPF."
 				},
 				"include_references": {
 					"type": "boolean",
-					"description": "Получить отдельный JSON-массив reference с типом и UUID непустых ссылок справочников и документов. Используйте объект reference как параметр запроса соответствующего типа или reference справочника, допустимого для поля organization.field, в count_records.organization.reference. По умолчанию false. Доступно через HTTP."
+					"description": "Получить отдельный JSON-массив reference с типом и UUID непустых ссылок справочников и документов. Используйте объект reference как параметр запроса соответствующего типа или reference справочника, допустимого для поля organization.field, в count_records.organization.reference. По умолчанию false. Доступно через HTTP-расширение 0.4.12 и совместимую внешнюю обработку EPF."
 				}
 			},
 			"required": ["query"]
@@ -159,9 +159,6 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 			}
 		}
 		needsReferences := includeReferences || hasReferences
-		if needsReferences && client != nil && client.BaseSource() == onec.BaseEPF {
-			return nil, errors.New("типизированные ссылки и include_references недоступны через EPF. Подключите HTTP-расширение этой сборки, используя --base")
-		}
 		body := queryRequest{
 			QueryRequest:      onec.QueryRequest{Query: queryText, Limit: limit, Parameters: input.Parameters},
 			IncludeReferences: includeReferences,
@@ -177,7 +174,7 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 
 		text := formatQueryResult(&result.QueryResult)
 		if needsReferences {
-			refs, err := validateQueryReferences(&result, includeReferences)
+			refs, err := validateQueryReferences(&result, includeReferences, client.BaseSource())
 			if err != nil {
 				return nil, err
 			}
@@ -193,6 +190,14 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 const queryReferenceShapeAdvice = "ссылка должна иметь ровно catalog_name или document_name и ненулевой UUID. Передавайте её отдельным параметром, массив ссылок не поддерживается"
 
 const queryReferenceUpgradeAdvice = "Проверьте поддержку типизированных ссылок и include_references. Обновите HTTP-обработчик целиком до версии из этой сборки, включая его вспомогательные функции."
+const queryReferenceEPFUpgradeAdvice = "Проверьте соответствие внешней обработки этой сборке. Откройте обновлённый MCPConnector.epf и заново выполните штатное сопряжение."
+
+func queryReferenceAdvice(source onec.BaseSource) string {
+	if source == onec.BaseEPF {
+		return queryReferenceEPFUpgradeAdvice
+	}
+	return queryReferenceUpgradeAdvice
+}
 
 // queryReferenceFailure preserves the transport classification while adding advice for older handlers.
 type queryReferenceFailure struct{ error }
@@ -238,11 +243,16 @@ type queryReferencePosition struct {
 	Reference map[string]string `json:"reference"`
 }
 
-func validateQueryReferences(result *queryResponse, include bool) ([]queryReferencePosition, error) {
-	if len(result.References) == 0 || bytes.Equal(result.References, []byte("null")) {
-		return nil, errors.New("HTTP-ответ не подтвердил поддержку ссылок. " + queryReferenceUpgradeAdvice)
+func validateQueryReferences(result *queryResponse, include bool, source onec.BaseSource) ([]queryReferencePosition, error) {
+	response := "HTTP-ответ"
+	if source == onec.BaseEPF {
+		response = "Ответ внешней обработки EPF"
 	}
-	invalid := errors.New("HTTP-ответ содержит некорректный массив references. " + queryReferenceUpgradeAdvice)
+	advice := queryReferenceAdvice(source)
+	if len(result.References) == 0 || bytes.Equal(result.References, []byte("null")) {
+		return nil, errors.New(response + " не подтвердил поддержку ссылок. " + advice)
+	}
+	invalid := errors.New(response + " содержит некорректный массив references. " + advice)
 	decoder := json.NewDecoder(bytes.NewReader(result.References))
 	decoder.UseNumber()
 	var entries []map[string]any

@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -135,15 +134,62 @@ func TestQueryReferenceContract(t *testing.T) {
 		}
 	})
 
-	t.Run("EPF refuses before transport", func(t *testing.T) {
-		epf := onec.NewClient("http://example.test", "", "", onec.WithBaseSource(onec.BaseEPF))
-		epf.HTTPClient.Transport = tr
-		for i, tail := range []string{`"parameters":{"p":` + sampleQueryReference + `}`, `"include_references":true`} {
-			before := tr.calls
-			res, err := NewQueryHandler(epf)(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: []byte(fmt.Sprintf(`{"query":"SELECT 1",%s}`, tail))}})
-			if (err == nil && (res == nil || !res.IsError)) || tr.calls != before {
-				t.Errorf("EPF case %d reached HTTP or succeeded", i)
+	t.Run("EPF query references and old connector failures", func(t *testing.T) {
+		client := onec.NewClient("http://epf.invalid", "", "", onec.WithBaseSource(onec.BaseEPF))
+		client.HTTPClient.Transport = tr
+		handler := NewQueryHandler(client)
+		epfCall := func(args string) (*mcp.CallToolResult, error) {
+			return handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "execute_query", Arguments: []byte(args)}})
+		}
+		input := `{"query":"SELECT 1","parameters":{"p":` + sampleQueryReference + `,"doc":` + sampleDocumentReference + `,"n":9007199254740993,"frac":0.12345678901234567891,"arr":[9007199254740993]}}`
+		tr.status = 200
+		tr.response = strings.TrimSuffix(ordinary, "}") + `,"references":[]}`
+		before := tr.calls
+		res, err := epfCall(input)
+		if err != nil || res == nil || res.IsError || tr.calls != before+1 {
+			t.Errorf("valid typed EPF input did not succeed")
+		}
+		for _, want := range []string{"catalog_name", "document_name", `"n":9007199254740993`, `"frac":0.12345678901234567891`, `"arr":[9007199254740993]`} {
+			if !strings.Contains(tr.body, want) {
+				t.Errorf("EPF body lost %s", want)
 			}
+		}
+		if strings.Contains(tr.body, "include_references") {
+			t.Error("typed-input-only sent include_references")
+		}
+		withFlag := `{"query":"SELECT 1","include_references":true}`
+		tr.response = strings.TrimSuffix(ordinary, "}") + `,"references":[{"row":1,"column":1,"reference":` + sampleQueryReference + `},{"row":1,"column":2,"reference":` + sampleDocumentReference + `}]}`
+		before = tr.calls
+		res, err = epfCall(withFlag)
+		if err != nil || res == nil || res.IsError || tr.calls != before+1 {
+			t.Errorf("EPF flag did not succeed")
+		} else {
+			got := res.Content[0].(*mcp.TextContent).Text
+			if !strings.Contains(got, "```json") || !strings.Contains(got, "document_name") || !strings.Contains(got, "catalog_name") {
+				t.Error("EPF output sidecar absent")
+			}
+		}
+		if !strings.Contains(tr.body, `"include_references":true`) {
+			t.Error("EPF flag lost")
+		}
+		assertRefusal := func(args string, status int, response string) {
+			t.Helper()
+			tr.status, tr.response = status, response
+			before := tr.calls
+			res, err := epfCall(args)
+			text := failureText(t, res, err)
+			if tr.calls != before+1 || strings.Contains(text, "| A | D |") || !strings.Contains(text, "MCPConnector") || !strings.Contains(text, "сопряжение") || strings.Contains(text, "Обновите HTTP-обработчик") {
+				t.Errorf("EPF fallback must give its own upgrade advice, once: %s", text)
+			}
+		}
+		assertRefusal(withFlag, 200, ordinary)
+		assertRefusal(input, 200, strings.TrimSuffix(ordinary, "}")+`,"references":null}`)
+		assertRefusal(withFlag, 200, strings.TrimSuffix(ordinary, "}")+`,"references":[{"row":0,"column":1,"reference":`+sampleQueryReference+`}]}`)
+		assertRefusal(input, 400, `{"error":"native operation refused; check query syntax and native rights"}`)
+		tr.status, tr.response = 200, ordinary
+		res, err = epfCall(`{"query":"SELECT 1"}`)
+		if err != nil || res == nil || res.IsError || strings.Contains(tr.body, "include_references") {
+			t.Error("ordinary EPF recovery failed")
 		}
 	})
 }

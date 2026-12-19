@@ -322,14 +322,6 @@ func operationalSites() []operationalSite {
 			heading: headingQuery, wants: []string{oops, untrustedTextNotice, remedyQueryRejected},
 		},
 		{
-			name: "query references through EPF", site: `query.go "типизированные ссылки и include_references"`,
-			build: func(t *testing.T) mcp.ToolHandler {
-				return NewQueryHandler(onec.NewClient("http://example.test", "", "", onec.WithBaseSource(onec.BaseEPF)))
-			},
-			args:    `{"query":"SELECT 1","include_references":true}`,
-			heading: headingQuery, wants: []string{"EPF", "--base"},
-		},
-		{
 			name: "query references older rejection", site: `query.go queryReferenceFailure{err}`,
 			build:   func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(envelope1C(t, 400, oops)) },
 			args:    `{"query":"SELECT 1","include_references":true}`,
