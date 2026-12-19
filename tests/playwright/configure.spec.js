@@ -9508,7 +9508,18 @@ test("client management confirms removal and Enter checks without creating a rec
     expect(mutations).toEqual(["status", "add"]);
     expect(await readFile(config, "utf8")).toBe(withRecord);
     await remove.click();
+    const reduced = await dialog.evaluateHandle(node => {
+      const state = {};
+      matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
+        state.closed = !node.open && !node.getClientRects().length;
+      }, {once: true});
+      return state;
+    });
     await confirmation.getByRole("button", {name: "Отмена"}).click();
+    await page.emulateMedia({reducedMotion: "reduce"});
+    await expect.poll(() => reduced.jsonValue()).toEqual({closed: true});
+    await expect(remove).toBeFocused();
+    await page.emulateMedia({reducedMotion: "no-preference"});
     expect(mutations).toEqual(["status", "add"]);
     await remove.click();
     await confirmation.getByRole("button", {name: "Удалить", exact: true}).click();

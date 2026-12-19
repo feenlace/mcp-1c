@@ -680,6 +680,10 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .confirm-client { max-width: min(28rem, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--hairline); border-radius: 10px; color: var(--ink); background: var(--surface); }
 .confirm-client::backdrop { background: rgb(0 0 0 / 55%); }
 @supports (transition-behavior: allow-discrete) and (overlay: auto) and (interactivity: inert) {
+  @media (prefers-reduced-motion: reduce) {
+    /* The default transition-property: all can keep a closing dialog in the top layer. */
+    .confirm-client, .confirm-client::backdrop { transition: none; }
+  }
   @media (prefers-reduced-motion: no-preference) {
     .confirm-client, .confirm-client::backdrop {
       opacity: 0;
