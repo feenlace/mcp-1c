@@ -375,7 +375,6 @@ const startLead = quickStart?.querySelector("#start-lead");
 const startSource = quickStart?.querySelector("#start-source");
 const startChoices = quickStart?.querySelector("#start-choices");
 const startWork = quickStart?.querySelector("#start-work");
-const startAppPick = quickStart?.querySelector("#start-app-pick");
 const startPassport = quickStart?.querySelector("#start-passport");
 const startReturn = quickStart?.querySelector("#start-return");
 const startStepButtons = quickStart ? [...quickStart.querySelectorAll(".visit-step")] : [];
@@ -386,14 +385,12 @@ const draftState = document.querySelector("#draft-state");
 const draftHome = draftState.parentElement;
 const sourceConfirmation = document.querySelector("#source-confirmation");
 const startTitles = {http: "Подключение по адресу", epf: "Подключение через обработку", dump: "Выгрузка конфигурации"};
-const clientPanels = [...clientByKey].flatMap(([name, row]) => [
-  [name, row], [`ask-${name}`, clientGuides.get(row.querySelector("form"))],
-]);
+const clientPanels = [...clientByKey].map(([name, row]) => [`ask-${name}`, clientGuides.get(row.querySelector("form"))]);
 const startPanels = new Map([["http", connectionCard], ["epf", document.querySelector(".epf-card")],
-  ["dump", document.querySelector("#dump-content")], ...clientPanels].filter(([, element]) => element)
+  ["dump", document.querySelector("#dump-content")], ["clients", clients.parentElement], ...clientPanels].filter(([, element]) => element)
   .map(([name, element]) => [name, {element, home: element.parentElement, following: element.nextSibling}]));
 let startPanel;
-let startPanelWasOpen;
+let stepAnimation, hintAnimation;
 let editorContext = 0;
 const marketplace = document.querySelector("#connection-marketplace");
 const connectionAdvanced = document.querySelector("#connection-advanced");
@@ -448,7 +445,6 @@ function mountStartPanel(panel) {
   if (startPanel) {
     const {element, home, following} = startPanels.get(startPanel);
     home.insertBefore(element, following);
-    if (clientByKey.has(startPanel)) element.open = startPanelWasOpen;
   }
   if (startPanel === "http") {
     setPasswordVisible(false);
@@ -459,14 +455,7 @@ function mountStartPanel(panel) {
     resetExtensionCredentials();
   }
   startPanel = panel;
-  if (panel) {
-    const {element} = startPanels.get(panel);
-    startWork.append(element);
-    if (clientByKey.has(panel)) {
-      startPanelWasOpen = element.open;
-      openDisclosure(element);
-    }
-  }
+  if (panel) startWork.append(startPanels.get(panel).element);
   if (panel === "http") {
     resetExtensionCredentials();
     connectionAdvanced.lastElementChild.append(marketplace);
@@ -477,16 +466,21 @@ function mountStartPanel(panel) {
   return true;
 }
 
+function stopStepMotion() {
+  stepAnimation?.cancel();
+  hintAnimation?.cancel();
+}
+
 function renderStart() {
   if (!quickStart) return;
   const active = !quickStart.hidden;
   startSheet.dataset.source = startMethod || "";
   const verified = startMethod === "http" ? !afterCheck.hidden : startMethod === "epf" ? epfAccessReady() : dumpAccessReady();
   const clientForm = clientByKey.get(startClient).querySelector("form");
-  const canAsk = Boolean(verified && guidanceForClient(clientForm, startMethod === "dump").prompt);
-  const available = editorStopped || !startMethod ? 1 : !verified ? 2 : canAsk ? 4 : 3;
+  const canAsk = form => verified && Boolean(guidanceForClient(form, startMethod === "dump").prompt);
+  const available = editorStopped || !startMethod ? 1 : !verified ? 2 : canAsk(clientForm) ? 4 : 3;
   startStep = Math.min(startStep, available);
-  const mounted = mountStartPanel(active ? [undefined, startMethod, startClient, `ask-${startClient}`][startStep - 1] : undefined);
+  const mounted = mountStartPanel(active ? [undefined, startMethod, "clients", `ask-${startClient}`][startStep - 1] : undefined);
   for (const [source, next] of [["http", afterCheck], ["epf", document.querySelector("#epf-first-query")],
     ["dump", document.querySelector("#dump-first-query")]]) {
     const inStart = startPanel === source;
@@ -495,12 +489,8 @@ function renderStart() {
   }
   startLead.hidden = startStep !== 1;
   startChoices.hidden = startStep !== 1;
-  startAppPick.hidden = startStep !== 3;
-  for (const button of startAppPick.querySelectorAll("button")) {
-    button.setAttribute("aria-pressed", String(button.dataset.startClient === startClient));
-  }
   for (const form of clientForms) {
-    setActionBlock(form.querySelector("[data-start-client-next]"), active && startStep === 3 && form === clientForm && canAsk);
+    setActionBlock(form.querySelector("[data-start-client-next]"), active && startStep === 3 && canAsk(form));
   }
   startWork.hidden = startStep === 1;
   startReturn.hidden = startStep === 1;
@@ -534,9 +524,10 @@ function renderStart() {
     if (done) button.setAttribute("aria-label", `${button.querySelector(".b-label").textContent}, пройдено`);
     else button.removeAttribute("aria-label");
   });
-  if (Number(startSheet.dataset.step) !== startStep) {
+  if (!active || Number(startSheet.dataset.step) !== startStep) {
+    stopStepMotion();
     startSheet.dataset.step = startStep;
-    if (active && !reduceMotion.matches) startTask.animate([
+    if (active && !reduceMotion.matches) stepAnimation = startTask.animate([
       {opacity: 0.4, transform: "translateY(4px)"}, {opacity: 1, transform: "none"},
     ], {duration: 155, easing: "ease-out"});
   }
@@ -555,7 +546,7 @@ function visitStartStep(step, announce = false) {
   startTitle.focus({preventScroll: true});
   const hint = announce && startStep === 4 ? startWork.querySelector("[data-first-chat]") : null;
   if (hint) setText("#start-announcement", hint.textContent);
-  if (hint && !reduceMotion.matches) hint.animate([
+  if (hint && !reduceMotion.matches) hintAnimation = hint.animate([
     {backgroundColor: getComputedStyle(document.documentElement).getPropertyValue("--brand-soft")},
     {backgroundColor: "transparent"},
   ], {duration: 750, easing: "ease-out"});
@@ -571,14 +562,15 @@ function chooseStartStep(step) {
     return;
   }
   visitStartStep(step);
-  if (startStep === 3) refreshStartClient();
+  if (startStep === 3) refreshStartClients();
 }
 
 const clientRechecks = new WeakSet();
-function refreshStartClient() {
-  const clientForm = clientByKey.get(startClient).querySelector("form");
-  if (clientForm.dataset.working === "true") clientRechecks.add(clientForm);
-  else changeClient(clientForm, "status");
+function refreshStartClients() {
+  for (const form of clientForms) {
+    if (form.dataset.working === "true") clientRechecks.add(form);
+    else changeClient(form, "status");
+  }
 }
 
 addEventListener("settings-section-change", () => {
@@ -589,6 +581,7 @@ addEventListener("settings-section-change", () => {
 addEventListener("editor-stopped", () => { if (sourceConfirmation.open) sourceConfirmation.close("cancel"); });
 
 if (quickStart) {
+  reduceMotion.addEventListener("change", stopStepMotion);
   new ResizeObserver(refreshStartOffset).observe(startProgress);
   addEventListener("settings-section-change", ({detail: {section, fragment}}) => {
     if (fragment === "source-choices-title") startStep = 1;
@@ -596,7 +589,7 @@ if (quickStart) {
     if (returningToClient) startStep = 3;
     renderStart();
     if (section === quickStart) workspace.scrollTop = 0;
-    if (returningToClient && startStep === 3) refreshStartClient();
+    if (returningToClient && startStep === 3) refreshStartClients();
   });
   addEventListener("dump-readiness", renderStart);
   for (const button of startStepButtons) button.addEventListener("click", () => chooseStartStep(Number(button.dataset.startStep)));
@@ -605,13 +598,17 @@ if (quickStart) {
     visitStartStep(2);
   });
   for (const button of document.querySelectorAll("[data-start-app]")) button.addEventListener("click", () => chooseStartStep(3));
-  for (const button of startAppPick.querySelectorAll("button")) button.addEventListener("click", () => {
-    if (startClient === button.dataset.startClient) return;
-    startClient = button.dataset.startClient;
-    renderStart();
-    refreshStartClient();
-  });
-  for (const next of document.querySelectorAll("[data-start-client-next] button")) next.addEventListener("click", () => chooseStartStep(4));
+  for (const [key, row] of clientByKey) {
+    row.addEventListener("focusin", () => {
+      if (startPanel !== "clients" || startClient === key) return;
+      startClient = key;
+      renderStart();
+    });
+    row.querySelector("[data-start-client-next] button").addEventListener("click", () => {
+      startClient = key;
+      chooseStartStep(4);
+    });
+  }
   for (const link of document.querySelectorAll("[data-start-route]")) link.addEventListener("click", event => {
     if (!quickStart.contains(link) || !plainSettingsClick(event)) return;
     event.preventDefault();
@@ -682,7 +679,7 @@ function renderFirstChat() {
         guide.querySelector("[data-copy-prompt-status]").hidden = true;
       }
       quote.hidden = guide.querySelector("[data-copy-prompt]").hidden = !guidance.prompt;
-      guide.hidden = !guidance.text || (clientByKey.has(startPanel) && startWork.contains(clientForm));
+      guide.hidden = !guidance.text || startPanel === "clients";
     };
     if (inStart) render();
     else updateFeedback(guide.parentElement, render);
@@ -771,7 +768,13 @@ function registrationHeading(view, action) {
   return "Требуется проверка";
 }
 
+const registrationMotion = new Map();
+reduceMotion.addEventListener("change", () => {
+  for (const effect of registrationMotion.values()) effect.cancel();
+});
+
 function showRegistration(clientForm, message, text, nameError = false) {
+  registrationMotion.get(message)?.cancel();
   message.hidden = nameError && clientForm.closest("[data-client]").open;
   if (nameError) message.setAttribute("aria-live", "off");
   else message.removeAttribute("aria-live");
@@ -782,8 +785,10 @@ async function changeClient(clientForm, action, explicit = false) {
   if (editorStopped || clientForm.dataset.working === "true") return;
   const origin = document.activeElement;
   const context = editorContext;
+  const source = latestOverview?.SourceRevision;
   const row = clientForm.closest("[data-client]");
   const client = row.dataset.client;
+  if (explicit && startPanel === "clients") startClient = client;
   const name = clientForm.elements.name.value;
   const endpoint = clients.dataset.endpoint;
   const message = row.querySelector("[data-registration]");
@@ -883,11 +888,14 @@ async function changeClient(clientForm, action, explicit = false) {
     clientForm.dataset.suitable = String(Registration.Suitable === true && clients.dataset.ready === "true");
     renderFirstChat();
     renderStart();
-    if (explicit && context === editorContext && startPanel === client && client === startClient &&
+    if (explicit && context === editorContext && source === latestOverview?.SourceRevision &&
+        startPanel === "clients" && client === startClient &&
         action !== "remove" && guidanceForClient(clientForm, startMethod === "dump").prompt) {
       visitStartStep(4, true);
     } else if (explicit && action === "status" && !Registration.NameError && here() && !reduceMotion.matches) {
-      message.animate([{backgroundColor: "var(--brand-soft)"}, {backgroundColor: "transparent"}], {duration: 500, easing: "ease-out"});
+      registrationMotion.set(message, message.animate([
+        {backgroundColor: "var(--brand-soft)"}, {backgroundColor: "transparent"},
+      ], {duration: 500, easing: "ease-out"}));
     }
   } catch (failure) {
     if (clientRechecks.has(clientForm)) return;

@@ -110,7 +110,7 @@
               <span class="b-index" aria-hidden="true">2</span><span class="b-step-text"><strong class="b-label">Проверка доступа</strong><span class="b-caption">Ответ от базы или чтение файлов</span></span>
             </button></li>
             <li class="b-step"><button class="visit-step" type="button" data-start-step="3" disabled>
-              <span class="b-index" aria-hidden="true">3</span><span class="b-step-text"><strong class="b-label">Приложение</strong><span class="b-caption">Codex или Claude Code</span></span>
+              <span class="b-index" aria-hidden="true">3</span><span class="b-step-text"><strong class="b-label">Приложение</strong><span class="b-caption">Настройка клиента</span></span>
             </button></li>
             <li class="b-step"><button class="visit-step" type="button" data-start-step="4" disabled>
               <span class="b-index" aria-hidden="true">4</span><span class="b-step-text"><strong class="b-label">Первый вопрос</strong><span class="b-caption">Ответ в чате</span></span>
@@ -120,7 +120,7 @@
         <div class="b-task">
           <header class="b-heading" id="source-choices-title" tabindex="-1" data-section-target>
             <div class="b-title"><h1 id="start-title" tabindex="-1">Как подключиться к 1С?</h1></div>
-            <p id="start-lead">MCP свяжет 1С с чатом в Codex или Claude Code. Выберите, что у вас есть.</p>
+            <p id="start-lead">MCP свяжет 1С с вашим приложением. Выберите, что у вас есть.</p>
           </header>
           <div class="source-facts" id="start-source" hidden>
             <strong id="start-source-label"></strong>
@@ -139,10 +139,6 @@
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6m-2-2 2 2 2-2"/></svg>
               <span><strong>Есть папка с выгрузкой</strong><small>Изучайте структуру и код конфигурации без подключения к базе.</small></span>
             </button>
-          </div>
-          <div class="app-pick" id="start-app-pick" role="group" aria-label="Приложение" hidden>
-            <button type="button" data-start-client="codex" aria-pressed="true">Codex</button>
-            <button type="button" data-start-client="claude" aria-pressed="false">Claude Code</button>
           </div>
           <div id="start-work" hidden></div>
           <p id="start-passport" class="hint" role="status" hidden></p>
@@ -711,13 +707,13 @@
 
 {{define "clients"}}
     <section id="clients" aria-labelledby="clients-title" {{if ne .Section "clients"}}hidden{{end}}>
-    <div class="card client-panel">
-      <div id="client-list" class="clients" data-section-home="clients" data-ready="{{.Overview.Ready}}" data-endpoint="{{.Overview.Endpoint}}">
+    <div class="card client-panel" data-section-home="clients">
+      <div id="client-list" class="clients" data-ready="{{.Overview.Ready}}" data-endpoint="{{.Overview.Endpoint}}">
         <div class="client-head">
           <h1 id="clients-title" tabindex="-1">Клиенты</h1>
           <p class="client-lead">Выберите приложение, в котором будете задавать вопросы о 1С.</p>
-          {{if .ClientChangeNotice}}<p class="hint">{{.ClientChangeNotice}}</p>{{end}}
         </div>
+        {{if .ClientChangeNotice}}<p class="hint">{{.ClientChangeNotice}}</p>{{end}}
         {{range .Overview.Clients}}{{if .Key}}
         <details class="client disclosure" data-client="{{.Key}}">
           <summary class="client-line client-toggle" aria-expanded="false" aria-controls="client-content-{{.Key}}">

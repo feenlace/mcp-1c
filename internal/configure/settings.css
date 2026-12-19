@@ -704,8 +704,8 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .client-options { margin-top: 20px; }
 .client-options > :not(:first-child, #codex-switch) { margin-top: 10px; }
 #codex-switch-result { margin: 0 0 10px; }
-#clients :is(.service-instructions, #stdio-export) { margin-top: 12px; }
-#clients :is(#mcp-manual, #mcp-support-unavailable, #stdio-export > .stdio-body) { padding: var(--client-inset); }
+.client-panel :is(.service-instructions, #stdio-export) { margin-top: 12px; }
+.client-panel :is(#mcp-manual, #mcp-support-unavailable, #stdio-export > .stdio-body) { padding: var(--client-inset); }
 .stdio-body { padding: 12px; }
 .stdio-body fieldset { border: 0; margin: 0; min-width: 0; padding: 0; }
 .stdio-body > p:first-child { margin: 0 0 12px; }
@@ -993,7 +993,6 @@ body:has(#start) .workspace > .version-footer a { padding-block: 2px; }
 .b-task .choice small { margin-top: 3px; font-size: 14px; color: var(--ink-muted); }
 .b-task .client-guide h3 { display: none; }
 .b-task .client-guide [data-first-chat] { border-radius: 7px; }
-.b-task .client.disclosure { margin-top: 0; }
 .b-task .mobile-return { display: none; }
 .b-task .mobile-return .button { padding-inline: 8px; }
 
@@ -1133,7 +1132,7 @@ body:has(#start) :is(
   #dump #dump-advanced > .dump-advanced,
   #dump #project-options > .project-body
 ) { padding: var(--card-inset); }
-body:has(#start) :is(#clients .client-panel, .epf-card, #start-work .dump-status-card) { background: transparent; }
+body:has(#start) :is(.client-panel, .epf-card, #start-work .dump-status-card) { background: transparent; }
 #dump-content .a-options { display: grid; gap: 12px; }
 #dump-content .a-options > details { margin: 0; }
 #start-work #dump-content { grid-template-columns: minmax(0, 1fr); gap: 16px; }
@@ -1149,35 +1148,10 @@ body:has(#start) :is(#clients .client-panel, .epf-card, #start-work .dump-status
 .client-lead { color: var(--ink-muted); }
 .client-manual-body pre { max-height: 18rem; overflow: auto; }
 .client-next { margin-block: 12px 0; }
-.app-pick {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid var(--input-border);
-  border-radius: 7px;
-  background: var(--surface);
-}
-.app-pick button {
-  min-height: 42px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink-muted);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.app-pick button:hover { color: var(--brand-text); }
-.app-pick [aria-pressed="true"] {
-  background: var(--brand-soft);
-  color: var(--brand-text);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-text) 36%, transparent);
-}
-body:has(#start) #clients .client-panel { display: block; }
-body:has(#start) #clients .clients { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-body:has(#start) #clients .client-aside {
+#start-work .client-head { display: none; }
+body:has(#start) .client-panel { display: block; }
+body:has(#start) .clients { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+body:has(#start) .client-aside {
   grid-area: auto;
   padding: var(--client-inset);
   border: 1px solid var(--hairline);
@@ -1185,10 +1159,10 @@ body:has(#start) #clients .client-aside {
   background: var(--surface);
 }
 .client-aside .client:last-child { padding-bottom: 0; }
-#clients, .client.disclosure { --client-inset: clamp(15px, 3vw, 24px); }
+.client-panel { --client-inset: clamp(15px, 3vw, 24px); }
 .client.disclosure { padding: 0; background: var(--surface); }
 .client.disclosure > summary { background: var(--surface); }
 .client.disclosure[open] > summary { box-shadow: 0 1px 0 var(--hairline); }
-body:has(#start) #clients .client-head { margin: 0; }
-body:has(#start) #clients .client.disclosure { margin-top: 0; }
-.workspace:has(#clients:not([hidden])) { overflow-anchor: none; }
+body:has(#start) .client-head { margin: 0; }
+body:has(#start) .client.disclosure { margin-top: 0; }
+.workspace:has(#clients:not([hidden]), #start-work .client-panel) { overflow-anchor: none; }

@@ -790,7 +790,13 @@ test("quick start advances only after the saved HTTP check", async ({page}) => {
     await openSection(page, "start");
     await next.click();
     await expect(current).toContainText("Приложение");
+    await expect(page.locator("#start .client-toggle")).toHaveCount(2);
+    await expandClient(page.locator('#start [data-client="codex"]'));
     await expect(page.locator("#client-codex")).toBeVisible();
+    await openSection(page, "clients");
+    await expect(page.locator("#clients #client-codex")).toBeVisible();
+    await page.goBack();
+    await expect(page.locator("#start #client-codex")).toBeVisible();
     await progress.getByRole("button", {name: "Проверка доступа, пройдено"}).click();
     await expect(next).toBeVisible();
     await page.reload();
@@ -1052,13 +1058,63 @@ test("quick start opens a real first question for the selected client", async ({
     await start.getByRole("button", {name: "Подключить выгрузку", exact: true}).click();
     await start.getByRole("button", {name: "Выбрать приложение"}).click();
     await expect(current).toContainText("Приложение");
-    const apps = start.getByRole("group", {name: "Приложение"});
-    await expect(apps.getByRole("button", {name: "Codex", exact: true})).toHaveAttribute("aria-pressed", "true");
-    const claudeChoice = apps.getByRole("button", {name: "Claude Code", exact: true});
-    await expect(claudeChoice).toBeVisible();
-
-    const endpoint = await page.locator("#client-list").getAttribute("data-endpoint");
-    const codexRow = start.locator('[data-client="codex"]');
+    expect(await start.evaluate(step => ({
+      tabs: step.querySelectorAll("[data-start-client]").length,
+      visible: [...step.querySelectorAll(".client-toggle")].filter(s => s.getClientRects().length).map(s => s.parentElement.dataset.client),
+    }))).toEqual({tabs: 0, visible: ["codex", "claude"]});
+    const panel = start.locator(".client-panel");
+    const endpoint = await panel.locator("#client-list").getAttribute("data-endpoint");
+    const codexRow = panel.locator('[data-client="codex"]');
+    const claudeRow = panel.locator('[data-client="claude"]');
+    for (const [row, status, style] of [[codexRow, "Требуется проверка", /button-secondary/], [claudeRow, "Записи нет", /button-primary/]]) {
+      await expect(row.locator("form")).toBeHidden();
+      await expect(row.locator("[data-registration]")).toHaveText(status);
+      await expect(row.locator("[value=add]")).toHaveClass(style);
+      await expect(row.locator("[value=add]")).toBeEnabled();
+    }
+    await expect(panel.locator("#client-source-facts")).toBeVisible();
+    await expect(panel.locator(".client-other")).toBeVisible();
+    await expect(panel.locator("[data-first-guide]:visible")).toHaveCount(0);
+    for (const colorScheme of ["dark", "light"]) {
+      await page.emulateMedia({colorScheme});
+      await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+      for (const width of [1280, 320, 390]) {
+        await page.setViewportSize({width, height: 844});
+        expect(await start.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+        await page.screenshot({path: testInfo.outputPath(`wizard-clients-${width}-${colorScheme}.png`)});
+      }
+    }
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true, value: {
+      writeText: async text => { window.stageClipboard = text; },
+    }}));
+    await panel.locator(".service-instructions > summary").press("Enter");
+    await expect(panel.locator("#mcp-format option")).toHaveCount(11);
+    await panel.locator("#mcp-format").selectOption("zcode");
+    await expect(panel.locator("#mcp-entry")).toContainText(endpoint);
+    await panel.locator("#mcp-copy").click();
+    expect(await page.evaluate(() => window.stageClipboard)).toBe(await panel.locator("#mcp-entry").textContent());
+    await panel.locator(".service-instructions > summary").press("Space");
+    let loads = 0;
+    page.on("request", r => { if (r.method() === "GET" && r.url().endsWith("/stdio-export")) loads++; });
+    const sharedPanel = await panel.elementHandle();
+    await panel.locator("#stdio-export > summary").press("Enter");
+    await expect(panel.locator("#stdio-client")).toBeEnabled();
+    await panel.locator("#stdio-source").selectOption("offline");
+    await panel.locator("#stdio-use-dump").check();
+    expect(loads).toBe(1);
+    await openSection(page, "clients");
+    await expect(page.locator("#clients #stdio-client")).toBeEnabled();
+    expect(await sharedPanel.evaluate(node => node === document.querySelector("#clients .client-panel"))).toBe(true);
+    expect(loads).toBe(2);
+    await page.goBack();
+    await expect(panel.locator("#stdio-client")).toBeEnabled();
+    expect(await sharedPanel.evaluate(node => node === document.querySelector("#start .client-panel"))).toBe(true);
+    expect(loads).toBe(3);
+    await expect(panel.locator("#stdio-source")).toHaveValue("offline");
+    await expect(panel.locator("#stdio-use-dump")).toBeChecked();
+    await expect(panel.locator("#stdio-dump-path")).toHaveText(folder);
+    await panel.locator("#stdio-export > summary").press("Space");
+    await expandClient(codexRow);
     const checkDisclosure = async row => {
       const summary = row.locator(":scope > summary");
       const form = row.locator("form");
@@ -1101,15 +1157,24 @@ url = "${endpoint}"`;
     await expectGap(manual, "pre", "[data-copy-manual]", 8);
     await expect(page.locator(".action-toast").filter({hasText: "Запись клиента проверена"})).toHaveCount(0);
 
-    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true, value: {
-      writeText: async text => { window.stageClipboard = text; },
-    }}));
     await manual.getByRole("button", {name: "Скопировать запись"}).click();
     await expectCopyNotice(page, manual.locator("[data-copy-manual-status]"), "Запись скопирована.");
     expect(await page.evaluate(() => window.stageClipboard)).toBe(toml);
     const codexConfig = join(codex, "config.toml");
     await writeFile(join(bins, "codex"), "#!/bin/sh\nexit 9\n", {mode: 0o700});
     await writeFile(codexConfig, toml + "\n", {mode: 0o600});
+    const lateStatus = await holdBrowserReply(page, "client");
+    try {
+      await check.click();
+      await expect(codexRow.locator("[data-registration]")).toHaveText("Проверяем запись клиента…");
+      await claudeRow.locator(".client-toggle").focus();
+    } finally {
+      await lateStatus.evaluate(done => done());
+      await lateStatus.dispose();
+    }
+    await expect(codexRow.locator("[data-start-client-next] button")).toBeVisible();
+    await expect(current).toContainText("Приложение");
+    await expect(claudeRow.locator(".client-toggle")).toBeFocused();
     await check.click();
     await expect(current).toContainText("Первый вопрос");
 
@@ -1154,9 +1219,8 @@ url = "${endpoint}"`;
     await expect(start.locator("[data-copy-prompt-status]")).toBeHidden();
 
     await start.getByRole("button", {name: "Приложение, пройдено"}).click();
-    await expect(start.getByRole("button", {name: "К первому вопросу"})).toBeVisible();
-    await claudeChoice.click();
-    const claudeRow = start.locator('[data-client="claude"]');
+    await expect(codexRow.getByRole("button", {name: "К первому вопросу"})).toBeVisible();
+    await expandClient(claudeRow);
     const claudeMarker = await checkDisclosure(claudeRow);
     expect({codexMarker, claudeMarker}).toEqual({codexMarker: true, claudeMarker: true});
     const claudeCheck = claudeRow.getByRole("button", {name: "Проверить запись"});
@@ -1164,7 +1228,7 @@ url = "${endpoint}"`;
     await claudeCheck.scrollIntoViewIfNeeded();
     await expect(claudeCheck).toBeInViewport({ratio: 1});
     await page.screenshot({path: testInfo.outputPath("wizard-app-390.png")});
-    await expect(claudeChoice).toHaveAttribute("aria-pressed", "true");
+    await expect(codexRow.locator("form")).toBeVisible();
     await expect(claudeRow.getByRole("button", {name: "Проверить запись"})).toBeEnabled();
     await writeFile(join(bins, "claude"), "#!/bin/sh\nexit 9\n", {mode: 0o700});
     await claudeRow.getByRole("button", {name: "Настроить Claude Code"}).click();
@@ -1183,9 +1247,20 @@ url = "${endpoint}"`;
     });
     expect(await readFile(codexConfig, "utf8")).toBe(toml + "\n");
 
+    for (const [row, client] of [[codexRow, "Codex"], [claudeRow, "Claude Code"]]) {
+      await start.getByRole("button", {name: "Приложение, пройдено"}).click();
+      await expect(panel.locator("[data-start-client-next] button:visible")).toHaveCount(2);
+      await expect(panel.locator("[data-first-guide]:visible")).toHaveCount(0);
+      await row.getByRole("button", {name: "К первому вопросу"}).click();
+      await expect(current).toContainText("Первый вопрос");
+      await expect(start.locator("[data-first-chat]")).toContainText(`новый чат в ${client}`);
+      await expect(prompt).toContainText("XML-выгрузке");
+    }
     await openSection(page, "clients");
     await expect(page.locator('#clients [data-client="claude"]')).toHaveCount(1);
     await page.locator("#clients .service-instructions summary").click();
+    await expect(page.locator("#clients #mcp-format")).toHaveValue("zcode");
+    await page.locator("#clients #mcp-format").selectOption("address");
     const endpointGuide = page.locator("#mcp-support-endpoint");
     await expect.soft(endpointGuide.locator("p")).toHaveText(["Для подключения по Streamable HTTP укажите этот адрес в клиенте."]);
     await expect(endpointGuide.locator("p")).toBeVisible();
@@ -1206,13 +1281,13 @@ url = "${endpoint}"`;
       await rm(join(claude, ".claude.json"));
       await openSection(page, "start");
       await expect(current).toContainText("Приложение");
-      await expect(start.getByRole("button", {name: "К первому вопросу"})).toBeHidden();
+      await expect(claudeRow.getByRole("button", {name: "К первому вопросу"})).toBeHidden();
     } finally {
       await waiting.evaluate(done => done());
       await waiting.dispose();
     }
     await expect(claudeRow.locator("[data-registration]")).toHaveText("Записи нет");
-    await expect(start.getByRole("button", {name: "К первому вопросу"})).toBeHidden();
+    await expect(claudeRow.getByRole("button", {name: "К первому вопросу"})).toBeHidden();
   } finally {
     if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
@@ -1320,7 +1395,7 @@ test("explicit first question rechecks a record removed in the other settings ta
     await start.locator("#dump-path").fill(folder);
     await clickSourceAction(start.getByRole("button", {name: "Подключить выгрузку", exact: true}));
     await start.getByRole("button", {name: "Выбрать приложение"}).click();
-    await start.getByRole("button", {name: "Claude Code", exact: true}).click();
+    await expandClient(start.locator('[data-client="claude"]'));
     peer = await context.newPage();
     await openEditor(peer, editor.launcher, editor.app);
     await openSection(peer, "clients");
@@ -1348,7 +1423,7 @@ test("explicit first question rechecks a record removed in the other settings ta
       await expect(current).toContainText("Приложение");
       await expect(start.locator('[data-client="claude"] [data-registration]')).toHaveText("Записи нет");
       await expect(add).toBeVisible();
-      await expect(start.locator("[data-first-prompt]")).toBeHidden();
+      await expect(start.locator("[data-first-prompt]:visible")).toHaveCount(0);
     }
   } finally {
     if (peer) await peer.close();
@@ -7801,6 +7876,15 @@ test("switch EPF in two tabs and display only a current one-time code", async ({
     await expect(issue(page)).toBeDisabled();
     const pairedView = await (await page.request.get(new URL("overview", page.url()).href)).text();
     expect(!pairedView.includes(session) && !pairedView.includes(issued.Value)).toBe(true);
+    await openSection(page, "start");
+    await page.locator('#start [data-start-source="epf"]').click();
+    await page.locator("#start #epf-first-query [data-start-app]").click();
+    await expect(page.locator("#start .client-toggle")).toHaveCount(2);
+    await openSection(page, "clients");
+    await expect(page.locator("#clients .client-toggle")).toHaveCount(2);
+    await openSection(page, "start");
+    await expect(page.locator("#start .client-toggle")).toHaveCount(2);
+    await openSection(page, "epf");
     await openSection(other, "dump");
     const mixedDump = await dumpFixture(home, "Синтетическая выгрузка EPF", 0);
     await other.locator("#dump-path").fill(mixedDump);

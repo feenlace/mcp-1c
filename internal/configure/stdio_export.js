@@ -106,23 +106,25 @@ async function loadOptions() {
   }
 }
 
-disclosure.addEventListener("toggle", () => {
-  if (editorStopped) return;
-  if (!disclosure.open) {
+// A panel move can deliver start-panel-change inside settings-section-change.
+let visibleSection;
+function syncVisibility() {
+  const section = settingsContentVisible(disclosure) ? disclosure.closest("main > section") : null;
+  if (editorStopped || visibleSection === section) return;
+  visibleSection = section;
+  if (!section) {
     revision++;
     copyStatus.hidden = true;
     return;
   }
   showError("");
   loadOptions();
-});
+}
 
-addEventListener("settings-section-change", ({detail: {section}}) => {
-  if (disclosure.open && section.id === "clients") {
-    showError("");
-    loadOptions();
-  }
-});
+// The browser may coalesce toggle events when the user closes and reopens quickly.
+new MutationObserver(syncVisibility).observe(disclosure, {attributeFilter: ["open"]});
+addEventListener("settings-section-change", syncVisibility);
+addEventListener("start-panel-change", syncVisibility);
 
 function savedOptionsChanged() {
   if (editorStopped) return;
