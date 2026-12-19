@@ -1049,7 +1049,7 @@ func TestIntegration_QueryReferences(t *testing.T) {
 			continue
 		}
 		schema, _ := json.Marshal(tool.InputSchema)
-		for _, want := range []string{"include_references", "catalog_name", "document_name", "Склад.Наименование"} {
+		for _, want := range []string{"include_references", "catalog_name", "document_name", "Склад.Наименование", "Даже корректная ссылка другого типа может дать пустую выборку.", "тип сравниваемого поля в get_object_structure", "справочника, допустимого для поля organization.field"} {
 			if !strings.Contains(string(schema), want) {
 				t.Errorf("missing %s from tool schema", want)
 			}
@@ -1064,7 +1064,14 @@ func TestIntegration_QueryReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := prompt.Messages[0].Content.(*mcp.TextContent).Text
-	for _, want := range []string{"include_references", "Склад.Наименование", "organization.reference", "ЗНАЧЕНИЕ()"} {
+	for _, want := range []string{
+		"include_references", "Склад.Наименование", "organization.reference", "ЗНАЧЕНИЕ()",
+		"ВЫБРАТЬ Ссылка, Наименование ИЗ Справочник.Склады",
+		"ВЫБРАТЬ Ссылка, Номер, Дата ИЗ Документ.РеализацияТоваровУслуг",
+		"reference именно из Справочник.Склады",
+		"тип которого допускает поле organization.field",
+		"Даже корректная ссылка другого типа может дать пустую выборку.",
+	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("prompt missing %s", want)
 		}
