@@ -13192,6 +13192,36 @@ test("stdio and project SHA copy the displayed value and ignore replaced results
     await root.fill("another.xml");
     await expect(digest).toBeHidden();
     await release(shaStatus, shaMessage);
+
+    await page.emulateMedia({reducedMotion: "no-preference"});
+    await root.fill(manifest);
+    const result = page.locator("#project-inspection-result");
+    const copy = page.getByRole("button", {name: "Скопировать SHA-256"});
+    await expect(shaStatus).toHaveAttribute("role", "status");
+    // Hold the opening halfway so Playwright can click the visible button even on a slow runner.
+    await result.evaluate(node => {
+      window.valueCopyMode = "reject";
+      const opening = new MutationObserver(() => {
+        opening.disconnect();
+        const resize = node.parentElement.getAnimations().find(a => a.effect.getKeyframes()[0].height);
+        resize.pause();
+        resize.currentTime = resize.effect.getTiming().duration / 2;
+      });
+      opening.observe(node, {attributes: true, attributeFilter: ["hidden"]});
+    });
+    for (const early of [true, false]) {
+      await page.getByRole("button", {name: "Проверить исходники"}).click();
+      await expect(digest).toHaveText(/^[0-9a-f]{64}$/);
+      if (early) await expect(result.locator("..")).toHaveClass(/resizing/);
+      else await expect(page.locator("#project-options .resizing")).toHaveCount(0);
+      const movement = await trackActionOffset(copy, "#project-inspection-result");
+      await copy.click();
+      if (early) await result.evaluate(node => node.parentElement.getAnimations().filter(a => a.playState === "paused").forEach(a => a.play()));
+      await expect(shaStatus).toHaveText("Скопируйте SHA-256 с клавиатуры.");
+      await expect(copy).toBeFocused();
+      expect(await page.evaluate(() => getSelection().toString())).toBe(await digest.textContent());
+      await movement();
+    }
   } finally {
     if (editor) await stopEditor(editor.app);
     await rm(home, {recursive: true, force: true});
