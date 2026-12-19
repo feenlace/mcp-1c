@@ -390,6 +390,16 @@ export function fragmentID(hash) {
 }
 const settingsRoot = document.querySelector('meta[name="mcp-settings-routes"]')?.content;
 let displayedAddress;
+let displayedSection;
+let sectionAnimation;
+
+function stopSectionAnimation() {
+  sectionAnimation?.cancel();
+  sectionAnimation = undefined;
+}
+
+motion.addEventListener("change", stopSectionAnimation);
+addEventListener("pagehide", stopSectionAnimation);
 
 export function settingsHref(section, fragment = "") {
   return settingsRoot ? settingsRoot + section + fragment : fragment || "#" + section;
@@ -429,6 +439,9 @@ function showSection(focus) {
   }
 
   showMenu(false);
+  const changed = displayedSection && displayedSection !== activeSection;
+  if (changed) stopSectionAnimation();
+  displayedSection = activeSection;
   if (!settingsRoot || displayedAddress !== location.href) {
     displayedAddress = location.href;
     for (const section of sections) section.hidden = section !== activeSection;
@@ -439,10 +452,16 @@ function showSection(focus) {
     }
     dispatchEvent(new CustomEvent("settings-section-change", {detail: {section: activeSection, target: sectionTarget, fragment: id}}));
   }
+  if (displayedSection !== activeSection) return;
   for (let details = sectionTarget?.closest("details"); details; details = details.parentElement.closest("details")) {
     if (!details.open) openDisclosure(details);
   }
   if (focus) (sectionTarget ?? document.getElementById(activeSection.getAttribute("aria-labelledby"))).focus();
+  if (changed && displayedSection === activeSection && !sectionAnimation && motion.matches && activeSection.getClientRects().length &&
+      CSS.registerProperty && activeSection.animate) {
+    sectionAnimation = activeSection.animate([{"--section-opacity": .94}, {"--section-opacity": 1}],
+      {duration: 160, easing: "ease-out"});
+  }
 }
 
 export function navigateSettings(href, focus = true) {

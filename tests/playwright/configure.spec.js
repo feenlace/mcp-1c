@@ -103,6 +103,74 @@ async function openEditor(page, launcher, app, startPage = false) {
   return receipt;
 }
 
+test("section navigation reveals just the incoming content and respects reduced motion", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-section-motion-"));
+  let editor;
+  try {
+    editor = await startEditor(home);
+    await page.emulateMedia({reducedMotion: "no-preference"});
+    await page.goto(new URL("/clients", editor.launcher).href);
+    const active = page.locator("main > section:not([hidden])");
+    const links = page.locator("#sections a");
+    const service = links.filter({hasText: "Служба MCP"});
+    const clients = links.filter({hasText: "Клиенты"});
+    const moving = () => active.evaluate(section => section.getAnimations().length);
+    await expect(active).toHaveId("clients");
+    expect(await moving()).toBe(0);
+    const visit = async (id, action) => {
+      const sample = await page.evaluateHandle(id => {
+        const section = document.getElementById(id);
+        const body = section.querySelector(".overview, .client");
+        const frames = [];
+        const observe = () => {
+          frames.push(Number(getComputedStyle(body).opacity));
+          if (section.getAnimations().length) requestAnimationFrame(observe);
+        };
+        window.addEventListener("settings-section-change", () => requestAnimationFrame(observe), {once: true});
+        return frames;
+      }, id);
+      await action();
+      await expect(active).toHaveId(id);
+      await expect(active.locator("h1")).toBeFocused();
+      await expect(page.locator("#sections a[aria-current]")).toHaveAttribute("href", "/" + id);
+      await expect.poll(moving).toBe(0);
+      const frames = await sample.jsonValue();
+      await sample.dispose();
+      expect(frames.some(value => value > 0 && value < 1)).toBe(true);
+      expect(frames.at(-1)).toBe(1);
+    };
+    await visit("service", () => service.click());
+    await visit("clients", () => clients.press("Enter"));
+    await visit("service", () => page.goBack());
+    await visit("clients", () => page.goForward());
+    await clients.click();
+    expect(await moving()).toBe(0);
+    const interrupted = await service.evaluateHandle(link => {
+      const section = document.getElementById("service");
+      const menu = document.getElementById("sections");
+      const frames = [];
+      matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
+        frames.push([section.getAnimations().length, menu.getAnimations({subtree: true}).length,
+          Number(getComputedStyle(section.querySelector(".overview")).opacity)]);
+      }, {once: true});
+      link.click();
+      return {running: section.getAnimations().length, frames};
+    });
+    expect(await interrupted.evaluate(s => s.running)).toBe(1);
+    await page.emulateMedia({reducedMotion: "reduce"});
+    await expect.poll(() => interrupted.evaluate(s => s.frames)).toEqual([[0, 0, 1]]);
+    await interrupted.dispose();
+    await clients.press("Enter");
+    await expect(active).toHaveId("clients");
+    expect(await moving()).toBe(0);
+    await page.emulateMedia({reducedMotion: "no-preference"});
+    expect(await moving()).toBe(0);
+  } finally {
+    if (editor) await stopEditor(editor.app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
 test("standalone direct routes open selected documents and follow browser history", async ({page}) => {
   const home = await mkdtemp(join(tmpdir(), "mcp-clean-direct-routes-"));
   let editor;
@@ -716,12 +784,16 @@ test("quick start and the working sections share EPF and dump forms", async ({pa
     await expect(page.locator("#epf")).toBeHidden();
     await openSection(page, "epf");
     await expect(page.locator("#epf #epf-toggle")).toBeVisible();
+    await expect(page.locator("#epf > header p")).toHaveCount(0);
+    await expect(page.locator("#epf .epf-instructions li").first()).toContainText("При удалённом рабочем столе используйте тот же удалённый сеанс.");
     await openSection(page, "start");
     await expect(start.locator("#epf-toggle")).toBeVisible();
     await start.locator('[data-start-step="1"]').click();
     await sources.getByRole("button", {name: /Есть папка с выгрузкой/}).click();
     await expect(startLink).toHaveAttribute("aria-current", "page");
     await expect(start.locator("#dump-form")).toBeVisible();
+    await expect(start.locator('[data-choose-folder="dump-path"]')).toBeVisible();
+    await expect(start.locator("#dump-path")).toHaveAccessibleDescription(/^Можно вставить полный путь\. В Конфигураторе/);
     const folder = await dumpFixture(home, "WizardXML", 0);
     await page.locator("#dump-path").fill(folder);
     await page.locator("#dump-mode").selectOption("epf");
@@ -732,6 +804,7 @@ test("quick start and the working sections share EPF and dump forms", async ({pa
     await start.locator("#project-root").fill(folder);
     await openSection(page, "dump");
     await expect(page.locator("#dump #dump-form")).toBeVisible();
+    await expect(page.locator("#dump > header p")).toHaveText("MCP использует выгрузку для поиска по структуре и коду конфигурации 1С.");
     await expect(page.locator("#dump-path")).toHaveValue(folder);
     await expect(page.locator("#dump-mode")).toHaveValue("epf");
     await expect(page.locator("#dump-cache-directory")).toHaveValue(cache);
@@ -3527,6 +3600,11 @@ for (const fresh of [true, false]) test(fresh ? "choose every unsaved chat sourc
         await expect(method.getByRole("link").nth(index)).toBeFocused();
         await page.keyboard.press("Enter");
         await expect(page.locator(target)).toBeFocused();
+        if (target === "#dump h1") {
+          expect(new URL(page.url()).pathname).toBe("/chat/dump");
+          await expect(page.locator("#start, [data-choose-folder='dump-path']")).toHaveCount(0);
+          await expect(page.locator("#dump-path")).toHaveAccessibleDescription(/^Вставьте полный путь к папке с выгрузкой\. В Конфигураторе/);
+        }
         if (target === "#name") await page.locator(target).fill("Черновик");
         await page.goBack();
         await expect(method).toHaveJSProperty("open", true);

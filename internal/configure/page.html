@@ -450,7 +450,6 @@
     <section id="epf" aria-labelledby="epf-title" {{if ne .Section "epf"}}hidden{{end}}>
       <header class="a-heading heading">
         <div class="a-title"><h1 id="epf-title" tabindex="-1" data-section-target>Обработка 1С (EPF)</h1></div>
-        <p>Используйте базу, открытую в настольной 1С на этом компьютере.</p>
       </header>
       <div class="card epf-card" data-section-home="epf" data-source="{{.Overview.Source}}" data-ready="{{.Overview.EPF.Ready}}" data-paired="{{.Overview.EPF.Paired}}" data-blocked="{{.Overview.EPF.Blocked}}" data-file-code="{{.Overview.EPF.FileCode}}" data-dump-selected="{{.Overview.DumpSelected}}">
         <div class="action-panel"><div class="action-body">
@@ -1047,7 +1046,7 @@
     <section id="dump" aria-labelledby="dump-title" {{if ne .Section "dump"}}hidden{{end}}>
       <header class="a-heading heading">
         <div class="a-title"><h1 id="dump-title" tabindex="-1" data-section-target>Выгрузка</h1></div>
-        <p>Укажите папку с файлами конфигурации 1С для поиска по структуре и коду.</p>
+        <p>MCP использует выгрузку для поиска по структуре и коду конфигурации 1С.</p>
       </header>
       <div id="dump-content" class="screen-columns" data-section-home="dump">
       <div class="card a-work">
@@ -1061,7 +1060,7 @@
               {{if .CanChooseFolder}}{{template "folder-button" "dump-path"}}{{end}}
             </div>
             <p id="dump-path-error" class="field-error" hidden></p>
-            <p class="hint" id="dump-path-help">{{if .CanChooseFolder}}Выберите папку с выгрузкой или вставьте полный путь.{{else}}Вставьте полный путь к папке с выгрузкой.{{end}} В Конфигураторе откройте меню «Конфигурация» и выберите «Выгрузить конфигурацию в файлы».</p>
+            <p class="hint" id="dump-path-help">{{if .CanChooseFolder}}Можно вставить полный путь.{{else}}Вставьте полный путь к папке с выгрузкой.{{end}} В Конфигураторе откройте меню «Конфигурация» и выберите «Выгрузить конфигурацию в файлы».</p>
           </div>
           <div class="field">
             <label for="dump-mode"><span class="label-text">Источник данных</span></label>
