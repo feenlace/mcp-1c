@@ -685,14 +685,20 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
     .confirm-client, .confirm-client::backdrop { transition: none; }
   }
   @media (prefers-reduced-motion: no-preference) {
-    .confirm-client, .confirm-client::backdrop {
+    .confirm-client {
+      transition: translate 160ms ease-out, border-color 160ms ease-out, display 160ms allow-discrete, overlay 160ms allow-discrete;
+    }
+    .confirm-client::backdrop {
       opacity: 0;
       transition: opacity 160ms ease-out, display 160ms allow-discrete, overlay 160ms allow-discrete;
     }
     .confirm-client:not([open]), .confirm-client:not([open])::backdrop { interactivity: inert; pointer-events: none; }
-    .confirm-client[open], .confirm-client[open]::backdrop { opacity: 1; }
+    .confirm-client:not([open]) { translate: 0 4px; background: transparent; border-color: transparent; }
+    .confirm-client:not([open]) > * { visibility: hidden; }
+    .confirm-client[open]::backdrop { opacity: 1; }
     @starting-style {
-      .confirm-client[open], .confirm-client[open]::backdrop { opacity: 0; }
+      .confirm-client[open] { translate: 0 4px; }
+      .confirm-client[open]::backdrop { opacity: 0; }
     }
   }
 }

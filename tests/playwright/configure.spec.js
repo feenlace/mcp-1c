@@ -9491,7 +9491,9 @@ test("client management confirms removal and Enter checks without creating a rec
     const transitions = await dialog.evaluateHandle(node => {
       const modes = [];
       node.addEventListener("transitionrun", event => {
-        if (event.target === node && event.propertyName === "opacity" && !event.pseudoElement) modes.push(node.matches(":modal"));
+        if (event.target === node && event.propertyName === "translate" && !event.pseudoElement) {
+          modes.push([node.matches(":modal"), getComputedStyle(node).opacity, getComputedStyle(node.firstElementChild).visibility]);
+        }
       });
       return modes;
     });
@@ -9499,12 +9501,12 @@ test("client management confirms removal and Enter checks without creating a rec
     const confirmation = client.getByRole("dialog", {name: "Удалить запись Claude Code"});
     await expect(confirmation).toBeVisible();
     await expect(confirmation).toContainText("fixture-confirm");
-    await expect(dialog).toHaveCSS("opacity", "1");
+    await expect(dialog).toHaveCSS("translate", "none");
     await page.keyboard.press("Escape");
     await expect(confirmation).toBeHidden();
     await expect(remove).toBeFocused();
     await expect(dialog).toBeHidden();
-    expect(await transitions.jsonValue()).toEqual([true, false]);
+    expect(await transitions.jsonValue()).toEqual([[true, "1", "visible"], [false, "1", "hidden"]]);
     expect(mutations).toEqual(["status", "add"]);
     expect(await readFile(config, "utf8")).toBe(withRecord);
     await remove.click();
