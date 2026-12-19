@@ -209,7 +209,7 @@ type eventLogResult struct {
 func validEventLogDate(value string) bool {
 	const layout = "2006-01-02T15:04:05"
 	date, err := time.Parse(layout, value)
-	return err == nil && date.Format(layout) == value
+	return err == nil && date.Year() >= 1 && date.Format(layout) == value
 }
 
 func formatEventLog(r *eventLogResult, limit int) string {
