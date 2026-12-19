@@ -193,6 +193,18 @@ func containedSinks() []residualSite {
 					forgeryPayload, "")
 			},
 		},
+		{
+			name:        "query result: column headers and cells",
+			mustContain: "## Результат запроса",
+			forged:      0,
+			render: func() string {
+				return formatQueryResult(&onec.QueryResult{
+					Columns: []string{forgeryPayload},
+					Rows:    [][]any{{forgeryPayload}},
+					Total:   1,
+				})
+			},
+		},
 	}
 }
 
@@ -248,7 +260,7 @@ func residualSinks() []residualSite {
 			// starts a line. The form title and the element title cells both
 			// go through titleOnOneLine, which turns their line breaks into
 			// spaces, so neither forges either. The count of 11, and the
-			// whole-file residual of 62, come from the other fields.
+			// whole-file residual of 60, come from the other fields.
 			name:        "form structure: name, element table, element events, commands, handlers, dynamic lists",
 			mustContain: "## Элементы формы",
 			forged:      11,
@@ -279,18 +291,7 @@ func residualSinks() []residualSite {
 				})
 			},
 		},
-		{
-			name:        "query result: column headers and cells",
-			mustContain: "## Результат запроса",
-			forged:      2,
-			render: func() string {
-				return formatQueryResult(&onec.QueryResult{
-					Columns: []string{forgeryPayload},
-					Rows:    [][]any{{forgeryPayload}},
-					Total:   1,
-				})
-			},
-		},
+
 		{
 			name:        "event log: every field of an entry",
 			mustContain: "## Журнал регистрации",

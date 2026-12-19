@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,21 @@ const (
 type queryInput struct {
 	queryLimitInput
 	Parameters map[string]any `json:"parameters,omitempty"`
+}
+
+// queryResponse preserves JSON numbers only for execute_query.
+type queryResponse onec.QueryResult
+
+func (r *queryResponse) UnmarshalJSON(data []byte) error {
+	type result onec.QueryResult
+	var value result
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	*r = queryResponse(value)
+	return nil
 }
 
 // QueryTool returns the MCP tool definition for execute_query.
@@ -103,12 +119,12 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 			Limit:      limit,
 			Parameters: input.Parameters,
 		}
-		var result onec.QueryResult
+		var result queryResponse
 		if err := client.Post(ctx, "/query", body, &result); err != nil {
 			return nil, fmt.Errorf("executing query in 1C: %w", err)
 		}
 
-		return textResult(formatQueryResult(&result)), nil
+		return textResult(formatQueryResult((*onec.QueryResult)(&result))), nil
 	})
 }
 
@@ -130,7 +146,7 @@ func formatQueryResult(r *onec.QueryResult) string {
 		if i > 0 {
 			b.WriteString(" | ")
 		}
-		b.WriteString(strings.ReplaceAll(col, "|", `\|`))
+		b.WriteString(escapeQueryCell(col))
 	}
 	b.WriteString(" |\n")
 
@@ -180,5 +196,9 @@ func formatCell(v any) string {
 	default:
 		s = fmt.Sprint(v)
 	}
-	return strings.ReplaceAll(s, "|", `\|`)
+	return escapeQueryCell(s)
+}
+
+func escapeQueryCell(s string) string {
+	return strings.NewReplacer("|", `\|`, "\r\n", "<br>", "\r", "<br>", "\n", "<br>").Replace(s)
 }
