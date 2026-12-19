@@ -500,6 +500,7 @@ test("settings action buttons keep visible borders without changing their size",
 
       await openSection(page, "service");
       await assertBorder(page.locator("#stop"));
+      if (!await page.locator("#diagnostics").evaluate(node => node.open)) await page.locator("#diagnostics-title").click();
       await assertBorder(page.getByRole("link", {name: "Открыть журнал", exact: true}));
       await page.mouse.move(0, 0);
       await page.screenshot({path: testInfo.outputPath(`button-service-${width}-${colorScheme}.png`)});
