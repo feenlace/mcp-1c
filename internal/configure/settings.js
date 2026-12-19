@@ -423,6 +423,10 @@ new ResizeObserver(() => {
     // A new scroll position can precede its scroll event.
     contentTop = previous.top - workspace.scrollTop;
   }
+  if (inFlow && !workspace.scrollTop && document.activeElement.closest("#action-toasts")) {
+    // Shift+Tab reached the top. Growing the stack must not scroll the page away from it again.
+    contentTop = workspaceBounds.top;
+  }
   if (inFlow && workspaceBounds.top < previous.top && workspace.contains(document.activeElement)) {
     // Keep the keyboard focus return. Only the new scroll limit can move the page without it.
     const clamped = Math.min(lastScroll, workspace.scrollHeight - workspace.clientHeight);
