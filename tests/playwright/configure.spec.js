@@ -11755,10 +11755,10 @@ test("toast motion releases focus and completes interrupted queue changes once",
     await openEditor(page, editor.launcher, editor.app);
     const list = page.locator("#toast-list");
     const counter = page.locator("#toast-queue-count");
-    const notify = key => page.evaluate(async key => {
+    const notify = (...keys) => page.evaluate(async keys => {
       const {notifyAction} = await import(new URL("ui.js", location.href));
-      notifyAction("error", "Проверка " + key, {key});
-    }, key);
+      for (const key of keys) notifyAction("error", "Проверка " + key, {key});
+    }, keys);
     const announcements = await page.locator('[data-announcement="assertive"]').evaluateHandle(region => {
       const log = [];
       new MutationObserver(records => {
@@ -11784,7 +11784,19 @@ test("toast motion releases focus and completes interrupted queue changes once",
     await notify(2);
     await first.evaluate(node => Promise.all(node.getAnimations().map(a => a.finished)));
     expect(new Set(await positions.jsonValue()).size).toBeGreaterThan(2);
-    for (const key of [3, 4, 5]) await notify(key);
+    await notify(3, 4, 5);
+    const overlap = await list.evaluate(node => new Promise(resolve => {
+      requestAnimationFrame(function tick() {
+        for (const row of node.children) {
+          const box = row.getBoundingClientRect();
+          const hits = document.elementsFromPoint(box.left + 20, box.top + box.height / 2);
+          if (hits.filter(n => n.parentElement === node).length > 1) return resolve(true);
+        }
+        if (node.getAnimations({subtree: true}).some(a => a.playState === "running")) requestAnimationFrame(tick);
+        else resolve(false);
+      });
+    }));
+    expect(overlap).toBe(false);
     await counter.press("Enter");
     expect(await list.evaluate(node => node.getAnimations().length)).toBe(1);
     const changeMotion = async (reducedMotion, count) => {
