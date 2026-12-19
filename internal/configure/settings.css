@@ -213,6 +213,7 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
   #sections a { padding-inline: 7px; gap: 6px; }
 }
 @media (min-width: 801px) { #sections { position: sticky; top: var(--rail-top); } }
+.sidebar[data-menu-exit] { pointer-events: none; }
 @media (max-width: 800px) {
   .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr auto; }
   .workspace > .version-footer { grid-area: 2 / 1; }
@@ -220,7 +221,7 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
   #menu { display: inline-flex; }
   .topbar-inner { padding-inline: var(--work-gap); }
   .sidebar { display: none; padding-block: 8px; }
-  .sidebar[data-open="true"] {
+  .sidebar:is([data-open="true"], [data-menu-exit]) {
     display: block;
     position: fixed;
     inset: var(--topbar-height, 66px) 0 auto;
@@ -1057,7 +1058,7 @@ body:has(#start) .workspace > .version-footer a { padding-block: 2px; }
   body:has(#start) main { grid-area: 1 / 1; }
   body:has(#start) #menu { display: inline-flex; }
   body:has(#start) .sidebar { display: none; }
-  body:has(#start) .sidebar[data-open="true"] {
+  body:has(#start) .sidebar:is([data-open="true"], [data-menu-exit]) {
     display: block;
     position: fixed;
     inset: var(--topbar-height, 64px) 0 auto;

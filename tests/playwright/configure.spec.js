@@ -1540,7 +1540,8 @@ async function confirmServiceStop(page) {
 async function openSection(page, id) {
   const root = new URL(page.url()).pathname.startsWith("/chat/") ? "/chat/" : "/";
   const link = page.locator(`#sections a[href="${root}${id}"], #sections a[href="#${id}"]`);
-  if (!(await link.isVisible())) await page.locator("#menu").click();
+  const menu = page.locator("#menu");
+  if (await menu.isVisible() && await menu.getAttribute("aria-expanded") !== "true") await menu.click();
   await link.click();
   await expect(link).toHaveAttribute("aria-current", "page");
   await expect(page.locator(`#${id} h1:visible`)).toBeFocused();
@@ -1986,8 +1987,9 @@ test("recover the shared disconnect banner in the same Chrome tab", async ({page
         await page.setViewportSize({width, height: 900});
         for (const id of ["start", "connection", "dump", "epf", "clients", "service"]) {
           const link = page.locator(`#sections a[href="/${id}"]`);
-          if (!(await link.isVisible())) {
-            await page.locator("#menu").focus();
+          const menu = page.locator("#menu");
+          if (await menu.isVisible() && await menu.getAttribute("aria-expanded") !== "true") {
+            await menu.focus();
             await page.keyboard.press("Enter");
           }
           await link.focus();
@@ -3682,6 +3684,7 @@ for (const fresh of [true, false]) test(fresh ? "choose every unsaved chat sourc
     const launcher = (await readFile(launch, "utf8")).trim();
     openedPages.push(page);
     await openEditor(page, launcher, chat.app);
+    if (fresh) await checkMenuBoundary(page, 800);
     await expect(page.getByText("Открыто из чата Claude Code.")).toBeVisible();
     const peerPage = await page.context().newPage();
     openedPages.push(peerPage);
@@ -4914,6 +4917,56 @@ test("navigate all six sections and keep the HTTP draft and focus", async ({page
   }
 });
 
+async function checkMenuBoundary(page, width) {
+  const original = page.viewportSize();
+  const menu = page.locator("#menu");
+  const panel = page.locator(".sidebar");
+  await page.setViewportSize({width, height: 810});
+  await expect(menu).toBeVisible();
+  await expect(panel).toBeHidden();
+  for (const key of ["Enter", "Escape"]) {
+    const observed = await panel.evaluateHandle(panel => {
+      const clips = new Set();
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        requestAnimationFrame(function tick() {
+          if (panel.getAnimations().some(a => a.playState === "running")) {
+            clips.add(getComputedStyle(panel).clipPath);
+            requestAnimationFrame(tick);
+          }
+        });
+      });
+      observer.observe(panel, {attributes: true, attributeFilter: ["data-open"]});
+      return clips;
+    });
+    await menu.press(key);
+    await expect(menu).toHaveAttribute("aria-expanded", String(key === "Enter"));
+    await expect(menu).toBeFocused();
+    await expect.poll(() => observed.evaluate(clips => clips.size)).toBeGreaterThan(1);
+    await observed.dispose();
+    await expect(panel).toBeVisible({visible: key === "Enter"});
+    await expect.poll(() => panel.evaluate(node => node.getAnimations().length)).toBe(0);
+    const [before, after] = await menu.evaluate(async button => {
+      const panel = document.querySelector(".sidebar");
+      const progress = () => panel.getAnimations()[0]?.effect.getComputedTiming().progress ?? Number(panel.dataset.open === "true");
+      button.click();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const before = progress();
+      button.click();
+      return [before, progress()];
+    });
+    expect(after).toBeCloseTo(before, 2);
+  }
+  await menu.press("Enter");
+  await page.setViewportSize({width: width + 1, height: 810});
+  await expect(menu).toBeHidden();
+  await expect(panel.locator("a[aria-current]")).toBeFocused();
+  await page.setViewportSize({width, height: 810});
+  await expect(panel).toBeHidden();
+  await expect(menu).toBeFocused();
+  await page.setViewportSize(original);
+}
+
 test("compact menu clears keyboard focus on both narrow viewports", async ({page}, testInfo) => {
   test.skip(process.platform === "win32", "The browser launch test uses a controlled Unix PATH.");
   const home = await mkdtemp(join(tmpdir(), "mcp-menu-focus-"));
@@ -4921,6 +4974,7 @@ test("compact menu clears keyboard focus on both narrow viewports", async ({page
   try {
     editor = await startEditor(home);
     await openEditor(page, editor.launcher);
+    await checkMenuBoundary(page, 860);
     for (const viewport of [{width: 390, height: 844}, {width: 760, height: 810}, {width: 360, height: 740}]) {
       await page.setViewportSize(viewport);
       for (const [section, target] of [
@@ -5002,10 +5056,8 @@ test("keep the header mark and sidebar icons readable and keyboard accessible", 
     }
     const menuRows = () => nav.getByRole("link").evaluateAll(items => items.map(item => {
       const {x, y, width, height, right, bottom} = item.getBoundingClientRect();
-      const label = [...item.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
       const range = document.createRange();
-      range.setStart(label, label.textContent.search(/\S/));
-      range.setEnd(label, label.textContent.trimEnd().length);
+      range.selectNodeContents(item.querySelector(".nav-label"));
       const lines = [...range.getClientRects()].filter(line => line.width > 0);
       return {row: [x, y, width, height], lines: lines.length, fullyVisible: lines.every(line =>
         line.left >= x && line.right <= right && line.top >= y && line.bottom <= bottom)};
@@ -5020,7 +5072,9 @@ test("keep the header mark and sidebar icons readable and keyboard accessible", 
         await openSection(page, "connection");
         const rows = await menuRows();
         const header = await page.locator(".topbar").boundingBox();
-        expect(rows[0].row[1]).toBe(header.y + header.height + 18);
+        const group = await nav.locator("#nav-work").boundingBox();
+        expect(group.y).toBe(header.y + header.height + 18);
+        expect(rows[0].row[1]).toBe(group.y + group.height + 8);
         const points = rows.map(({row: [x, y, width, height]}) => ({x: x + width / 2, y: y + height - 4}));
         const verifyMenu = async state => {
           const hitLinks = await page.evaluate(points => points.map(({x, y}) =>
@@ -5032,7 +5086,7 @@ test("keep the header mark and sidebar icons readable and keyboard accessible", 
           for (const {row, lines, fullyVisible} of current) {
             expect(row[0]).toBe(12);
             expect(row[2]).toBe(235 - 24);
-            expect(row[3]).toBe(45);
+            expect(row[3]).toBe(42);
             expect(lines).toBe(1);
             expect(fullyVisible).toBe(true);
           }

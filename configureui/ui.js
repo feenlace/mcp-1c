@@ -377,10 +377,93 @@ const sidebar = document.querySelector(".sidebar");
 const sections = [...document.querySelectorAll("main > section")];
 const navLinks = [...document.querySelectorAll("#sections a")];
 
+const menuDuration = 160;
+const compactMenu = () => menu.getClientRects().length > 0;
+let compact = compactMenu();
+let menuAnimation;
+
+function clearMenuExit() {
+  if (!sidebar.hasAttribute("data-menu-exit")) return;
+  sidebar.removeAttribute("data-menu-exit");
+  sidebar.inert = false;
+  sidebar.style.removeProperty("mask-image");
+}
+
+function settleMenu() {
+  menuAnimation?.cancel();
+  menuAnimation = undefined;
+  clearMenuExit();
+}
+
+function exposeMenuFocus() {
+  if (!menuAnimation) return;
+  const target = document.activeElement;
+  const box = target.getBoundingClientRect();
+  const panel = sidebar.getBoundingClientRect();
+  if (sidebar.contains(target)) {
+    // Tab can reach a link before the opening edge reaches its outline.
+    const needed = Math.min(1, (box.bottom + 6 - panel.top) / panel.height);
+    if (menuAnimation.currentTime < needed * menuDuration) menuAnimation.currentTime = needed * menuDuration;
+  } else if (sidebar.hasAttribute("data-menu-exit")) {
+    // Keep the new focus visible while the rest of the overlay retracts.
+    const top = box.top - panel.top - 6, bottom = box.bottom - panel.top + 6;
+    sidebar.style.maskImage = target !== document.body && top < panel.height && bottom > 0 &&
+      box.left < panel.right && box.right > panel.left
+      ? `linear-gradient(black ${top}px, transparent ${top}px ${bottom}px, black ${bottom}px)` : "";
+  }
+}
+
 function showMenu(open) {
+  const changed = menu.getAttribute("aria-expanded") !== String(open);
   menu.setAttribute("aria-expanded", String(open));
   sidebar.dataset.open = String(open);
+  if (!changed) return;
+  if (open) clearMenuExit();
+  if (!motion.matches || !sidebar.animate || sidebar.inert || !compactMenu() ||
+      !CSS.supports("mask-image", "linear-gradient(black, transparent)")) return;
+  if (!open) {
+    sidebar.setAttribute("data-menu-exit", "");
+    sidebar.inert = true;
+  }
+  // The standalone shell keeps its in-flow menu and has no overlay rules.
+  if (getComputedStyle(sidebar).position !== "fixed") return settleMenu();
+  if (menuAnimation) {
+    // At the requested edge reverse() would seek to the opposite end.
+    if (menuAnimation.currentTime === (open ? menuDuration : 0)) return settleMenu();
+    menuAnimation.reverse();
+  } else {
+    const animation = sidebar.animate([{clipPath: "inset(0 0 100%)"}, {clipPath: "inset(0 0 0%)"}],
+      {duration: menuDuration, fill: "both"});
+    menuAnimation = animation;
+    if (!open) animation.reverse();
+    animation.onfinish = () => {
+      if (animation === menuAnimation && animation.playState === "finished") settleMenu();
+    };
+  }
+  exposeMenuFocus();
 }
+
+motion.addEventListener("change", settleMenu);
+addEventListener("pagehide", settleMenu);
+function syncMenuMode(focused) {
+  const next = compactMenu();
+  if (compact === next) return exposeMenuFocus();
+  compact = next;
+  settleMenu();
+  menu.setAttribute("aria-expanded", "false");
+  sidebar.dataset.open = "false";
+  if (compact && sidebar.contains(focused)) menu.focus();
+  if (!compact && focused === menu) {
+    const visible = navLinks.filter(link => link.getClientRects().length);
+    (visible.find(link => link.hasAttribute("aria-current")) || visible[0])?.focus();
+  }
+}
+// Chrome can blur the now-hidden control before dispatching resize.
+addEventListener("focusout", ({target, relatedTarget}) => {
+  if (!relatedTarget && (target === menu || sidebar.contains(target))) syncMenuMode(target);
+});
+addEventListener("resize", () => syncMenuMode(document.activeElement));
+addEventListener("scroll", exposeMenuFocus, true);
 export function fragmentID(hash) {
   try {
     return decodeURIComponent(hash.slice(1));
@@ -478,6 +561,7 @@ addEventListener("focusin", event => {
   if (menu.getAttribute("aria-expanded") === "true" && event.target.closest("main, .workspace > footer, #action-toasts")) {
     showMenu(false);
   }
+  exposeMenuFocus();
 });
 addEventListener("keydown", event => {
   if (menu.getAttribute("aria-expanded") !== "true") return;
