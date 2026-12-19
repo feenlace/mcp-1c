@@ -230,14 +230,14 @@ body {
   #sections a { transition: none; }
 }
 
-/* Fade the siblings, never the focus ring or the dark theme's hovered primary button. */
+/* Keep the whole primary action opaque, including while its hover color fades out. */
 @property --section-opacity {
   syntax: "<number>";
   inherits: true;
   initial-value: 1;
 }
 :where(main > section, main > section :is(.service-layout, .clients, .b-task, #connection-main):focus-within,
-       main > section :has(.button-primary:hover)) > :where(:not(:focus-within, .button-primary:hover, :has(.button-primary:hover))) {
+       main > section :has(.button-primary)) > :where(:not(:focus-within, .button-primary, :has(.button-primary))) {
   opacity: var(--section-opacity, 1);
 }
 #menu { display: none; }
