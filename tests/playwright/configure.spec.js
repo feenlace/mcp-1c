@@ -983,16 +983,40 @@ test("quick start runs EPF and dump operations with confirmation and a private c
     await expect(connectEPF).toBeFocused();
     await expect(connectEPF).toHaveCSS("outline-style", "solid");
     const wizardURL = page.url();
+    const work = start.locator("#start-work");
+    const watchSwitch = () => work.evaluateHandle(panel => {
+      const heights = [panel.offsetHeight];
+      window.addEventListener("start-panel-change", () => requestAnimationFrame(function tick() {
+        heights.push(panel.offsetHeight);
+        if (panel.getAnimations().length) requestAnimationFrame(tick);
+      }), {once: true});
+      return heights;
+    });
+    const expectSwitch = async recording => {
+      await expect.poll(() => work.evaluate(panel => panel.getAnimations().length)).toBe(0);
+      expect(new Set(await recording.jsonValue()).size).toBeGreaterThan(2);
+      await expect(start.locator("#start-title")).toBeFocused();
+      expect(page.url()).toBe(wizardURL);
+    };
+    const toEPF = await watchSwitch();
     await page.keyboard.press("Enter");
     await expect(start.locator("#epf-availability")).toHaveText("Ожидает подключения из 1С");
-    await expect(start.locator("#start-title")).toBeFocused();
-    expect(page.url()).toBe(wizardURL);
+    await expectSwitch(toEPF);
+    const toDump = await watchSwitch();
+    await start.locator('[data-start-route][href="/dump"]:visible').click();
+    await expectSwitch(toDump);
+    await expect(mode).toHaveValue("offline");
+    await expect(start.locator("#dump-active")).toHaveText(folder);
     await chooseSource.click();
     await sources.getByRole("button", {name: /Есть папка с выгрузкой/}).click();
     await expect(mode).toHaveValue("offline");
     await expect(start.locator("#dump-active")).toHaveText(folder);
     await disable.click();
     await expect(dialog.locator("p")).toHaveText(/Для запросов к базе по-прежнему нужен EPF.*Чтение файлов выгрузки прекратится.*Выбор папки снимется.*Файлы останутся/);
+    await page.keyboard.press("Escape");
+    await expect(disable).toBeFocused();
+    await expect(dialog).toBeHidden();
+    await disable.click();
     expect(actions.filter(item => item === "dump-action")).toHaveLength(1);
     await dialog.getByRole("button", {name: keepEPF, exact: true}).click();
     await expect(start.locator("#dump-source")).toHaveText("EPF");
@@ -1073,6 +1097,8 @@ test("quick start opens a real first question for the selected client", async ({
       await expect(row.locator("[value=add]")).toBeEnabled();
     }
     await expect(panel.locator("#client-source-facts")).toBeVisible();
+    await expect(panel.locator("#client-source-current")).toHaveText("Только выгрузка");
+    await expect(start.locator("#start-source")).toBeHidden();
     await expect(panel.locator(".client-other")).toBeVisible();
     await expect(panel.locator("[data-first-guide]:visible")).toHaveCount(0);
     for (const colorScheme of ["dark", "light"]) {
@@ -9461,13 +9487,24 @@ test("client management confirms removal and Enter checks without creating a rec
     await expect(add).toBeHidden();
     await expect(remove).toBeVisible();
     expect(await remove.getAttribute("aria-describedby")).toBeNull();
+    const dialog = client.locator("dialog");
+    const transitions = await dialog.evaluateHandle(node => {
+      const modes = [];
+      node.addEventListener("transitionrun", event => {
+        if (event.target === node && event.propertyName === "opacity" && !event.pseudoElement) modes.push(node.matches(":modal"));
+      });
+      return modes;
+    });
     await remove.click();
     const confirmation = client.getByRole("dialog", {name: "Удалить запись Claude Code"});
     await expect(confirmation).toBeVisible();
     await expect(confirmation).toContainText("fixture-confirm");
+    await expect(dialog).toHaveCSS("opacity", "1");
     await page.keyboard.press("Escape");
     await expect(confirmation).toBeHidden();
     await expect(remove).toBeFocused();
+    await expect(dialog).toBeHidden();
+    expect(await transitions.jsonValue()).toEqual([true, false]);
     expect(mutations).toEqual(["status", "add"]);
     expect(await readFile(config, "utf8")).toBe(withRecord);
     await remove.click();

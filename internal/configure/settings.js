@@ -1,4 +1,4 @@
-import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, installServiceAddress, refreshToastLayout, installFieldHelp, installDisclosureMotion, updateFeedback, setActionBlock,
+import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, installServiceAddress, refreshToastLayout, installFieldHelp, installDisclosureMotion, updateFeedback, stopFeedbackMotion, setActionBlock,
   editorStopped, confirmEditorStop, lockEditorControls, fetchEditor, settingsHref, navigateSettings, plainSettingsClick, fragmentID} from "./ui.js";
 import {cancelFolderChoice, setFolderBusy} from "./folder_picker.js";
 import {firstChat} from "./first_chat.js";
@@ -106,12 +106,18 @@ function canKeepRejectedAddress(value) {
 }
 
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const resultMotion = new Map();
+reduceMotion.addEventListener("change", () => {
+  for (const effect of resultMotion.values()) effect.cancel();
+});
+
 function accentResult(element, duration) {
   if (reduceMotion.matches || !formVisible() || document.visibilityState !== "visible") return;
-  element.animate([
+  resultMotion.get(element)?.cancel();
+  resultMotion.set(element, element.animate([
     {boxShadow: "0 0 0 2px var(--focus)"},
     {boxShadow: "0 0 0 2px transparent"},
-  ], {duration, easing: "ease-out"});
+  ], {duration, easing: "ease-out"}));
 }
 
 function showStatus({Summary = "", Version = "", Timing = "", Tone = "", Error: problem}) {
@@ -439,6 +445,7 @@ function refreshStartOffset() {
 
 function mountStartPanel(panel) {
   if (panel === startPanel) return false;
+  stopFeedbackMotion(startWork);
   editorContext++;
   cancelFolderChoice();
   if (panel === "epf" || startPanel === "epf") clearCode();
@@ -496,10 +503,11 @@ function renderStart() {
   startReturn.hidden = startStep === 1;
   const view = latestOverview;
   const source = view?.Ready && (view.Applied || view.DumpSelected || view.Source === "epf");
-  startSource.hidden = !source || startStep === 2;
   const httpName = view?.Source === "http" ? view.Applied?.Name : "";
   const sourceName = !source ? "" : httpName ? (view.DumpActive ? `Выгрузка и «${httpName}»` : httpName) : view.SourceLabel;
   const sourceState = source ? view.SourceStatus?.Label || "" : "";
+  const repeatedInClients = startStep === 3 && view?.Source === "offline" && sourceName === sourceState;
+  startSource.hidden = !source || startStep === 2 || repeatedInClients;
   setText("#start-source-label", sourceName);
   setText("#start-source-state", sourceState);
   startSource.lastElementChild.hidden = !sourceState || sourceState === sourceName;
@@ -618,7 +626,10 @@ if (quickStart) {
     }
     const section = link.pathname.split("/").at(-1);
     startMethod = section === "connection" ? "http" : section;
-    visitStartStep(2);
+    if (startStep === 2 && startPanel !== startMethod) {
+      stopStepMotion();
+      updateFeedback(startWork, () => visitStartStep(2), true);
+    } else visitStartStep(2);
     const field = document.getElementById(link.hash.slice(1));
     if (field?.matches("[data-section-target]:is(input, select)") && startWork.contains(field)) {
       field.focus({preventScroll: true});
@@ -768,13 +779,8 @@ function registrationHeading(view, action) {
   return "Требуется проверка";
 }
 
-const registrationMotion = new Map();
-reduceMotion.addEventListener("change", () => {
-  for (const effect of registrationMotion.values()) effect.cancel();
-});
-
 function showRegistration(clientForm, message, text, nameError = false) {
-  registrationMotion.get(message)?.cancel();
+  resultMotion.get(message)?.cancel();
   message.hidden = nameError && clientForm.closest("[data-client]").open;
   if (nameError) message.setAttribute("aria-live", "off");
   else message.removeAttribute("aria-live");
@@ -893,7 +899,7 @@ async function changeClient(clientForm, action, explicit = false) {
         action !== "remove" && guidanceForClient(clientForm, startMethod === "dump").prompt) {
       visitStartStep(4, true);
     } else if (explicit && action === "status" && !Registration.NameError && here() && !reduceMotion.matches) {
-      registrationMotion.set(message, message.animate([
+      resultMotion.set(message, message.animate([
         {backgroundColor: "var(--brand-soft)"}, {backgroundColor: "transparent"},
       ], {duration: 500, easing: "ease-out"}));
     }

@@ -711,7 +711,6 @@
       <div id="client-list" class="clients" data-ready="{{.Overview.Ready}}" data-endpoint="{{.Overview.Endpoint}}">
         <div class="client-head">
           <h1 id="clients-title" tabindex="-1">Клиенты</h1>
-          <p class="client-lead">Выберите приложение, в котором будете задавать вопросы о 1С.</p>
         </div>
         {{if .ClientChangeNotice}}<p class="hint">{{.ClientChangeNotice}}</p>{{end}}
         {{range .Overview.Clients}}{{if .Key}}

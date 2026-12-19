@@ -528,7 +528,6 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 }
 
 .client-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; margin-bottom: 20px; }
-.client-head > p { flex: 0 0 100%; margin: 0; }
 .client-head h1 { margin: 0; }
 .service-instructions code { overflow-wrap: anywhere; }
 .service-instructions .field { --choice-width: 22rem; margin-bottom: 0; }
@@ -680,6 +679,19 @@ select.form-input:focus-visible { outline: 2px solid var(--focus); outline-offse
 .client-guide a { color: var(--brand-text); }
 .confirm-client { max-width: min(28rem, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--hairline); border-radius: 10px; color: var(--ink); background: var(--surface); }
 .confirm-client::backdrop { background: rgb(0 0 0 / 55%); }
+@supports (transition-behavior: allow-discrete) and (overlay: auto) and (interactivity: inert) {
+  @media (prefers-reduced-motion: no-preference) {
+    .confirm-client, .confirm-client::backdrop {
+      opacity: 0;
+      transition: opacity 160ms ease-out, display 160ms allow-discrete, overlay 160ms allow-discrete;
+    }
+    .confirm-client:not([open]), .confirm-client:not([open])::backdrop { interactivity: inert; pointer-events: none; }
+    .confirm-client[open], .confirm-client[open]::backdrop { opacity: 1; }
+    @starting-style {
+      .confirm-client[open], .confirm-client[open]::backdrop { opacity: 0; }
+    }
+  }
+}
 .confirm-client h3 { margin: 0 0 8px; font-size: 18px; }
 .confirm-client p { overflow-wrap: anywhere; }
 .confirm-client .actions { margin: 14px 0 0; }
@@ -1146,7 +1158,6 @@ body:has(#start) :is(.client-panel, .epf-card, #start-work .dump-status-card) { 
   body:has(#start) { --card-inset: 15px; }
 }
 
-.client-lead { color: var(--ink-muted); }
 .client-manual-body pre { max-height: 18rem; overflow: auto; }
 .client-next { margin-block: 12px 0; }
 #start-work .client-head { display: none; }
