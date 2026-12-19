@@ -419,7 +419,7 @@ new ResizeObserver(() => {
   workspaceBounds = workspace.getBoundingClientRect();
   const inFlow = noticesInFlow();
   const desktop = inFlow && desktopNoticeBand.matches;
-  if (desktop && workspaceBounds.top > previous.top && workspace.scrollTop !== lastScroll) {
+  if (inFlow && workspaceBounds.top > previous.top && workspace.scrollTop !== lastScroll) {
     // A new scroll position can precede its scroll event.
     contentTop = previous.top - workspace.scrollTop;
   }
