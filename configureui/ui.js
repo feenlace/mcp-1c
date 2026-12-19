@@ -68,6 +68,7 @@ function focusAfterToast(index, trigger, scrollToTrigger = false) {
 function detachToast(item) {
   pauseToast(item);
   clearTimeout(item.exitTimer);
+  item.move?.cancel();
   const index = shownToasts.indexOf(item);
   shownToasts.splice(index, 1);
   item.node.remove();
@@ -80,13 +81,15 @@ function closeToast(item, scrollToTrigger = false) {
   if (!shownToasts.includes(item) || item.closing) return;
   pauseToast(item);
   item.closing = true;
-  const finish = () => {
+  const finish = () => changeToasts(() => {
     const focused = item.node.contains(document.activeElement);
     const index = detachToast(item);
     fillToasts();
     if (focused) focusAfterToast(index, item.trigger, scrollToTrigger);
-  };
+  });
   if (motion.matches) {
+    if (item.node.contains(document.activeElement)) focusAfterToast(shownToasts.indexOf(item), item.trigger, scrollToTrigger);
+    item.node.inert = true;
     item.node.dataset.closing = "true";
     item.exitTimer = setTimeout(finish, 150);
   } else {
@@ -138,7 +141,32 @@ function showToast(item) {
   while (index < shownToasts.length && shownToasts[index].order > item.order) index++;
   toastList.insertBefore(item.node, shownToasts[index]?.node ?? null);
   shownToasts.splice(index, 0, item);
-  item.node.dataset.shown = "true";
+  if (motion.matches) item.node.dataset.shown = "true";
+}
+
+// Measure only cards that survive an action. The list still owns sorting, focus and reading time.
+function changeToasts(render) {
+  if (!motion.matches) return render();
+  const before = new Map(shownToasts.map(item => [item, item.node.getBoundingClientRect().top]));
+  for (const item of shownToasts) item.move?.cancel();
+  const inFlow = toastList !== toastHost && getComputedStyle(toastHost).position !== "fixed";
+  if (inFlow && !toastExpanded()) updateFeedback(toastHost, render);
+  else render();
+  const shifts = shownToasts.map(item => before.has(item) ? before.get(item) - item.node.getBoundingClientRect().top : 0);
+  shownToasts.forEach((item, index) => {
+    const delta = shifts[index];
+    const timing = {duration: inFlow ? 220 : 180, easing: inFlow ? "ease" : "ease-out"};
+    if (Math.abs(delta) > .5) {
+      item.move = item.node.animate([{translate: `0 ${delta}px`}, {translate: "none"}], timing);
+    } else if (!before.has(item)) {
+      // Reveal a new card only in the space already vacated by its neighbors.
+      const top = Math.max(0, shifts[index - 1] || 0);
+      const bottom = Math.max(0, -shifts[index + 1] || 0);
+      if (top || bottom) item.move = item.node.animate([
+        {clipPath: `inset(${top}px 0 ${bottom}px)`}, {clipPath: "inset(0)"}
+      ], timing);
+    }
+  });
 }
 
 function fitShownToasts(height) {
@@ -226,6 +254,7 @@ function fillToasts({deferAnnouncements = false} = {}) {
 if (toastCounter) {
   toastList.addEventListener("scroll", announceVisibleToasts);
   toastCounter.addEventListener("click", () => {
+    stopMotion(toastHost);
     const from = toastList.getBoundingClientRect().height;
     const expand = !toastExpanded();
     const animate = motion.matches;
@@ -258,6 +287,16 @@ export function refreshToastLayout() {
 }
 
 if (toastHost) {
+  motion.addEventListener("change", () => {
+    if (motion.matches) return;
+    for (const item of [...shownToasts]) {
+      item.move?.cancel();
+      delete item.node.dataset.shown;
+      if (item.closing) detachToast(item);
+    }
+    // This also cancels the list animation and announces newly visible rows exactly once.
+    fillToasts();
+  });
   addEventListener("resize", refreshToastLayout);
   window.visualViewport?.addEventListener("resize", refreshToastLayout);
   refreshToastLayout();
@@ -267,6 +306,11 @@ if (toastHost) {
 export function notifyAction(kind, text, {key, announced = false} = {}) {
   if (!toastHost) return;
   const item = {kind, text, key, announced, order: nextToastOrder++, remaining: urgent(kind) ? 10000 : 4500, trigger: document.activeElement};
+  changeToasts(() => insertToast(item));
+}
+
+function insertToast(item) {
+  const {key} = item;
   let replaceFocus = false;
   if (key !== undefined) {
     const queued = toastQueue.findIndex(row => row.key === key);
@@ -288,8 +332,12 @@ export function clearActionNotice(key, immediate = false) {
   if (queued >= 0) toastQueue.splice(queued, 1);
   const shown = shownToasts.find(row => row.key === key);
   if (shown && immediate) {
-    detachToast(shown);
-    fillToasts();
+    changeToasts(() => {
+      const focused = shown.node.contains(document.activeElement);
+      const index = detachToast(shown);
+      fillToasts();
+      if (focused) focusAfterToast(index, shown.trigger);
+    });
     return;
   }
   if (shown) closeToast(shown);

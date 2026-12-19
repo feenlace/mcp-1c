@@ -505,10 +505,14 @@ button[data-close-icon]:focus-visible::before { outline: 2px solid var(--focus);
 /* The 40px target uses 4px of the toast inset on each side. */
 .toast-dismiss { margin: -4px; }
 @media (prefers-reduced-motion: no-preference) {
+  #action-toasts { transition: margin-block 220ms ease; }
   .action-toast[data-shown="true"] { animation: toast-enter 180ms ease-out both; }
   .action-toast[data-closing="true"] { animation: toast-exit 150ms ease-in both; }
   @keyframes toast-enter { from { opacity: 0; transform: translateY(-7px); } }
   @keyframes toast-exit { to { opacity: 0; transform: translateY(-5px); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  #action-toasts { transition: none; }
 }
 footer { display: flex; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; padding: 16px 2px 0; color: var(--ink-muted); font-size: 13px; }
 footer code { color: var(--brand-text); font-size: 13px; overflow-wrap: anywhere; }
