@@ -44,6 +44,10 @@ func mock1CHandler() http.Handler {
 		"Document/РеализацияТоваровУслуг": {
 			Name:    "РеализацияТоваровУслуг",
 			Synonym: "Реализация (акты, накладные, УПД)",
+			StandardAttributes: []onec.Attribute{
+				{Name: "Номер", Type: "Строка"},
+				{Name: "Дата", Type: "Дата"},
+			},
 			Attributes: []onec.Attribute{
 				{Name: "Контрагент", Synonym: "Контрагент", Type: "СправочникСсылка.Контрагенты"},
 				{Name: "СуммаДокумента", Synonym: "Сумма", Type: "Число"},
@@ -51,6 +55,10 @@ func mock1CHandler() http.Handler {
 			TabularParts: []onec.TabularPart{
 				{
 					Name: "Товары",
+					StandardAttributes: []onec.Attribute{
+						{Name: "НомерСтроки", Type: "Число"},
+						{Name: "Ссылка", Type: "Документ.РеализацияТоваровУслуг"},
+					},
 					Attributes: []onec.Attribute{
 						{Name: "Номенклатура", Synonym: "Номенклатура", Type: "СправочникСсылка.Номенклатура"},
 						{Name: "Количество", Synonym: "Количество", Type: "Число"},
@@ -737,7 +745,7 @@ func TestIntegration_ObjectStructure(t *testing.T) {
 	}
 
 	text := result.Content[0].(*mcp.TextContent).Text
-	for _, want := range []string{"РеализацияТоваровУслуг", "Контрагент", "СуммаДокумента", "Товары", "Номенклатура"} {
+	for _, want := range []string{"РеализацияТоваровУслуг", "Контрагент", "СуммаДокумента", "Товары", "Номенклатура", "## Стандартные реквизиты", "**Номер** () — Строка", "**Дата** () — Дата", "#### Стандартные реквизиты", "**НомерСтроки** () — Число", "**Ссылка** () — Документ.РеализацияТоваровУслуг"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("expected %q in response, got:\n%s", want, text)
 		}

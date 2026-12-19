@@ -22,7 +22,7 @@ func ObjectStructureTool() *mcp.Tool {
 		Name:  "get_object_structure",
 		Title: "Реквизиты и структура объекта",
 		Description: objectSourceHint + " " +
-			"Показывает реквизиты, табличные части, измерения, ресурсы, значения перечисления и типы полей объекта метаданных 1С. " +
+			"Показывает реквизиты, табличные части, измерения, ресурсы, значения перечисления и типы полей объекта метаданных 1С. Обновлённый обработчик 1С отдельно показывает используемые стандартные реквизиты объекта и табличных частей. " +
 			"Используй точные имена полей и значений перечислений из результата в запросах и коде. " +
 			"Для Report обновлённый HTTP-обработчик Открытой редакции возвращает наборы данных и параметры основной схемы компоновки данных, включая записанный в схеме текст запросов. Требуется право «Использование» на отчёт. " +
 			"Отчёт читается из подключённой базы даже при наличии --dump. Для чтения СКД нужен HTTP-обработчик с такой поддержкой.",
@@ -156,6 +156,7 @@ func formatObjectStructure(obj *onec.ObjectStructure) string {
 	}{
 		{"Измерения", obj.Dimensions},
 		{"Ресурсы", obj.Resources},
+		{"Стандартные реквизиты", obj.StandardAttributes},
 		{"Реквизиты", obj.Attributes},
 	}
 	for _, s := range attrSections {
@@ -175,6 +176,12 @@ func formatObjectStructure(obj *onec.ObjectStructure) string {
 			fmt.Fprintf(&b, "\n### %s\n", tp.Name)
 			for _, attr := range tp.Attributes {
 				fmt.Fprintf(&b, "- **%s** (%s) — %s\n", attr.Name, attr.Synonym, attr.Type)
+			}
+			if len(tp.StandardAttributes) > 0 {
+				b.WriteString("#### Стандартные реквизиты\n")
+				for _, attr := range tp.StandardAttributes {
+					fmt.Fprintf(&b, "- **%s** (%s) — %s\n", attr.Name, attr.Synonym, attr.Type)
+				}
 			}
 		}
 	}

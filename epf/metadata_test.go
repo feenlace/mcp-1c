@@ -59,7 +59,7 @@ func TestMetadataRouteAdmission(t *testing.T) {
 // Exercise the real onec request decoder, task envelope and result binding for each added route.
 func TestMetadataExistingClientRoutes(t *testing.T) {
 	for _, tc := range []struct{ path, cap, kind, name, body string }{
-		{"/object/Catalog/Товары", "community.object", "Catalog", "Товары", `{"name":"Товары","attributes":[{"name":"Артикул","type":"Строка"}]}`},
+		{"/object/Catalog/Товары", "community.object", "Catalog", "Товары", `{"name":"Товары","attributes":[{"name":"Артикул","type":"Строка"}],"standardAttributes":[{"name":"Ссылка","type":"Справочник.Товары"}],"tabularParts":[{"name":"Lines","attributes":[],"standardAttributes":[{"name":"НомерСтроки","type":"Число"},{"name":"Ссылка","type":"Справочник.Товары"}]}]}`},
 		{"/object/Subsystem/Общее", "community.object", "Subsystem", "Общее", `{"ambiguous":["Подсистема.А.Подсистема.Общее","Подсистема.Б.Подсистема.Общее"]}`},
 		{"/subsystems", "community.subsystems", "", "", `{"subsystems":[],"allObjects":["Справочник.Товары"],"warnings":["partial metadata"]}`},
 		{"/form/Catalog/Товары", "community.form", "Catalog", "Товары", `{"name":"ФормаОбъекта","title":"Товары","elements":[],"warnings":["static metadata only; configure --dump"]}`},

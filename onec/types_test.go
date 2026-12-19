@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+func TestObjectStructureStandardAttributesOmitempty(t *testing.T) {
+	obj := ObjectStructure{
+		Name:         "Items",
+		TabularParts: []TabularPart{{Name: "Lines"}},
+	}
+	data, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"standardAttributes"`) {
+		t.Errorf("unexpected standardAttributes key: %s", data)
+	}
+}
+
 // TestObjectStructure_TypesOmitempty proves an object without a DefinedType
 // composition serializes with no "types" key, so existing objects' JSON stays
 // byte-identical (omitempty).
