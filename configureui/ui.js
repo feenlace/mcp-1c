@@ -440,7 +440,10 @@ function showSection(focus) {
 
   showMenu(false);
   const changed = displayedSection && displayedSection !== activeSection;
-  if (changed) stopSectionAnimation();
+  if (changed) {
+    stopSectionAnimation();
+    document.getElementById("sections").classList.add("navigated");
+  }
   displayedSection = activeSection;
   if (!settingsRoot || displayedAddress !== location.href) {
     displayedAddress = location.href;

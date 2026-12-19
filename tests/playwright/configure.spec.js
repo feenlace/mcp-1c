@@ -103,6 +103,47 @@ async function openEditor(page, launcher, app, startPage = false) {
   return receipt;
 }
 
+test("first hash route settles immediately and history keeps the hovered primary button opaque", async ({page}) => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-first-route-"));
+  let editor;
+  try {
+    editor = await startEditor(home);
+    await page.emulateMedia({colorScheme: "dark", reducedMotion: "no-preference"});
+    await page.addInitScript(() => {
+      window.firstMenu = new Promise(resolve => addEventListener("DOMContentLoaded", () => requestAnimationFrame(() => {
+        const nav = document.getElementById("sections");
+        resolve([nav.querySelector("[aria-current]")?.pathname, nav.getAnimations({subtree: true}).length]);
+      })));
+    });
+    await page.goto(new URL("/#connection", editor.launcher).href);
+    expect(await page.evaluate(() => window.firstMenu)).toEqual(["/connection", 0]);
+    await openSection(page, "dump");
+    const apply = page.locator('#dump-form button[value="apply"]');
+    await apply.hover();
+    await page.goBack();
+    const result = await apply.evaluateHandle(button => {
+      const frames = [];
+      window.addEventListener("settings-section-change", () => requestAnimationFrame(function tick() {
+        let opacity = 1;
+        for (let node = button; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+        frames.push([button.matches(":hover"), opacity]);
+        if (document.getElementById("dump").getAnimations().length) requestAnimationFrame(tick);
+      }), {once: true});
+      return frames;
+    });
+    await page.goForward();
+    await expect(page.locator("#dump-title")).toBeFocused();
+    await expect.poll(() => page.locator("#dump").evaluate(node => node.getAnimations().length)).toBe(0);
+    const frames = await result.jsonValue();
+    expect(frames.length).toBeGreaterThan(1);
+    expect(frames.every(([hover, opacity]) => hover && opacity === 1)).toBe(true);
+    await result.dispose();
+  } finally {
+    if (editor) await stopEditor(editor.app);
+    await rm(home, {recursive: true, force: true});
+  }
+});
+
 test("section navigation reveals just the incoming content and respects reduced motion", async ({page}) => {
   const home = await mkdtemp(join(tmpdir(), "mcp-section-motion-"));
   let editor;

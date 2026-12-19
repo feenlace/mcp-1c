@@ -224,19 +224,20 @@ body {
 #sections a[aria-current] { background: var(--nav-active); color: var(--nav-ink); font-weight: 610; }
 #sections a[aria-current] svg[viewBox="0 0 24 24"] { stroke-width: 1.95; }
 @media (prefers-reduced-motion: no-preference) {
-  #sections a { transition: background-color 160ms ease-out, color 160ms ease-out; }
+  #sections.navigated a { transition: background-color 160ms ease-out, color 160ms ease-out; }
 }
 @media (prefers-reduced-motion: reduce) {
   #sections a { transition: none; }
 }
 
-/* Keep the focused heading and its outline fully opaque as the surrounding content appears. */
+/* Fade the siblings, never the focus ring or the dark theme's hovered primary button. */
 @property --section-opacity {
   syntax: "<number>";
   inherits: true;
   initial-value: 1;
 }
-:where(main > section, main > section :is(.service-layout, .clients, .b-task, #connection-main):focus-within) > :where(:not(:focus-within)) {
+:where(main > section, main > section :is(.service-layout, .clients, .b-task, #connection-main):focus-within,
+       main > section :has(.button-primary:hover)) > :where(:not(:focus-within, .button-primary:hover, :has(.button-primary:hover))) {
   opacity: var(--section-opacity, 1);
 }
 #menu { display: none; }
