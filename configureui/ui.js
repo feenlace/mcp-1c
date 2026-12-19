@@ -153,19 +153,17 @@ function changeToasts(render) {
   if (inFlow && !toastExpanded()) updateFeedback(toastHost, render);
   else render();
   const shifts = shownToasts.map(item => before.has(item) ? before.get(item) - item.node.getBoundingClientRect().top : 0);
+  const timing = {duration: inFlow ? 220 : 180, easing: inFlow ? "ease" : "ease-out"};
   shownToasts.forEach((item, index) => {
     const delta = shifts[index];
-    const timing = {duration: inFlow ? 220 : 180, easing: inFlow ? "ease" : "ease-out"};
-    if (Math.abs(delta) > .5) {
-      item.move = item.node.animate([{translate: `0 ${delta}px`}, {translate: "none"}], timing);
-    } else if (!before.has(item)) {
-      // Reveal a new card only in the space already vacated by its neighbors.
-      const top = Math.max(0, shifts[index - 1] || 0);
-      const bottom = Math.max(0, -shifts[index + 1] || 0);
-      if (top || bottom) item.move = item.node.animate([
-        {clipPath: `inset(${top}px 0 ${bottom}px)`}, {clipPath: "inset(0)"}
-      ], timing);
-    }
+    // Consecutive arrivals can move a card while its neighbors are still making room.
+    // Clip only their relative travel, on the same timeline as the card itself.
+    const top = Math.max(0, (shifts[index - 1] ?? 0) - Math.max(delta, 0));
+    const bottom = Math.max(0, Math.min(delta, 0) - (shifts[index + 1] ?? 0));
+    const frames = {};
+    if (Math.abs(delta) > .5) frames.translate = [`0 ${delta}px`, "none"];
+    if (top || bottom) frames.clipPath = [`inset(${top}px 0 ${bottom}px)`, "inset(0)"];
+    if (frames.translate || frames.clipPath) item.move = item.node.animate(frames, timing);
   });
 }
 
