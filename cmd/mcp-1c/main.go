@@ -35,8 +35,9 @@ import (
 var version = "dev"
 
 const (
-	minimumExtensionVersion  = "0.4.10"
-	expectedExtensionVersion = "0.4.11"
+	minimumExtensionVersion      = "0.4.10"
+	expectedExtensionVersion     = "0.4.12"
+	reportSchemaExtensionVersion = "0.4.11"
 )
 
 func main() {
@@ -1195,8 +1196,8 @@ func checkExtensionVersion(ctx context.Context, client *onec.Client, noticeOutpu
 		return
 	}
 
-	order, _ := compareExtensionVersions(got, expectedExtensionVersion)
-	if order < 0 {
+	reportOrder, _ := compareExtensionVersions(got, reportSchemaExtensionVersion)
+	if reportOrder < 0 {
 		fmt.Fprintf(noticeOutput, "%s INFO Report schema details require an updated HTTP handler. "+
 			"Ordinary object structure remains available. If you need report schema details, "+
 			"use the bundled extension %s or update the manual BSL installation. Installed HTTP version: %s.\n",
@@ -1204,6 +1205,7 @@ func checkExtensionVersion(ctx context.Context, client *onec.Client, noticeOutpu
 		return
 	}
 
+	order, _ := compareExtensionVersions(got, expectedExtensionVersion)
 	// /version only identifies the number. The Report response determines
 	// whether this particular HTTP handler provides a schema.
 	if order > 0 {

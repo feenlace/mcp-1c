@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1017,6 +1018,64 @@ func TestIntegration_ExecuteQuery(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("expected %q in response, got:\n%s", want, text)
 		}
+	}
+}
+
+func TestIntegration_QueryReferences(t *testing.T) {
+	const uuid = "3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11"
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Parameters        map[string]json.RawMessage `json:"parameters"`
+			IncludeReferences bool                       `json:"include_references"`
+		}
+		if r.URL.Path != "/query" || r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&request) != nil || !request.IncludeReferences || string(request.Parameters["n"]) != "9007199254740993" {
+			t.Error("new query request was not preserved")
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"columns":["Org"],"rows":[["A"]],"total":1,"truncated":false,"references":[{"row":1,"column":1,"reference":{"catalog_name":"Organizations","uuid":"`+uuid+`"}}]}`)
+	}))
+	session, cleanup := connectSession(t, New("test", onec.NewClient(mock.URL, "", ""), nil), mock.Close)
+	defer cleanup()
+	ctx := context.Background()
+	list, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tool := range list.Tools {
+		if tool.Name != "execute_query" {
+			continue
+		}
+		schema, _ := json.Marshal(tool.InputSchema)
+		for _, want := range []string{"include_references", "catalog_name", "document_name", "Склад.Наименование"} {
+			if !strings.Contains(string(schema), want) {
+				t.Errorf("missing %s from tool schema", want)
+			}
+		}
+		found = true
+	}
+	if !found {
+		t.Fatal("execute_query not registered")
+	}
+	prompt, err := session.GetPrompt(ctx, &mcp.GetPromptParams{Name: "1c_query_syntax"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := prompt.Messages[0].Content.(*mcp.TextContent).Text
+	for _, want := range []string{"include_references", "Склад.Наименование", "organization.reference", "ЗНАЧЕНИЕ()"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("prompt missing %s", want)
+		}
+	}
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "execute_query", Arguments: map[string]any{"query": "SELECT 1", "include_references": true, "parameters": map[string]any{"n": json.Number("9007199254740993")}}})
+	if err != nil || result.IsError {
+		t.Fatalf("query failed: %v", err)
+	}
+	got := result.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(got, "| A |") || !strings.Contains(got, uuid) || !strings.Contains(got, "catalog_name") {
+		t.Error("table or sidecar missing")
 	}
 }
 

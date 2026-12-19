@@ -322,6 +322,31 @@ func operationalSites() []operationalSite {
 			heading: headingQuery, wants: []string{oops, untrustedTextNotice, remedyQueryRejected},
 		},
 		{
+			name: "query references through EPF", site: `query.go "типизированные ссылки и include_references"`,
+			build: func(t *testing.T) mcp.ToolHandler {
+				return NewQueryHandler(onec.NewClient("http://example.test", "", "", onec.WithBaseSource(onec.BaseEPF)))
+			},
+			args:    `{"query":"SELECT 1","include_references":true}`,
+			heading: headingQuery, wants: []string{"EPF", "--base"},
+		},
+		{
+			name: "query references older rejection", site: `query.go queryReferenceFailure{err}`,
+			build:   func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(envelope1C(t, 400, oops)) },
+			args:    `{"query":"SELECT 1","include_references":true}`,
+			heading: headingQuery, wants: []string{queryReferenceUpgradeAdvice, "400", oops},
+		},
+		{
+			name: "query references confirmation missing", site: `query.go "return nil, err"`,
+			build: func(t *testing.T) mcp.ToolHandler {
+				client := onec.NewClient("http://example.test", "", "")
+				client.HTTPClient.Transport = &queryReferenceTransport{status: 200, response: `{"columns":["N"],"rows":[[1]],"total":1}`}
+				return NewQueryHandler(client)
+			},
+			args:    `{"query":"SELECT 1","include_references":true}`,
+			heading: headingQuery, wants: []string{queryReferenceUpgradeAdvice},
+		},
+
+		{
 			name: "reload initial open", site: `reload_dump.go &indexOpening{}`,
 			build:   func(t *testing.T) mcp.ToolHandler { return NewReloadDumpHandler(placeholderIndex(t)) },
 			args:    `{}`,
@@ -511,6 +536,15 @@ func protocolSites() []protocolSite {
 		{"query decode", `query.go "parsing input"`,
 			func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(envelope1C(t, 500, oops)) },
 			`not json`, jsonrpc.CodeInvalidParams},
+		{"query trailing JSON", `query.go "one JSON object"`, func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(nil) },
+			`{"query":"SELECT 1"} {}`, jsonrpc.CodeInvalidParams},
+		{"query include_references type", `query.go "include_references boolean"`, func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(nil) },
+			`{"query":"SELECT 1","include_references":null}`, jsonrpc.CodeInvalidParams},
+		{"query reference shape", `query.go queryReferenceShapeAdvice`, func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(nil) },
+			`{"query":"SELECT 1","parameters":{"p":{"catalog_name":"Organizations"}}}`, jsonrpc.CodeInvalidParams},
+		{"query reference array", `query.go queryReferenceShapeAdvice (array)`, func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(nil) },
+			`{"query":"SELECT 1","parameters":{"p":[` + sampleQueryReference + `]}}`, jsonrpc.CodeInvalidParams},
+
 		{"search decode", `search.go "parsing input"`,
 			func(t *testing.T) mcp.ToolHandler { return NewSearchCodeHandler(placeholderIndex(t)) },
 			`not json`, jsonrpc.CodeInvalidParams},

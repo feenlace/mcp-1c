@@ -912,6 +912,23 @@ func eventLogAccount(source onec.BaseSource) string {
 // here. Only the extension envelope is ever echoed: it is built by the extension
 // from ОписаниеОшибки() and is the only text on that side that is actually a 1С
 // diagnostic.
+func queryReferenceRemedy(detail string) string {
+	switch detail {
+	case "include_references must be a boolean":
+		return "Передайте include_references как true или false."
+	case "query reference must have catalog_name or document_name and a nonempty UUID":
+		return queryReferenceShapeAdvice
+	case "query reference unavailable":
+		return "Проверьте тип объекта и UUID по ранее полученному reference и права чтения текущего пользователя."
+	case "query reference result unavailable":
+		return "Проверьте доступность всех ссылок в запрошенной выборке для текущего пользователя."
+	case "query references are unavailable in a privileged context":
+		return "Выполните запрос в обычной пользовательской сессии 1С с нужными правами чтения."
+	default:
+		return ""
+	}
+}
+
 func renderFailure(heading string, err error) string {
 	var p paragraphs
 	p.add("## " + heading)
@@ -981,6 +998,11 @@ func renderFailure(heading string, err error) string {
 	default:
 		p.add(lineGeneric)
 		addQuoted(&p, captionCause, errText(err))
+	}
+
+	var referenceFailure queryReferenceFailure
+	if errors.As(err, &referenceFailure) {
+		p.add(queryReferenceUpgradeAdvice)
 	}
 
 	// The dump leg's own cause, when there was one, as a CODE from a closed set
@@ -1111,7 +1133,9 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
 		// True on both branches and for the same reason: a body fault is refused
 		// before Выполнить is reached, and a query rejection is refused by it.
 		p.add(queryReadOnlyReassurance)
-		if isQueryBodyFault(se.Detail) {
+		if remedy := queryReferenceRemedy(se.Detail); remedy != "" {
+			p.add(remedy)
+		} else if isQueryBodyFault(se.Detail) {
 			if se.Source == onec.BaseEPF {
 				p.add("Обработка EPF не получила пригодный текст запроса. Проверьте версию обработки и текст ошибки выше.")
 			} else {

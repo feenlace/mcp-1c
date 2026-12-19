@@ -70,11 +70,12 @@ const (
 	// plus the two refusals get_form_structure gives for a kind only the dump can
 	// answer: a server without --dump, and a dump that did not supply the form.
 	// Initial index preparation adds operational refusals for search and reload.
-	wantSites = 63
+	// Query references add four argument refusals and three operational refusals.
+	wantSites = 70
 
 	// wantProtocolSites: 8 decode failures plus the 2 recovered-panic marks. The
 	// eighth decode failure is metadata's, which used to be discarded.
-	wantProtocolSites = 18
+	wantProtocolSites = 22
 
 	// wantOperationalSites: wantSites - wantProtocolSites. Four were added for
 	// the same reason: get_event_log refusing a level outside its declared enum,
@@ -85,7 +86,7 @@ const (
 	// caller can only fix from text it can read. Two more are get_form_structure's
 	// refusals for a kind only the dump can answer, which the caller fixes the
 	// same way: by starting the server with --dump or by correcting the name.
-	wantOperationalSites = 45
+	wantOperationalSites = 48
 
 	// wantToolHandlerFuncs is every top-level func in the package returning
 	// mcp.ToolHandler, INCLUDING the two wrappers that are not constructors. It is
@@ -125,7 +126,7 @@ var wantPerConstructor = map[string]siteClasses{
 	"NewFormStructureHandler":               {protocol: 1, operational: 6},
 	"NewMetadataHandler":                    {protocol: 1, operational: 1},
 	"NewObjectStructureHandlerWithSource":   {protocol: 2, operational: 3},
-	"NewQueryHandler":                       {protocol: 1, operational: 3},
+	"NewQueryHandler":                       {protocol: 5, operational: 6},
 	"NewReloadDumpHandler":                  {protocol: 0, operational: 2},
 	"NewSearchCodeHandler":                  {protocol: 1, operational: 5},
 	"NewStorageStructureHandler":            {protocol: 1, operational: 2},

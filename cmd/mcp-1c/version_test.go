@@ -28,7 +28,7 @@ func readBSLModule(t *testing.T) string {
 // TestExpectedExtensionVersion_MatchesBSL keeps the Go constant and the BSL
 // module in lockstep on the extension version.
 func TestExpectedExtensionVersion_MatchesBSL(t *testing.T) {
-	const want = "0.4.11"
+	const want = "0.4.12"
 
 	if expectedExtensionVersion != want {
 		t.Errorf("expectedExtensionVersion = %q, want %q", expectedExtensionVersion, want)
@@ -92,11 +92,14 @@ func TestQueryParamsConvertIsoDates(t *testing.T) {
 		t.Error("Module.bsl: missing helper Функция ПреобразоватьЗначениеПараметра")
 	}
 
-	const wantBinding = "Запрос1С.УстановитьПараметр(КлючИЗначение.Ключ, ПреобразоватьЗначениеПараметра(КлючИЗначение.Значение));"
+	const wantBinding = "Запрос1С.УстановитьПараметр(КлючИЗначение.Ключ, ПреобразоватьЗначениеПараметра(Значение));"
 	if !strings.Contains(module, wantBinding) {
 		t.Errorf("Module.bsl: missing converted binding %q", wantBinding)
 	}
 
+	if !strings.Contains(module, "Значение = КлючИЗначение.Значение;") {
+		t.Error("Module.bsl: missing assignment of the legacy parameter value")
+	}
 	const oldBinding = "Запрос1С.УстановитьПараметр(КлючИЗначение.Ключ, КлючИЗначение.Значение);"
 	if strings.Contains(module, oldBinding) {
 		t.Errorf("Module.bsl: still contains raw binding %q", oldBinding)

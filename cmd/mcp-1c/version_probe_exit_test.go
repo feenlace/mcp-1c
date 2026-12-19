@@ -172,9 +172,26 @@ func TestVersionProbe_PublishedHTTPKeepsOrdinaryObjectStructure(t *testing.T) {
 	got := string(logged)
 	if strings.Count(got, "Report schema details require an updated HTTP handler") != 1 ||
 		!strings.Contains(got, "Ordinary object structure remains available") ||
-		!strings.Contains(got, "0.4.11") ||
+		!strings.Contains(got, "0.4.12") ||
 		strings.Contains(got, "level=ERROR") || strings.Contains(got, "some tools will fail") {
 		t.Fatalf("want one non-blocking HTTP upgrade notice in stderr.log:\n%s", got)
+	}
+}
+
+func TestVersionProbe_HTTPWithReportSchemaNeedsNoNotice(t *testing.T) {
+	for _, version := range []string{"0.4.11", "0.4.12"} {
+		t.Run(version, func(t *testing.T) {
+			url, hits := slowVersionServer(t, 0, `{"version":"`+version+`"}`)
+			cacheDir := filepath.Join(t.TempDir(), "cache")
+			run := runChildWithStdin(t, nil, "--base", url, "--cache-dir", cacheDir)
+			logged, err := os.ReadFile(filepath.Join(cacheDir, "stderr.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.exit != 0 || hits.Load() != 1 || len(run.stderr) != 0 || strings.Contains(string(logged), "Report schema details require an updated HTTP handler") || strings.Contains(string(logged), "level=ERROR") {
+				t.Fatalf("unexpected notice for %s", version)
+			}
+		})
 	}
 }
 

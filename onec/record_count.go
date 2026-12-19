@@ -54,6 +54,12 @@ func countIdentifier(s string) bool {
 	}
 	return true
 }
+
+// ValidReferenceIdentity checks the name and nonempty UUID shared by typed query and count references.
+func ValidReferenceIdentity(name, uuid string) bool {
+	return countIdentifier(name) && countUUID.MatchString(uuid) && !strings.EqualFold(uuid, "00000000-0000-0000-0000-000000000000")
+}
+
 func validateCountRequest(r RecordCountRequest) error {
 	if r.ObjectType != "Catalog" && r.ObjectType != "Document" {
 		return fmt.Errorf("count supports Catalog and Document only")
@@ -76,7 +82,7 @@ func validateCountRequest(r RecordCountRequest) error {
 		}
 	}
 	if o := r.Organization; o != nil {
-		if !countIdentifier(o.Field) || !countIdentifier(o.Reference.CatalogName) || !countUUID.MatchString(o.Reference.UUID) || strings.EqualFold(o.Reference.UUID, "00000000-0000-0000-0000-000000000000") {
+		if !countIdentifier(o.Field) || !ValidReferenceIdentity(o.Reference.CatalogName, o.Reference.UUID) {
 			return fmt.Errorf("organization requires an admitted Catalog name and nonempty UUID")
 		}
 	}
