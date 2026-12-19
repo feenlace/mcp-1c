@@ -351,7 +351,9 @@ export async function copyDisplayed({text, target, trigger, status, isCurrent, s
   const current = () => copyAttempts.get(trigger) === attempt && isCurrent();
   clearActionNotice(trigger, true);
   const showStatus = message => {
-    if (status.parentElement?.classList.contains("action-panel")) return setActionBlock(status, message, message);
+    if (status.parentElement?.classList.contains("action-panel") || status.id === "service-copy-status") {
+      return setActionBlock(status, message, message);
+    }
     status.textContent = message;
     status.hidden = !message;
   };
