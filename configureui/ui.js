@@ -860,7 +860,9 @@ export function installFieldHelp(document, selectControl) {
           {opacity: 0, transform: "translateY(3px)"},
           {opacity: 1, transform: "translateY(0)"}
         ], {duration: input ? 160 : 100, easing: "ease-out", fill: "both"});
-        panel.animation.onfinish = () => { if (closing === panel) finishExit(); };
+        panel.animation.onfinish = () => {
+          if (closing === panel && panel.animation.playState === "finished" && panel.animation.currentTime === 0) finishExit();
+        };
       }
     }
     position();
