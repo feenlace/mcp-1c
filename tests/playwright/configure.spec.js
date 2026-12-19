@@ -9777,11 +9777,34 @@ test("service card separates the saved connection, its check and its technical s
     await expect(card.locator("#mcp-ready")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await expect(address).toHaveText(await page.locator("#client-list").getAttribute("data-endpoint"));
     await expect(address).toHaveText(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
-    await page.keyboard.press("Tab");
-    await expect(copy).toBeFocused();
-    await expect(copy.locator(".action-tip")).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(copy.locator(".action-tip")).toBeHidden();
+    const tip = copy.locator(".action-tip");
+    await expect(tip).toHaveAttribute("aria-hidden", "true");
+    for (const reducedMotion of ["no-preference", "reduce"]) {
+      await page.emulateMedia({reducedMotion});
+      await card.locator("h1").focus();
+      for (const key of ["Tab", "Escape"]) {
+        const opening = key === "Tab";
+        const capture = await tip.evaluateHandle((tip, opening) => {
+          const frames = [];
+          const sample = () => {
+            frames.push(tip.matches(":popover-open") ? Number(getComputedStyle(tip).opacity) : 0);
+            if (tip.getAnimations().some(a => a.playState === "running")) requestAnimationFrame(sample);
+          };
+          if (opening) tip.parentElement.addEventListener("focus", sample, {once: true});
+          else document.addEventListener("keydown", sample, {capture: true, once: true});
+          return frames;
+        }, opening);
+        await page.keyboard.press(key);
+        await expect(copy).toBeFocused();
+        await expect(tip).toBeVisible({visible: opening});
+        await tip.evaluate(node => Promise.all(node.getAnimations().map(a => a.finished)));
+        const frames = await capture.jsonValue();
+        await capture.dispose();
+        if (reducedMotion === "reduce") expect(frames).toEqual([Number(opening)]);
+        else expect(frames.some(value => value > 0 && value < 1)).toBe(true);
+      }
+    }
+    await page.emulateMedia({reducedMotion: "no-preference"});
     await page.evaluate(() => {
       Object.defineProperty(navigator, "clipboard", {value: {writeText: async text => {
         if (!window.allowCopy) throw new Error("blocked");

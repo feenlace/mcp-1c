@@ -727,7 +727,6 @@ export function installFieldHelp(document, selectControl) {
     const panel = active;
     const {button, tip, input, animation} = panel;
     active = null;
-    if (!input) return tip.hidePopover();
     if (animation && !reduced.matches && animation.currentTime > 0) {
       closing = panel;
       tip.inert = true;
@@ -736,8 +735,10 @@ export function installFieldHelp(document, selectControl) {
       animation?.cancel();
       tip.hidePopover();
     }
-    button.setAttribute("aria-expanded", "false");
-    button.removeAttribute("aria-describedby");
+    if (input) {
+      button.setAttribute("aria-expanded", "false");
+      button.removeAttribute("aria-describedby");
+    }
   }
   function position() {
     if (!active) return;
@@ -756,6 +757,27 @@ export function installFieldHelp(document, selectControl) {
     tip.style.left = Math.max(x + 12, Math.min(left + width / 2 - box.width / 2, x + view.width - box.width - 12)) + "px";
     tip.style.top = (above >= box.height || above >= below ? top - box.height - 8 : bottom + 8) + "px";
   }
+  function showTip(button, tip, input) {
+    tip.inert = false;
+    if (closing?.tip === tip && !reduced.matches) {
+      active = closing;
+      closing = null;
+      active.animation.reverse();
+    } else {
+      finishExit();
+      active = {button, tip, input};
+      tip.showPopover();
+      if (!reduced.matches) {
+        const panel = active;
+        panel.animation = tip.animate([
+          {opacity: 0, transform: "translateY(3px)"},
+          {opacity: 1, transform: "translateY(0)"}
+        ], {duration: input ? 160 : 100, easing: "ease-out", fill: "both"});
+        panel.animation.onfinish = () => { if (closing === panel) finishExit(); };
+      }
+    }
+    position();
+  }
   for (const button of document.querySelectorAll(".action-icon")) {
     const tip = document.createElement("span");
     tip.className = "hint field-help action-tip";
@@ -766,10 +788,7 @@ export function installFieldHelp(document, selectControl) {
     const show = () => {
       if (button.disabled || active?.input || active?.button === button) return;
       hide();
-      finishExit();
-      active = {button, tip};
-      tip.showPopover();
-      position();
+      showTip(button, tip);
     };
     const close = () => { if (active?.button === button) hide(); };
     button.addEventListener("pointerenter", show);
@@ -816,25 +835,7 @@ export function installFieldHelp(document, selectControl) {
       if (current) return;
       button.setAttribute("aria-expanded", "true");
       button.setAttribute("aria-describedby", tip.id);
-      tip.inert = false;
-      if (closing?.tip === tip && !reduced.matches) {
-        active = closing;
-        closing = null;
-        active.animation.reverse();
-      } else {
-        finishExit();
-        active = {button, tip, input};
-        tip.showPopover();
-        if (!reduced.matches) {
-          const panel = active;
-          panel.animation = tip.animate([
-            {opacity: 0, transform: "translateY(3px)"},
-            {opacity: 1, transform: "translateY(0)"}
-          ], {duration: 160, easing: "ease-out", fill: "both"});
-          panel.animation.onfinish = () => { if (closing === panel) finishExit(); };
-        }
-      }
-      position();
+      showTip(button, tip, input);
     });
   }
   document.addEventListener("keydown", event => {
