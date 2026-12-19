@@ -693,6 +693,9 @@ function stopMotion(shell, keepFade = false) {
   active.fade?.cancel();
 }
 
+// A moved panel must not carry a previous container's fade or resize into its new home.
+export {stopMotion as stopFeedbackMotion};
+
 // Only a live resizing panel can clip a new focus target. Finish it before focusin, including keyboard navigation.
 function revealFocusedControl({currentTarget: shell, target}) {
   const panel = shell.getBoundingClientRect();
