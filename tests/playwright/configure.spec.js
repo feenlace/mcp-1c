@@ -584,6 +584,36 @@ test("button hover keeps dark primary contrast and live reduced motion settles t
   }
 });
 
+test.describe("pointer focus", () => {
+  test.use({hasTouch:true});
+  test("labels and typing keep the caret without a keyboard ring", async ({page}) => {
+    const home = await mkdtemp(join(tmpdir(), "mcp-focus-"));
+    let editor;
+    try {
+      editor = await startEditor(home);
+      await openEditor(page, editor.launcher, editor.app);
+      const name = page.locator("#name");
+      await page.locator('label[for=name] .label-text').click();
+      await expect(name).toBeFocused();
+      await expect(name).toHaveCSS("outline-style", "none");
+      await page.keyboard.type("abc");
+      await expect(name).toHaveValue("abc");
+      await expect(name).toHaveCSS("outline-style", "none");
+      await page.keyboard.press("Tab");
+      await expect(page.locator(":focus")).toHaveCSS("outline-style", "solid");
+      await page.keyboard.press("Shift+Tab");
+      await expect(name).toBeFocused();
+      await expect(name).toHaveCSS("outline-style", "solid");
+      await name.tap();
+      await expect(name).toBeFocused();
+      await expect(name).toHaveCSS("outline-style", "none");
+    } finally {
+      if (editor) await stopEditor(editor.app);
+      await rm(home, {recursive: true, force: true});
+    }
+  });
+});
+
 test("password eye and failed HTTP options keep stable appearance and keyboard access", async ({page}, testInfo) => {
   const home = await mkdtemp(join(tmpdir(), "mcp-http-presentation-"));
   let editor;

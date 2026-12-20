@@ -1,3 +1,14 @@
+export function installFocusRings(root) {
+  root.addEventListener("pointerdown", () => root.setAttribute("data-pointer-focus", ""), true);
+  root.addEventListener("keydown", event => {
+    if (event.isComposing || ["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+    // Editing a clicked field should not switch on its keyboard ring.
+    if (event.target.matches("input:not([type=checkbox],[type=radio]), textarea, [contenteditable]") &&
+        !["Tab", "Enter", "Escape"].includes(event.key)) return;
+    root.removeAttribute("data-pointer-focus");
+  }, true);
+}
+
 export function normalizedValue(value, kind) {
   if (kind === "token" || kind === "edges") return value.trim();
   if (kind === "path") {

@@ -252,7 +252,6 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
 #source-confirmation-note { white-space: pre-line; }
 .confirm-client .actions { margin: 14px 0 0; }
 
-.diagnostics-body { padding: clamp(14px, 3vw, 24px); }
 .diagnostics-heading, .service-heading {
   display: flex;
   flex-wrap: wrap;

@@ -4,12 +4,13 @@ import {post, notifyAction, notifyFailure, clearActionNotice, copyDisplayed, ins
 import {cancelFolderChoice, setFolderBusy} from "./folder_picker.js";
 import {firstChat} from "./first_chat.js";
 import {dumpAccessReady, waitForDumpAfterEPF} from "./dump.js";
-import {installInputNormalization, installPasswordVisibility, normalizeFields} from "./form-inputs.js";
+import {installFocusRings, installInputNormalization, installPasswordVisibility, normalizeFields} from "./form-inputs.js";
 import {selectControl} from "./select-choices.js";
 import {showFieldError, focusFieldError, revealField, followAction,
   confirmSource, settingsContentVisible, openDisclosure, installSelectChoices, setSelectValue,
   installWorkspace, renderSetupSteps, stopStepMotion, manualClientJSON, renderManualClientEntry} from "./inputs.js";
 
+installFocusRings(document.documentElement);
 installInputNormalization(document);
 installFieldHelp(document, selectControl);
 installDisclosureMotion(document);

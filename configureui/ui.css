@@ -25,6 +25,7 @@
 }
 .disclosure[open] > summary { border-radius: 9px 9px 0 0; }
 .disclosure[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.diagnostics-body { padding: clamp(14px, 3vw, 24px); }
 .section-help { position: relative; }
 .section-help:has(> details[hidden]) { display: none; }
 .section-help > .help-trigger { position: absolute; top: 6px; right: 9px; }
@@ -160,6 +161,10 @@ body {
   outline-offset: 3px;
 }
 .heading h1:focus-visible, [data-section-target]:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+/* Pointer focus can still match :focus-visible, including on an already focused field. */
+[data-pointer-focus] :focus,
+[data-pointer-focus] button[data-close-icon]:focus::before,
+[data-pointer-focus] .select-panel [data-active] { outline: none !important; }
 .topbar {
   background: var(--surface);
   border-bottom: 1px solid var(--hairline);
