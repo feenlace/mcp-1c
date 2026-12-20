@@ -229,7 +229,7 @@ func (s *eventSourceSearch) readSubscription(ctx context.Context, name string) (
 			if path == nil {
 				continue
 			}
-			kind := [2]string{"direct", "type_set"}[terminal]
+			kind := [4]string{"direct", "type_set", "manager", "manager_type_set"}[terminal]
 			origin := kind
 			if path.next != nil {
 				origin = path.token
@@ -315,8 +315,9 @@ type eventSourcePath struct {
 	next  *eventSourcePath
 }
 
-// A source can reach the same object by its exact type and by the set for its kind.
-type eventSourcePaths [2]*eventSourcePath
+// A source can reach the same object by its exact type and by the set for its kind,
+// for the object or record set and for its manager.
+type eventSourcePaths [4]*eventSourcePath
 
 type eventTypeResolution struct {
 	paths eventSourcePaths
@@ -371,12 +372,17 @@ func (s *eventSourceSearch) resolve(ctx context.Context, token string) (eventSou
 			if !ok {
 				continue
 			}
-			if eventSourceKind(base) == kind && (!named || summaryIdentifier(NFC(name))) {
-				if kind == s.targetType {
+			sourceKind := eventSourceKind(base)
+			if sourceKind != "" && (sourceKind == kind || suffix == "Manager") && (!named || summaryIdentifier(NFC(name))) {
+				if sourceKind == s.targetType {
+					terminal := 0
+					if suffix == "Manager" {
+						terminal = 2
+					}
 					if !named {
-						paths[1] = &eventSourcePath{token: token}
+						paths[terminal+1] = &eventSourcePath{token: token}
 					} else if SameName(name, s.targetName) {
-						paths[0] = &eventSourcePath{token: token}
+						paths[terminal] = &eventSourcePath{token: token}
 					}
 				}
 				return paths, nil
