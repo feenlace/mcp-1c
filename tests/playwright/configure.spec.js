@@ -655,6 +655,7 @@ test("password eye and failed HTTP options keep stable appearance and keyboard a
       await page.screenshot({path: testInfo.outputPath(`password-${width}-${colorScheme}.png`)});
     }
     await summary.click();
+    await expect(advanced.locator(".connection-advanced-body")).toHaveCSS("padding", "12px");
     await timeout.fill("0");
     await summary.click();
     await save(page);
@@ -7541,6 +7542,14 @@ test("field help supports keyboard, touch and selecting text without closing or 
     for (const width of [1180, 320]) {
       await page.setViewportSize({width, height: 680});
       if (width === 320) await page.getByRole("button", {name: "Тёмная тема"}).click();
+      if (width === 320) await button.tap();
+      else await button.click();
+      await expect(tip).toBeVisible();
+      await expect(button).toHaveCSS("outline-style", "none");
+      await page.keyboard.press("Escape");
+      await expect(tip).toBeHidden();
+      await expect(button).toBeFocused();
+      await expect(button).toHaveCSS("outline-style", "solid");
       await page.evaluate(() => { window.copiedFieldHelp = ""; });
       await button.tap();
       await expect(tip).toBeVisible();

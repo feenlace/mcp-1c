@@ -1,9 +1,10 @@
 export function installFocusRings(root) {
   root.addEventListener("pointerdown", () => root.setAttribute("data-pointer-focus", ""), true);
-  root.addEventListener("keydown", event => {
+  // Help popovers consume Escape during document capture, before it reaches the root.
+  root.ownerDocument.addEventListener("keydown", event => {
     if (event.isComposing || ["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
     // Editing a clicked field should not switch on its keyboard ring.
-    if (event.target.matches("input:not([type=checkbox],[type=radio]), textarea, [contenteditable]") &&
+    if (event.target.matches?.("input:not([type=checkbox],[type=radio]), textarea, [contenteditable]") &&
         !["Tab", "Enter", "Escape"].includes(event.key)) return;
     root.removeAttribute("data-pointer-focus");
   }, true);

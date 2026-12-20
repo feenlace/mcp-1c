@@ -176,7 +176,7 @@ main .card { min-width: 0; padding: 0; border: 0; border-radius: 0; box-shadow: 
 .service-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .service-layout .button, .client-panel .button { max-width: 100%; min-width: 0; white-space: normal; }
 
-.connection-advanced-body { padding: 12px; }
+.connection-advanced-body:not(.diagnostics-body) { padding: 12px; }
 :is(.checkbox, .toggle) > input[type="checkbox"]:not([role="switch"]) {
   appearance: none;
   display: grid;
