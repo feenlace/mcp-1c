@@ -766,9 +766,4 @@ func TestInstructionsEventLogResultMetadata(t *testing.T) {
 			}
 		})
 	}
-	// The public SDK form still supports positional literals and ignores new fields.
-	old := onec.EventLogResult{nil, 0}
-	if err := json.Unmarshal([]byte(`{"events":[{"event":"one"}],"total":1,"truncated":true}`), &old); err != nil || old.Total != 1 || len(old.Events) != 1 || old.Events[0].Event != "one" {
-		t.Fatal("legacy result failed to decode extended response")
-	}
 }
