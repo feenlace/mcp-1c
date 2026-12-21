@@ -235,7 +235,7 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 		}
 
 		paths := index.SearchResultPaths(selection, matches)
-		freshness := selection.Freshness()
+		var freshness dump.SearchFreshness
 		if mode != dump.SearchModeSmart {
 			freshness = index.SearchSelectionFreshness(selection)
 			if freshness == dump.SearchRetired {
@@ -256,6 +256,9 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 					body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths, &page)
 				}
 			}
+		}
+		if mode == dump.SearchModeSmart {
+			freshness = selection.Freshness()
 		}
 		if freshness == dump.SearchCurrent && !selection.Empty() && stats.Total == 0 && len(matches) == 0 && stats.Unreadable == 0 && stats.Unscanned == 0 {
 			age, known := selection.CheckAge()
