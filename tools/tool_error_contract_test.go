@@ -58,12 +58,13 @@ const (
 	// package, and every count below would then be measuring nothing.
 	wantCensusFiles = 16
 
-	// wantSites counts every (nil, err) return in a handler.
-	wantSites = 70
+	// wantSites counts every (nil, err) return in a handler. Search pagination
+	// adds three protocol and two operational refusals.
+	wantSites = 75
 
 	// Only protocol failures carry a JSON-RPC code. Operational failures are tool results.
-	wantProtocolSites    = 22
-	wantOperationalSites = 48
+	wantProtocolSites    = 25
+	wantOperationalSites = 50
 
 	// wantToolHandlerFuncs is every top-level func in the package returning
 	// mcp.ToolHandler, INCLUDING the two wrappers that are not constructors. It is
@@ -103,7 +104,7 @@ var wantPerConstructor = map[string]siteClasses{
 	"NewObjectStructureHandlerWithConnection": {protocol: 2, operational: 4},
 	"NewQueryHandler":                         {protocol: 5, operational: 5},
 	"NewObservedReloadDumpHandler":            {protocol: 0, operational: 2},
-	"NewSearchCodeHandler":                    {protocol: 1, operational: 5},
+	"NewSearchCodeHandler":                    {protocol: 4, operational: 7},
 	"NewStorageStructureHandler":              {protocol: 1, operational: 2},
 	"NewValidateQueryHandler":                 {protocol: 1, operational: 2},
 }

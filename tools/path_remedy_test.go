@@ -44,7 +44,7 @@ func TestAWrongPathIsNotFixedByReloadDump(t *testing.T) {
 	// a blanket ban would delete a working instruction. A search whose hits could
 	// not be re-read is fixed by re-running the dump and calling reload_dump,
 	// because there the path is right and the FILES moved.
-	shortfall := searchShortfallNote(dump.SearchStats{Total: 40, Unreadable: 9, Unit: dump.SearchUnitModules}, 1, "модулей")
+	shortfall := searchShortfallNote(dump.SearchStats{Total: 40, Unreadable: 9, Unit: dump.SearchUnitModules}, 1, "модулей", 0)
 	if !strings.Contains(shortfall, "reload_dump") {
 		t.Fatal("control failed: the shortfall note no longer prescribes reload_dump, so " +
 			"the assertions below cannot tell a removed wrong remedy from a removed right one")

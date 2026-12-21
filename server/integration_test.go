@@ -618,6 +618,7 @@ func TestIntegration_FindEventSubscriptions(t *testing.T) {
 			Name: "find_event_subscriptions", Arguments: map[string]string{"name": "Orders"},
 		})
 	}
+	wantKind := "direct"
 	checkSuccess := func(complete bool) {
 		t.Helper()
 		got, err := call()
@@ -647,7 +648,7 @@ func TestIntegration_FindEventSubscriptions(t *testing.T) {
 			t.Fatalf("subscription response: %+v", result)
 		}
 		sub := result.Subscriptions[0]
-		if sub.Name != "Write" || sub.CommonModule != "Events" || sub.Procedure != "OnWrite" || sub.Event != "OnWrite" || sub.Handler != "CommonModule.Events.OnWrite" || sub.Source.Path != "EventSubscriptions/Write.xml" || len(sub.Matches) != 1 || sub.Matches[0].Kind != "direct" || strings.Contains(text.Text, root) || strings.Contains(text.Text, "ControlMarker") {
+		if sub.Name != "Write" || sub.CommonModule != "Events" || sub.Procedure != "OnWrite" || sub.Event != "OnWrite" || sub.Handler != "CommonModule.Events.OnWrite" || sub.Source.Path != "EventSubscriptions/Write.xml" || len(sub.Matches) != 1 || sub.Matches[0].Kind != wantKind || strings.Contains(text.Text, root) || strings.Contains(text.Text, "ControlMarker") {
 			t.Fatalf("subscription response: %+v", sub)
 		}
 		if complete && (len(result.Warnings) != 0 || strings.Contains(data, `"warnings"`)) || !complete && (len(result.Warnings) != 1 || result.Warnings[0].Name != "Bad" || result.Warnings[0].Code != "subscription_xml" || result.Warnings[0].Message == "") {
@@ -678,6 +679,9 @@ func TestIntegration_FindEventSubscriptions(t *testing.T) {
 	write(subPath, fixtures["EventSubscriptions/Write.xml"])
 	checkSuccess(false)
 	write(badPath, strings.ReplaceAll(strings.ReplaceAll(fixtures["EventSubscriptions/Write.xml"], "<Name>Write</Name>", "<Name>Bad</Name>"), "cfg:DocumentObject.Orders", "cfg:DocumentJournalManager"))
+	checkSuccess(true)
+	wantKind = "manager"
+	write(subPath, strings.Replace(fixtures["EventSubscriptions/Write.xml"], "cfg:DocumentObject.Orders", "cfg:DocumentManager.Orders", 1))
 	checkSuccess(true)
 }
 
