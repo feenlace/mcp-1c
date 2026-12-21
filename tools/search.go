@@ -33,6 +33,7 @@ func SearchCodeTool() *mcp.Tool {
 			"по умолчанию), regex (регулярные выражения), exact (точная подстрока), all_of (все признаки в одном методе). " +
 			"Фильтрация по типу метаданных (category), типу модуля (module) и " +
 			"пространству имён (namespace: 'ext' отбирает только модули расширений). " +
+			"Только для явно заданных exact и regex: path ограничивает поиск файлом или каталогом выгрузки, offset пропускает совпавшие строки. " +
 			"BSL-синонимы: поиск по английским именам находит русские и наоборот " +
 			"(StrFind -> СтрНайти, Procedure -> Процедура). " +
 			"В all_of передайте terms вместо query: от 2 до 16 строк длиной до 256 символов, повторы без учёта регистра считаются одним признаком. " +
@@ -59,6 +60,14 @@ func SearchCodeTool() *mcp.Tool {
 					"type": "integer",
 					"description": "Максимальное количество результатов (по умолчанию 50, максимум 500)"
 				},
+				"path": {
+					"type": "string", "minLength": 1,
+					"description": "Только exact и regex. Путь относительно --dump: файл .bsl или каталог с завершающим /. Сохраняйте регистр, пробелы, папки-обёртки и разделитель /. Сравнение буквальное, без шаблонов. Сочетается с category, module и namespace."
+				},
+				"offset": {
+					"type": "integer", "minimum": 0,
+					"description": "Только exact и regex. Число пропускаемых совпавших строк от начала отфильтрованной выдачи (по умолчанию 0). Для следующей страницы сохраняйте запрос, режим, фильтры и неизменную выгрузку. После обновления выгрузки начните с 0."
+				},
 				"namespace": {
 					"type": "string",
 					"enum": ["ext"],
@@ -80,7 +89,11 @@ func SearchCodeTool() *mcp.Tool {
 			},
 			"if": {"required": ["mode"], "properties": {"mode": {"const": "all_of"}}},
 			"then": {"required": ["terms"], "not": {"required": ["query"]}},
-			"else": {"required": ["query"], "not": {"required": ["terms"]}}
+			"else": {"required": ["query"], "not": {"required": ["terms"]}},
+			"allOf": [{
+				"if": {"anyOf": [{"required": ["path"]}, {"required": ["offset"]}]},
+				"then": {"required": ["mode"], "properties": {"mode": {"enum": ["exact", "regex"]}}}
+			}]
 		}`),
 	}
 }
@@ -152,6 +165,27 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
 			return nil, InvalidParams(argumentDecodeError(err))
 		}
+		var path string
+		var offset JSONInteger
+		if input.Path != nil {
+			if err := json.Unmarshal(input.Path, &path); err != nil || string(input.Path) == "null" {
+				return nil, InvalidParams(fmt.Errorf("аргумент path должен быть: строка"))
+			}
+			if path == "" {
+				return nil, fmt.Errorf("path: укажите непустой путь")
+			}
+		}
+		if input.Offset != nil {
+			if string(input.Offset) == "null" {
+				return nil, InvalidParams(fmt.Errorf("аргумент offset должен быть: целое число"))
+			}
+			if err := offset.unmarshalJSON(input.Offset, "offset"); err != nil {
+				return nil, InvalidParams(argumentDecodeError(err))
+			}
+		}
+		if (input.Path != nil || input.Offset != nil) && input.Mode != "exact" && input.Mode != "regex" {
+			return nil, fmt.Errorf("path и offset доступны только в режимах exact и regex")
+		}
 		terms, err := validateSearchTerms(req.Params.Arguments, input)
 		if err != nil {
 			return nil, err
@@ -195,17 +229,34 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 		if input.Mode == "all_of" {
 			return searchAllOf(ctx, index, terms, params)
 		}
-		matches, stats, selection, err := index.SearchWithSelection(params)
+		matches, stats, selection, err := index.SearchPageWithSelection(params, path, int(offset))
 		if err != nil {
 			return nil, fmt.Errorf("search: %w", err)
 		}
 
+		paths := index.SearchResultPaths(selection, matches)
+		freshness := selection.Freshness()
+		if mode != dump.SearchModeSmart {
+			freshness = index.SearchSelectionFreshness(selection)
+			if freshness == dump.SearchRetired {
+				paths = nil
+			}
+		}
 		body := emptyIndexMessage
 		if stats.Total != 0 || !selection.Empty() {
-			paths := index.SearchResultPaths(selection, matches)
-			body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths)
+			page := searchPageOutput{limit: limit, offset: int(offset), filtered: path != "", freshness: freshness}
+			body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths, &page)
+			if mode != dump.SearchModeSmart {
+				freshness = index.SearchSelectionFreshness(selection)
+				if freshness != page.freshness {
+					page.freshness = freshness
+					if freshness == dump.SearchRetired {
+						paths = nil
+					}
+					body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths, &page)
+				}
+			}
 		}
-		freshness := selection.Freshness()
 		if freshness == dump.SearchCurrent && !selection.Empty() && stats.Total == 0 && len(matches) == 0 && stats.Unreadable == 0 && stats.Unscanned == 0 {
 			age, known := selection.CheckAge()
 			body += "\n" + searchCheckHint(age, known)
@@ -353,10 +404,25 @@ const smartOneLinePerModuleNote = "> Режим smart ранжирует мод�
 // The fenced module body is the one change that is NOT in this list, because it is
 // byte-identical on a body carrying no backtick; see tools/toolerror.go:fencedAs.
 func FormatSearchResultWithStats(matches []dump.Match, stats dump.SearchStats, query string, mode dump.SearchMode, displayFn MatchDisplayFunc) string {
-	return formatSearchResultWithPaths(matches, stats, query, mode, displayFn, nil)
+	return formatSearchResultWithPaths(matches, stats, query, mode, displayFn, nil, nil)
 }
 
-func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, query string, mode dump.SearchMode, displayFn MatchDisplayFunc, paths map[string]string) string {
+type searchPageOutput struct {
+	limit, offset int
+	filtered      bool
+	freshness     dump.SearchFreshness
+}
+
+func (p searchPageOutput) requiresRestart() bool {
+	return p.freshness == dump.SearchRetired || p.freshness == dump.SearchRefreshing || p.freshness == dump.SearchStale
+}
+
+func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, query string, mode dump.SearchMode, displayFn MatchDisplayFunc, paths map[string]string, page *searchPageOutput) string {
+	linePage := page != nil && (mode == dump.SearchModeExact || mode == dump.SearchModeRegex)
+	limit := 0
+	if page != nil {
+		limit = page.limit
+	}
 	var b strings.Builder
 	noun := countNoun(stats.Unit, mode)
 
@@ -368,7 +434,21 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 			"%s с совпадениями: %d", noun, stats.Total)))
 	}
 
+	if linePage && stats.Unscanned > 0 {
+		fmt.Fprintf(&b, "> Просмотр неполный: непросмотренных модулей %d. Счёт и offset относятся только к прочитанным модулям. Продолжение применимо при неизменном составе прочитанных модулей. После восстановления доступа вызовите reload_dump и начните с offset=0.\n", stats.Unscanned)
+	}
+	if linePage && page.requiresRestart() {
+		b.WriteString("> После обновления индекса повторите поиск с offset=0.\n")
+	}
 	if len(matches) == 0 {
+		if linePage && stats.Total > 0 && page.offset >= stats.Total {
+			fmt.Fprintf(&b, "Для offset=%d результатов больше нет. Начните с offset=0.\n", page.offset)
+			return b.String()
+		}
+		if linePage && stats.Unscanned > 0 {
+			b.WriteString("В прочитанных модулях совпадений нет.\n")
+			return b.String()
+		}
 		if stats.Unreadable == 0 {
 			b.WriteString("Ничего не найдено.\n")
 			return b.String()
@@ -378,7 +458,7 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 		// are gone, which is a different fact with a different remedy, so the
 		// sentence must not be reused for it.
 		b.WriteString("Ни одного совпадения показать не удалось.\n\n")
-		b.WriteString(searchShortfallNote(stats, 0, noun))
+		b.WriteString(searchShortfallNote(stats, 0, noun, limit))
 		return b.String()
 	}
 
@@ -464,8 +544,10 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 		b.WriteString("\n\n")
 	}
 
-	if stats.Total > len(matches) {
-		b.WriteString(searchShortfallNote(stats, len(matches), noun))
+	if linePage {
+		b.WriteString(searchPageNote(stats, len(matches), *page))
+	} else if stats.Total > len(matches) {
+		b.WriteString(searchShortfallNote(stats, len(matches), noun, limit))
 	}
 	if moreLinesHidden {
 		b.WriteString(smartOneLinePerModuleNote)
@@ -564,6 +646,26 @@ func searchHitHeading(prefix, displayName, label string) string {
 		headingBreakReplacer.Replace(prefix), inlineCode(displayName), label)
 }
 
+func searchPageNote(stats dump.SearchStats, shown int, page searchPageOutput) string {
+	var b strings.Builder
+	if page.offset > 0 {
+		fmt.Fprintf(&b, "> Позиции выдачи %d–%d из %d строк.\n", page.offset+1, page.offset+shown, stats.Total)
+	}
+	if !page.requiresRestart() && page.offset < stats.Total && shown < stats.Total-page.offset {
+		if page.offset == 0 {
+			fmt.Fprintf(&b, "> Показано %d из %d строк. ", shown, stats.Total)
+		} else {
+			b.WriteString("> ")
+		}
+		fmt.Fprintf(&b, "Повторите тот же поиск с offset=%d.", page.offset+shown)
+		if !page.filtered {
+			b.WriteString(" Чтобы сузить поиск, укажите path и начните с offset=0.")
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // searchShortfallNote explains why the body carries fewer matches than the index
 // counted, per cause and with the remedy that belongs to it.
 //
@@ -606,14 +708,17 @@ func searchHitHeading(prefix, displayName, label string) string {
 // THE REMEDY STAYS, because it is the one action that clears the state on all four:
 // a fresh dump has no stale path, no escaping link and no missing file, and
 // reload_dump drops the negative set with the generation.
-func searchShortfallNote(stats dump.SearchStats, shown int, noun string) string {
+func searchShortfallNote(stats dump.SearchStats, shown int, noun string, limit int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "> Показано %d из %d %s.", shown, stats.Total, noun)
 
 	if stats.Unreadable == 0 {
-		// Nothing was dropped, so the only cause is the caller's own limit and the
-		// wording stays exactly what it has always been.
-		b.WriteString(" Уточните поиск или увеличьте limit.\n")
+		// Nothing was dropped, so the only cause is the caller's own limit.
+		if limit == maxSearchLimit {
+			b.WriteString(" Уточните запрос или фильтры.\n")
+		} else {
+			b.WriteString(" Уточните поиск или увеличьте limit.\n")
+		}
 		return b.String()
 	}
 
@@ -622,7 +727,11 @@ func searchShortfallNote(stats dump.SearchStats, shown int, noun string) string 
 		"Выполните выгрузку конфигурации заново и вызовите reload_dump.", stats.Unreadable)
 
 	if stats.Total > shown+stats.Unreadable {
-		b.WriteString(" Остальные совпадения в limit не поместились: уточните поиск или увеличьте limit.")
+		if limit == maxSearchLimit {
+			b.WriteString(" Остальные совпадения в limit не поместились. Уточните запрос или фильтры.")
+		} else {
+			b.WriteString(" Остальные совпадения в limit не поместились: уточните поиск или увеличьте limit.")
+		}
 	}
 
 	b.WriteString("\n")

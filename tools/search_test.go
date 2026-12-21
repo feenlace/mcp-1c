@@ -55,7 +55,7 @@ func TestSearchCodeTool(t *testing.T) {
 	if !ok {
 		t.Fatal("expected properties in schema")
 	}
-	for _, field := range []string{"query", "limit", "namespace", "category", "module", "mode"} {
+	for _, field := range []string{"query", "limit", "namespace", "category", "module", "mode", "path", "offset"} {
 		if _, ok := props[field]; !ok {
 			t.Errorf("missing property %q in schema", field)
 		}
@@ -572,7 +572,7 @@ func TestSearchCodeIssue99FilePaths(t *testing.T) {
 		if plain != FormatSearchResult(matches, 1, "Refresh", dump.SearchModeSmart, decorate) || strings.Contains(plain, "Файл в выгрузке") {
 			t.Fatalf("direct formatting changed:\n%s", plain)
 		}
-		withPath := formatSearchResultWithPaths(matches, stats, "Refresh", dump.SearchModeSmart, decorate, map[string]string{formID: formPath})
+		withPath := formatSearchResultWithPaths(matches, stats, "Refresh", dump.SearchModeSmart, decorate, map[string]string{formID: formPath}, nil)
 		line := "Файл в выгрузке `" + formPath + "`\n"
 		if !strings.Contains(withPath, "(строка не определена)\n"+line) || strings.Replace(withPath, line, "", 1) != plain || strings.Contains(withPath, "```bsl") {
 			t.Fatalf("path changed the unlocated-line result:\n%s", withPath)

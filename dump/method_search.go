@@ -275,8 +275,5 @@ func (idx *Index) MethodSearchFreshness(ctx context.Context, selection SearchSel
 	if err := idx.methodSearchContext(ctx); err != nil {
 		return SearchCurrent, err
 	}
-	if selection.notice != idx.attachmentNotice {
-		return SearchRetired, nil
-	}
-	return selection.Freshness(), nil
+	return idx.searchSelectionFreshnessLocked(selection), nil
 }

@@ -30,6 +30,15 @@ func TestSearchResultPathsIssue99(t *testing.T) {
 			t.Fatalf("paths = %v, want %q for %q", paths, want, matches[0].Module)
 		}
 	}
+	checkFiltered := func(t *testing.T, idx *Index, path, query string, total, unscanned int) {
+		t.Helper()
+		for _, mode := range []SearchMode{SearchModeExact, SearchModeRegex} {
+			ms, st, _, err := idx.SearchPageWithSelection(SearchParams{Mode: mode, Query: query}, path, 0)
+			if err != nil || st.Total != total || st.Unscanned != unscanned || len(ms) != total {
+				t.Fatalf("path %q %s: stats=%+v len=%d error=%v", path, mode, st, len(ms), err)
+			}
+		}
+	}
 	const rel = "CommonModules/Job/Ext/Module.bsl"
 	const disk = "// Issue99DiskNeedle\n"
 	const virtual = "// Issue99VirtualNeedle\n"
@@ -56,13 +65,16 @@ func TestSearchResultPathsIssue99(t *testing.T) {
 			id := idx.pathToDocID[rel]
 			matches, selection := search(t, idx, SearchModeExact, "Issue99DiskNeedle", id, "Issue99DiskNeedle")
 			checkPath(t, idx, selection, matches, rel)
+			checkFiltered(t, idx, rel, "Issue99DiskNeedle", 1, 0)
 			checkPath(t, idx, selection, nil, "")
 
 			idx.pathToDocID[rel] = id + "Other"
 			checkPath(t, idx, selection, matches, "")
+			checkFiltered(t, idx, rel, "Issue99DiskNeedle", 0, 0)
 			idx.pathToDocID[rel] = id
 			idx.noteCollapsedKeys([]string{id, id})
 			checkPath(t, idx, selection, matches, "")
+			checkFiltered(t, idx, rel, "Issue99DiskNeedle", 0, 0)
 		}
 	})
 
@@ -89,6 +101,7 @@ func TestSearchResultPathsIssue99(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkPath(t, idx, selection, matches, "")
+		checkFiltered(t, idx, rel, "Issue99DiskNeedle", 0, 1)
 	})
 
 	t.Run("PathSyntax", func(t *testing.T) {
@@ -140,6 +153,8 @@ func TestSearchResultPathsIssue99(t *testing.T) {
 			t.Fatal("fixture did not keep the ID while replacing the path and attachment")
 		}
 		checkPath(t, idx, oldSelection, oldMatches, "")
+		checkFiltered(t, idx, oldRel, "Issue99SameNeedle", 0, 0)
+		checkFiltered(t, idx, newRel, "Issue99SameNeedle", 1, 0)
 		if oldSelection.Freshness() != SearchRetired {
 			t.Fatal("old selection did not retain the retirement notice")
 		}
@@ -193,6 +208,8 @@ func TestSearchResultPathsIssue99(t *testing.T) {
 		}
 		matches, selection := search(t, idx, SearchModeExact, "Issue99VirtualNeedle", id, "Issue99VirtualNeedle")
 		checkPath(t, idx, selection, matches, "")
+		checkFiltered(t, idx, newRel, "Issue99VirtualNeedle", 0, 0)
+		checkFiltered(t, idx, newRel, "Issue99SameNeedle", 0, 0)
 	})
 
 	t.Run("VirtualDelete", func(t *testing.T) {

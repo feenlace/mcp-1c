@@ -63,6 +63,20 @@ func (s SearchSelection) Freshness() SearchFreshness {
 	return SearchCurrent
 }
 
+// SearchSelectionFreshness also detects a replacement of an unsigned attachment.
+func (idx *Index) SearchSelectionFreshness(selection SearchSelection) SearchFreshness {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	return idx.searchSelectionFreshnessLocked(selection)
+}
+
+func (idx *Index) searchSelectionFreshnessLocked(selection SearchSelection) SearchFreshness {
+	if selection.notice != idx.attachmentNotice {
+		return SearchRetired
+	}
+	return selection.Freshness()
+}
+
 // searchSelectionLocked uses the same inventory as the caller's filter or alias.
 func (idx *Index) searchSelectionLocked() SearchSelection {
 	var checkedAt *time.Time

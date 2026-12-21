@@ -3256,8 +3256,14 @@ func (idx *Index) SearchWithStats(params SearchParams) ([]Match, SearchStats, er
 // SearchWithSelection preserves the attachment selected by the search for callers
 // that format results after a concurrent reload.
 func (idx *Index) SearchWithSelection(params SearchParams) ([]Match, SearchStats, SearchSelection, error) {
+	return idx.SearchPageWithSelection(params, "", 0)
+}
+
+// SearchPageWithSelection scans a page of matching lines, optionally narrowed to
+// a dump-relative file or a directory prefix ending in a slash.
+func (idx *Index) SearchPageWithSelection(params SearchParams, path string, offset int) ([]Match, SearchStats, SearchSelection, error) {
 	var selection SearchSelection
-	matches, stats, err := idx.searchWithSelection(params, &selection)
+	matches, stats, err := idx.searchWithSelection(params, path, offset, &selection)
 	return matches, stats, selection, err
 }
 
@@ -3284,26 +3290,7 @@ func (idx *Index) SearchResultPaths(selection SearchSelection, matches []Match) 
 		if _, seen := paths[id]; seen {
 			continue
 		}
-		paths[id] = ""
-		path := idx.pathByName[id]
-		if path == "" || idx.KeyMultiplicity(id) != 1 {
-			continue
-		}
-		if entry, ok := idx.contentByName[id]; ok && !entry.fromFile {
-			continue
-		}
-		base := idx.dir
-		if filepath.IsAbs(path) {
-			base = root
-		}
-		rel, err := filepath.Rel(base, path)
-		if err != nil || !filepath.IsLocal(rel) {
-			continue
-		}
-		rel = filepath.ToSlash(rel)
-		if validSearchResultPath(rel) && idx.pathToDocID[rel] == id {
-			paths[id] = rel
-		}
+		paths[id] = idx.searchResultPathLocked(id, root)
 	}
 	idx.contentMu.RUnlock()
 	idx.mu.RUnlock()
@@ -3316,14 +3303,58 @@ func (idx *Index) SearchResultPaths(selection SearchSelection, matches []Match) 
 	return paths
 }
 
+// searchResultPathLocked requires mu and contentMu read locks.
+func (idx *Index) searchResultPathLocked(id, root string) string {
+	path := idx.pathByName[id]
+	if path == "" || idx.KeyMultiplicity(id) != 1 {
+		return ""
+	}
+	if entry, ok := idx.contentByName[id]; ok && !entry.fromFile {
+		return ""
+	}
+	base := idx.dir
+	if filepath.IsAbs(path) {
+		base = root
+	}
+	rel, err := filepath.Rel(base, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	rel = filepath.ToSlash(rel)
+	if validSearchResultPath(rel) && idx.pathToDocID[rel] == id {
+		return rel
+	}
+	return ""
+}
+
 func validSearchResultPath(rel string) bool {
+	return isBSLName(rel) && validRelativeSearchPath(rel)
+}
+
+func validRelativeSearchPath(rel string) bool {
 	// Reject drive spellings even on hosts where filepath treats them as names.
 	drive := len(rel) >= 2 && rel[1] == ':' && ('a' <= rel[0] && rel[0] <= 'z' || 'A' <= rel[0] && rel[0] <= 'Z')
-	return !drive && fs.ValidPath(rel) && isBSLName(rel) && !strings.ContainsAny(rel, "\\\u2028\u2029") &&
+	return !drive && rel != "." && fs.ValidPath(rel) && !strings.ContainsAny(rel, "\\\u2028\u2029") &&
 		strings.IndexFunc(rel, stdunicode.IsControl) < 0
 }
 
-func (idx *Index) searchWithSelection(params SearchParams, selection *SearchSelection) ([]Match, SearchStats, error) {
+func validSearchPath(path string) bool {
+	if dir, ok := strings.CutSuffix(path, "/"); ok {
+		return validRelativeSearchPath(dir)
+	}
+	return validSearchResultPath(path)
+}
+
+func (idx *Index) searchWithSelection(params SearchParams, path string, offset int, selection *SearchSelection) ([]Match, SearchStats, error) {
+	if path != "" && !validSearchPath(path) {
+		return nil, SearchStats{}, fmt.Errorf("path: укажите относительный путь к файлу .bsl или каталогу с завершающим / в выгрузке")
+	}
+	if offset < 0 {
+		return nil, SearchStats{}, fmt.Errorf("offset: укажите целое число не меньше 0")
+	}
+	if (path != "" || offset != 0) && params.Mode != SearchModeExact && params.Mode != SearchModeRegex {
+		return nil, SearchStats{}, fmt.Errorf("path и offset доступны только в режимах exact и regex")
+	}
 	if !idx.ready.Load() {
 		if errPtr := idx.buildErr.Load(); errPtr != nil {
 			return nil, SearchStats{}, fmt.Errorf("index build failed: %w", *errPtr)
@@ -3351,12 +3382,12 @@ func (idx *Index) searchWithSelection(params SearchParams, selection *SearchSele
 		}
 		return idx.searchLineByLine(params, func(line, _ string) bool {
 			return re.MatchString(line)
-		}, params.Query, false, selection)
+		}, params.Query, false, path, offset, selection)
 	case SearchModeExact:
 		lower := strings.ToLower(params.Query)
 		return idx.searchLineByLine(params, func(line, _ string) bool {
 			return strings.Contains(line, lower)
-		}, lower, true, selection)
+		}, lower, true, path, offset, selection)
 	default:
 		return nil, SearchStats{}, fmt.Errorf("unknown search mode: %q", params.Mode)
 	}
@@ -3723,40 +3754,77 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 // a different statement and the one that is true: the count and the body agree
 // with each other, and both are about a corpus this scan could not see all of.
 // See the doc on that field for why the two must not be merged.
-func (idx *Index) searchLineByLine(params SearchParams, match func(line, q string) bool, q string, preLower bool, selection *SearchSelection) ([]Match, SearchStats, error) {
-	candidates := distinctNames(idx.filterModulesForSearch(params.Namespace, params.Category, params.Module, selection))
+func (idx *Index) searchLineByLine(params SearchParams, match func(line, q string) bool, q string, preLower bool, path string, offset int, selection *SearchSelection) ([]Match, SearchStats, error) {
+	var candidates []string
+	var sources map[string]moduleFileSource
+	if path == "" {
+		candidates = distinctNames(idx.filterModulesForSearch(params.Namespace, params.Category, params.Module, selection))
+	} else {
+		root, err := filepath.Abs(idx.dir)
+		if err != nil {
+			return nil, SearchStats{}, err
+		}
+		idx.mu.RLock()
+		*selection = idx.searchSelectionLocked()
+		names := distinctNames(idx.filterModulesLocked(params.Namespace, params.Category, params.Module))
+		idx.contentMu.RLock()
+		sources = make(map[string]moduleFileSource)
+		directory := strings.HasSuffix(path, "/")
+		for _, name := range names {
+			rel := idx.searchResultPathLocked(name, root)
+			if rel == path || directory && strings.HasPrefix(rel, path) {
+				candidates = append(candidates, name)
+				sources[name] = moduleFileSource{path: idx.pathByName[name], notice: selection.notice}
+			}
+		}
+		idx.contentMu.RUnlock()
+		idx.mu.RUnlock()
+	}
 
 	var matches []Match
-	total := 0
-	unscanned := 0
-
-	// Scan candidates in bounded parallel chunks. Each candidate's content is
-	// streamed from disk (or taken from cache if present) and discarded after
-	// scanning — nothing is permanently cached, so a full regex/exact scan stays
-	// memory-bounded (the cold-build fix removed the all-content map). Chunk
-	// results are merged in candidate order, so the output — match order, total
-	// count, and first-Limit cap — is byte-identical to a sequential scan.
+	total, unscanned := 0, 0
+	skip := offset
 	type candResult struct {
-		matches []Match
-		count   int
-		// unscanned is 1 when contentForScan refused this candidate. It rides the
-		// per-candidate result rather than an atomic counter so it is summed in the
-		// same ordered merge as count, which is what keeps it identical to a
-		// sequential scan.
+		matches   []Match
+		content   string
+		count     int
 		unscanned int
 	}
-
-	workers := runtime.NumCPU()
-	if workers < 1 {
-		workers = 1
+	// A second scan is needed only for modules crossing the start of the page.
+	// It uses the same text sampled during the counting pass.
+	scan := func(name, content string, drop, take int, countAll bool) ([]Match, int) {
+		lines := splitLines(content)
+		var ms []Match
+		count := 0
+		for li, line := range lines {
+			matchLine := line
+			if preLower {
+				matchLine = strings.ToLower(line)
+			}
+			if match(matchLine, q) {
+				count++
+				if count > drop && len(ms) < take {
+					ms = append(ms, Match{Module: name, Line: li + 1, Context: extractContext(lines, li, 2)})
+					if !countAll && len(ms) == take {
+						break
+					}
+				}
+			}
+		}
+		return ms, count
 	}
-	chunkSize := workers * 8
-
-	for start := 0; start < len(candidates); start += chunkSize {
+	workers := max(1, runtime.NumCPU())
+	for start := 0; start < len(candidates); {
+		counting := skip > 0
+		chunkSize := workers * 8
+		take := params.Limit - len(matches)
+		if counting {
+			chunkSize = workers // retain text from at most one worker group
+			take = 0
+		}
 		end := min(start+chunkSize, len(candidates))
 		chunk := candidates[start:end]
 		results := make([]candResult, len(chunk))
-
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, workers)
 		for i, name := range chunk {
@@ -3765,51 +3833,40 @@ func (idx *Index) searchLineByLine(params SearchParams, match func(line, q strin
 			go func(i int, name string) {
 				defer wg.Done()
 				defer func() { <-sem }()
-
-				content, ok := idx.contentForScan(name)
+				var content string
+				var ok bool
+				if path == "" {
+					content, ok = idx.contentForScan(name)
+				} else {
+					content, ok = idx.scanContent(name, sources[name], "", false)
+				}
 				if !ok {
-					// NOT EXAMINED, and until this line the fact died here. The
-					// candidate is gone from disk or cannot be opened; it contributes
-					// no matches and no count, and the answer that comes back is
-					// internally consistent and quietly smaller than the corpus.
-					results[i] = candResult{unscanned: 1}
+					results[i].unscanned = 1
 					return
 				}
-				lines := splitLines(content)
-				var ms []Match
-				cnt := 0
-				for li, line := range lines {
-					matchLine := line
-					if preLower {
-						matchLine = strings.ToLower(line)
-					}
-					if match(matchLine, q) {
-						cnt++
-						// Buffer at most Limit matches per candidate; the global
-						// cap is applied during the ordered merge below.
-						if len(ms) < params.Limit {
-							ms = append(ms, Match{
-								Module:  name,
-								Line:    li + 1,
-								Context: extractContext(lines, li, 2),
-							})
-						}
-					}
+				ms, count := scan(name, content, 0, take, true)
+				results[i] = candResult{matches: ms, count: count}
+				if counting && count > 0 {
+					results[i].content = content
 				}
-				results[i] = candResult{matches: ms, count: cnt}
 			}(i, name)
 		}
 		wg.Wait()
 
-		for _, r := range results {
+		for i, r := range results {
 			total += r.count
 			unscanned += r.unscanned
-			for _, m := range r.matches {
-				if len(matches) < params.Limit {
-					matches = append(matches, m)
+			drop := min(skip, r.count)
+			skip -= drop
+			take := min(r.count-drop, params.Limit-len(matches))
+			if take > 0 {
+				if counting {
+					r.matches, _ = scan(chunk[i], r.content, drop, take, false)
 				}
+				matches = append(matches, r.matches[:take]...)
 			}
 		}
+		start = end
 	}
 
 	return matches, SearchStats{Total: total, Unscanned: unscanned, Unit: SearchUnitLines}, nil

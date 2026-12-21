@@ -38,6 +38,8 @@ type searchCodeInput struct {
 	Category  string          `json:"category"`
 	Module    string          `json:"module"`
 	Mode      string          `json:"mode"`
+	Path      json.RawMessage `json:"path"`
+	Offset    json.RawMessage `json:"offset"`
 }
 
 // clampLimit normalises a user-supplied limit to [defaultVal, maxVal].
