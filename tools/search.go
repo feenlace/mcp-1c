@@ -453,7 +453,11 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 			return b.String()
 		}
 		if stats.Unreadable == 0 {
-			b.WriteString("Ничего не найдено.\n")
+			if linePage && page.filtered && stats.ScopedModules == 0 {
+				b.WriteString("По указанному path и выбранным фильтрам модули в индексе не найдены. Проверьте путь, регистр и фильтры. Если выгрузку недавно обновили, вызовите reload_dump.\n")
+			} else {
+				b.WriteString("Ничего не найдено.\n")
+			}
 			return b.String()
 		}
 		// «Ничего не найдено» answers about the QUERY: it says the code does not

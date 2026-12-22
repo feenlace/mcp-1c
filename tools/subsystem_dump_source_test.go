@@ -137,6 +137,31 @@ func TestDumpSubsystemForestFunc_EndToEndOrphansContaining(t *testing.T) {
 	mustContain(t, containing, "Продажи")
 }
 
+func TestDumpSubsystemsDistinguishSameNamedLeaves(t *testing.T) {
+	dir := t.TempDir()
+	const object = "XDTOPackage.КонвертацияUTC"
+	dumpWrite(t, dir, applObj("КонвертацияUTC"), "XDTOPackages", "КонвертацияUTC.xml")
+	dumpWrite(t, dir, subBody("ГосИС"), "Subsystems", "ГосИС.xml")
+	for _, branch := range []string{"БазоваяФункциональность", "ИСМП"} {
+		dumpWrite(t, dir, subBody(branch), "Subsystems", "ГосИС", "Subsystems", branch+".xml")
+		dumpWrite(t, dir, subBody("Расширенная", object, object), "Subsystems", "ГосИС", "Subsystems", branch, "Subsystems", "Расширенная.xml")
+	}
+
+	handler := NewAnalyzeSubsystemsHandlerWithSources(nil, nil, dir)
+	for _, action := range []string{"containing", "intersections"} {
+		t.Run(action, func(t *testing.T) {
+			got, err := runHandlerText(t, handler, "analyze_subsystems", map[string]any{"action": action, "object": object})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustContain(t, got, "## ПакетXDTO.КонвертацияUTC\n- ГосИС.БазоваяФункциональность.Расширенная (корень: ГосИС)\n- ГосИС.ИСМП.Расширенная (корень: ГосИС)\n\n")
+			if action == "containing" {
+				mustContain(t, got, "# Подсистемы, содержащие `"+object+"` (2)")
+			}
+		})
+	}
+}
+
 // TDD (broadened universe): orphans must now report an out-of-subsystem SERVICE-kind
 // object (common module, constant, role) exactly like an applied object, because the
 // universe now spans the full Состав-eligible kind set. A service-kind object that IS a

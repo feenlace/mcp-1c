@@ -1145,6 +1145,9 @@ const (
 // number smaller than the first while nothing about it is an error, and the
 // difference has to travel with the result rather than be inferred from it.
 type SearchStats struct {
+	// ScopedModules is the number of indexed modules selected for a path scan.
+	ScopedModules int
+
 	// Total is the number of matches the index counts for the query. It is what
 	// the search would return if every module behind it could still be read; for
 	// regex and exact search it is the number of matching lines actually read.
@@ -3895,7 +3898,7 @@ func (idx *Index) searchLineByLine(params SearchParams, match func(line, q strin
 		start = end
 	}
 
-	return matches, SearchStats{Total: total, Unscanned: unscanned, Unit: SearchUnitLines}, nil
+	return matches, SearchStats{Total: total, Unscanned: unscanned, Unit: SearchUnitLines, ScopedModules: len(candidates)}, nil
 }
 
 // distinctNames drops repeats from a candidate list, keeping first-seen order.

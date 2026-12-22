@@ -144,9 +144,9 @@ func NewAnalyzeSubsystemsHandlerWithSources(client *onec.Client, src onec.Subsys
 // subsystemRef identifies one subsystem that directly contains an object, along
 // with the name of its top-level (root) ancestor in the tree.
 type subsystemRef struct {
-	name     string // subsystem short name
-	fullName string // subsystem full metadata name (may be empty)
-	root     string // name of the top-level ancestor subsystem
+	name string // subsystem short name
+	path string // dot-separated names from the root to this subsystem
+	root string // name of the top-level ancestor subsystem
 }
 
 // flattenForest walks the whole subsystem tree and returns a membership index:
@@ -156,26 +156,30 @@ type subsystemRef struct {
 func flattenForest(forest onec.SubsystemForest) map[string][]subsystemRef {
 	membership := make(map[string][]subsystemRef)
 
-	var walk func(nodes []onec.SubsystemNode, root string)
-	walk = func(nodes []onec.SubsystemNode, root string) {
+	var walk func(nodes []onec.SubsystemNode, parentPath, root string)
+	walk = func(nodes []onec.SubsystemNode, parentPath, root string) {
 		for _, n := range nodes {
 			r := root
-			if r == "" {
+			// Live sources can omit FullName. The tree provides the same path for both sources.
+			path := n.Name
+			if parentPath == "" {
 				r = n.Name // this node is itself a root
+			} else {
+				path = parentPath + "." + n.Name
 			}
 			for _, obj := range n.Content {
 				membership[obj] = append(membership[obj], subsystemRef{
-					name:     n.Name,
-					fullName: n.FullName,
-					root:     r,
+					name: n.Name,
+					path: path,
+					root: r,
 				})
 			}
 			if len(n.Subsystems) > 0 {
-				walk(n.Subsystems, r)
+				walk(n.Subsystems, path, r)
 			}
 		}
 	}
-	walk(forest.Subsystems, "")
+	walk(forest.Subsystems, "", "")
 	return membership
 }
 
@@ -243,30 +247,22 @@ func filterByType(candidates []string, objectType string) []string {
 	return out
 }
 
-// dedupeRefs removes subsystem references that render identically. The key is
-// (name, root) -- exactly the pair containing / intersections print ("- <name>
-// (корень: <root>)") -- so an object listed twice in the same subsystem, and two
-// distinct subsystems that share a short name under the same root (e.g. a dump
-// that populates FullName for both), collapse to a single line instead of
-// printing a visually duplicate one. Live parity: the live extension leaves
-// SubsystemNode.FullName empty and already keyed on name+root, so this is a
-// no-op for the live path and only fixes the dump path (which sets FullName).
+// dedupeRefs counts repeated content entries in one subsystem only once.
 func dedupeRefs(refs []subsystemRef) []subsystemRef {
 	seen := make(map[string]bool, len(refs))
 	out := make([]subsystemRef, 0, len(refs))
 	for _, r := range refs {
-		key := r.name + "\x00" + r.root
-		if seen[key] {
+		if seen[r.path] {
 			continue
 		}
-		seen[key] = true
+		seen[r.path] = true
 		out = append(out, r)
 	}
 	return out
 }
 
 // sortRefs orders subsystem references deterministically by name, then root,
-// then full name.
+// then path.
 func sortRefs(refs []subsystemRef) {
 	sort.Slice(refs, func(i, j int) bool {
 		if refs[i].name != refs[j].name {
@@ -275,7 +271,7 @@ func sortRefs(refs []subsystemRef) {
 		if refs[i].root != refs[j].root {
 			return refs[i].root < refs[j].root
 		}
-		return refs[i].fullName < refs[j].fullName
+		return refs[i].path < refs[j].path
 	})
 }
 
@@ -448,7 +444,7 @@ func computeContainingWithDump(ctx context.Context, forest onec.SubsystemForest,
 		refs := dedupeRefs(membership[full])
 		sortRefs(refs)
 		for _, r := range refs {
-			fmt.Fprintf(&b, "- %s (корень: %s)\n", r.name, r.root)
+			fmt.Fprintf(&b, "- %s (корень: %s)\n", r.path, r.root)
 		}
 		b.WriteByte('\n')
 	}
@@ -496,7 +492,7 @@ func computeIntersections(forest onec.SubsystemForest, crossBranchOnly bool) str
 		sortRefs(e.refs)
 		fmt.Fprintf(&b, "## %s\n", e.object)
 		for _, r := range e.refs {
-			fmt.Fprintf(&b, "- %s (корень: %s)\n", r.name, r.root)
+			fmt.Fprintf(&b, "- %s (корень: %s)\n", r.path, r.root)
 		}
 		b.WriteByte('\n')
 	}

@@ -1240,3 +1240,41 @@ func TestSearchCodeFreshnessKeepsIndependentNotices(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchCodePathWithoutModules(t *testing.T) {
+	dir := t.TempDir()
+	const path = "CommonModules/Job/Ext/Module.bsl"
+	mkBSL(t, dir, path, "Procedure Needle()\nEndProcedure")
+	index, err := dump.NewIndex(dir, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.Close()
+	waitReady(t, index, 30*time.Second)
+	handler := NewSearchCodeHandler(index)
+	for _, mode := range []string{"exact", "regex"} {
+		for _, tc := range []struct{ path, query, category, want string }{
+			{"CommonModules/Job/Ext/Missing.bsl", "Needle", "", "модули в индексе не найдены"},
+			{"Missing/", "Needle", "", "модули в индексе не найдены"},
+			{"Missing/", "Ничего не найдено.", "", "модули в индексе не найдены"},
+			{"commonmodules/Job/Ext/Module.bsl", "Needle", "", "модули в индексе не найдены"},
+			{path, "Needle", "Document", "модули в индексе не найдены"},
+			{path, "Absent", "", "Ничего не найдено"},
+			{path, "Needle", "CommonModule", "строк с совпадениями: 1"},
+			{"CommonModules/Job/", "Needle", "", "строк с совпадениями: 1"},
+		} {
+			args, _ := json.Marshal(map[string]any{"mode": mode, "path": tc.path, "query": tc.query, "category": tc.category})
+			result, err := handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "search_code", Arguments: args}})
+			if err != nil || result.IsError {
+				t.Fatalf("%s %s: %v %+v", mode, tc.path, err, result)
+			}
+			text := result.Content[0].(*mcp.TextContent).Text
+			if tc.query == "Ничего не найдено." && !strings.Contains(text, "## Результаты поиска `Ничего не найдено.` (строк с совпадениями: 0)\n\nПо указанному path") {
+				t.Errorf("%s: query or diagnostic changed: %s", mode, text)
+			}
+			if !strings.Contains(text, tc.want) {
+				t.Errorf("%s %s: wanted %q, got %s", mode, tc.path, tc.want, text)
+			}
+		}
+	}
+}
