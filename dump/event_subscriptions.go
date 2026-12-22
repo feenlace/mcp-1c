@@ -49,12 +49,19 @@ type EventSubscriptions struct {
 	DefinedTypeSources map[string][]string `json:"defined_type_sources,omitempty"`
 }
 
+// eventSourceKind returns the type a subscription names to select objects of the
+// kind, or "" for an unsupported kind. A constant is written through its value
+// manager. Reports, data processors and journals raise events only in the manager.
 func eventSourceKind(kind string) string {
 	switch kind {
 	case "Document", "Catalog", "ExchangePlan", "ChartOfAccounts", "ChartOfCharacteristicTypes", "ChartOfCalculationTypes", "BusinessProcess", "Task":
 		return kind + "Object"
 	case "InformationRegister", "AccumulationRegister", "AccountingRegister", "CalculationRegister", "Sequence":
 		return kind + "RecordSet"
+	case "Constant":
+		return kind + "ValueManager"
+	case "Report", "DataProcessor", "DocumentJournal":
+		return kind + "Manager"
 	}
 	return ""
 }
@@ -375,7 +382,7 @@ func (s *eventSourceSearch) resolve(ctx context.Context, token string) (eventSou
 	}
 	if typ, ok := strings.CutPrefix(token, "cfg:"); ok {
 		kind, name, named := strings.Cut(typ, ".")
-		for _, suffix := range []string{"Object", "RecordSet", "Ref", "Manager"} {
+		for _, suffix := range []string{"Object", "RecordSet", "ValueManager", "Ref", "Manager"} {
 			base, ok := strings.CutSuffix(kind, suffix)
 			if !ok {
 				continue
@@ -397,7 +404,7 @@ func (s *eventSourceSearch) resolve(ctx context.Context, token string) (eventSou
 			}
 			if suffix == "Ref" || suffix == "Manager" {
 				_, knownKind := objectTypeToDumpDir[base]
-				if (knownKind || suffix == "Manager" && base == "DocumentJournal" || base == "ConstantValue" || base == "InformationRegisterRecord" || base == "Sequence") && (!named || summaryIdentifier(NFC(name))) {
+				if (knownKind || base == "InformationRegisterRecord" || base == "Sequence") && (!named || summaryIdentifier(NFC(name))) {
 					return paths, nil
 				}
 			}

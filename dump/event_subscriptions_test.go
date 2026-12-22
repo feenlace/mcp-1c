@@ -257,6 +257,60 @@ func TestEventSubscriptionsEmptyAndSequence(t *testing.T) {
 	}
 }
 
+func TestEventSubscriptionsConstantsAndManagers(t *testing.T) {
+	root := t.TempDir()
+	for path, xml := range map[string]string{
+		"Configuration.xml": eventConfigXML(`
+			<Constant>Rate</Constant><Report>Balance</Report><DataProcessor>Import</DataProcessor><DocumentJournal>Orders</DocumentJournal>
+			<EventSubscription>All</EventSubscription><EventSubscription>One</EventSubscription><EventSubscription>Other</EventSubscription><EventSubscription>Shared</EventSubscription>
+			<DefinedType>Options</DefinedType>`),
+		"Constants/Rate.xml":            eventObjectXML("Constant", "Rate", ""),
+		"Reports/Balance.xml":           eventObjectXML("Report", "Balance", ""),
+		"DataProcessors/Import.xml":     eventObjectXML("DataProcessor", "Import", ""),
+		"DocumentJournals/Orders.xml":   eventObjectXML("DocumentJournal", "Orders", ""),
+		"DefinedTypes/Options.xml":      eventObjectXML("DefinedType", "Options", `<Type><v8:Type>cfg:ConstantValueManager.Rate</v8:Type></Type>`),
+		"EventSubscriptions/All.xml":    eventSubXML("All", `<v8:TypeSet>cfg:ConstantValueManager</v8:TypeSet><v8:Type>cfg:ReportManager</v8:Type><v8:Type>cfg:DataProcessorManager</v8:Type><v8:Type>cfg:DocumentJournalManager</v8:Type>`),
+		"EventSubscriptions/One.xml":    eventSubXML("One", `<v8:Type>cfg:ConstantValueManager.RATE</v8:Type><v8:Type>cfg:ReportManager.Balance</v8:Type><v8:Type>cfg:DataProcessorManager.Import</v8:Type><v8:Type>cfg:DocumentJournalManager.Orders</v8:Type>`),
+		"EventSubscriptions/Other.xml":  eventSubXML("Other", `<v8:Type>cfg:ConstantValueManager.Tax</v8:Type><v8:Type>cfg:ReportManager.Rate</v8:Type><v8:Type>cfg:DataProcessorManager.Balance</v8:Type><v8:Type>cfg:DocumentJournalManager.Import</v8:Type><v8:Type>cfg:DocumentManager.Orders</v8:Type>`),
+		"EventSubscriptions/Shared.xml": eventSubXML("Shared", `<v8:TypeSet>cfg:DefinedType.Options</v8:TypeSet>`),
+	} {
+		writeSummarySelectionXML(t, root, path, xml)
+	}
+	for _, tc := range []struct {
+		kind, name string
+		want       map[string][]EventSubscriptionMatch
+	}{
+		{"Константа", "Rate", map[string][]EventSubscriptionMatch{
+			"All":    {{Kind: "type_set", Path: []string{"cfg:ConstantValueManager"}}},
+			"One":    {{Kind: "direct", Path: []string{"cfg:ConstantValueManager.RATE"}}},
+			"Shared": {{Kind: "direct", Path: []string{"cfg:DefinedType.Options", "cfg:ConstantValueManager.Rate"}}},
+		}},
+		{"Report", "Balance", map[string][]EventSubscriptionMatch{
+			"All": {{Kind: "manager_type_set", Path: []string{"cfg:ReportManager"}}},
+			"One": {{Kind: "manager", Path: []string{"cfg:ReportManager.Balance"}}},
+		}},
+		{"DataProcessor", "Import", map[string][]EventSubscriptionMatch{
+			"All": {{Kind: "manager_type_set", Path: []string{"cfg:DataProcessorManager"}}},
+			"One": {{Kind: "manager", Path: []string{"cfg:DataProcessorManager.Import"}}},
+		}},
+		{"", "Orders", map[string][]EventSubscriptionMatch{
+			"All": {{Kind: "manager_type_set", Path: []string{"cfg:DocumentJournalManager"}}},
+			"One": {{Kind: "manager", Path: []string{"cfg:DocumentJournalManager.Orders"}}},
+		}},
+	} {
+		got, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: tc.name, ObjectType: tc.kind})
+		if err != nil || !got.Complete || got.Count != len(tc.want) {
+			t.Errorf("%s: %+v, error %v", tc.name, got, err)
+			continue
+		}
+		for _, sub := range got.Subscriptions {
+			if !reflect.DeepEqual(sub.Matches, tc.want[sub.Name]) {
+				t.Errorf("%s, %s: matches %+v, want %+v", tc.name, sub.Name, sub.Matches, tc.want[sub.Name])
+			}
+		}
+	}
+}
+
 func TestEventSubscriptionsPartial(t *testing.T) {
 	root := t.TempDir()
 	const match = "<v8:Type>cfg:DocumentObject.Orders</v8:Type>"
