@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sort"
@@ -170,4 +171,74 @@ func appliedObjectName(root *os.Root, folder string, entry os.DirEntry) (string,
 		return objName, true
 	}
 	return "", false
+}
+
+// SubsystemObjectAbsent confirms absence only when this kind's declarations and enumerated objects agree.
+func SubsystemObjectAbsent(ctx context.Context, dir, objectType, name string, objects []string) bool {
+	kind, ok := summaryKindOf(objectType)
+	if !ok || !summaryIdentifier(NFC(name)) || len(objects) == 0 || len(objects) >= maxUniverseObjects {
+		return false
+	}
+	ru, ok := universeFolderToRu[kind.folder]
+	if !ok {
+		return false
+	}
+	st, err := os.Lstat(dir)
+	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	conf, _, err := summaryRead(ctx, root, "Configuration.xml")
+	if err != nil || conf.outsideText {
+		return false
+	}
+	conf, err = summaryObject(conf, "Configuration")
+	if err != nil {
+		return false
+	}
+	children := conf.child("ChildObjects")
+	if children == nil || strings.TrimSpace(children.text) != "" {
+		return false
+	}
+	declared := map[string]bool{}
+	for _, entry := range children.children {
+		if ctx.Err() != nil {
+			return false
+		}
+		if entry.name != kind.element {
+			if alternate, ok := summaryKindOf(entry.name); ok && alternate.element == kind.element {
+				return false
+			}
+			continue
+		}
+		n := NFC(strings.TrimSpace(entry.text))
+		if len(entry.children) != 0 || !summaryIdentifier(n) {
+			return false
+		}
+		key := strings.ToLower(n)
+		if declared[key] {
+			return false
+		}
+		declared[key] = true
+	}
+	if len(declared) == 0 || declared[strings.ToLower(NFC(name))] {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, obj := range objects {
+		prefix, n, has := strings.Cut(obj, ".")
+		if !has || !strings.EqualFold(CategoryNameRu(prefix), ru) {
+			continue
+		}
+		key := strings.ToLower(NFC(n))
+		if !summaryIdentifier(NFC(n)) || seen[key] || !declared[key] {
+			return false
+		}
+		seen[key] = true
+	}
+	return len(seen) == len(declared)
 }

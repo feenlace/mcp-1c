@@ -26,7 +26,7 @@ type MetadataPredefinedItem struct {
 	Types       *[]string `json:"types,omitempty"`
 }
 
-type summaryPredefinedSource struct {
+type summarySidecarSource struct {
 	doc    *summaryXML
 	source MetadataSource
 }
@@ -69,7 +69,7 @@ func predefinedRootMatches(doc *summaryXML, kind string) bool {
 }
 
 // Find the additional file only beside the actual selected descriptor.
-func predefinedPath(root *os.Root, descriptor string) (string, string) {
+func summarySidecarPath(root *os.Root, descriptor, filename string) (string, string) {
 	parent := filepath.Dir(descriptor)
 	name := strings.TrimSuffix(filepath.Base(descriptor), filepath.Ext(descriptor))
 	entries, err := readDirInRoot(root, parent)
@@ -115,7 +115,7 @@ func predefinedPath(root *os.Root, descriptor string) (string, string) {
 	if err != nil {
 		return "", "unavailable"
 	}
-	file, unique := match(entries, "Predefined.xml")
+	file, unique := match(entries, filename)
 	if !unique {
 		return "", "unavailable"
 	}
@@ -125,7 +125,7 @@ func predefinedPath(root *os.Root, descriptor string) (string, string) {
 	return filepath.Join(ext, file.Name()), ""
 }
 
-func readSummaryPredefined(ctx context.Context, root *os.Root, folder, kind string, descriptor MetadataSource, cached *summaryPredefinedSource, sel MetadataSelection, result *MetadataSummary) error {
+func readSummaryPredefined(ctx context.Context, root *os.Root, folder, kind string, descriptor MetadataSource, cached *summarySidecarSource, sel MetadataSelection, result *MetadataSummary) error {
 	finish := func(status, warning string) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -140,7 +140,7 @@ func readSummaryPredefined(ctx context.Context, root *os.Root, folder, kind stri
 	if !SameName(filepath.Base(filepath.Dir(descriptor.Path)), folder) {
 		return finish("unsupported", "predefined: unsupported descriptor layout"+retry)
 	}
-	path, status := predefinedPath(root, descriptor.Path)
+	path, status := summarySidecarPath(root, descriptor.Path, "Predefined.xml")
 	if status == "unavailable" || status == "missing" && cached != nil {
 		return finish("unavailable", "predefined: additional XML path is unavailable or ambiguous"+retry)
 	}

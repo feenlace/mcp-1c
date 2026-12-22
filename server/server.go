@@ -154,7 +154,7 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 	register(tools.HelpAddTool(), tools.NewHelpAddHandler(projectRoot, helpCheck))
 	register(tools.AnalyzeSubsystemsTool(), bound(func(src DumpSource) mcp.ToolHandler {
 		if src.Root != "" {
-			return tools.NewAnalyzeSubsystemsHandlerWithSource(nil, tools.DumpSubsystemForestFunc(src.Root))
+			return tools.NewAnalyzeSubsystemsHandlerWithSources(nil, nil, src.Root)
 		}
 		if src.Offline {
 			return offline

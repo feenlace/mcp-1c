@@ -448,7 +448,7 @@ func TestInstructionsBSLNumbersAreDerived(t *testing.T) {
 			"regardless and the counts measure nothing", n)
 	}
 
-	wantStr := fmt.Sprintf("«Стр» возвращает %d полную статью", str)
+	wantStr := fmt.Sprintf("«Стр» возвращает %d полные статьи", str)
 	if !strings.Contains(instructions.Text, wantStr) {
 		t.Errorf("the text does not say %q; the corpus now answers «Стр» with %d entries", wantStr, str)
 	}

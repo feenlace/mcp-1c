@@ -274,14 +274,14 @@ func TestComputeContaining_ObjectTypeCaseFold(t *testing.T) {
 
 func TestComputeContaining_ZeroMatches(t *testing.T) {
 	out := computeContaining(sampleForest(), "НесуществующийОбъект", "")
-	mustContain(t, out, "# Подсистемы, содержащие `НесуществующийОбъект` (0)", "не найден")
+	mustContain(t, out, "# Подсистемы, содержащие `НесуществующийОбъект` (0)", "Существование объекта в конфигурации не проверено")
 	mustNotContain(t, out, "## ")
 }
 
 func TestComputeContaining_FullNameNotInAnySubsystem(t *testing.T) {
 	// A valid applied object that is not a member of any subsystem => zero.
 	out := computeContaining(sampleForest(), "Справочник.Валюты", "")
-	mustContain(t, out, "# Подсистемы, содержащие `Справочник.Валюты` (0)", "не найден")
+	mustContain(t, out, "# Подсистемы, содержащие `Справочник.Валюты` (0)", "Объект найден в конфигурации")
 }
 
 // ---- intersections ----

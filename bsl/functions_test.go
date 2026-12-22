@@ -3,8 +3,8 @@ package bsl
 import "testing"
 
 func TestBuiltinFunctionsCount(t *testing.T) {
-	if len(BuiltinFunctions) != 177 {
-		t.Fatalf("expected 177 help articles, got %d", len(BuiltinFunctions))
+	if len(BuiltinFunctions) != 200 {
+		t.Fatalf("expected 200 help articles, got %d", len(BuiltinFunctions))
 	}
 }
 
@@ -48,8 +48,8 @@ func TestSearchPartialMatch(t *testing.T) {
 
 func TestSearchNewFunction_CurrentDate(t *testing.T) {
 	results := Search("ТекущаяДата")
-	if len(results) != 1 {
-		t.Fatalf("expected 1 result for ТекущаяДата, got %d", len(results))
+	if len(results) < 1 {
+		t.Fatalf("expected a result for ТекущаяДата, got %d", len(results))
 	}
 	if results[0].NameEn != "CurrentDate" {
 		t.Fatalf("expected NameEn CurrentDate, got %s", results[0].NameEn)
@@ -78,8 +78,8 @@ func TestSearchNewFunction_BeginTransaction(t *testing.T) {
 
 func TestSearchStringFunctions(t *testing.T) {
 	results := Search("Стр")
-	if len(results) != 31 {
-		t.Fatalf("expected 31 articles matching 'Стр', got %d", len(results))
+	if len(results) != 34 {
+		t.Fatalf("expected 34 articles matching 'Стр', got %d", len(results))
 	}
 }
 
@@ -132,6 +132,24 @@ func TestAllFunctionsHaveRequiredFields(t *testing.T) {
 		}
 		if f.Example == "" {
 			t.Errorf("function %s has empty Example", f.Name)
+		}
+	}
+}
+
+func TestIssue119Names(t *testing.T) {
+	pairs := [][2]string{
+		{"СтрШаблон", "StrTemplate"}, {"СтрСравнить", "StrCompare"}, {"ТекущаяДатаСеанса", "CurrentSessionDate"}, {"ТекущаяУниверсальнаяДатаВМиллисекундах", "CurrentUniversalDateInMilliseconds"},
+		{"УстановитьПривилегированныйРежим", "SetPrivilegedMode"}, {"УстановитьБезопасныйРежим", "SetSafeMode"}, {"ПравоДоступа", "AccessRight"}, {"РольДоступна", "IsInRole"},
+		{"ЗаполнитьЗначенияСвойств", "FillPropertyValues"}, {"ЗаблокироватьДанныеДляРедактирования", "LockDataForEdit"}, {"ЗаписьЖурналаРегистрации", "WriteLogEvent"}, {"Вычислить", "Eval"},
+		{"ПоместитьВоВременноеХранилище", "PutToTempStorage"}, {"ПолучитьИзВременногоХранилища", "GetFromTempStorage"}, {"УдалитьИзВременногоХранилища", "DeleteFromTempStorage"}, {"ЭтоАдресВременногоХранилища", "IsTempStorageURL"},
+		{"ОткрытьФорму", "OpenForm"}, {"Оповестить", "Notify"}, {"ОповеститьОбИзменении", "NotifyChanged"}, {"ПоказатьВопрос", "ShowQueryBox"}, {"ПоказатьПредупреждение", "ShowMessageBox"}, {"ПоказатьОповещениеПользователя", "ShowUserNotification"}, {"ПолучитьНавигационнуюСсылку", "GetURL"},
+	}
+	for _, pair := range pairs {
+		for _, query := range pair {
+			results := Search(query)
+			if len(results) == 0 || results[0].Name != pair[0] || results[0].NameEn != pair[1] {
+				t.Errorf("%q: missing exact entry", query)
+			}
 		}
 	}
 }

@@ -19,11 +19,13 @@ import (
 
 // MetadataSelection selects configuration, object, or subsystem XML, never code modules.
 type MetadataSelection struct {
-	Kind             string `json:"kind"`
-	ObjectType       string `json:"object_type,omitempty"`
-	Name             string `json:"name,omitempty"`
-	PredefinedOffset *int   `json:"predefined_offset,omitempty"`
-	PredefinedLimit  *int   `json:"predefined_limit,omitempty"`
+	Kind                  string `json:"kind"`
+	ObjectType            string `json:"object_type,omitempty"`
+	Name                  string `json:"name,omitempty"`
+	PredefinedOffset      *int   `json:"predefined_offset,omitempty"`
+	PredefinedLimit       *int   `json:"predefined_limit,omitempty"`
+	ExchangeContentOffset *int   `json:"exchange_content_offset,omitempty"`
+	ExchangeContentLimit  *int   `json:"exchange_content_limit,omitempty"`
 }
 type MetadataSource struct {
 	Kind   string `json:"kind"`
@@ -46,49 +48,68 @@ type MetadataEnumValue struct {
 	Name    string `json:"name"`
 	Synonym string `json:"synonym"`
 }
+type MetadataURLTemplate struct {
+	Name     string               `json:"name"`
+	Template string               `json:"template"`
+	Methods  []MetadataHTTPMethod `json:"methods"`
+}
+type MetadataHTTPMethod struct {
+	Name       string `json:"name"`
+	HTTPMethod string `json:"http_method"`
+	Handler    string `json:"handler"`
+}
+type MetadataOperation struct {
+	Name      string `json:"name"`
+	Procedure string `json:"procedure"`
+}
 type MetadataSummary struct {
-	Selection      MetadataSelection   `json:"selection"`
-	Name           string              `json:"name"`
-	Version        string              `json:"version,omitempty"`
-	Vendor         string              `json:"vendor,omitempty"`
-	ObjectCounts   map[string]int      `json:"object_counts,omitempty"`
-	Properties     []MetadataProperty  `json:"properties,omitempty"`
-	Attributes     []MetadataAttribute `json:"attributes,omitempty"`
-	Dimensions     []MetadataAttribute `json:"dimensions,omitempty"`
-	Resources      []MetadataAttribute `json:"resources,omitempty"`
-	Values         []MetadataEnumValue `json:"values,omitempty"`
-	Types          []string            `json:"types,omitempty"`
-	TableParts     []MetadataTablePart `json:"table_parts,omitempty"`
-	Forms          []string            `json:"forms,omitempty"`
-	Templates      []string            `json:"templates,omitempty"`
-	Commands       []string            `json:"commands,omitempty"`
-	ReferenceLists map[string][]string `json:"reference_lists,omitempty"`
-	TypeProperties map[string][]string `json:"type_properties,omitempty"`
-	Content        []string            `json:"content,omitempty"`
-	Children       []string            `json:"children,omitempty"`
-	Sources        []MetadataSource    `json:"sources"`
-	Warnings       []string            `json:"warnings,omitempty"`
-	Predefined     *MetadataPredefined `json:"predefined,omitempty"`
+	Selection       MetadataSelection        `json:"selection"`
+	Name            string                   `json:"name"`
+	Version         string                   `json:"version,omitempty"`
+	Vendor          string                   `json:"vendor,omitempty"`
+	ObjectCounts    map[string]int           `json:"object_counts,omitempty"`
+	Properties      []MetadataProperty       `json:"properties,omitempty"`
+	Attributes      []MetadataAttribute      `json:"attributes,omitempty"`
+	Dimensions      []MetadataAttribute      `json:"dimensions,omitempty"`
+	Resources       []MetadataAttribute      `json:"resources,omitempty"`
+	Values          []MetadataEnumValue      `json:"values,omitempty"`
+	Types           []string                 `json:"types,omitempty"`
+	TableParts      []MetadataTablePart      `json:"table_parts,omitempty"`
+	Forms           []string                 `json:"forms,omitempty"`
+	Templates       []string                 `json:"templates,omitempty"`
+	Commands        []string                 `json:"commands,omitempty"`
+	ReferenceLists  map[string][]string      `json:"reference_lists,omitempty"`
+	TypeProperties  map[string][]string      `json:"type_properties,omitempty"`
+	Content         []string                 `json:"content,omitempty"`
+	Children        []string                 `json:"children,omitempty"`
+	Sources         []MetadataSource         `json:"sources"`
+	Warnings        []string                 `json:"warnings,omitempty"`
+	Predefined      *MetadataPredefined      `json:"predefined,omitempty"`
+	ExchangeContent *MetadataExchangeContent `json:"exchange_content,omitempty"`
+	URLTemplates    []MetadataURLTemplate    `json:"url_templates,omitempty"`
+	Operations      []MetadataOperation      `json:"operations,omitempty"`
 }
 
 var (
 	errMetadataSource = errors.New("XML-выгрузка или её файлы недоступны. Проверьте путь в параметре --dump или --project-root, если он указан вместо --dump. Укажите папку выгрузки с файлом Configuration.xml, проверьте доступность файлов и права на чтение, затем перезапустите AI-клиент")
 	// Layout failures invalidate a whole kind of metadata objects.
-	errMetadataLayout = fmt.Errorf("%w", errMetadataSource)
-	errMetadataMatch  = errors.New("selected metadata XML is missing or ambiguous")
+	errMetadataLayout    = fmt.Errorf("%w", errMetadataSource)
+	errMetadataMatch     = errors.New("selected metadata XML is missing or ambiguous")
+	errSubsystemNotFound = errors.New("selected subsystem was not found")
 )
 
 const summaryMaxXML = 8 << 20
 
 type summaryXML struct {
-	name           string
-	text           string
-	children       []*summaryXML
-	singletonNames map[string]bool
-	outsideText    bool
-	space          string
-	xsiType        *string
-	predefined     *summaryPredefinedSource
+	name            string
+	text            string
+	children        []*summaryXML
+	singletonNames  map[string]bool
+	outsideText     bool
+	space           string
+	xsiType         *string
+	predefined      *summarySidecarSource
+	exchangeContent *summarySidecarSource
 }
 
 func (n *summaryXML) child(name string) *summaryXML {
@@ -178,9 +199,8 @@ func summaryRead(ctx context.Context, root *os.Root, rel string) (*summaryXML, M
 			if len(stack) > 64 || nodes > 50000 {
 				return nil, source, errors.New("metadata XML depth or element limit exceeded")
 			}
-			n := &summaryXML{name: t.Name.Local}
+			n := &summaryXML{name: t.Name.Local, space: t.Name.Space}
 			if len(stack) == 1 {
-				n.space = t.Name.Space
 				for _, attr := range t.Attr {
 					if attr.Name.Space == "http://www.w3.org/2001/XMLSchema-instance" && attr.Name.Local == "type" {
 						if n.xsiType != nil && n.name == "PredefinedData" {
@@ -371,6 +391,9 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	if err := validateExchangeContentSelection(sel); err != nil {
+		return result, err
+	}
 	if err := validatePredefinedSelection(sel); err != nil {
 		return result, err
 	}
@@ -397,6 +420,15 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	conf, err = summaryObject(conf, "Configuration")
 	if err != nil {
 		return result, err
+	}
+	if names := unaccountedExtensionNames(root, prefix); len(names) != 0 {
+		warning := UnaccountedExtensionsWarning(names)
+		result.Warnings = append(result.Warnings, warning)
+		defer func() {
+			if errors.Is(err, errMetadataMatch) || errors.Is(err, errSubsystemNotFound) {
+				err = fmt.Errorf("%w. %s", err, warning)
+			}
+		}()
 	}
 	if sel.Kind == "" || sel.Kind == "configuration" {
 		result.Selection.Kind = "configuration"
@@ -449,6 +481,11 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	result.Sources = append(result.Sources, source)
 	if predefinedType(kind) != "" {
 		if err := readSummaryPredefined(ctx, root, folder, kind, source, obj.predefined, sel, &result); err != nil {
+			return result, err
+		}
+	}
+	if kind == "ExchangePlan" {
+		if err := readSummaryExchangeContent(ctx, root, source, obj.exchangeContent, sel, &result); err != nil {
 			return result, err
 		}
 	}
@@ -551,6 +588,22 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			}
 			seen[key] = true
 			switch c.name {
+			case "URLTemplate":
+				if kind != "HTTPService" {
+					result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
+					continue
+				}
+				template, warnings := summaryURLTemplate(c)
+				result.URLTemplates = append(result.URLTemplates, template)
+				result.Warnings = append(result.Warnings, warnings...)
+			case "Operation":
+				if kind != "WebService" {
+					result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
+					continue
+				}
+				operation, warnings := summaryOperation(c)
+				result.Operations = append(result.Operations, operation)
+				result.Warnings = append(result.Warnings, warnings...)
 			case "Attribute":
 				result.Attributes = append(result.Attributes, summaryAttribute(c))
 			case "Dimension":
@@ -788,7 +841,18 @@ func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, pr
 			if selectedOutsideText || doc.outsideText || selected.predefined != nil {
 				return nil, MetadataSource{}, errMetadataMatch
 			}
-			selected.predefined = &summaryPredefinedSource{doc: doc, source: current}
+			selected.predefined = &summarySidecarSource{doc: doc, source: current}
+			continue
+		}
+		if i > 0 && len(primary) == 1 && selected != nil && kind == "ExchangePlan" &&
+			SameName(filepath.Base(rel), "Content.xml") &&
+			filepath.Dir(filepath.Dir(filepath.Dir(rel))) == filepath.Dir(primary[0]) &&
+			SameName(filepath.Base(filepath.Dir(filepath.Dir(rel))), strings.TrimSuffix(filepath.Base(primary[0]), filepath.Ext(primary[0]))) &&
+			exchangeContentRootMatches(doc) {
+			if selectedOutsideText || doc.outsideText || selected.exchangeContent != nil {
+				return nil, MetadataSource{}, errMetadataMatch
+			}
+			selected.exchangeContent = &summarySidecarSource{doc: doc, source: current}
 			continue
 		}
 		object, err := summaryObject(doc, kind)
@@ -840,7 +904,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 				return result, errSubsystemSummarySource
 			}
 		}
-		return result, errors.New("selected subsystem was not found")
+		return result, errSubsystemNotFound
 	}
 	if len(matches) > 1 {
 		message := "selected subsystem is ambiguous"

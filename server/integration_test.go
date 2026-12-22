@@ -386,6 +386,7 @@ func setupIntegrationSubsystemDump(t *testing.T) (*mcp.ClientSession, func()) {
 	client := onec.NewClient(mock.URL, "", "")
 
 	dumpDir := t.TempDir()
+	mkBSL(t, dumpDir, "Configuration.xml", `<MetaDataObject><Configuration><Properties><Name>Demo</Name></Properties><ChildObjects><Catalog>Контрагенты</Catalog><Catalog>Склады</Catalog><Catalog>МаркерТолькоВДампе</Catalog><Document>РеализацияТоваров</Document></ChildObjects></Configuration></MetaDataObject>`)
 	// Subsystem tree (Hierarchical / Root layout).
 	mkBSL(t, dumpDir, "Subsystems/Продажи.xml", subsystemFileBody("Продажи", "Document.РеализацияТоваров", "Catalog.Контрагенты"))
 	mkBSL(t, dumpDir, "Subsystems/Продажи/Subsystems/Розница.xml", subsystemFileBody("Розница", "Catalog.Склады"))
@@ -494,6 +495,21 @@ func TestIntegration_AnalyzeSubsystems_FromDump(t *testing.T) {
 		}
 	}
 
+	for _, tc := range []struct{ object, want, reject string }{
+		{"Catalog.МаркерТолькоВДампе", "Объект найден в конфигурации", "Существование объекта в конфигурации не проверено"},
+		{"Catalog.Опечатка", "Объекта с таким именем в конфигурации нет", "Существование объекта в конфигурации не проверено"},
+		{"Unknown.Опечатка", "Существование объекта в конфигурации не проверено", "Объекта с таким именем в конфигурации нет"},
+	} {
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "analyze_subsystems", Arguments: map[string]any{"action": "containing", "object": tc.object}})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %v, %v", tc.object, res, err)
+		}
+		text := res.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(text, tc.want) || strings.Contains(text, tc.reject) {
+			t.Errorf("%s: %s", tc.object, text)
+		}
+	}
+
 	// intersections cross-branch: only РеализацияТоваров spans distinct roots;
 	// Контрагенты (single root) is excluded.
 	res, err = session.CallTool(ctx, &mcp.CallToolParams{
@@ -509,6 +525,55 @@ func TestIntegration_AnalyzeSubsystems_FromDump(t *testing.T) {
 	}
 	if strings.Contains(text, "## Справочник.Контрагенты") {
 		t.Errorf("intersections cross-branch must exclude same-root Контрагенты, got:\n%s", text)
+	}
+}
+
+func TestIntegration_AnalyzeSubsystems_UsesCurrentDump(t *testing.T) {
+	project := t.TempDir()
+	mkBSL(t, project, "Subsystems/Project.xml", subsystemFileBody("Project", "Catalog.Goods"))
+	var snapshots []DumpSource
+	for _, name := range []string{"First", "Second"} {
+		root := t.TempDir()
+		mkBSL(t, root, "Subsystems/"+name+".xml", subsystemFileBody(name, "Catalog.Goods"))
+		snapshots = append(snapshots, DumpSource{Root: root, MetadataRoot: project})
+	}
+	snapshots = append(snapshots, DumpSource{MetadataRoot: project, Offline: true})
+
+	var released int
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("analyze_subsystems contacted live while a dump was selected or offline")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer mock.Close()
+	server := NewWithOptions("test", onec.NewClient(mock.URL, "", ""), nil, Options{
+		SourceRoot: project, ProjectRoot: project,
+		AcquireDump: func(ctx context.Context) (context.Context, DumpSource, func()) {
+			return ctx, snapshots[released], func() { released++ }
+		},
+	})
+	session, cleanup := connectSession(t, server, func() {})
+	defer cleanup()
+	for _, tc := range []struct {
+		want, reject string
+		isError      bool
+	}{
+		{"First", "Second", false},
+		{"Second", "First", false},
+		{ErrOffline.Error(), "First", true},
+	} {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "analyze_subsystems", Arguments: map[string]any{"action": "containing", "object": "Catalog.Goods"},
+		})
+		if err != nil || result.IsError != tc.isError {
+			t.Fatalf("analyze_subsystems: %+v, %v", result, err)
+		}
+		text := result.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(text, tc.want) || strings.Contains(text, tc.reject) || strings.Contains(text, "Project") {
+			t.Errorf("analyze_subsystems: want %q, got %s", tc.want, text)
+		}
+	}
+	if released != len(snapshots) {
+		t.Errorf("released %d snapshots, want %d", released, len(snapshots))
 	}
 }
 

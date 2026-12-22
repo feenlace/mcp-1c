@@ -25,6 +25,46 @@ func eventSubXML(name, types string) string {
 	return eventObjectXML("EventSubscription", name, `<Event>BeforeWrite</Event><Handler>CommonModule.Events.OnWrite</Handler><Source>`+types+`</Source>`)
 }
 
+func TestOfflineMetadataReportsUnaccountedExtensions(t *testing.T) {
+	root := t.TempDir()
+	if _, err := ReadMetadataSummary(t.Context(), root, MetadataSelection{}); !errors.Is(err, errMetadataSource) {
+		t.Fatalf("missing metadata source error = %v", err)
+	}
+	selected := filepath.Join(root, "Wrapped")
+	writeSummarySelectionXML(t, selected, "Configuration.xml", eventConfigXML(
+		`<Catalog>Goods</Catalog><EventSubscription>BaseWrite</EventSubscription>`))
+	writeSummarySelectionXML(t, selected, "Catalogs/Goods.xml", eventObjectXML("Catalog", "Goods", ""))
+	writeSummarySelectionXML(t, selected, "EventSubscriptions/BaseWrite.xml",
+		eventSubXML("BaseWrite", `<v8:Type>cfg:CatalogObject.Goods</v8:Type>`))
+	mkExtensionDump(t, filepath.Join(selected, "export"), extManifestClassic, "Discounts")
+
+	subs, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: "Goods", ObjectType: "Catalog"})
+	if err != nil || subs.Complete || subs.Count != 1 || len(subs.Subscriptions) != 1 || subs.Subscriptions[0].Name != "BaseWrite" {
+		t.Fatalf("subscriptions = %+v, error %v", subs, err)
+	}
+	if len(subs.Warnings) != 1 || subs.Warnings[0].Name != "Discounts" || subs.Warnings[0].Code != "extension_not_included" ||
+		subs.Subscriptions[0].Source.Path != "Wrapped/EventSubscriptions/BaseWrite.xml" {
+		t.Fatalf("subscriptions = %+v", subs)
+	}
+
+	got, err := ReadMetadataSummary(t.Context(), root, MetadataSelection{Kind: "object", ObjectType: "Catalog", Name: "Goods"})
+	if err != nil || got.Name != "Goods" || !strings.Contains(strings.Join(got.Warnings, " "), "Discounts") {
+		t.Fatalf("metadata summary = %+v, error %v", got, err)
+	}
+	_, err = ReadMetadataSummary(t.Context(), root, MetadataSelection{Kind: "object", ObjectType: "Catalog", Name: "Unknown"})
+	if !errors.Is(err, errMetadataMatch) || !strings.Contains(err.Error(), "Discounts") {
+		t.Fatalf("missing object error = %v", err)
+	}
+	_, err = ReadMetadataSummary(t.Context(), root, MetadataSelection{Kind: "subsystem", Name: "Unknown"})
+	if !errors.Is(err, errSubsystemNotFound) || !strings.Contains(err.Error(), "Discounts") {
+		t.Fatalf("missing subsystem error = %v", err)
+	}
+	writeSummarySelectionXML(t, root, "Other/Configuration.xml", eventConfigXML(""))
+	if _, err := ReadMetadataSummary(t.Context(), root, MetadataSelection{}); !errors.Is(err, errMetadataSourceAmbiguous) {
+		t.Fatalf("ambiguous metadata source error = %v", err)
+	}
+}
+
 func TestEventSubscriptions(t *testing.T) {
 	root := t.TempDir()
 	fixtures := map[string]string{

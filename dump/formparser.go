@@ -12,8 +12,17 @@ import (
 	"strings"
 )
 
+// FormAttribute describes a declared managed-form attribute.
+type FormAttribute struct {
+	Name    string
+	Types   []string
+	Main    bool
+	Columns []string
+}
+
 // FormInfo holds parsed form structure from a dump XML file.
 type FormInfo struct {
+	Attributes []FormAttribute
 	// Name is filled by no branch of this parser, ever: a form's identity
 	// comes from the directory it was found in, not from its own XML (see
 	// tools/form.go convertDumpForm, which takes the name as a separate
@@ -835,7 +844,7 @@ func parseFormXMLDataLang(data []byte, lang string) (*FormInfo, error) {
 				case "Commands":
 					form.Commands = parseCommandsSection(decoder, &depth)
 				case "Attributes":
-					form.DynamicLists = parseAttributesSection(decoder, &depth, namespaceScope(formNS, t))
+					form.Attributes, form.DynamicLists = parseAttributesSection(decoder, &depth, namespaceScope(formNS, t))
 				default:
 					if isTransparentContainerTag(local) {
 						// The form's own AutoCommandBar: the bar itself is not
@@ -1035,22 +1044,16 @@ const xsiNamespace = "http://www.w3.org/2001/XMLSchema-instance"
 // attribute as a dynamic list.
 const dynamicListTypeName = "DynamicList"
 
-// parseAttributesSection reads the form's <Attributes> block and returns one
-// entry per attribute that declares a dynamic list, in file order.
-//
-// The section holds EVERY attribute of the form, most of which are ordinary
-// typed values; only the ones whose <Settings> is typed DynamicList are kept.
-// Measured over the reference dump's common forms alone: 153 <Settings>
-// elements carry an xsi:type, of which 42 are dynamic lists and 111 are not
-// (107 v8:TypeDescription and 4 mxl:SpreadsheetDocument).
-func parseAttributesSection(decoder *xml.Decoder, depth *int, scope map[string]string) []FormDynamicList {
+// parseAttributesSection reads declared attributes and dynamic-list settings in file order.
+func parseAttributesSection(decoder *xml.Decoder, depth *int, scope map[string]string) ([]FormAttribute, []FormDynamicList) {
+	var attributes []FormAttribute
 	var lists []FormDynamicList
 	sectionDepth := *depth
 
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
-			return lists
+			return attributes, lists
 		}
 
 		switch t := tok.(type) {
@@ -1059,7 +1062,9 @@ func parseAttributesSection(decoder *xml.Decoder, depth *int, scope map[string]s
 			// Every start seen here is a direct child of <Attributes>, because
 			// both branches below consume the whole subtree they open.
 			if t.Name.Local == "Attribute" {
-				if list, ok := parseFormAttribute(decoder, t, depth, namespaceScope(scope, t)); ok {
+				attribute, list, ok := parseFormAttribute(decoder, t, depth, namespaceScope(scope, t))
+				attributes = append(attributes, attribute)
+				if ok {
 					lists = append(lists, list)
 				}
 			} else {
@@ -1069,18 +1074,15 @@ func parseAttributesSection(decoder *xml.Decoder, depth *int, scope map[string]s
 		case xml.EndElement:
 			*depth--
 			if *depth < sectionDepth {
-				return lists
+				return attributes, lists
 			}
 		}
 	}
 }
 
-// parseFormAttribute reads one <Attribute> and reports its dynamic list, if it
-// declares one. The boolean is the whole answer to "is this attribute a dynamic
-// list": an attribute with no <Settings>, or with settings of another type, is
-// not one, and returning a zero value with false keeps that distinct from a
-// dynamic list whose fields happen to be empty.
-func parseFormAttribute(decoder *xml.Decoder, start xml.StartElement, depth *int, scope map[string]string) (FormDynamicList, bool) {
+// parseFormAttribute reads a declaration and any dynamic-list settings.
+func parseFormAttribute(decoder *xml.Decoder, start xml.StartElement, depth *int, scope map[string]string) (FormAttribute, FormDynamicList, bool) {
+	attribute := FormAttribute{Name: attr(start, "name")}
 	list := FormDynamicList{Name: attr(start, "name")}
 	found := false
 	attrDepth := *depth
@@ -1088,7 +1090,7 @@ func parseFormAttribute(decoder *xml.Decoder, start xml.StartElement, depth *int
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
-			return list, found
+			return attribute, list, found
 		}
 
 		switch t := tok.(type) {
@@ -1099,6 +1101,36 @@ func parseFormAttribute(decoder *xml.Decoder, start xml.StartElement, depth *int
 			if *depth == attrDepth+1 && isDynamicListSettings(t, namespaceScope(scope, t)) {
 				readDynamicListSettings(decoder, depth, &list)
 				found = true
+			} else if *depth == attrDepth+1 && t.Name.Local == "Type" {
+				var value struct {
+					Values []struct {
+						XMLName xml.Name
+						Text    string `xml:",chardata"`
+					} `xml:",any"`
+				}
+				_ = decoder.DecodeElement(&value, &t)
+				*depth--
+				for _, v := range value.Values {
+					if v.XMLName.Local == "Type" || v.XMLName.Local == "TypeSet" {
+						attribute.Types = append(attribute.Types, v.Text)
+					}
+				}
+			} else if *depth == attrDepth+1 && t.Name.Local == "MainAttribute" {
+				var value string
+				_ = decoder.DecodeElement(&value, &t)
+				*depth--
+				attribute.Main = strings.TrimSpace(value) == "true"
+			} else if *depth == attrDepth+1 && t.Name.Local == "Columns" {
+				var value struct {
+					Columns []struct {
+						Name string `xml:"name,attr"`
+					} `xml:"Column"`
+				}
+				_ = decoder.DecodeElement(&value, &t)
+				*depth--
+				for _, column := range value.Columns {
+					attribute.Columns = append(attribute.Columns, column.Name)
+				}
 			} else {
 				skipElement(decoder, depth)
 			}
@@ -1106,7 +1138,7 @@ func parseFormAttribute(decoder *xml.Decoder, start xml.StartElement, depth *int
 		case xml.EndElement:
 			*depth--
 			if *depth < attrDepth {
-				return list, found
+				return attribute, list, found
 			}
 		}
 	}

@@ -21,12 +21,12 @@ func BSLHelpTool() *mcp.Tool {
 		Name:        "bsl_syntax_help",
 		Title:       "Справочник функций языка 1С",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-		Description: "177 статей о функциях, методах, свойствах, перечислениях и шаблонах BSL. " +
+		Description: "200 статей о функциях, методах, свойствах, перечислениях и шаблонах BSL. " +
 			"Поиск по русскому или английскому имени. " + bslHelpScope,
 	}
 }
 
-const bslHelpScope = "В статической подборке имена и отдельные формы сверены по справке платформы 8.3.27.2130 и 8.5.1.1150. Подборка не подтверждает применимость во всех версиях и контекстах. Формы могут быть сокращёнными. Сверяйте версию и контекст в своём синтакс-помощнике."
+const bslHelpScope = "В статической подборке часть имён и форм сверена по справке платформы 8.3.27.2130 и 8.5.1.1150. Подборка не подтверждает применимость во всех версиях и контекстах. Формы могут быть сокращёнными. Сверяйте версию и контекст в своём синтакс-помощнике."
 
 // HandleBSLHelp is the handler for the bsl_syntax_help tool.
 func HandleBSLHelp(_ context.Context, _ *mcp.CallToolRequest, input BSLHelpInput) (*mcp.CallToolResult, any, error) {
@@ -37,7 +37,7 @@ func HandleBSLHelp(_ context.Context, _ *mcp.CallToolRequest, input BSLHelpInput
 	results := bsl.Search(name)
 
 	if len(results) == 0 {
-		return textResult(fmt.Sprintf("Запись %q не найдена в подборке BSL.", name)), nil, nil
+		return textResult(fmt.Sprintf("Запись %q не найдена в подборке BSL. Подборка неполная, отсутствие записи не означает отсутствие функции в платформе.", name)), nil, nil
 	}
 
 	var sb strings.Builder

@@ -100,6 +100,9 @@ func buildDumpForest(ctx context.Context, dumpDir string) (onec.SubsystemForest,
 	// single forest.Warnings channel.
 	allObjects, coverage := dump.EnumerateUniverseObjects(dumpDir, subs)
 	warnings = append(warnings, coverage...)
+	if names := dump.UnaccountedExtensionNames(dumpDir); len(names) != 0 {
+		warnings = append(warnings, dump.UnaccountedExtensionsWarning(names))
+	}
 	return onec.SubsystemForest{
 		Subsystems: convertDumpNodes(subs),
 		AllObjects: allObjects,

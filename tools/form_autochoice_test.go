@@ -124,21 +124,9 @@ func TestNewFormStructureHandler_ANamedFormIsNotAnAutoChoice(t *testing.T) {
 	if strings.Contains(text, "Имя формы не задано") {
 		t.Errorf("the caller named the form, so nothing was auto chosen:\n%s", text)
 	}
-	// POSITIVE CONTROL: the NAMED form really is the one that was read, so the
-	// object really did have more than one form to choose between.
-	//
-	// The control is the list section and NOT the heading, and that is measured
-	// rather than a preference: ЯФормаСписка supplies only a dynamic list, and
-	// mergeDumpIntoForm keys its takeover on the three collections that travel
-	// with the name, so the heading here stays the one the 1C service returned.
-	// Only this form carries a list, so the section is proof of which file was
-	// read.
-	if !strings.Contains(text, "## Динамические списки формы") {
-		t.Errorf("control failed: the named form was not the one read:\n%s", text)
-	}
-	if !strings.Contains(text, "# Форма: ФормаВыбора") {
-		t.Errorf("control failed: the heading is not the 1C service's, so this answer did not "+
-			"take the path this control describes:\n%s", text)
+	// The dynamic list and its attribute belong to the requested form.
+	if !strings.Contains(text, "## Динамические списки формы") || !strings.Contains(text, "# Форма: ЯФормаСписка") {
+		t.Errorf("the named form and its list must be shown together:\n%s", text)
 	}
 }
 

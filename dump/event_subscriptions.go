@@ -191,6 +191,14 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 	if !result.Complete {
 		result.DefinedTypeSources = search.reachableEdges(result.Subscriptions)
 	}
+	for _, name := range unaccountedExtensionNames(root, prefix) {
+		result.Warnings = append(result.Warnings, EventSubscriptionWarning{
+			Name:    name,
+			Code:    "extension_not_included",
+			Message: UnaccountedExtensionsWarning([]string{name}),
+		})
+		result.Complete = false
+	}
 	if err := ctx.Err(); err != nil {
 		return EventSubscriptions{}, err
 	}

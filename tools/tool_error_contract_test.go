@@ -71,13 +71,13 @@ const (
 	// pinned because the enclosing-declaration rule below excludes exactly those
 	// two by name, and a third wrapper appearing without anyone noticing would
 	// silently change what the census counts.
-	wantToolHandlerFuncs = 29
+	wantToolHandlerFuncs = 30
 
 	// wantConstructors counts the exported New* wrappers and the shared private form constructor.
-	wantConstructors = 27
+	wantConstructors = 28
 
 	// wantDelegating counts handlers that forward to another checked constructor.
-	wantDelegating = 7
+	wantDelegating = 8
 
 	// wantDecorated: the remaining constructors, each of which must terminate in
 	// WithToolErrors, alone or inside withIndexProtectionNotice.
@@ -96,7 +96,7 @@ var wantPerConstructor = map[string]siteClasses{
 	"NewMetadataSummaryHandler":               {protocol: 1, operational: 2},
 	"NewFindEventSubscriptionsHandler":        {protocol: 1, operational: 1},
 	"NewObservedEnvironmentPassportHandler":   {protocol: 0, operational: 1},
-	"NewAnalyzeSubsystemsHandlerWithSource":   {protocol: 2, operational: 5},
+	"NewAnalyzeSubsystemsHandlerWithSources":  {protocol: 2, operational: 5},
 	"NewConfigurationInfoHandler":             {protocol: 0, operational: 1},
 	"NewEventLogHandler":                      {protocol: 1, operational: 4},
 	"newFormStructureHandler":                 {protocol: 1, operational: 6},
@@ -121,6 +121,7 @@ var wantNonConstructorHandlerFuncs = []string{"WithToolErrors", "withIndexProtec
 // wantDelegatingConstructors lists callers of another checked constructor.
 var wantDelegatingConstructors = []string{
 	"NewAnalyzeSubsystemsHandler",
+	"NewAnalyzeSubsystemsHandlerWithSource",
 	"NewEnvironmentPassportHandler",
 	"NewFormStructureHandler",
 	"NewObjectStructureHandler",

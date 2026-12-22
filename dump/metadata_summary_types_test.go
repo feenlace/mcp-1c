@@ -38,6 +38,7 @@ func TestMetadataSummaryReturnsTheTypeWhateverTheKind(t *testing.T) {
 	if len(kinds) < 2 {
 		t.Fatalf("objectTypeToDumpDir holds %d kinds", len(kinds))
 	}
+	write("ExchangePlans/Typed/Ext/Content.xml", `<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops"/>`)
 	ctx := context.Background()
 	for _, kind := range kinds {
 		write(filepath.Join(objectTypeToDumpDir[kind], "Typed.xml"), object(kind, "Typed", `<v8:Type>cfg:CatalogRef.Currencies</v8:Type><v8:TypeSet>cfg:DefinedType.Money</v8:TypeSet>`))

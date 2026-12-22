@@ -81,6 +81,15 @@ func NewAnalyzeSubsystemsHandler(client *onec.Client) mcp.ToolHandler {
 // analysis and formatting are shared, so a source and the live extension that
 // yield the same forest yield identical output.
 func NewAnalyzeSubsystemsHandlerWithSource(client *onec.Client, src onec.SubsystemForestFunc) mcp.ToolHandler {
+	return NewAnalyzeSubsystemsHandlerWithSources(client, src, "")
+}
+
+func NewAnalyzeSubsystemsHandlerWithSources(client *onec.Client, src onec.SubsystemForestFunc, dumpDir string) mcp.ToolHandler {
+	if src != nil {
+		dumpDir = ""
+	} else {
+		src = DumpSubsystemForestFunc(dumpDir)
+	}
 	return WithToolErrors(headingSubsystems, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input analyzeSubsystemsInput
 		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
@@ -103,34 +112,32 @@ func NewAnalyzeSubsystemsHandlerWithSource(client *onec.Client, src onec.Subsyst
 		}
 
 		var forest onec.SubsystemForest
+		var err error
 		if src != nil {
-			f, err := src(ctx)
-			// A RECOVERED PANIC IS A FAULT INSIDE THIS SERVER, not something the
-			// caller can act on, and it leaves by the same return as an ordinary
-			// source failure. Marking the whole branch would ship a readable dump
-			// error as an unreadable internal one; marking neither would invite
-			// the caller to retry the crash.
-			if errors.Is(err, errDumpSubsystemPanic) {
-				return nil, InternalError(err)
-			}
-			if err != nil {
-				return nil, err
-			}
-			forest = f
+			forest, err = src(ctx)
 		} else {
-			if err := client.Get(ctx, "/subsystems", &forest); err != nil {
+			if err = client.Get(ctx, "/subsystems", &forest); err != nil {
 				return nil, fmt.Errorf("fetching subsystems from 1C: %w", err)
 			}
 		}
-
-		switch action {
-		case "orphans":
-			return textResult(computeOrphans(forest)), nil
-		case "containing":
-			return textResult(computeContaining(forest, object, input.ObjectType)), nil
-		default: // intersections
-			return textResult(computeIntersections(forest, input.CrossBranchOnly)), nil
+		var out string
+		if err == nil {
+			switch action {
+			case "orphans":
+				out = computeOrphans(forest)
+			case "containing":
+				out, err = computeContainingWithDump(ctx, forest, object, input.ObjectType, dumpDir)
+			default:
+				out = computeIntersections(forest, input.CrossBranchOnly)
+			}
 		}
+		if errors.Is(err, errDumpSubsystemPanic) {
+			return nil, InternalError(err)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return textResult(out), nil
 	})
 }
 
@@ -290,8 +297,8 @@ func writeForestWarnings(b *strings.Builder, forest onec.SubsystemForest) {
 	if len(forest.Warnings) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "> Диагностика: универсум объектов неполный, пропущено коллекций: %d. Причины: %s\n\n",
-		len(forest.Warnings), diagnosticCauses(forest.Warnings))
+	fmt.Fprintf(b, "> Диагностика: данные о подсистемах или объектах неполны. Причины: %s\n\n",
+		diagnosticCauses(forest.Warnings))
 }
 
 // computeOrphans lists objects that belong to no subsystem. The universe is
@@ -346,6 +353,13 @@ func computeOrphans(forest onec.SubsystemForest) string {
 // ambiguous short name matches every object sharing that segment and all are
 // listed. object_type optionally disambiguates an ambiguous short name.
 func computeContaining(forest onec.SubsystemForest, object, objectType string) string {
+	out, _ := computeContainingWithDump(context.Background(), forest, object, objectType, "")
+	return out
+}
+
+func computeContainingWithDump(ctx context.Context, forest onec.SubsystemForest, object, objectType, dumpDir string) (out string, err error) {
+	defer recoverToDumpError(&err)
+
 	membership := flattenForest(forest)
 
 	// Case-insensitive matching (bug #4): fold case on both the query and the
@@ -391,8 +405,43 @@ func computeContaining(forest onec.SubsystemForest, object, objectType string) s
 	fmt.Fprintf(&b, "# Подсистемы, содержащие %s (%d)\n\n", inlineCode(object), total)
 	writeForestWarnings(&b, forest)
 	if len(matched) == 0 {
-		b.WriteString("Объект не найден ни в одной подсистеме.\n")
-		return b.String()
+		kind, name, full := strings.Cut(strings.TrimSpace(object), ".")
+		if !full {
+			name = kind
+			kind = strings.TrimSpace(objectType)
+		}
+		for _, obj := range forest.AllObjects {
+			match := fullNameKey(obj) == want
+			if !full {
+				match = fullNameKey(shortName(obj)) == want && (kind == "" || kindKey(kindPrefix(obj)) == kindKey(kind))
+			}
+			if match {
+				b.WriteString("Объект найден в конфигурации, в доступных данных он не входит ни в одну подсистему.\n")
+				return b.String(), nil
+			}
+		}
+		complete := dumpDir != "" && kind != "" && kind == strings.TrimSpace(kind) && len(forest.Warnings) == 0
+		if complete {
+			known := make(map[string]bool)
+			for _, obj := range forest.AllObjects {
+				known[fullNameKey(obj)] = true
+			}
+			for obj := range membership {
+				if kindKey(kindPrefix(obj)) == kindKey(kind) && !known[fullNameKey(obj)] {
+					complete = false
+					break
+				}
+			}
+		}
+		if complete && dump.SubsystemObjectAbsent(ctx, dumpDir, kind, name, forest.AllObjects) {
+			b.WriteString("Объекта с таким именем в конфигурации нет. Проверьте имя.\n")
+		} else {
+			b.WriteString("Объект не найден ни в одной подсистеме. Существование объекта в конфигурации не проверено.\n")
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return b.String(), nil
 	}
 	for _, full := range matched {
 		fmt.Fprintf(&b, "## %s\n", full)
@@ -403,7 +452,7 @@ func computeContaining(forest onec.SubsystemForest, object, objectType string) s
 		}
 		b.WriteByte('\n')
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // computeIntersections lists objects that belong to two or more subsystems. When

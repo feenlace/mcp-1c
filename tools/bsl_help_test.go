@@ -44,7 +44,7 @@ func TestHandleBSLHelp_NotFound(t *testing.T) {
 		t.Fatal("expected non-empty content for not-found case")
 	}
 	text := result.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "не найдена") {
+	if !strings.Contains(text, "не найдена") || !strings.Contains(text, "Подборка неполная") || !strings.Contains(text, "не означает отсутствие функции") {
 		t.Fatalf("expected not-found message, got: %s", text)
 	}
 }
@@ -106,8 +106,8 @@ func TestHandleBSLHelp_NamedFunctionFirst(t *testing.T) {
 		{"Окр", []string{"Окр", "СокрЛП", "СокрЛ", "СокрП"}},
 		{"СокрЛ", []string{"СокрЛ", "СокрЛП"}},
 		{"Число", []string{"Число", "СтрЧислоВхождений", "СтрЧислоСтрок"}},
-		{"Дата", []string{"Дата", "ТекущаяДата", "ТекущаяУниверсальнаяДата"}},
-		{"date", []string{"Дата", "ТекущаяДата", "ТекущаяУниверсальнаяДата"}},
+		{"Дата", []string{"Дата", "ТекущаяДата", "ТекущаяУниверсальнаяДата", "ТекущаяДатаСеанса", "ТекущаяУниверсальнаяДатаВМиллисекундах"}},
+		{"date", []string{"Дата", "ТекущаяДата", "ТекущаяУниверсальнаяДата", "ТекущаяДатаСеанса", "ТекущаяУниверсальнаяДатаВМиллисекундах"}},
 		{"Тип(Значение)", []string{"Тип", "ТипЗнч", "ОписаниеТипов", "СправочникМенеджер.НайтиПоНаименованию", "СправочникМенеджер.НайтиПоКоду", "ДокументМенеджер.НайтиПоНомеру", "ТипУзлаXML"}},
 	} {
 		result, _, err := HandleBSLHelp(context.Background(), nil, BSLHelpInput{Query: tc.query})
@@ -150,7 +150,7 @@ func TestHandleBSLHelpVerifiedNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer := result.Content[0].(*mcp.TextContent).Text
-	if got := strings.Count(answer, "## "); got != 31 || strings.Count(answer, bslHelpScope) != 1 {
+	if got := strings.Count(answer, "## "); got != 34 || strings.Count(answer, bslHelpScope) != 1 {
 		t.Errorf("Стр returned %d headings or an incorrect scope count", got)
 	}
 }

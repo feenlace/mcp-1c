@@ -293,3 +293,69 @@ func TestEnumerateAppliedObjects_CapKeepsPairOrder(t *testing.T) {
 		t.Errorf("EnumerateAppliedObjects = %v, want %v", got, want)
 	}
 }
+
+func TestSubsystemObjectAbsentCoverage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Configuration.xml")
+	write := func(children string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("<MetaDataObject><Configuration><Properties><Name>Demo</Name></Properties><ChildObjects>"+children+"</ChildObjects></Configuration></MetaDataObject>"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := "<Catalog>Goods</Catalog><Catalog>Prices</Catalog>"
+	write(valid)
+	all := []string{"Справочник.Goods", "Справочник.Prices"}
+	check := func(want bool, kind, name string, objects []string) {
+		t.Helper()
+		if got := SubsystemObjectAbsent(t.Context(), dir, kind, name, objects); got != want {
+			t.Errorf("%s.%s %v: got %v want %v", kind, name, objects, got, want)
+		}
+	}
+	check(true, "Catalog", "Godos", all)
+	check(false, "Catalog", "Goods", all)
+	check(false, "Catalog", "Godos", all[1:])
+	check(false, "Catalog", "Godos", []string{"Справочник.Other", "Справочник.Prices"})
+	check(false, "Unknown", "Godos", all)
+	check(false, "Catalog", "A.B", all)
+	check(false, "Catalog", "Godos", nil)
+	write("<Catalog>Prices</Catalog><Catalogs>Goods</Catalogs>")
+	check(false, "Catalog", "Goods", []string{"Справочник.Prices"})
+	write(valid + "<Catalog>goods</Catalog>")
+	check(false, "Catalog", "Godos", all)
+	write("<Catalog><Name>Goods</Name></Catalog><Catalog>Prices</Catalog>")
+	check(false, "Catalog", "Godos", all)
+	write(valid)
+	old := maxUniverseObjects
+	maxUniverseObjects = len(all)
+	defer func() { maxUniverseObjects = old }()
+	check(false, "Catalog", "Godos", all)
+}
+
+func TestSubsystemObjectAbsentManifestUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Configuration.xml")
+	objects := []string{"Справочник.Goods"}
+	check := func() {
+		t.Helper()
+		if SubsystemObjectAbsent(t.Context(), dir, "Catalog", "Godos", objects) {
+			t.Fatal("unavailable manifest cannot prove absence")
+		}
+	}
+	check()
+	if err := os.WriteFile(path, []byte("<broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "target.xml")
+	if err := os.WriteFile(target, []byte(`<MetaDataObject><Configuration><Properties><Name>Demo</Name></Properties><ChildObjects><Catalog>Goods</Catalog></ChildObjects></Configuration></MetaDataObject>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	check()
+}

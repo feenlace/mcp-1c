@@ -93,6 +93,27 @@ func TestDumpSubsystemForestFunc_ForestShapeAndUniverse(t *testing.T) {
 
 // ---- forest func: end-to-end through the analyze_subsystems handler ----
 
+func TestDumpSubsystemsReportedIncompleteWithUnaccountedExtension(t *testing.T) {
+	dir := t.TempDir()
+	dumpWrite(t, dir, `<MetaDataObject><Configuration><Properties><Name>Base</Name></Properties><ChildObjects><Catalog>Goods</Catalog></ChildObjects></Configuration></MetaDataObject>`, "Configuration.xml")
+	dumpWrite(t, dir, applObj("Goods"), "Catalogs", "Goods.xml")
+	dumpWrite(t, dir, `<MetaDataObject><Configuration><Properties><ObjectBelonging>Adopted</ObjectBelonging><Name>Discounts</Name></Properties></Configuration></MetaDataObject>`, "cfe", "export", "Configuration.xml")
+	dumpWrite(t, dir, subBody("Sales", "Catalog.SpecialGoods"), "cfe", "export", "Subsystems", "Sales.xml")
+
+	link := filepath.Join(t.TempDir(), "dump")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	h := NewAnalyzeSubsystemsHandlerWithSources(nil, nil, link)
+	got, err := runHandlerText(t, h, "analyze_subsystems", map[string]any{"action": "containing", "object": "Catalog.SpecialGoods"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, got, "Выгрузки расширений не учтены: Discounts")
+	mustContain(t, got, "Существование объекта в конфигурации не проверено.")
+	mustNotContain(t, got, "Объекта с таким именем в конфигурации нет.")
+}
+
 func TestDumpSubsystemForestFunc_EndToEndOrphansContaining(t *testing.T) {
 	dir := t.TempDir()
 	dumpWrite(t, dir, subBody("Продажи", "Document.Реализация"), "Subsystems", "Продажи.xml")
@@ -421,5 +442,73 @@ func TestDumpObjectStruct_SynonymRendered(t *testing.T) {
 	}
 	if !strings.Contains(out, "# `Продажи` (`Управление продажами`)") {
 		t.Errorf("R-38: header must show the real synonym from the dump:\n%s", out)
+	}
+}
+
+func TestContainingDumpExistence(t *testing.T) {
+	dir := t.TempDir()
+	dumpWrite(t, dir, `<MetaDataObject><Configuration><Properties><Name>Demo</Name></Properties><ChildObjects><Catalog>Goods</Catalog><Catalog>Prices</Catalog></ChildObjects></Configuration></MetaDataObject>`, "Configuration.xml")
+	dumpWrite(t, dir, subBody("Sales", "Catalog.Prices"), "Subsystems", "Sales.xml")
+	dumpWrite(t, dir, applObj("Goods"), "Catalogs", "Goods.xml")
+	dumpWrite(t, dir, applObj("Prices"), "Catalogs", "Prices.xml")
+	h := NewAnalyzeSubsystemsHandlerWithSources(nil, nil, dir)
+	call := func(obj string) string {
+		t.Helper()
+		out, err := runHandlerText(t, h, "analyze_subsystems", map[string]any{"action": "containing", "object": obj})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	mustContain(t, call("Catalog.Prices"), "Sales")
+	mustContain(t, call("Catalog.Goods"), "Объект найден в конфигурации")
+	mustContain(t, call("Catalog.Godos"), "Объекта с таким именем в конфигурации нет")
+	mustContain(t, call("Unknown.Godos"), "Существование объекта в конфигурации не проверено")
+	if err := os.Remove(filepath.Join(dir, "Catalogs", "Goods.xml")); err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, call("Catalog.Goods"), "Существование объекта в конфигурации не проверено")
+	mustContain(t, call("Catalog.Godos"), "Существование объекта в конфигурации не проверено")
+}
+
+func TestContainingExternalSourceCannotProveAbsence(t *testing.T) {
+	dir := t.TempDir()
+	dumpWrite(t, dir, `<MetaDataObject><Configuration><Properties><Name>Demo</Name></Properties><ChildObjects><Catalog>Goods</Catalog></ChildObjects></Configuration></MetaDataObject>`, "Configuration.xml")
+	src := func(context.Context) (onec.SubsystemForest, error) {
+		return onec.SubsystemForest{AllObjects: []string{"Справочник.Goods"}}, nil
+	}
+	h := NewAnalyzeSubsystemsHandlerWithSources(nil, src, dir)
+	out, err := runHandlerText(t, h, "analyze_subsystems", map[string]any{"action": "containing", "object": "Catalog.Godos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, out, "Существование объекта в конфигурации не проверено")
+	mustNotContain(t, out, "Объекта с таким именем в конфигурации нет")
+}
+
+func TestContainingIncompleteForestDoesNotAssertAbsence(t *testing.T) {
+	dir := t.TempDir()
+	dumpWrite(t, dir, `<MetaDataObject><Configuration><Properties><Name>Demo</Name></Properties><ChildObjects><Catalog>Goods</Catalog></ChildObjects></Configuration></MetaDataObject>`, "Configuration.xml")
+	cases := []struct {
+		name         string
+		forest       onec.SubsystemForest
+		object, want string
+	}{
+		{"empty", onec.SubsystemForest{}, "Catalog.Godos", "Существование объекта в конфигурации не проверено"},
+		{"warning", onec.SubsystemForest{AllObjects: []string{"Справочник.Goods"}, Warnings: []string{"ошибка"}}, "Catalog.Godos", "Существование объекта в конфигурации не проверено"},
+		{"warning positive", onec.SubsystemForest{AllObjects: []string{"Справочник.Goods"}, Warnings: []string{"ошибка"}}, "Catalog.Goods", "Объект найден в конфигурации"},
+		{"contradictory membership", onec.SubsystemForest{AllObjects: []string{"Справочник.Goods"}, Subsystems: []onec.SubsystemNode{{Name: "Sales", Content: []string{"Справочник.Other"}}}}, "Catalog.Godos", "Существование объекта в конфигурации не проверено"},
+		{"contradictory membership spaced kind", onec.SubsystemForest{AllObjects: []string{"Справочник.Goods"}, Subsystems: []onec.SubsystemNode{{Name: "Sales", Content: []string{"Справочник.Other"}}}}, "Catalog .Other", "Существование объекта в конфигурации не проверено"},
+		{"nested", onec.SubsystemForest{AllObjects: []string{"Справочник.Goods"}}, "Catalog.Godos.Part", "Существование объекта в конфигурации не проверено"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := computeContainingWithDump(context.Background(), tc.forest, tc.object, "", dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustContain(t, out, tc.want)
+			mustNotContain(t, out, "Объекта с таким именем в конфигурации нет")
+		})
 	}
 }

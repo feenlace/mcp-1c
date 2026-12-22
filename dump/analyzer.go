@@ -91,8 +91,8 @@ func codeSynonymPairs() [][2]string {
 		"ТекущаяУниверсальнаяДата": {"Спать", "Sleep"},
 		"ДокументОбъект.Движения":  {"ОбщегоНазначения.СообщитьПользователю", "CommonModule.MessageToUser"},
 	}
-	pairs := make([][2]string, 0, len(bsl.BuiltinFunctions)+len(removedBefore))
-	for _, f := range bsl.BuiltinFunctions {
+	pairs := make([][2]string, 0, len(bsl.PersistedFunctions)+len(removedBefore))
+	for _, f := range bsl.PersistedFunctions {
 		if pair, ok := removedBefore[f.Name]; ok {
 			pairs = append(pairs, pair)
 		}
@@ -165,7 +165,7 @@ func buildSynonymMap() map[string]string {
 		"прервать":           "break",
 	}
 
-	m := make(map[string]string, len(keywords)*2+len(bsl.BuiltinFunctions)*2)
+	m := make(map[string]string, len(keywords)*2+len(bsl.PersistedFunctions)*2)
 
 	for ru, en := range keywords {
 		if ru == en {

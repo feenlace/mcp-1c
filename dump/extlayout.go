@@ -488,6 +488,43 @@ func detectExtensionLayoutMode(dir string, bound *os.Root) extensionLayout {
 	return detectExtensionLayoutWithLimit(dir, bound, DefaultExtensionDeepScanLimit)
 }
 
+// UnaccountedExtensionNames reports extension manifests below the selected
+// dump that are outside the root metadata view.
+func UnaccountedExtensionNames(dir string) []string {
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		return nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	return unaccountedExtensionNames(root, "")
+}
+
+func unaccountedExtensionNames(root *os.Root, selectedPrefix string) []string {
+	if selectedPrefix != "" {
+		selected, err := root.OpenRoot(selectedPrefix)
+		if err != nil {
+			return nil
+		}
+		defer selected.Close()
+		root = selected
+	}
+	layout := detectExtensionLayoutMode(root.Name(), root)
+	var names []string
+	names = slices.AppendSeq(names, maps.Values(layout.byDir))
+	names = slices.AppendSeq(names, maps.Values(layout.byPrefix))
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+func UnaccountedExtensionsWarning(names []string) string {
+	return "Выгрузки расширений не учтены: " + strings.Join(names, ", ") +
+		". Для проверки расширения укажите его каталог через --dump."
+}
+
 func detectExtensionLayoutWithLimit(dir string, bound *os.Root, deepLimit int) extensionLayout {
 	strict := bound != nil
 	var l extensionLayout

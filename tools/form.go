@@ -21,9 +21,9 @@ func FormStructureTool() *mcp.Tool {
 		Name:        "get_form_structure",
 		Title:       "Структура формы объекта",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-		Description: "Получить структуру управляемой формы объекта 1С: элементы интерфейса, команды, кнопки, обработчики событий и сводку динамических списков формы. " +
+		Description: "Получить структуру управляемой формы объекта 1С: элементы интерфейса, реквизиты, команды, кнопки, обработчики событий и сводку динамических списков формы. " +
 			"Используй когда нужно понять как выглядит форма документа, справочника или обработки. " +
-			"Полный состав формы (элементы, команды, обработчики) читается из выгрузки, из Form.xml, поэтому для него нужен запуск сервера с флагом --dump (выгрузка конфигурации в файлы). Без --dump возвращается только то, что отдал HTTP-сервис 1С, и на практике это имя и заголовок формы. " +
+			"Полный состав формы (элементы, реквизиты, команды, обработчики) читается из выгрузки, из Form.xml, поэтому для него нужен запуск сервера с флагом --dump (выгрузка конфигурации в файлы). Без --dump возвращается только то, что отдал HTTP-сервис 1С, и на практике это имя и заголовок формы. " +
 			"Общие формы, а также формы журналов документов, хранилищ настроек и критериев отбора (CommonForm, DocumentJournal, SettingsStorage, FilterCriterion) читаются только из выгрузки. При отсутствии --dump или нужного XML инструмент сообщает локальную причину. " +
 			"Сводка динамических списков перечисляет имя реквизита, признак произвольного запроса и основную таблицу. " +
 			"Текст запроса в неё не входит намеренно: это ответ о структуре, а один такой запрос бывает и в несколько сотен строк. " +
@@ -218,17 +218,22 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		serviceNamedForm := form.Name != ""
 		serviceCallFailed := false
 		var dumpRead dumpFormRead
-		// dynamicLists travels beside the wire type rather than on it, for the
-		// reason recorded on formFromDump: onec.FormStructure is the shape of the
-		// 1C service's JSON reply and the service has no such field.
+		// Dynamic lists and form attributes are only available from the dump.
 		var dynamicLists []dump.FormDynamicList
 		if dumpDir != "" {
 			dumpForm, readOutcome, dumpLists, dumpErr := formFromDump(dumpDir, input.ObjectType, input.ObjectName, input.FormName)
 			switch {
 			case dumpErr == nil && dumpForm != nil:
-				namedFormWithoutStructure = input.FormName != "" && !suppliesStructure(dumpForm, dumpLists)
-				dynamicLists = mergeDumpIntoForm(&form, dumpForm, dumpLists)
 				dumpRead = readOutcome
+				hasAttributes := len(dumpRead.attributes) > 0
+				namedFormWithoutStructure = input.FormName != "" && !suppliesStructure(dumpForm, dumpLists) && !hasAttributes
+				if hasAttributes && dumpForm.Name != "" && !dump.SameName(dumpForm.Name, form.Name) {
+					form = *dumpForm
+				}
+				dynamicLists = mergeDumpIntoForm(&form, dumpForm, dumpLists)
+				if hasAttributes && !suppliesStructure(dumpForm, dumpLists) {
+					form.Warnings = nil
+				}
 				serviceCallFailed = client != nil && httpErr != nil
 			case errors.Is(dumpErr, errFormNotInDump):
 				// The named-form failure keeps its own message, which lists the
@@ -287,7 +292,7 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 			return nil, fmt.Errorf("fetching form structure from 1C: %w", httpErr)
 		}
 
-		text := formatFormStructure(&form, dynamicLists)
+		text := formatFormStructure(&form, dynamicLists, dumpRead.attributes)
 		if offline {
 			text += "\n\nИсточник: XML-выгрузка.\n"
 		}
@@ -298,7 +303,7 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		// body exists. The dynamic lists are part of that judgement because they
 		// are part of what is printed: a form whose only content is a list has a
 		// section above, and a note denying it would be refuted on screen.
-		bodyHasComposition := suppliesStructure(&form, dynamicLists)
+		bodyHasComposition := suppliesStructure(&form, dynamicLists) || len(dumpRead.attributes) > 0
 
 		if dumpDir == "" && input.FormName != "" {
 			text += formNameNeedsDumpNote
@@ -956,6 +961,7 @@ func (e *formNotInDumpError) Unwrap() error { return errFormNotInDump }
 // Grouped in a struct rather than returned as bare values so a call site cannot
 // silently swap them, which for adjacent same-typed values is a matter of time.
 type dumpFormRead struct {
+	attributes []dump.FormAttribute
 	// partial: the decoder stopped on a syntax error before the end of the file.
 	partial bool
 	// noFormRoot: the file was read whole and contained no <Form> at all.
@@ -1079,6 +1085,7 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 	}
 
 	return convertDumpForm(selectedName, parsed), dumpFormRead{
+		attributes:      parsed.Attributes,
 		partial:         parsed.ParseIncomplete,
 		noFormRoot:      parsed.NoFormRoot,
 		unknownElements: parsed.UnknownElements,
@@ -1178,6 +1185,7 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 // trigger the replace would discard a real 1C Title, and its elements, in
 // exchange for a summary table. The lists themselves come from the dump either
 // way, which is why they can be merged on their own line without a branch.
+// The caller binds dump attributes to their selected form before merging.
 func mergeDumpIntoForm(form *onec.FormStructure, dumpForm *onec.FormStructure, dumpLists []dump.FormDynamicList) []dump.FormDynamicList {
 	if suppliesNameBoundStructure(dumpForm) && dumpForm.Name != "" && !dump.SameName(dumpForm.Name, form.Name) {
 		*form = *dumpForm
@@ -1228,7 +1236,7 @@ func suppliesNameBoundStructure(f *onec.FormStructure) bool {
 	return len(f.Elements) > 0 || len(f.Commands) > 0 || len(f.Handlers) > 0
 }
 
-func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList) string {
+func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList, attributeSets ...[]dump.FormAttribute) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# Форма: %s\n", f.Name)
@@ -1281,6 +1289,17 @@ func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList) st
 		b.WriteByte('\n')
 	}
 
+	if len(attributeSets) > 0 && len(attributeSets[0]) > 0 {
+		b.WriteString("## Реквизиты формы\n\n| Имя | Типы | Основной | Колонки |\n|-----|------|----------|---------|\n")
+		for _, a := range attributeSets[0] {
+			main := "нет"
+			if a.Main {
+				main = "да"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", escapePipe(titleOnOneLine(a.Name)), escapePipe(titleOnOneLine(strings.Join(a.Types, ", "))), main, escapePipe(titleOnOneLine(strings.Join(a.Columns, ", "))))
+		}
+		b.WriteByte('\n')
+	}
 	writeDynamicListSection(&b, lists)
 
 	return b.String()
