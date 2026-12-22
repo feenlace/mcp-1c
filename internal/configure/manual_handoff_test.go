@@ -287,6 +287,9 @@ func TestManualVersionOrder(t *testing.T) {
 
 func TestManualHandoffChecksGenerationAndWorkBeforeWritingMarker(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	lock, err := profile.LockInstance(dir)
 	if err != nil || lock == nil {
 		t.Fatalf("acquire test owner: %v", err)
