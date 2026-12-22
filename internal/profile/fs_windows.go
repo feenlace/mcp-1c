@@ -26,6 +26,71 @@ func createDirectory(path string) error {
 	return windows.CreateDirectory(name, sa)
 }
 
+// createPrivateFile names the user as the owner. An elevated token otherwise gives
+// new files to Administrators, and checkPrivate refuses them on the next open.
+func createPrivateFile(path string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	sid := user.User.Sid.String()
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;FA;;;" + sid + ")")
+	if err != nil {
+		return nil, err
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, sa,
+		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "create", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// prepareCompanions creates the WAL files before SQLite does when SQLite's own files
+// would belong to Administrators. SQLite treats an empty WAL as absent and truncates
+// the shared memory file on first use. Existing files are left to checkCompanions.
+func prepareCompanions(database string) error {
+	owned, err := newFilesBelongToUser()
+	if err != nil || owned {
+		return err
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		f, err := createPrivateFile(database + suffix)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func newFilesBelongToUser() (bool, error) {
+	token := windows.GetCurrentProcessToken()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return false, err
+	}
+	var buffer [128]uintptr
+	size := uint32(unsafe.Sizeof(buffer))
+	if err := windows.GetTokenInformation(token, windows.TokenOwner, (*byte)(unsafe.Pointer(&buffer[0])), size, &size); err != nil {
+		return false, err
+	}
+	owner := *(**windows.SID)(unsafe.Pointer(&buffer[0]))
+	return owner != nil && owner.Equals(user.User.Sid), nil
+}
+
 func checkPrivate(path string, directory bool) error {
 	h, err := openPrivateHandle(path)
 	if err != nil {
