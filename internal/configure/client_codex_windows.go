@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -75,7 +76,30 @@ func windowsFileOwnerAndDACL(file *os.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	encoded := descriptor.String()
+	owner, _, err := descriptor.Owner()
+	if err != nil {
+		return "", err
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		return "", err
+	}
+	control, _, err := descriptor.Control()
+	if err != nil {
+		return "", err
+	}
+	// Windows may also return the group and the auto-inherited flag, which SetSecurityInfo
+	// adds by itself. Neither grants anything, so equal permissions must not differ by them.
+	compared, err := windows.NewSecurityDescriptor()
+	if err != nil {
+		return "", err
+	}
+	if err := errors.Join(compared.SetOwner(owner, false), compared.SetDACL(dacl, true, false),
+		compared.SetControl(windows.SE_DACL_PROTECTED, control&windows.SE_DACL_PROTECTED)); err != nil {
+		return "", err
+	}
+	encoded := compared.String()
+	runtime.KeepAlive(descriptor)
 	if encoded == "" {
 		return "", os.ErrPermission
 	}
