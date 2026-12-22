@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -357,6 +358,9 @@ func TestManualLostReplyRequiresSameMarkedInstance(t *testing.T) {
 			if state == "replaced file" {
 				path := filepath.Join(dir, profile.InstanceLockFile)
 				if err := os.Rename(path, path+".before"); err != nil {
+					if runtime.GOOS == "windows" {
+						t.Skipf("Windows does not let the observed lock file be replaced while it is open: %v", err)
+					}
 					t.Fatal(err)
 				}
 			}

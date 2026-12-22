@@ -1299,7 +1299,8 @@ func TestGenerationCheckTimeSurvivesDelayedServeOpen(t *testing.T) {
 	observeGenerationForVerification = func(opts IndexOptions, ctx context.Context, path string) (generationInput, error) {
 		input, err := original(opts, ctx, path)
 		verified = input.checkTime()
-		if err == nil && !verified.After(input.observedAt) {
+		// A coarse clock can give the beginning and the completion the same time.
+		if err == nil && (input.checkedAt == nil || verified.Before(input.observedAt)) {
 			t.Error("source verification recorded its beginning instead of its completion")
 		}
 		return input, err
