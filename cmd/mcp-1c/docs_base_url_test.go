@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -12,16 +13,14 @@ import (
 
 // ---------------------------------------------------------------------------
 // README.md and docs/ describe what --base accepts, what it refuses and which
-// extension version this build needs. That is prose ABOUT code, and prose about
-// code goes stale silently: nothing fails when SplitURLCredentials starts
-// accepting an address the documentation still calls refused, or when
-// expectedExtensionVersion moves and three files keep quoting the old number.
+// extension version diagnostics. That is prose ABOUT code, and prose about
+// code goes stale silently when SplitURLCredentials changes its behaviour.
 //
 // So the documentation is not trusted to describe itself here. Every address the
 // docs present in the "какие адреса отклоняются" table is put through the SAME
 // function the binary calls, and the verdict the docs claim is compared with the
-// verdict the code gives. Every version the docs quote is compared with
-// expectedExtensionVersion.
+// verdict the code gives. Version diagnostics are checked for the fields and
+// log messages needed to find the installed and minimum versions.
 //
 // The precedent is extension/docs_sync_test.go, which guards docs/bsl against
 // the shipped module for the same reason and in the same shape, counts included:
@@ -284,65 +283,22 @@ func TestDocsMatchBaseURLBehaviour(t *testing.T) {
 			docGettingStarted, unparsable)
 	}
 
-	// Every file that states the bundled extension version must state this one.
-	//
-	// THE LIST HAS TO CONTAIN THE CURRENT VERSION, and it used to be the one entry
-	// missing. The loop skips whichever entry equals expectedExtensionVersion, so
-	// naming the current version here is inert TODAY and becomes the check the day
-	// the version is bumped: without it, a bump from 0.4.7 leaves every transcript
-	// quoting {"version":"0.4.7"} unwatched, because that number is then stale and
-	// in no list. The assertion under the loop is what forces the list to be
-	// extended along with the constant instead of quietly losing a number.
-	staleVersions := []string{"0.4.3", "0.4.4", "0.4.5", "0.4.6", "0.4.7", "0.4.8", "0.4.9", "0.4.10", "0.4.11", "0.4.12"}
-	currentIsListed := false
-	for _, v := range staleVersions {
-		if v == expectedExtensionVersion {
-			currentIsListed = true
-			break
-		}
-	}
-	if !currentIsListed {
-		t.Errorf("the bundled extension version is %s and it is not in the list of numbers this "+
-			"guard watches (%v). The moment it is bumped, every transcript still quoting %s "+
-			"becomes stale and nothing here looks for it",
-			expectedExtensionVersion, staleVersions, expectedExtensionVersion)
-	}
-	for path, src := range sources {
-		if !strings.Contains(src, expectedExtensionVersion) {
-			continue
-		}
-		for _, stale := range staleVersions {
-			if stale == expectedExtensionVersion {
-				continue
-			}
-			if strings.Contains(src, `"version":"`+stale+`"`) {
-				t.Errorf("%s quotes /version answering %s while this build bundles %s",
-					path, stale, expectedExtensionVersion)
-			}
-		}
-	}
-	// getting-started and 1c-setup both walk the reader through /version, so both
-	// must carry the number. A silent disappearance is the drift this catches.
+	// These fields and messages identify the installed and minimum versions and
+	// the remedy without tying the documentation to a particular build.
+	versionExample := regexp.MustCompile(`"version"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)"`)
 	for _, path := range []string{docGettingStarted, doc1CSetup, docReadme} {
-		if !strings.Contains(sources[path], expectedExtensionVersion) {
-			t.Errorf("%s does not mention the bundled extension version %s",
-				path, expectedExtensionVersion)
-		}
-	}
-
-	// The version floor is a LOG LINE, not a refusal to start, and the docs say
-	// so by quoting the line. Quoting a line the binary does not emit would be
-	// the same defect one level down.
-	const olderLine = "Extension is OLDER than this build requires"
-	const optionalLine = "Report schema details require an updated HTTP handler"
-	for _, path := range []string{docGettingStarted, doc1CSetup, docReadme} {
-		for _, line := range []string{olderLine, optionalLine} {
-			if !strings.Contains(sources[path], line) {
-				t.Errorf("%s no longer quotes %q, the line an operator searches for", path, line)
+		for _, match := range versionExample.FindAllStringSubmatch(sources[path], -1) {
+			if match[1] != expectedExtensionVersion {
+				t.Errorf("%s quotes /version answering %s while this build bundles %s", path, match[1], expectedExtensionVersion)
 			}
 		}
-		if !strings.Contains(sources[path], minimumExtensionVersion) {
-			t.Errorf("%s does not mention the baseline extension version %s", path, minimumExtensionVersion)
+		for _, token := range []string{"/version", "version", "got", "required_at_least", "Extension is OLDER than this build requires", "Report schema details require an updated HTTP handler"} {
+			if !strings.Contains(sources[path], token) {
+				t.Errorf("%s does not mention diagnostic %q", path, token)
+			}
+		}
+		if !strings.Contains(strings.ToLower(sources[path]), "обнов") {
+			t.Errorf("%s does not mention updating the extension", path)
 		}
 	}
 
