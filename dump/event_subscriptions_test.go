@@ -65,6 +65,44 @@ func TestOfflineMetadataReportsUnaccountedExtensions(t *testing.T) {
 	}
 }
 
+func TestEventSubscriptionsExtensionDumpOmitsBase(t *testing.T) {
+	base := eventConfigXML(`<Catalog>Goods</Catalog><EventSubscription>OwnWrite</EventSubscription>`)
+	// No ConfigurationExtensionPurpose: exports older than format 2.16 carry none.
+	extension := strings.Replace(base, "<Properties>", "<Properties><ObjectBelonging>Adopted</ObjectBelonging>", 1)
+	for _, tc := range []struct {
+		label, dir, config string
+		extension          bool
+	}{
+		{"base", "", base, false},
+		{"extension", "", extension, true},
+		{"wrapped extension", "Wrapped", extension, true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			root := t.TempDir()
+			selected := filepath.Join(root, tc.dir)
+			writeSummarySelectionXML(t, selected, "Configuration.xml", tc.config)
+			writeSummarySelectionXML(t, selected, "Catalogs/Goods.xml", eventObjectXML("Catalog", "Goods", ""))
+			writeSummarySelectionXML(t, selected, "EventSubscriptions/OwnWrite.xml",
+				eventSubXML("OwnWrite", `<v8:Type>cfg:CatalogObject.Goods</v8:Type>`))
+
+			got, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: "Goods", ObjectType: "Catalog"})
+			if err != nil || got.Count != 1 || len(got.Subscriptions) != 1 || got.Subscriptions[0].Name != "OwnWrite" {
+				t.Fatalf("subscriptions = %+v, error %v", got, err)
+			}
+			if !tc.extension {
+				if !got.Complete || len(got.Warnings) != 0 {
+					t.Fatalf("base configuration reported incomplete: %+v", got)
+				}
+				return
+			}
+			if got.Complete || len(got.Warnings) != 1 || got.Warnings[0].Name != "Fixture" ||
+				got.Warnings[0].Code != "base_not_included" || got.Warnings[0].Message == "" {
+				t.Fatalf("extension dump: complete = %v, warnings = %+v", got.Complete, got.Warnings)
+			}
+		})
+	}
+}
+
 func TestEventSubscriptions(t *testing.T) {
 	root := t.TempDir()
 	fixtures := map[string]string{

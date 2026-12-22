@@ -241,6 +241,15 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 		})
 		result.Complete = false
 	}
+	// The same marker classifyManifest uses. An extension dump holds no base subscriptions.
+	if props := conf.child("Properties"); props.value("ObjectBelonging") == "Adopted" {
+		result.Warnings = append(result.Warnings, EventSubscriptionWarning{
+			Name:    props.value("Name"),
+			Code:    "base_not_included",
+			Message: "Выбрана выгрузка расширения, подписки основной конфигурации не учтены. Повторите вызов на выгрузке основной конфигурации: там могут быть подписки на этот объект и на весь его вид.",
+		})
+		result.Complete = false
+	}
 	if err := ctx.Err(); err != nil {
 		return EventSubscriptions{}, err
 	}
