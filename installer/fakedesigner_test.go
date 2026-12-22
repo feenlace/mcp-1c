@@ -395,6 +395,9 @@ func newFakeDesigner(t *testing.T, mode string) string {
 		t.Fatalf("write fake mode: %v", err)
 	}
 	t.Setenv(fakeDesignerDirEnv, dir)
+	// Each fake DESIGNER call re-executes the test binary. Skip the race runtime's
+	// per-process exit sleep so multi-stage scenarios can reach their synchronization points.
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	t.Setenv("HOME", filepath.Join(dir, "test-profile"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(dir, "test-profile"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "test-profile"))
