@@ -162,7 +162,11 @@ func TestSearchAllOfFiltersAndPartial(t *testing.T) {
 		t.Fatal(body)
 	}
 	body = call(`{"mode":"all_of","terms":["alpha","beta"],"namespace":"ext","category":"Document"}`)
-	if !strings.Contains(body, "Ничего не найдено") || !strings.Contains(body, "сверки индекса") {
+	if !strings.Contains(body, noModulesForFiltersMessage) || strings.Contains(body, "Ничего не найдено") || !strings.Contains(body, "сверки индекса") {
+		t.Fatal(body)
+	}
+	body = call(`{"mode":"all_of","terms":["absent","missing"],"namespace":"ext","category":"CommonModule"}`)
+	if !strings.Contains(body, "Ничего не найдено") || strings.Contains(body, noModulesForFiltersMessage) {
 		t.Fatal(body)
 	}
 }

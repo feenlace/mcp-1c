@@ -119,6 +119,11 @@ const emptyIndexMessage = "Индекс пуст: в каталоге, указ�
 	"1. Указан ли в --dump путь к каталогу выгрузки конфигурации.\n" +
 	"2. Выполнена ли сама выгрузка: Конфигуратор, Конфигурация -> Выгрузить конфигурацию в файлы."
 
+// noModulesForFiltersMessage replaces «Ничего не найдено» when the filters select
+// no module: the query was compared with nothing, so the answer is about the filters.
+const noModulesForFiltersMessage = "По выбранным фильтрам модули в индексе не найдены. " +
+	"Проверьте написание, регистр и сочетание фильтров category, module и namespace.\n"
+
 type indexOpening struct {
 	waited time.Duration
 }
@@ -455,6 +460,8 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 		if stats.Unreadable == 0 {
 			if linePage && page.filtered && stats.ScopedModules == 0 {
 				b.WriteString("По указанному path и выбранным фильтрам модули в индексе не найдены. Проверьте путь, регистр и фильтры. Если выгрузку недавно обновили, вызовите reload_dump.\n")
+			} else if page != nil && stats.ScopedModules == 0 {
+				b.WriteString(noModulesForFiltersMessage)
 			} else {
 				b.WriteString("Ничего не найдено.\n")
 			}

@@ -88,7 +88,9 @@ func searchAllOf(ctx context.Context, index *dump.Index, terms dump.MethodTerms,
 		fmt.Fprintf(&b, "Полных совпадений по проверенным методам выбранного состава: %d.\n", r.Full)
 		if r.Full == 0 && !r.Incomplete() {
 			fmt.Fprintf(&b, "Частичных совпадений: %d.\n", r.Partial)
-			if r.Partial == 0 {
+			if r.ScopedModules == 0 {
+				b.WriteString(noModulesForFiltersMessage)
+			} else if r.Partial == 0 {
 				b.WriteString("Ничего не найдено по проверенным методам выбранного состава.\n")
 			} else {
 				b.WriteString("Ближайшие методы:\n")
