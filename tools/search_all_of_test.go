@@ -133,6 +133,21 @@ func TestSearchAllOfValidationAndSchema(t *testing.T) {
 	}
 }
 
+func TestSearchAllOfWithoutExtensions(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "CommonModules/Main/Ext/Module.bsl", "Procedure Base() alpha; beta; EndProcedure")
+	index, err := dump.NewIndex(dir, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.Close()
+	waitReady(t, index, 30*time.Second)
+	text := searchCodeText(t, index, map[string]any{"mode": "all_of", "terms": []string{"alpha", "beta"}, "namespace": "ext"})
+	if !strings.Contains(text, noExtensionModulesMessage) || strings.Contains(text, noModulesForFiltersMessage) || strings.Contains(text, "Ничего не найдено") {
+		t.Fatal(text)
+	}
+}
+
 func TestSearchAllOfFiltersAndPartial(t *testing.T) {
 	dir := t.TempDir()
 	mkBSL(t, dir, "CommonModules/Main/Ext/Module.bsl", "Procedure Base() alpha; beta; EndProcedure")
