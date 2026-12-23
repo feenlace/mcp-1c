@@ -55,11 +55,35 @@ func TestCreatedSettingsFilesPassTheirOwnPrivacyCheck(t *testing.T) {
 	}
 }
 
+// interruptedHome names the directory a child process may put its profile in. The
+// parent creates interruptedMarker there, so an inherited variable cannot point the
+// child to a profile somebody uses.
+const (
+	interruptedHome   = "MCP1C_TEST_INTERRUPTED_HOME"
+	interruptedMarker = "interrupted-migration-test"
+	interruptedExit   = 3
+)
+
+func interruptedChild(t *testing.T, test, home string) ([]byte, int) {
+	t.Helper()
+	child := exec.Command(os.Args[0], "-test.run=^"+test+"$")
+	child.Env = append(os.Environ(), interruptedHome+"="+home)
+	out, err := child.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	return out, exit.ExitCode()
+}
+
 // The process stops inside a schema migration, after SQLite has already changed the
 // database file. The next start must accept the rollback journal and undo the change.
 func TestInterruptedMigrationIsRolledBack(t *testing.T) {
-	const interrupted = 3
-	if os.Getenv("MCP1C_TEST_INTERRUPT_MIGRATION") != "" {
+	if home, child := os.LookupEnv(interruptedHome); child {
+		if _, err := os.Stat(filepath.Join(home, interruptedMarker)); !filepath.IsAbs(home) || err != nil {
+			t.Fatalf("%s=%q is not a directory of this test: %v", interruptedHome, home, err)
+		}
+		useSettingsHome(t, home)
 		s, err := Open(t.Context(), true)
 		if err != nil {
 			t.Fatal(err)
@@ -87,15 +111,15 @@ func TestInterruptedMigrationIsRolledBack(t *testing.T) {
 				t.Fatalf("%s: %v", query, err)
 			}
 		}
-		os.Exit(interrupted)
+		os.Exit(interruptedExit)
 	}
-	settingsHome(t)
-	child := exec.Command(os.Args[0], "-test.run=^TestInterruptedMigrationIsRolledBack$")
-	child.Env = append(os.Environ(), "MCP1C_TEST_INTERRUPT_MIGRATION=1")
-	out, err := child.CombinedOutput()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != interrupted {
-		t.Fatalf("child: %v\n%s", err, out)
+	home := t.TempDir()
+	useSettingsHome(t, home)
+	if err := os.WriteFile(filepath.Join(home, interruptedMarker), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := interruptedChild(t, t.Name(), home); code != interruptedExit {
+		t.Fatalf("child exited with %d\n%s", code, out)
 	}
 	dir, err := Directory(false)
 	if err != nil {
@@ -112,5 +136,18 @@ func TestInterruptedMigrationIsRolledBack(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT user_version, (SELECT count(*) FROM sqlite_schema WHERE name='unfinished')
 		FROM pragma_user_version`).Scan(&version, &unfinished); err != nil || version != 2 || unfinished != 0 {
 		t.Errorf("schema version %d, unfinished tables %d: %v", version, unfinished, err)
+	}
+}
+
+// Without a directory prepared by the parent the child stops before it opens a profile.
+func TestInterruptedMigrationNeedsItsOwnDirectory(t *testing.T) {
+	settingsHome(t)
+	for _, home := range []string{"1", t.TempDir()} {
+		if out, code := interruptedChild(t, "TestInterruptedMigrationIsRolledBack", home); code == interruptedExit {
+			t.Errorf("%q: the child interrupted a migration\n%s", home, out)
+		}
+		if _, err := Directory(false); !errors.Is(err, ErrMissing) {
+			t.Errorf("%q: the child created a profile: %v", home, err)
+		}
 	}
 }

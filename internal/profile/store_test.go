@@ -15,7 +15,11 @@ import (
 
 func settingsHome(t *testing.T) {
 	t.Helper()
-	root := t.TempDir()
+	useSettingsHome(t, t.TempDir())
+}
+
+func useSettingsHome(t *testing.T, root string) {
+	t.Helper()
 	t.Setenv("HOME", root)
 	t.Setenv("LOCALAPPDATA", root)
 	t.Setenv("XDG_CONFIG_HOME", root)
