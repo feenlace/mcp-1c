@@ -5755,15 +5755,19 @@ test("disclosure arrows follow the first line across service and nested settings
       await page.emulateMedia({colorScheme: theme});
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const clientCards = page.locator("#clients .client.disclosure");
+      const common = {};
       for (const [section, selector, name, width] of [
         ["connection", "#connection-advanced > summary", "common", 1440],
         ["service", "#saved-settings .profile-parameters > summary", "service", 1440],
+        ["service", "#diagnostics-title", "journal", 1440],
+        ["service", "#diagnostics-technical > summary", "technical", 320],
         ["dump", "#project-designer-options > summary", "nested", 320],
         ["clients", '#clients [data-client="codex"] > summary', "client-codex", 1180],
         ["clients", '#clients [data-client="claude"] > summary', "client-claude", 390],
       ]) {
         await page.setViewportSize({width, height: 900});
         await openSection(page, section);
+        if (name === "technical") await page.locator("#diagnostics-title").click();
         if (name === "nested" && await page.locator("#project-options").getAttribute("open") === null) {
           await page.locator("#project-options > summary").click();
         }
@@ -5785,7 +5789,10 @@ test("disclosure arrows follow the first line across service and nested settings
             const label = node.getBoundingClientRect();
             const frame = card.getBoundingClientRect();
             const border = getComputedStyle(card);
+            const style = getComputedStyle(node);
             return {
+              appearance: [style.fontSize, style.fontWeight, style.padding, style.gap, style.color, style.backgroundColor,
+                border.borderWidth, getComputedStyle(node, "::before").marginBlockStart],
               geometry: [label.top - frame.top, label.left - frame.left, frame.right - label.right, label.height],
               closedEdge: frame.bottom - label.bottom,
               borderEnd: parseFloat(border.borderBlockEndWidth),
@@ -5793,6 +5800,8 @@ test("disclosure arrows follow the first line across service and nested settings
               line: border.borderBlockEndColor + " 0px 1px 0px 0px",
             };
           });
+          if (name === "common") common[state] = header.appearance;
+          if (section === "service") expect.soft(header.appearance, `${name} ${theme} ${state}`).toEqual(common[state]);
           expect.soft(header.divider, `${name} ${theme} ${state} divider`).toBe(client && state === "open" ? header.line : "none");
           if (client && state === "closed") {
             closedHeader = header.geometry;
@@ -13434,6 +13443,8 @@ exit 9
     }
     await start();
     await projectPanel();
+    await expect(page.locator("#project-root-help")).toBeVisible();
+    await expect(page.locator("#project-root")).toHaveAccessibleDescription(/оставьте поле пустым.*запис.*перезапустите службу/i);
     await page.getByRole("textbox", {name: "Папка рабочего проекта", exact: true}).fill(project);
     await page.getByText("Проверка сборки обработки или отчёта со справкой", {exact: true}).click();
     await page.getByRole("textbox", {name: "Исполняемый файл Designer", exact: true}).fill(platform);

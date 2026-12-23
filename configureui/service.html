@@ -32,7 +32,7 @@
     {{template "profile-identity" .}}
     <details class="disclosure profile-parameters">
       <summary>Параметры подключения</summary>
-      <dl>
+      <dl class="diagnostics-body">
         <dt>Время ожидания</dt><dd data-profile-timeout>{{with .}}{{.TimeoutSeconds}} с{{end}}</dd>
         <dt>Максимальный размер ответа</dt><dd data-profile-size>{{with .}}{{.MaxResponseMiB}} МБ{{end}}</dd>
         <dt>Версия настроек</dt><dd data-profile-revision>{{with .}}{{.Revision}}{{end}}</dd>

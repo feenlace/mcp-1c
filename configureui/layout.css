@@ -269,9 +269,7 @@ body:has(.b-layout) #service :where([data-profile-content]) .overview {
 #service-source-state { margin-block-start: 4px; }
 #service-source-state[data-tone="success"] { color: var(--success); }
 #service-source-state[data-tone="error"] { color: var(--error); }
-.profile-parameters.disclosure { justify-self: start; max-width: 100%; margin: 4px 0 0; border: 0; }
-.profile-parameters.disclosure > summary { width: fit-content; padding: 4px 2px; background: transparent; color: var(--brand-text); }
-.profile-parameters dl { display: grid; grid-template-columns: auto auto; gap: 4px 20px; margin: 8px 0 0; font-size: 13px; }
+.profile-parameters dl { display: grid; grid-template-columns: auto auto; gap: 4px 20px; margin: 0; font-size: 13px; }
 .profile-parameters dt { color: var(--ink-muted); }
 .profile-parameters dd { margin: 0; }
 [data-check-result] { font-weight: 600; }
@@ -281,7 +279,6 @@ body:has(.b-layout) #service :where([data-profile-content]) .overview {
 .check-facts:has(> :not([hidden]):not(:empty)) { margin-top: 4px; }
 .check-facts > :empty { display: none; }
 #diagnostics { margin: 0; background: var(--surface); }
-#diagnostics-title { font-size: 15px; }
 #diagnostics :is(.journal-feedback, .action-panel) { display: flow-root; }
 #diagnostics :is(#diagnostics-recent-state, #diagnostics-issue, #diagnostics-copy-status):not([hidden]) { margin-block: 10px 0; }
 #diagnostics #diagnostics-file :is(.actions, .overview-settings) { margin-bottom: 0; }
