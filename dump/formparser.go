@@ -14,9 +14,11 @@ import (
 
 // FormAttribute describes a declared managed-form attribute.
 type FormAttribute struct {
-	Name    string
-	Types   []string
-	Main    bool
+	Name  string
+	Types []string
+	Main  bool
+	// Columns holds the attribute's own columns by name and the columns the form
+	// adds to a table inside it with that table's path, e.g. "Товары.Всего".
 	Columns []string
 }
 
@@ -1125,11 +1127,25 @@ func parseFormAttribute(decoder *xml.Decoder, start xml.StartElement, depth *int
 					Columns []struct {
 						Name string `xml:"name,attr"`
 					} `xml:"Column"`
+					Additional []struct {
+						Table   string `xml:"table,attr"`
+						Columns []struct {
+							Name string `xml:"name,attr"`
+						} `xml:"Column"`
+					} `xml:"AdditionalColumns"`
 				}
 				_ = decoder.DecodeElement(&value, &t)
 				*depth--
 				for _, column := range value.Columns {
 					attribute.Columns = append(attribute.Columns, column.Name)
+				}
+				for _, additional := range value.Additional {
+					// The path starts at the attribute ("Объект.Товары") and is the
+					// attribute alone when it is the table itself, as a record set is.
+					table := strings.TrimPrefix(additional.Table+".", attribute.Name+".")
+					for _, column := range additional.Columns {
+						attribute.Columns = append(attribute.Columns, table+column.Name)
+					}
 				}
 			} else {
 				skipElement(decoder, depth)

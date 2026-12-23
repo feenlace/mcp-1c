@@ -34,6 +34,36 @@ func TestIssue115AttributesOnlyKeepsFormIdentity(t *testing.T) {
 	}
 }
 
+// TestFormAttributesAdditionalColumns pins that the columns a form adds to a
+// table are listed with the path of that table, or by name alone when the
+// attribute is the table, that ordinary columns stay as they were, and that columns
+// of one short name in different tables are told apart.
+func TestFormAttributesAdditionalColumns(t *testing.T) {
+	srv := formHTTPServerWithStructure(t, "PriceForm", "HTTP title")
+	dir := t.TempDir()
+	writeDumpForm(t, dir, "Catalogs", "Goods", "PriceForm", `<Form><Attributes>
+		<Attribute name="Object"><Columns><AdditionalColumns table="Object.Services"/><AdditionalColumns table="Object.Items"><Column name="Total"/><Column name="Key"/></AdditionalColumns><AdditionalColumns table="Object.Letter.Parties"><Column name="Total"/></AdditionalColumns></Columns></Attribute>
+		<Attribute name="RecordSet"><Columns><AdditionalColumns table="RecordSet"><Column name="Period"/></AdditionalColumns></Columns></Attribute>
+		<Attribute name="Список"><Columns><Column name="Ссылка"/><AdditionalColumns table="Список.СвязанныеОбъекты"><Column name="Ссылка"/></AdditionalColumns></Columns></Attribute>
+		<Attribute name="Totals"><Columns><Column name="Amount"/><Column name="Price"/></Columns></Attribute>
+	</Attributes></Form>`)
+	res, err := callFormHandler(t, srv.URL, dir, "Catalog", "Goods", "PriceForm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := resultText(t, res)
+	for _, want := range []string{
+		"| Object |  | нет | Items.Total, Items.Key, Letter.Parties.Total |\n",
+		"| RecordSet |  | нет | Period |\n",
+		"| Список |  | нет | Ссылка, СвязанныеОбъекты.Ссылка |\n",
+		"| Totals |  | нет | Amount, Price |\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in %s", want, text)
+		}
+	}
+}
+
 func TestIssue115AttributesClearStaticWarning(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"name": "PriceForm", "title": "HTTP title", "elements": []map[string]string{{"name": "HTTP element"}}, "warnings": []string{"EPF прочитал только статические имя и заголовок формы. Запустите MCP-сервер с --dump."}})
