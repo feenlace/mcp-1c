@@ -298,7 +298,7 @@ func TestSelectedSourceRejectsReplacementAfterInspection(t *testing.T) {
 		t.Fatal("original XML source was not recognized")
 	}
 	if err := os.Rename(dir, filepath.Join(parent, "previous")); err != nil {
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" && errors.Is(err, windowsSharingViolation) {
 			t.Skipf("Windows does not let the inspected folder be replaced while it is open: %v", err)
 		}
 		t.Fatal(err)
@@ -404,10 +404,6 @@ func TestPrepareDumpCacheCancellationAtPublication(t *testing.T) {
 			old, err := generationReadyInfo(genDir)
 			if err != nil {
 				t.Fatal(err)
-			}
-			// On Windows os.Stat reads the file ID only at the first SameFile call.
-			if !os.SameFile(old, old) {
-				t.Fatal("could not read the identity of the previous generation")
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
