@@ -65,6 +65,58 @@ func TestOfflineMetadataReportsUnaccountedExtensions(t *testing.T) {
 	}
 }
 
+func TestEventSubscriptionsExtensionDumpOmitsBase(t *testing.T) {
+	base := eventConfigXML(`<Catalog>Goods</Catalog><EventSubscription>OwnWrite</EventSubscription>`)
+	// No ConfigurationExtensionPurpose: exports older than format 2.16 carry none.
+	extension := strings.Replace(base, "<Properties>", "<Properties><ObjectBelonging>Adopted</ObjectBelonging>", 1)
+	for _, tc := range []struct {
+		label, dir, config, belonging string
+		advice                        string
+	}{
+		{"base", "", base, "", ""},
+		{"own object", "", extension, "", "Подписки на весь его вид проверьте в основной конфигурации отдельно. Если там есть другой объект того же вида, выполните поиск по нему"},
+		{"adopted object", "", extension, "<ObjectBelonging>Adopted</ObjectBelonging>", "Повторите вызов на выгрузке основной конфигурации"},
+		{"wrapped extension", "Wrapped", extension, "", "Подписки на весь его вид проверьте в основной конфигурации отдельно. Если там есть другой объект того же вида, выполните поиск по нему"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			root := t.TempDir()
+			selected := filepath.Join(root, tc.dir)
+			writeSummarySelectionXML(t, selected, "Configuration.xml", tc.config)
+			writeSummarySelectionXML(t, selected, "Catalogs/Goods.xml", eventObjectXML("Catalog", "Goods", tc.belonging))
+			writeSummarySelectionXML(t, selected, "EventSubscriptions/OwnWrite.xml",
+				eventSubXML("OwnWrite", `<v8:Type>cfg:CatalogObject.Goods</v8:Type>`))
+
+			got, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: "Goods", ObjectType: "Catalog"})
+			if err != nil || got.Count != 1 || len(got.Subscriptions) != 1 || got.Subscriptions[0].Name != "OwnWrite" {
+				t.Fatalf("subscriptions = %+v, error %v", got, err)
+			}
+			if tc.advice == "" {
+				if !got.Complete || len(got.Warnings) != 0 {
+					t.Fatalf("base configuration reported incomplete: %+v", got)
+				}
+				return
+			}
+			if got.Complete || len(got.Warnings) != 1 || got.Warnings[0].Name != "Fixture" ||
+				got.Warnings[0].Code != "base_not_included" || !strings.Contains(got.Warnings[0].Message, tc.advice) {
+				t.Fatalf("extension dump: complete = %v, warnings = %+v", got.Complete, got.Warnings)
+			}
+		})
+	}
+}
+
+func TestEventSubscriptionsExtensionDumpRecalculation(t *testing.T) {
+	root := t.TempDir()
+	register := strings.Replace(eventObjectXML("CalculationRegister", "Accruals", "<ObjectBelonging>Adopted</ObjectBelonging>"),
+		"</CalculationRegister>", "<ChildObjects><Recalculation>Again</Recalculation></ChildObjects></CalculationRegister>", 1)
+	writeSummarySelectionXML(t, root, "Configuration.xml", strings.Replace(eventConfigXML(`<CalculationRegister>Accruals</CalculationRegister>`),
+		"<Properties>", "<Properties><ObjectBelonging>Adopted</ObjectBelonging>", 1))
+	writeSummarySelectionXML(t, root, "CalculationRegisters/Accruals.xml", register)
+	got, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: "Accruals.Again", ObjectType: "Recalculation"})
+	if err != nil || got.Complete || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0].Message, "Если перерасчёт объявлен") {
+		t.Fatalf("recalculation of an adopted register = %+v, error %v", got, err)
+	}
+}
+
 func TestEventSubscriptions(t *testing.T) {
 	root := t.TempDir()
 	fixtures := map[string]string{

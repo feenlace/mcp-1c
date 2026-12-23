@@ -39,14 +39,21 @@ package dump
 // a reaper that never fires at all would pass every one of them.
 
 import (
+	"bufio"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -750,5 +757,481 @@ func TestReap_ReloadNeverPublishesAGenerationThatIsNotOnDisk(t *testing.T) {
 	if swapped != rounds {
 		t.Fatalf("only %d of %d reloads got through under a concurrent reaper; the new generation must be "+
 			"published ALREADY claimed, so a reaper never has a window to take it in", swapped, rounds)
+	}
+}
+
+func TestGenerationCleanupKeepsClaimedSuccessor(t *testing.T) {
+	for _, stage := range []string{"gc", "orphan", "force"} {
+		t.Run(stage, func(t *testing.T) {
+			dir, cacheDir := t.TempDir(), t.TempDir()
+			mkBSLFile(t, dir, "Catalogs/Probe/Ext/ObjectModule.bsl", "Процедура Проба()\n// CacheRaceMarker\nКонецПроцедуры\n")
+			sig := mustGenSig(t, dir)
+			if err := BuildGeneration(dir, cacheDir, sig); err != nil {
+				t.Fatal(err)
+			}
+			genDir := serveClaimGenDir(t, dir, cacheDir, sig)
+			cpath := filepath.Dir(filepath.Dir(genDir))
+			marker := filepath.Join(genDir, "old-cache")
+			if err := os.WriteFile(marker, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if stage == "orphan" {
+				if err := os.Remove(readySentinelPath(genDir)); err != nil {
+					t.Fatal(err)
+				}
+				ageDirTree(t, genDir, time.Now().Add(-2*buildDirStaleAfter))
+			}
+			reached, resume := make(chan struct{}), make(chan struct{})
+			originalDecision, originalMove := beforeGenerationDecision, moveGenerationForRemoval
+			defer func() {
+				beforeGenerationDecision, moveGenerationForRemoval = originalDecision, originalMove
+			}()
+			beforeGenerationDecision = func(op, path string) {
+				if op == stage && path == genDir {
+					close(reached)
+					<-resume
+				}
+			}
+			movedSuccessor := make(chan struct{}, 1)
+			moveGenerationForRemoval = func(from, to string, retry bool) (bool, error) {
+				moved, err := originalMove(from, to, retry)
+				if stage == "gc" && from == genDir && !retry && moved {
+					if live, err := generationHasLiveReader(to); err == nil && live {
+						movedSuccessor <- struct{}{}
+					}
+				}
+				return moved, err
+			}
+			gc := func() error {
+				_, err := GCGenerations(dir, cacheDir, "other")
+				return err
+			}
+			if stage == "orphan" {
+				gc = func() error {
+					_, err := ReapStaleBuildDirs(dir, cacheDir)
+					return err
+				}
+			}
+			opts := IndexOptions{}
+			input, err := opts.observeGeneration(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			build := func() (*readerRegistration, error) {
+				return opts.forceRebuildGeneration(dir, cpath, input, withClaim)
+			}
+			type result struct {
+				reg *readerRegistration
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				if stage == "force" {
+					reg, err := build()
+					done <- result{reg, err}
+					return
+				}
+				done <- result{err: gc()}
+			}()
+			select {
+			case <-reached:
+			case r := <-done:
+				r.reg.Close()
+				t.Fatalf("operation missed the intended decision: %v", r.err)
+			}
+			var reg *readerRegistration
+			if stage == "force" {
+				err = gc()
+			} else {
+				reg, err = build()
+			}
+			var before error
+			if reg != nil && err == nil {
+				before = checkServeClaimEntry(reg, genDir)
+				if before == nil {
+					before = searchGenerationRaceFixture(dir, cacheDir, sig)
+				}
+			}
+			close(resume)
+			r := <-done
+			if stage == "force" {
+				reg = r.reg
+			}
+			defer reg.Close()
+			if err != nil || r.err != nil || before != nil {
+				t.Fatalf("concurrent operations: foreground=%v background=%v claim before cleanup=%v", err, r.err, before)
+			}
+			select {
+			case <-movedSuccessor:
+				t.Fatal("GC temporarily removed the claimed successor")
+			default:
+			}
+			if !GenerationReady(dir, cacheDir, sig) {
+				t.Fatal("successful rebuild has no READY")
+			}
+			if err := checkServeClaimEntry(reg, genDir); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+				t.Fatalf("old generation survived: %v", err)
+			}
+			if err := searchGenerationRaceFixture(dir, cacheDir, sig); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func searchGenerationRaceFixture(dir, cacheDir, sig string) error {
+	idx, err := OpenGenerationReadOnly(dir, cacheDir, sig)
+	if err != nil {
+		return err
+	}
+	defer idx.Close()
+	<-idx.Done()
+	results, total, err := idx.Search(SearchParams{Query: "CacheRaceMarker", Mode: SearchModeSmart, Limit: 10})
+	if err != nil || total != 1 || len(results) != 1 {
+		return fmt.Errorf("search on the successor: %d/%d: %v", len(results), total, err)
+	}
+	return nil
+}
+
+func TestGenerationArenaAcrossProcesses(t *testing.T) {
+	if gensDir := os.Getenv("MCP_TEST_GENERATION_ARENA"); gensDir != "" {
+		lock, err := lockGenerationArena(t.Context(), gensDir, &generationWait{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Println("generation-lock-held")
+		_, readErr := io.Copy(io.Discard, os.Stdin)
+		if err := errors.Join(readErr, lock.Close()); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	for _, mode := range []os.FileMode{0o644, 0o444} {
+		t.Run(fmt.Sprintf("%04o", mode), func(t *testing.T) {
+			if mode == 0o444 && runtime.GOOS == "windows" {
+				t.Skip("Unix read-only lock descriptor")
+			}
+			dir, cacheDir := t.TempDir(), t.TempDir()
+			mkBSLFile(t, dir, "Catalogs/Probe/Ext/ObjectModule.bsl", "Процедура Проба()\nКонецПроцедуры\n")
+			sig := mustGenSig(t, dir)
+			if err := BuildGeneration(dir, cacheDir, sig); err != nil {
+				t.Fatal(err)
+			}
+			gensDir := filepath.Dir(serveClaimGenDir(t, dir, cacheDir, sig))
+			lockPath := filepath.Join(gensDir, generationLockName)
+			if mode == 0o444 {
+				if err := os.Chmod(lockPath, mode); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Chmod(lockPath, 0o644)
+				f, err := os.OpenFile(lockPath, os.O_WRONLY, 0)
+				if err == nil {
+					f.Close()
+					t.Skip("user can open the 0444 lock for writing")
+				}
+				if !errors.Is(err, os.ErrPermission) {
+					t.Fatal(err)
+				}
+			}
+			before, err := generationFileInfo(lockPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGenerationArenaAcrossProcesses$")
+			cmd.Env = append(os.Environ(), "MCP_TEST_GENERATION_ARENA="+gensDir)
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Stderr = os.Stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			waited := false
+			defer func() {
+				if !waited {
+					stdin.Close()
+					_ = cmd.Wait()
+				}
+			}()
+			output := bufio.NewScanner(out)
+			if !output.Scan() || output.Text() != "generation-lock-held" {
+				t.Fatalf("child did not acquire the generations lock: %q, %v", output.Text(), output.Err())
+			}
+			removed, err := GCGenerations(dir, cacheDir, "other")
+			if err != nil || len(removed) != 0 || !GenerationReady(dir, cacheDir, sig) {
+				t.Fatalf("GC while another process owns the lock: %v, %v", removed, err)
+			}
+			_ = stdin.Close()
+			for output.Scan() {
+				t.Log(output.Text())
+			}
+			err = cmd.Wait()
+			waited = true
+			if err != nil {
+				t.Fatal(err)
+			}
+			removed, err = GCGenerations(dir, cacheDir, "other")
+			if err != nil || len(removed) != 1 || removed[0] != sig || GenerationReady(dir, cacheDir, sig) {
+				t.Fatalf("GC after the other process releases the lock: %v, %v", removed, err)
+			}
+			after, err := generationFileInfo(lockPath)
+			if err != nil || !os.SameFile(before, after) {
+				t.Fatalf("the generations lock was replaced: %v", err)
+			}
+		})
+	}
+}
+
+func generationFileInfo(path string) (os.FileInfo, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	return info, errors.Join(err, file.Close())
+}
+
+func TestGenerationStartupWaitsForCurrentOrphan(t *testing.T) {
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	mkBSLFile(t, dir, "Catalogs/Probe/Ext/ObjectModule.bsl", "Процедура Проба()\n// CacheRaceMarker\nКонецПроцедуры\n")
+	sig := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cacheDir, sig); err != nil {
+		t.Fatal(err)
+	}
+	genDir := serveClaimGenDir(t, dir, cacheDir, sig)
+	if err := os.Remove(readySentinelPath(genDir)); err != nil {
+		t.Fatal(err)
+	}
+	ageDirTree(t, genDir, time.Now().Add(-2*buildDirStaleAfter))
+	lock, err := lockGenerationArena(t.Context(), filepath.Dir(genDir), &generationWait{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var release sync.Once
+	defer release.Do(func() { _ = lock.Close() })
+	reached := make(chan struct{})
+	var reachedOnce sync.Once
+	original := beforeGenerationDecision
+	beforeGenerationDecision = func(stage, path string) {
+		if stage == "orphan-busy" && path == genDir {
+			reachedOnce.Do(func() { close(reached) })
+		}
+	}
+	defer func() { beforeGenerationDecision = original }()
+	idx := (IndexOptions{}).openServeIndex(t.Context(), dir, cacheDir, false, nil, false)
+	defer idx.Close()
+	select {
+	case <-reached:
+	case <-idx.Done():
+		t.Fatalf("opening did not wait for the current orphan: %v", idx.BuildError())
+	}
+	release.Do(func() { _ = lock.Close() })
+	<-idx.Done()
+	if err := idx.BuildError(); err != nil || !idx.Ready() || !GenerationReady(dir, cacheDir, sig) {
+		t.Fatalf("opening after releasing the arena: %v", err)
+	}
+	if err := checkServeClaimEntry(lostClaimCurrent(idx), genDir); err != nil {
+		t.Fatal(err)
+	}
+	results, total, err := idx.Search(SearchParams{Query: "CacheRaceMarker", Mode: SearchModeSmart, Limit: 10})
+	if err != nil || total != 1 || len(results) != 1 {
+		t.Fatalf("search on the successor: %d/%d: %v", len(results), total, err)
+	}
+}
+
+func TestGenerationArenaRestoresLateReaderBeforeReplacement(t *testing.T) {
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	mkBSLFile(t, dir, "Catalogs/Probe/Ext/ObjectModule.bsl", "Процедура Проба()\n// CacheRaceMarker\nКонецПроцедуры\n")
+	sig := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cacheDir, sig); err != nil {
+		t.Fatal(err)
+	}
+	genDir := serveClaimGenDir(t, dir, cacheDir, sig)
+	marker := filepath.Join(genDir, "old-cache")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	moved, restore, busy := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var late *readerRegistration
+	origMove, origDecision := moveGenerationForRemoval, beforeGenerationDecision
+	defer func() {
+		moveGenerationForRemoval, beforeGenerationDecision = origMove, origDecision
+		late.Close()
+	}()
+	moveGenerationForRemoval = func(from, to string, retry bool) (bool, error) {
+		if from != genDir || retry {
+			return origMove(from, to, retry)
+		}
+		var err error
+		late, err = registerReader(genDir)
+		if err != nil {
+			return false, err
+		}
+		ok, err := origMove(from, to, retry)
+		if err == nil && ok {
+			close(moved)
+			<-restore
+		}
+		return ok, err
+	}
+	var busyOnce sync.Once
+	beforeGenerationDecision = func(stage, _ string) {
+		if stage == "lock-busy" {
+			busyOnce.Do(func() { close(busy) })
+		}
+	}
+	type reapResult struct {
+		err   error
+		names []string
+	}
+	reaped := make(chan reapResult, 1)
+	go func() {
+		names, err := GCGenerations(dir, cacheDir, "other")
+		reaped <- reapResult{err, names}
+	}()
+	select {
+	case <-moved:
+	case result := <-reaped:
+		t.Fatalf("GC did not reach the late reader restore: %v, %v", result.names, result.err)
+	}
+	type buildResult struct {
+		gen *ServeGeneration
+		err error
+	}
+	built := make(chan buildResult, 1)
+	go func() {
+		gen, err := PrepareServeGeneration(t.Context(), dir, cacheDir, true)
+		built <- buildResult{gen, err}
+	}()
+	select {
+	case result := <-built:
+		close(restore)
+		<-reaped
+		result.gen.Release()
+		t.Fatalf("attempt completed before the rollback: %v", result.err)
+	case <-busy:
+		close(restore)
+	}
+	result := <-reaped
+	next := <-built
+	defer next.gen.Release()
+	if result.err != nil || len(result.names) != 0 || next.err != nil || next.gen.cacheUse != CacheKept {
+		t.Fatalf("late claim rollback: GC %v, %v, reindex %v", result.names, result.err, next.err)
+	}
+	if err := checkServeClaimEntry(late, genDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkServeClaimEntry(next.gen.claim(), genDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("original generation was not restored: %v", err)
+	}
+	if err := searchGenerationRaceFixture(dir, cacheDir, sig); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGenerationCurrentOrphanWaitBudgetStartsAtFirstConflict(t *testing.T) {
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	mkBSLFile(t, dir, "Catalogs/Probe/Ext/ObjectModule.bsl", "Процедура Проба()\n// CacheRaceMarker\nКонецПроцедуры\n")
+	sig := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cacheDir, sig); err != nil {
+		t.Fatal(err)
+	}
+	genDir := serveClaimGenDir(t, dir, cacheDir, sig)
+	if err := os.Remove(readySentinelPath(genDir)); err != nil {
+		t.Fatal(err)
+	}
+	ageDirTree(t, genDir, time.Now().Add(-2*buildDirStaleAfter))
+	synctest.Test(t, func(t *testing.T) {
+		lock, err := lockGenerationArena(t.Context(), filepath.Dir(genDir), &generationWait{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		didConflict := false
+		original := beforeGenerationDecision
+		defer func() { beforeGenerationDecision = original }()
+		beforeGenerationDecision = func(stage, path string) {
+			if stage == "orphan-busy" && path == genDir && !didConflict {
+				didConflict = true
+				_ = lock.Close()
+				time.Sleep(generationWaitLimit)
+			}
+		}
+		// synctest uses a fixed wall clock. Supply a cutoff relative to the real
+		// fixture's already-aged filesystem timestamps.
+		cutoff := time.Unix(1<<32, 0)
+		claimed, err := reserveOrphanGeneration(t.Context(), genDir, true, cutoff)
+		if !didConflict || claimed != "" || !errors.Is(err, errGenerationWait) {
+			t.Fatalf("first collision did not start the budget: conflict=%t reserve=%q error=%v", didConflict, claimed, err)
+		}
+		if _, err := os.Stat(genDir); err != nil {
+			t.Fatalf("old orphan was removed after the budget: %v", err)
+		}
+	})
+}
+
+func TestGenerationAbandonedReserveCleanupChecksShapeAndIdentity(t *testing.T) {
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	mkBSLFile(t, dir, "Catalogs/Probe/Ext/ObjectModule.bsl", "Процедура Проба()\nКонецПроцедуры\n")
+	sig := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cacheDir, sig); err != nil {
+		t.Fatal(err)
+	}
+	genDir := serveClaimGenDir(t, dir, cacheDir, sig)
+	gensDir := filepath.Dir(genDir)
+	changed := removalReservePath(gensDir, sig)
+	if err := os.Rename(genDir, changed); err != nil {
+		t.Fatal(err)
+	}
+	bogus := filepath.Join(gensDir, generationReservePrefix+sig+"-other-1234")
+	unclear := removalReservePath(gensDir, sig)
+	for _, path := range []string{bogus, unclear} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(unclear, readersDirName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{bogus, unclear, changed} {
+		ageDirTree(t, path, time.Now().Add(-2*buildDirStaleAfter))
+	}
+	prior := filepath.Join(t.TempDir(), "observed-reserve")
+	original := beforeGenerationDecision
+	defer func() { beforeGenerationDecision = original }()
+	called := false
+	beforeGenerationDecision = func(stage, path string) {
+		if stage != "abandoned-reserve" || path != changed {
+			return
+		}
+		called = true
+		if err := os.Rename(changed, prior); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(changed, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := ReapStaleBuildDirs(dir, cacheDir)
+	if !called || len(removed) != 0 || err != nil {
+		t.Fatalf("reap with unresolved reserves: replacement observed=%t removed=%v error=%v", called, removed, err)
+	}
+	for _, path := range []string{bogus, unclear, changed, prior} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("unverified reserve or preserved original removed: %v", err)
+		}
 	}
 }

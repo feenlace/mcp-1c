@@ -284,8 +284,8 @@ func (r *readerRegistration) reportProtection() {
 // with withClaim), the flat-cache adopt (adoptFlatShards), the --reindex cold
 // rebuild (forceRebuildGeneration) and the serve open built on them
 // (PrepareServeGeneration). A generation this process produced is therefore never
-// observable as READY-and-unclaimed, so a reaper never has anything to take and
-// never renames it away underneath the open.
+// observable as READY-and-unclaimed. Cleanup checks the current directory and
+// its readers under the same arena lock used for publication.
 //
 // WHAT STILL DOES, and cannot be moved out of it. A generation this process did
 // NOT produce — one already READY in the arena when the open started, built by a
@@ -641,6 +641,10 @@ func (r *readerRegistration) Close() {
 // readers/ directory is NOT an error: that is the ordinary state of a generation
 // nobody has ever opened, and it is genuinely reapable.
 func generationHasLiveReader(genDir string) (bool, error) {
+	return generationReaderState(genDir, false)
+}
+
+func generationReaderState(genDir string, preserve bool) (bool, error) {
 	readersDir := filepath.Join(genDir, readersDirName)
 	entries, err := os.ReadDir(readersDir)
 	if err != nil {
@@ -669,7 +673,7 @@ func generationHasLiveReader(genDir string) (bool, error) {
 			// trusted as live nor dismissed as dead.
 			return false, fmt.Errorf("stat of reader registry entry %s: %w", e.Name(), err)
 		}
-		if info.ModTime().Before(cutoff) {
+		if !preserve && info.ModTime().Before(cutoff) {
 			// Stale → the reader is gone. Reap it (best-effort) and keep scanning so
 			// all dead entries are cleared, not just the first.
 			_ = os.Remove(filepath.Join(readersDir, e.Name()))

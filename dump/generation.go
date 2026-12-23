@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -50,9 +51,10 @@ import (
 // the per-process extension overlay. The schema/format version component of
 // gensig and the legacy-flat → generation migration shim are implemented here.
 const (
-	generationsDirName = "g"
-	readySentinelName  = "READY"
-	buildTmpPrefix     = ".building-"
+	generationsDirName      = "g"
+	readySentinelName       = "READY"
+	buildTmpPrefix          = ".building-"
+	generationReservePrefix = buildTmpPrefix + "reaping-"
 
 	// defaultBoltTimeout bounds how long a read-only open waits for a conflicting
 	// flock before failing. MUST be a Go duration STRING (see openCachedShards).
@@ -75,6 +77,104 @@ const (
 	// the next serve open rather than accumulating to ENOSPC.
 	buildDirStaleAfter = 30 * time.Minute
 )
+
+const generationLockName = ".generation.lock"
+const generationWaitLimit = 5 * time.Second
+const generationWaitStep = 25 * time.Millisecond
+
+var errGenerationWait = errors.New("generation arena remained busy")
+var errGenerationVacant = errors.New("generation name is vacant")
+
+type generationWait struct {
+	deadline time.Time
+}
+
+func (w *generationWait) begin() {
+	if w.deadline.IsZero() {
+		w.deadline = time.Now().Add(generationWaitLimit)
+	}
+}
+
+func (w *generationWait) expired() bool {
+	return !w.deadline.IsZero() && time.Until(w.deadline) <= 0
+}
+
+func (w *generationWait) pause(ctx context.Context) error {
+	w.begin()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	left := time.Until(w.deadline)
+	if left <= 0 {
+		return errGenerationWait
+	}
+	timer := time.NewTimer(min(left, generationWaitStep))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
+}
+
+// A nil wait makes the lock best-effort. The descriptor owns the OS lock until Close.
+func lockGenerationArena(ctx context.Context, gensDir string, wait *generationWait) (*os.File, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if wait != nil && wait.expired() {
+			return nil, fmt.Errorf("waiting to lock the generations arena %s: %w", gensDir, errGenerationWait)
+		}
+		lock, err := tryGenerationLock(filepath.Join(gensDir, generationLockName))
+		if err != nil {
+			return nil, fmt.Errorf("locking the generations arena %s: %w", gensDir, err)
+		}
+		if lock != nil || wait == nil {
+			return lock, nil
+		}
+		wait.begin()
+		beforeGenerationDecision("lock-busy", gensDir)
+		if err := wait.pause(ctx); err != nil {
+			return nil, fmt.Errorf("waiting to lock the generations arena %s: %w", gensDir, err)
+		}
+	}
+}
+
+// generationDirectoryInfo captures identity before the path can change again.
+func generationDirectoryInfo(path string) (os.FileInfo, error) {
+	info, err := generationPathInfo(path, true)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("generation path is not a directory: %s", path)
+	}
+	return info, nil
+}
+
+func generationVacant(source, destination string) error {
+	if _, err := os.Lstat(source); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	parent, err := os.Stat(filepath.Dir(source))
+	if err != nil {
+		return err
+	}
+	if !parent.IsDir() {
+		return fmt.Errorf("generations arena is not a directory: %s", filepath.Dir(source))
+	}
+	if destination != "" {
+		if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+			if err == nil {
+				err = os.ErrExist
+			}
+			return fmt.Errorf("removal destination is not available: %w", err)
+		}
+	}
+	return errGenerationVacant
+}
 
 // Index version components folded into GenSig.
 //
@@ -949,7 +1049,7 @@ func generationAttachmentError(genDir string, err error) error {
 // IT FAILS CLOSED. "No live reader is registered" is only acted on when the
 // registry could actually be read AND could actually have been written to by a
 // peer; anything else leaves the generation alone and says so at slog.Error (see
-// removeUnheldGeneration and registryTrustworthy). The removal itself takes the
+// removeOldGeneration and registryTrustworthy). The removal itself takes the
 // generation OUT of the arena by an atomic rename BEFORE deleting it, so a
 // process that claims it while this pass is deciding is detected and the
 // generation is put back rather than deleted underneath it.
@@ -974,7 +1074,7 @@ func (opts IndexOptions) GCGenerations(dir, cacheDir, keepGensig string) ([]stri
 
 	type adopted struct {
 		name  string
-		built time.Time
+		ready os.FileInfo
 		stamp genStamp
 	}
 	var others []adopted
@@ -994,11 +1094,11 @@ func (opts IndexOptions) GCGenerations(dir, cacheDir, keepGensig string) ([]stri
 		// place already holding it, so its timestamp is the moment the generation
 		// became usable.
 		genDir := generationDir(cpath, name)
-		st, statErr := os.Stat(readySentinelPath(genDir))
+		st, statErr := generationReadyInfo(genDir)
 		if statErr != nil || st.IsDir() {
 			continue // not an adopted generation
 		}
-		others = append(others, adopted{name: name, built: st.ModTime(), stamp: generationStamp(genDir)})
+		others = append(others, adopted{name: name, ready: st, stamp: generationStamp(genDir)})
 	}
 
 	// A GENERATION BUILT UNDER ANOTHER SCHEMA BELONGS TO ANOTHER BINARY, AND IS NOT
@@ -1038,8 +1138,8 @@ func (opts IndexOptions) GCGenerations(dir, cacheDir, keepGensig string) ([]stri
 			continue
 		}
 		cur, seen := keepForeign[o.stamp]
-		if !seen || o.built.After(cur.built) ||
-			(o.built.Equal(cur.built) && o.name > cur.name) { // total order, so ties are not random
+		if !seen || o.ready.ModTime().After(cur.ready.ModTime()) ||
+			(o.ready.ModTime().Equal(cur.ready.ModTime()) && o.name > cur.name) { // total order, so ties are not random
 			keepForeign[o.stamp] = o
 		}
 	}
@@ -1052,7 +1152,7 @@ func (opts IndexOptions) GCGenerations(dir, cacheDir, keepGensig string) ([]stri
 				"gen", name, "schema", cand.stamp.schema, "zap", cand.stamp.zap)
 			continue
 		}
-		gone, err := removeUnheldGeneration(gensDir, name, false)
+		gone, err := removeOldGeneration(gensDir, name, cand.ready, cand.stamp)
 		if err != nil {
 			// errors.Is, NOT os.IsPermission. os.IsPermission predates error
 			// wrapping and unwraps only *PathError / *LinkError / *SyscallError, so
@@ -1079,31 +1179,35 @@ func (opts IndexOptions) GCGenerations(dir, cacheDir, keepGensig string) ([]stri
 	return removed, nil
 }
 
-// removeUnheldGeneration deletes the generation <gensDir>/<name> if and only if it
-// can be ESTABLISHED that nothing is serving it, and reports whether it did. A
-// non-nil error means the question could not be answered — never that the answer
-// was "unheld".
-//
-// WHY THIS IS NOT JUST "scan readers/, then RemoveAll". A reaper's scan and its
-// deletion are two moments, and a process can claim the generation in between: it
-// would find READY present and its own entry visible, and go on to serve while the
-// deletion ran. The claim-by-rename collapses the two moments into one observable
-// event:
-//
-//	scan readers/  →  RENAME the generation out of the arena  →  scan readers/ again
-//
-// The rename is atomic, so afterwards no NEW claim can land: claimReader creates
-// its entry with a single-level os.Mkdir under the ORIGINAL path, which no longer
-// resolves, and its post-claim re-read of READY reads the original path too. So
-// either a racing claimant got its entry in before the rename — in which case the
-// entry moved with the directory, the second scan finds it, and the rename is
-// undone — or it did not, and its claim fails. A failed claim no longer stops that
-// claimant (claimOrServeUnprotected serves and reports instead), so what stops it
-// here is the generation itself being gone: the READY sentinel went with the
-// rename, and attachReadOnlyShards refuses a shardless generation that has lost it.
-// Neither branch ends with a deleted generation that something is serving.
-func removeUnheldGeneration(gensDir, name string, retryClaim bool) (bool, error) {
-	claimed, err := reserveUnheldGeneration(gensDir, name, retryClaim)
+// removeOldGeneration rechecks the selected READY and registry inside the arena
+// lock. Moving the directory before the second reader check prevents new
+// registrations at its original path. If an earlier claim moved with the tree,
+// restore the directory before releasing the lock.
+func removeOldGeneration(gensDir, name string, observed os.FileInfo, stamp genStamp) (bool, error) {
+	genDir := filepath.Join(gensDir, name)
+	beforeGenerationDecision("gc", genDir)
+	lock, err := lockGenerationArena(context.Background(), gensDir, nil)
+	if err != nil || lock == nil {
+		return false, err
+	}
+	claimed, err := func() (string, error) {
+		defer lock.Close()
+		current, err := generationReadyInfo(genDir)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if current.IsDir() || !os.SameFile(observed, current) ||
+			!observed.ModTime().Equal(current.ModTime()) || stamp != generationStamp(genDir) {
+			return "", nil
+		}
+		return reserveUnheldGeneration(gensDir, name, false)
+	}()
+	if err == errGenerationVacant {
+		return false, nil
+	}
 	if err != nil || claimed == "" {
 		return false, err
 	}
@@ -1113,8 +1217,26 @@ func removeUnheldGeneration(gensDir, name string, retryClaim bool) (bool, error)
 	return true, nil
 }
 
+func generationReadyInfo(genDir string) (os.FileInfo, error) {
+	return generationPathInfo(readySentinelPath(genDir), false)
+}
+
+var beforeGenerationDecision = func(stage, path string) {}
+
+var moveGenerationForRemoval = renameGenerationForRemoval
+
 func reserveUnheldGeneration(gensDir, name string, retryClaim bool) (string, error) {
 	genDir := filepath.Join(gensDir, name)
+	info, err := os.Lstat(genDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", generationVacant(genDir, "")
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("generation path is not a directory: %s", genDir)
+	}
 	allowed, err := canClaimGenerationForRemoval(genDir)
 	if err != nil || !allowed {
 		return "", err
@@ -1123,15 +1245,30 @@ func reserveUnheldGeneration(gensDir, name string, retryClaim bool) (string, err
 	if err != nil || claimed == "" {
 		return "", err
 	}
-	live, err := generationHasLiveReader(claimed)
-	if err != nil || live {
-		// A reader claimed the generation after our first check. Put it back.
-		if restoreErr := os.Rename(claimed, genDir); restoreErr != nil {
-			return "", errors.Join(err, fmt.Errorf("restoring held generation from %s: %w", claimed, restoreErr))
+	return finishGenerationReservation(genDir, claimed, generationHasLiveReader)
+}
+
+func finishGenerationReservation(genDir, claimed string, readers func(string) (bool, error)) (string, error) {
+	info, err := generationDirectoryInfo(claimed)
+	if err == nil {
+		var live bool
+		live, err = readers(claimed)
+		if err == nil && !live {
+			current, err := generationDirectoryInfo(claimed)
+			if err != nil {
+				return "", fmt.Errorf("checking generation after removal reservation %s: %w", claimed, err)
+			}
+			if !os.SameFile(info, current) {
+				return "", fmt.Errorf("generation removal reserve changed: %s", claimed)
+			}
+			return claimed, nil
 		}
-		return "", err
 	}
-	return claimed, nil
+	// A reader arrived before the rename, or the registry could not be established.
+	if restoreErr := renameWithoutReplace(claimed, genDir); restoreErr != nil {
+		return "", errors.Join(err, fmt.Errorf("restoring held generation from %s: %w", claimed, restoreErr))
+	}
+	return "", err
 }
 
 func canClaimGenerationForRemoval(genDir string) (bool, error) {
@@ -1144,33 +1281,21 @@ func canClaimGenerationForRemoval(genDir string) (bool, error) {
 	return err == nil, err
 }
 
-// claimGenerationForRemoval atomically moves a generation OUT of the arena, under
-// a name carrying buildTmpPrefix, and returns the new path. The prefix is what
-// makes the claim self-cleaning: GCGenerations skips buildTmpPrefix dirs, and
-// ReapStaleBuildDirs removes one once its whole tree has gone untouched for
-// buildDirStaleAfter — so a claim whose removal fails (a live holder's mmap'd
-// files on Windows) is reclaimed on a later pass instead of leaking.
-//
-// The rename also makes the removal ALL-OR-NOTHING, which os.RemoveAll is not.
-// RemoveAll deletes depth-first, so on an arena this process may read but not
-// write — a generation owned by another unix user — it strips READY and the
-// shards and only THEN fails on the final rmdir, leaving a gutted directory
-// behind and reporting an error. A rename that is refused changes nothing at all,
-// so the generation is still whole and still servable. Measured: with the rename
-// removed, the cross-user GC test finds its generation no longer READY.
-//
-// A holder that is still serving out of the renamed tree does NOT keep it fresh:
-// its heartbeat re-touches readerRegistration.path, which names the ORIGINAL
-// location and no longer resolves, so it raises the lost-claim alarm instead. The
-// tree is therefore reclaimed once it goes stale even while a unix holder reads
-// from its unlinked inodes — which is safe, because unlinking cannot disturb an
-// open descriptor, and on Windows the removal simply fails again until the holder
-// exits.
+// A removal reserve stays in the arena under a unique name. This keeps removal
+// failures away from the canonical name and lets startup cleanup reclaim
+// abandoned, proven-unheld reserves.
+func removalReservePath(gensDir, name string) string {
+	return filepath.Join(gensDir, fmt.Sprintf("%s%s-%d-%d",
+		generationReservePrefix, name, os.Getpid(), time.Now().UnixNano()))
+}
+
 func claimGenerationForRemoval(gensDir, name string, retryClaim bool) (string, error) {
 	genDir := filepath.Join(gensDir, name)
-	claimed := filepath.Join(gensDir, fmt.Sprintf("%sreaping-%s-%d-%d",
-		buildTmpPrefix, name, os.Getpid(), time.Now().UnixNano()))
-	moved, err := renameGenerationForRemoval(genDir, claimed, retryClaim)
+	claimed := removalReservePath(gensDir, name)
+	moved, err := moveGenerationForRemoval(genDir, claimed, retryClaim)
+	if err == errGenerationVacant {
+		return "", err
+	}
 	if err != nil {
 		return "", fmt.Errorf("claiming generation %s for removal: %w", name, err)
 	}
@@ -1226,6 +1351,10 @@ func ReapStaleBuildDirs(dir, cacheDir string) ([]string, error) {
 }
 
 func reapStaleBuildDirs(cpath string) ([]string, error) {
+	return reapStaleBuildDirsFor(context.Background(), cpath, "")
+}
+
+func reapStaleBuildDirsFor(ctx context.Context, cpath, currentSig string) ([]string, error) {
 	gensDir := generationsDir(cpath)
 	entries, err := os.ReadDir(gensDir)
 	if err != nil {
@@ -1244,6 +1373,12 @@ func reapStaleBuildDirs(cpath string) ([]string, error) {
 		name := e.Name()
 		genPath := filepath.Join(gensDir, name)
 
+		if strings.HasPrefix(name, generationReservePrefix) {
+			if reapAbandonedGenerationReserve(ctx, gensDir, name) {
+				removed = append(removed, name)
+			}
+			continue
+		}
 		if strings.HasPrefix(name, buildTmpPrefix) {
 			// (1) Abandoned mid-build temp dir. A fresh tree means a live build may
 			// still be writing it — MUST NOT remove.
@@ -1257,29 +1392,200 @@ func reapStaleBuildDirs(cpath string) ([]string, error) {
 			continue
 		}
 
-		// (2) Committed generation dir. Reap ONLY a stale, unheld orphan; any one of
-		// the three gates failing means it is NOT a safe target. Checked cheapest
-		// first: a single READY stat, then a readers/ scan, then a full-tree walk.
-		if generationReadyDir(genPath) {
-			continue // healthy adopted generation — MUST NOT remove
+		claimed, err := reserveOrphanGeneration(ctx, genPath, name == currentSig, cutoff)
+		if err != nil {
+			if name == currentSig && (errors.Is(err, errGenerationWait) || ctx.Err() != nil) {
+				return removed, err
+			}
+			logGenerationCleanupError(name, err)
 		}
-		if live, err := generationHasLiveReader(genPath); err != nil {
-			// The registry could not be read, so whether anything is serving this
-			// orphan is UNKNOWN. Unknown is not "unheld".
-			slog.Error("reap: refusing to remove an orphaned generation whose holders cannot be established",
-				"dir", name, "error", err)
-			continue
-		} else if live {
-			continue // a live reader still holds it — MUST NOT remove
-		}
-		if !buildDirStale(genPath, cutoff) {
-			continue // fresh — belt-and-suspenders; never reap a just-touched dir
-		}
-		if removeReapable(genPath, name, "orphaned READY-less generation") {
+		if claimed != "" && removeReapable(claimed, name, "orphaned READY-less generation") {
 			removed = append(removed, name)
 		}
 	}
 	return removed, nil
+}
+
+func logGenerationCleanupError(name string, err error) {
+	if errors.Is(err, os.ErrPermission) {
+		slog.Debug("reap: skipping generation owned by another user", "dir", name, "error", err)
+	} else {
+		slog.Error("reap: refusing to remove a generation whose holders cannot be established", "dir", name, "error", err)
+	}
+}
+
+func reserveOrphanGeneration(ctx context.Context, genDir string, current bool, cutoff time.Time) (string, error) {
+	gensDir, name := filepath.Dir(genDir), filepath.Base(genDir)
+	var wait generationWait
+	var initial os.FileInfo
+	for {
+		if ready, err := generationReadyInfo(genDir); err == nil {
+			if !ready.IsDir() {
+				return "", nil
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		observed, err := generationDirectoryInfo(genDir)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if initial == nil {
+			initial = observed
+		} else if !os.SameFile(initial, observed) {
+			return "", nil
+		}
+		if live, err := generationHasLiveReader(genDir); err != nil || live {
+			return "", err
+		}
+		if !buildDirStale(genDir, cutoff) {
+			return "", nil
+		}
+		if wait.expired() {
+			return "", fmt.Errorf("waiting to reap the current generation %s: %w", name, errGenerationWait)
+		}
+		beforeGenerationDecision("orphan", genDir)
+		lock, err := lockGenerationArena(ctx, gensDir, nil)
+		if err != nil {
+			return "", err
+		}
+		if lock == nil {
+			if !current {
+				return "", nil
+			}
+			wait.begin()
+			beforeGenerationDecision("orphan-busy", genDir)
+			lock, err := lockGenerationArena(ctx, gensDir, &wait)
+			if err != nil {
+				return "", fmt.Errorf("waiting to reap the current generation %s: %w", name, err)
+			}
+			_ = lock.Close()
+			continue
+		}
+		defer lock.Close()
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if wait.expired() {
+			return "", fmt.Errorf("waiting to reap the current generation %s: %w", name, errGenerationWait)
+		}
+		info, err := generationDirectoryInfo(genDir)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if !os.SameFile(observed, info) || !observed.ModTime().Equal(info.ModTime()) {
+			return "", nil
+		}
+		if ready, err := generationReadyInfo(genDir); err == nil {
+			if !ready.IsDir() {
+				return "", nil
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		claimed, err := reserveUnheldGeneration(gensDir, name, false)
+		if err == errGenerationVacant {
+			return "", nil
+		}
+		return claimed, err
+	}
+}
+
+func reserveSignature(name string) (string, bool) {
+	suffix, ok := strings.CutPrefix(name, generationReservePrefix)
+	if !ok {
+		return "", false
+	}
+	parts := strings.Split(suffix, "-")
+	if len(parts) != 3 || len(parts[0]) != 16 || parts[0] != strings.ToLower(parts[0]) {
+		return "", false
+	}
+	if _, err := hex.DecodeString(parts[0]); err != nil {
+		return "", false
+	}
+	pid, pidErr := strconv.ParseUint(parts[1], 10, 32)
+	ns, nsErr := strconv.ParseInt(parts[2], 10, 64)
+	if pidErr != nil || nsErr != nil || pid == 0 || ns <= 0 ||
+		strconv.FormatUint(pid, 10) != parts[1] || strconv.FormatInt(ns, 10) != parts[2] {
+		return "", false
+	}
+	return parts[0], true
+}
+
+func inspectAbandonedReserve(path string) (os.FileInfo, error) {
+	info, err := generationDirectoryInfo(path)
+	if err != nil {
+		return nil, err
+	}
+	if !buildDirStale(path, time.Now().Add(-buildDirStaleAfter)) {
+		return nil, nil
+	}
+	beforeGenerationDecision("abandoned-reserve", path)
+	return info, nil
+}
+
+func reserveAbandonedGeneration(gensDir, name, sig string, observed os.FileInfo) (string, error) {
+	path := filepath.Join(gensDir, name)
+	info, err := generationDirectoryInfo(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(observed, info) || !observed.ModTime().Equal(info.ModTime()) {
+		return "", nil
+	}
+	// Heartbeats use the canonical path. A record moved with the tree may
+	// belong to a live reader even when its timestamp is old.
+	if reader, err := generationReaderState(path, true); err != nil || reader {
+		return "", err
+	}
+	if err := registryTrustworthy(path); err != nil {
+		return "", err
+	}
+	claimed := removalReservePath(gensDir, sig)
+	moved, err := moveAbandonedGeneration(path, claimed, observed)
+	if err != nil || !moved {
+		return "", err
+	}
+	return finishGenerationReservation(path, claimed, func(dir string) (bool, error) {
+		return generationReaderState(dir, true)
+	})
+}
+
+func reapAbandonedGenerationReserve(ctx context.Context, gensDir, name string) bool {
+	sig, ok := reserveSignature(name)
+	if !ok {
+		return false
+	}
+	path := filepath.Join(gensDir, name)
+	info, err := inspectAbandonedReserve(path)
+	if err != nil || info == nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			logGenerationCleanupError(name, err)
+		}
+		return false
+	}
+	lock, err := lockGenerationArena(ctx, gensDir, nil)
+	if err != nil || lock == nil {
+		if err != nil {
+			logGenerationCleanupError(name, err)
+		}
+		return false
+	}
+	claimed, err := reserveAbandonedGeneration(gensDir, name, sig, info)
+	_ = lock.Close()
+	if err != nil {
+		logGenerationCleanupError(name, err)
+	}
+	return claimed != "" && removeReapable(claimed, name, "abandoned removal reserve")
 }
 
 // removeReapable os.RemoveAll's a single reclaimable dir (an abandoned .building-*
@@ -1583,9 +1889,8 @@ func (opts IndexOptions) produceGeneration(dir, cpath string, input generationIn
 			reg, err := claimBuiltGeneration(genDir, claim)
 			return reg, generationReused, err
 		}
-		if allowed, err := canClaimGenerationForRemoval(genDir); !allowed {
-			reg, reuseErr := reuseProtectedGeneration(genDir, input, claim, err)
-			return reg, generationReused, reuseErr
+		if reg, kept, err := input.decideEarlyReindex(genDir, claim); kept || err != nil {
+			return reg, generationReused, err
 		}
 	}
 
@@ -1596,9 +1901,9 @@ func (opts IndexOptions) produceGeneration(dir, cpath string, input generationIn
 
 	tmpDir, err := os.MkdirTemp(gensDir, buildTmpPrefix+gensig+"-")
 	if err != nil {
-		if input.force && generationReadyDir(genDir) && (errors.Is(err, os.ErrPermission) || probeProvesReadOnlyFilesystem(err)) {
-			reg, reuseErr := reuseProtectedGeneration(genDir, input, claim, err)
-			return reg, generationReused, reuseErr
+		if input.force && (errors.Is(err, os.ErrPermission) || probeProvesReadOnlyFilesystem(err)) {
+			reg, reuseErr := input.keepAfterStagingRefusal(genDir, claim, err)
+			return reg, generationReused, input.generationWriteError(reuseErr)
 		}
 		return nil, generationReused, input.generationWriteError(fmt.Errorf("creating generation temp dir: %w", err))
 	}
@@ -1689,57 +1994,287 @@ func (opts IndexOptions) produceGeneration(dir, cpath string, input generationIn
 		}
 	}
 
-	if err := input.checkPublication(); err != nil {
-		reg.Close()
-		return nil, generationReused, err
-	}
-	// Only move the previous copy after the candidate has opened successfully.
-	var previous string
-	if input.force {
-		if _, statErr := os.Stat(genDir); !errors.Is(statErr, os.ErrNotExist) {
-			previous, err = reserveUnheldGeneration(gensDir, gensig, true)
-			if err != nil || previous == "" {
-				reg.Close()
-				if generationReadyDir(genDir) {
-					existing, reuseErr := reuseProtectedGeneration(genDir, input, claim, err)
-					return existing, generationReused, reuseErr
-				}
-				if err != nil {
-					return nil, generationReused, err
-				}
-				return nil, generationReused, fmt.Errorf("generation %q changed during replacement", gensig)
-			}
-		}
-	}
-
-	if err := input.checkPublication(); err != nil {
-		reg.Close()
-		return nil, generationReused, restorePreviousGeneration(previous, genDir, err)
-	}
-
-	// Adopt atomically. If another builder adopted the same gensig first, the
-	// rename fails (target non-empty); treat an existing READY generation as
-	// success and let the deferred cleanup drop our temp dir.
-	if err := os.Rename(tmpDir, genDir); err != nil {
-		// The claim never reached the arena. Close removes it from the temp dir it
-		// is still in, and does not block, because its heartbeat never started.
-		reg.Close()
-		if generationReadyDir(genDir) {
-			removeReplacedGeneration(previous)
-			reg, err := claimBuiltGeneration(genDir, claim)
-			return reg, generationReused, err
-		}
-		return nil, generationReused, fmt.Errorf("adopting generation %q: %w", gensig, restorePreviousGeneration(previous, genDir, err))
+	reg, published, _, err := input.publishGeneration(cpath, tmpDir, claim, reg, false)
+	if err != nil || !published {
+		return reg, generationReused, err
 	}
 	committed = true
 	if input.published != nil {
 		*input.published = true
 	}
-	// The entry moved with the directory; only now does reg.path name a real file.
-	reg.start()
-	removeReplacedGeneration(previous)
 	slog.Info("Built and adopted index generation", "gen", gensig, "dir", genDir, "incremental", kind == generationIncremental)
 	return reg, kind, nil
+}
+
+// The usual claimless fallback still applies when a complete cache is read-only.
+func claimReadyGeneration(genDir string, claim buildClaim) (*readerRegistration, bool) {
+	before, err := generationReadyInfo(genDir)
+	if err != nil || before.IsDir() {
+		return nil, false
+	}
+	reg, _ := claimBuiltGeneration(genDir, claim)
+	after, err := generationReadyInfo(genDir)
+	if err != nil || !os.SameFile(before, after) {
+		reg.Close()
+		return nil, false
+	}
+	return reg, true
+}
+
+func (input generationInput) decideEarlyReindex(genDir string, claim buildClaim) (*readerRegistration, bool, error) {
+	beforeGenerationDecision("force", genDir)
+	ctx := input.context()
+	lock, err := lockGenerationArena(ctx, filepath.Dir(genDir), &generationWait{})
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, errGenerationWait) {
+			return nil, false, err
+		}
+		return input.keepReadyGeneration(genDir, claim, err)
+	}
+	defer lock.Close()
+	if err := input.checkPublication(); err != nil {
+		return nil, false, err
+	}
+	if !generationReadyDir(genDir) {
+		return nil, false, nil
+	}
+	if allowed, err := canClaimGenerationForRemoval(genDir); !allowed {
+		if generationVacant(genDir, "") == errGenerationVacant {
+			return nil, false, nil
+		}
+		return input.keepReadyGeneration(genDir, claim, err)
+	}
+	return nil, false, nil
+}
+
+func (input generationInput) keepAfterStagingRefusal(genDir string, claim buildClaim, reason error) (*readerRegistration, error) {
+	beforeGenerationDecision("force-staging-fallback", genDir)
+	ctx := input.context()
+	lock, err := lockGenerationArena(ctx, filepath.Dir(genDir), &generationWait{})
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, errGenerationWait) {
+			return nil, err
+		}
+		reason = errors.Join(reason, err)
+	} else {
+		defer lock.Close()
+	}
+	if err := input.checkPublication(); err != nil {
+		return nil, err
+	}
+	reg, _, err := input.keepReadyGeneration(genDir, claim, reason)
+	return reg, err
+}
+
+func (input generationInput) keepReadyGeneration(genDir string, claim buildClaim, reason error) (*readerRegistration, bool, error) {
+	reg, found := claimReadyGeneration(genDir, claim)
+	if !found {
+		if reason == nil {
+			reason = fmt.Errorf("generation %q changed during replacement", input.sig)
+		}
+		return nil, false, reason
+	}
+	if input.protected != nil {
+		*input.protected = true
+	}
+	if reason != nil {
+		slog.Error("reindex: refusing to drop the current generation before a rebuild; reusing the existing generation",
+			"gen", input.sig, "error", reason)
+	} else {
+		slog.Warn("reindex: a live reader holds the current generation; serving the existing generation WITHOUT an in-place rebuild (stop other servers on this dump to force a full rebuild)",
+			"gen", input.sig)
+	}
+	return reg, true, nil
+}
+
+var moveGenerationIntoPlace = func(from, to string) error {
+	if err := renameWithoutReplace(from, to); err != nil {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
+	}
+	return nil
+}
+
+// publishGeneration owns reg once called. A migration restores its flat files
+// outside the section before claiming a winner.
+func (input generationInput) publishGeneration(cpath, stage string, claim buildClaim, reg *readerRegistration, migration bool) (registration *readerRegistration, published, winner bool, err error) {
+	defer func() {
+		if !published {
+			reg.Close()
+		}
+	}()
+	gensDir := generationsDir(cpath)
+	genDir := filepath.Join(gensDir, input.sig)
+	ctx := input.context()
+	var wait generationWait
+	var rechecked bool
+	inspected := make(map[string]struct{})
+	for {
+		lock, err := lockGenerationArena(ctx, gensDir, &wait)
+		if err != nil {
+			if input.force && ctx.Err() == nil && !errors.Is(err, errGenerationWait) {
+				existing, found, keepErr := input.keepReadyGeneration(genDir, claim, err)
+				return existing, false, found, keepErr
+			}
+			return nil, false, false, err
+		}
+		if err := input.checkPublication(); err != nil {
+			_ = lock.Close()
+			return nil, false, false, err
+		}
+		previous, vacant, err := input.prepareGenerationPlacement(genDir, rechecked)
+		if !vacant {
+			defer lock.Close()
+			if input.force && !rechecked {
+				existing, found, keepErr := input.keepReadyGeneration(genDir, claim, err)
+				return existing, false, found, keepErr
+			}
+			if err != nil {
+				return nil, false, false, err
+			}
+			if migration {
+				return nil, false, generationReadyDir(genDir), fmt.Errorf("generation %q already exists: %w", input.sig, os.ErrExist)
+			}
+			if input.force {
+				if live, err := generationHasLiveReader(genDir); live || err != nil {
+					existing, found, keepErr := input.keepReadyGeneration(genDir, claim, err)
+					return existing, false, found, keepErr
+				}
+			}
+			existing, found := claimReadyGeneration(genDir, claim)
+			if !found {
+				return nil, false, false, fmt.Errorf("generation %q exists without usable READY: %w", input.sig, os.ErrExist)
+			}
+			return existing, false, true, nil
+		}
+		if previous == "" {
+			names, err := legacyGenerationReserves(gensDir, input.sig)
+			if err != nil {
+				_ = lock.Close()
+				return nil, false, false, err
+			}
+			if len(names) != 0 {
+				wait.begin()
+				rechecked = true
+				_ = lock.Close()
+				beforeGenerationDecision("reserve-busy", genDir)
+				released, err := input.releaseAbandonedPublicationReserves(gensDir, names, inspected, &wait)
+				if err != nil {
+					return nil, false, false, err
+				}
+				if !released {
+					if err := wait.pause(ctx); err != nil {
+						return nil, false, false, fmt.Errorf("waiting for removal reserve of generation %q: %w", input.sig, err)
+					}
+				}
+				continue
+			}
+		}
+		registration, published, winner, err = input.placeStagedGeneration(stage, genDir, previous, reg, claim, migration)
+		_ = lock.Close()
+		if published {
+			removeReplacedGeneration(previous)
+		}
+		return registration, published, winner, err
+	}
+}
+
+func (input generationInput) prepareGenerationPlacement(genDir string, rechecked bool) (previous string, vacant bool, err error) {
+	_, err = os.Lstat(genDir)
+	if errors.Is(err, os.ErrNotExist) {
+		vacancy := generationVacant(genDir, "")
+		return "", vacancy == errGenerationVacant, nilIfVacant(vacancy)
+	}
+	if err != nil || !input.force || rechecked {
+		return "", false, err
+	}
+	previous, err = reserveUnheldGeneration(filepath.Dir(genDir), input.sig, true)
+	return previous, previous != "" || err == errGenerationVacant, nilIfVacant(err)
+}
+
+func nilIfVacant(err error) error {
+	if err == errGenerationVacant {
+		return nil
+	}
+	return err
+}
+
+func (input generationInput) placeStagedGeneration(stage, genDir, previous string, reg *readerRegistration, claim buildClaim, migration bool) (*readerRegistration, bool, bool, error) {
+	if err := input.checkPublication(); err != nil {
+		return nil, false, false, restorePreviousGeneration(previous, genDir, err)
+	}
+	if reg != nil {
+		if err := readerClaimVisible(filepath.Join(stage, readersDirName), filepath.Base(reg.tmpPath)); err != nil {
+			return nil, false, false, restorePreviousGeneration(previous, genDir, fmt.Errorf("confirming the publication reader claim: %w", err))
+		}
+	}
+	if err := moveGenerationIntoPlace(stage, genDir); err != nil {
+		if migration {
+			return nil, false, generationReadyDir(genDir), fmt.Errorf("adopting migrated generation %q: %w", input.sig, err)
+		}
+		if previous == "" {
+			if existing, found := claimReadyGeneration(genDir, claim); found {
+				return existing, false, true, nil
+			}
+		}
+		return nil, false, false, restorePreviousGeneration(previous, genDir, fmt.Errorf("adopting generation %q: %w", input.sig, err))
+	}
+	reg.start()
+	return reg, true, false, nil
+}
+
+func (input generationInput) releaseAbandonedPublicationReserves(gensDir string, names []string, inspected map[string]struct{}, wait *generationWait) (bool, error) {
+	released := false
+	for _, name := range names {
+		ctx := input.context()
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if wait.expired() {
+			return false, fmt.Errorf("waiting for removal reserve of generation %q: %w", input.sig, errGenerationWait)
+		}
+		if sig, ok := reserveSignature(name); !ok || sig != input.sig {
+			continue
+		}
+		if _, seen := inspected[name]; seen {
+			continue
+		}
+		inspected[name] = struct{}{}
+		info, err := inspectAbandonedReserve(filepath.Join(gensDir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if info == nil {
+			continue
+		}
+		lock, err := lockGenerationArena(ctx, gensDir, wait)
+		if err != nil {
+			return false, err
+		}
+		pathToDelete, err := func() (string, error) {
+			defer lock.Close()
+			if err := input.checkPublication(); err != nil {
+				return "", err
+			}
+			vacancy := generationVacant(filepath.Join(gensDir, input.sig), "")
+			if vacancy != errGenerationVacant {
+				return "", vacancy
+			}
+			return reserveAbandonedGeneration(gensDir, name, input.sig, info)
+		}()
+		if err != nil {
+			return false, err
+		}
+		if pathToDelete != "" {
+			if err := os.RemoveAll(pathToDelete); err != nil {
+				return false, fmt.Errorf("removing abandoned reserve %s: %w", pathToDelete, err)
+			}
+			released = true
+		}
+	}
+	return released, nil
 }
 
 func (input generationInput) generationWriteError(err error) error {
@@ -1788,7 +2323,7 @@ func (input generationInput) checkPublication() error {
 
 func restorePreviousGeneration(previous, genDir string, err error) error {
 	if previous != "" {
-		if restoreErr := os.Rename(previous, genDir); restoreErr != nil {
+		if restoreErr := renameWithoutReplace(previous, genDir); restoreErr != nil {
 			return errors.Join(err, fmt.Errorf("restoring prior generation from %s: %w", previous, restoreErr))
 		}
 	}
@@ -1801,21 +2336,6 @@ func removeReplacedGeneration(previous string) {
 			slog.Warn("reindex: could not remove the replaced generation", "path", previous, "error", err)
 		}
 	}
-}
-
-func reuseProtectedGeneration(genDir string, input generationInput, claim buildClaim, reason error) (*readerRegistration, error) {
-	if input.protected != nil {
-		*input.protected = true
-	}
-	if reason != nil {
-		slog.Error("reindex: refusing to drop the current generation before a rebuild; "+
-			"reusing the existing generation", "gen", input.sig, "error", reason)
-	} else {
-		slog.Warn("reindex: a live reader holds the current generation; serving the "+
-			"existing generation WITHOUT an in-place rebuild (stop other servers on this "+
-			"dump to force a full rebuild)", "gen", input.sig)
-	}
-	return claimBuiltGeneration(genDir, claim)
 }
 
 func verifyGenerationDocuments(shards []bleve.Index, names []string) error {
@@ -2183,7 +2703,7 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 		return nil, flatGenerationIneligible,
 			generationSourceError{fmt.Errorf("verifying source before flat cache migration: %w", err)}
 	}
-	reg, moved, err := adoptFlatShards(cpath, input.sig, shardDirs, manifest, claim)
+	reg, moved, err := adoptFlatShards(cpath, input, shardDirs, manifest, claim)
 	if err != nil {
 		return nil, flatGenerationIneligible, fmt.Errorf("adopting flat cache as generation %q: %w", input.sig, err)
 	}
@@ -2439,7 +2959,8 @@ func restoreFlatCache(cpath string, shardDirs []string, originalShards []fs.File
 	return nil
 }
 
-func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifest, claim buildClaim) (reg *readerRegistration, published bool, err error) {
+func adoptFlatShards(cpath string, input generationInput, shardDirs []string, admitted *Manifest, claim buildClaim) (reg *readerRegistration, published bool, err error) {
+	gensig := input.sig
 	currentShards, err := canonicalCacheShardDirs(cpath)
 	if err != nil {
 		return nil, false, err
@@ -2481,8 +3002,10 @@ func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifes
 		if rmErr := os.RemoveAll(stage); rmErr != nil {
 			slog.Warn("migration: could not remove stage after restoring the flat cache", "path", stage, "error", rmErr)
 		}
-		if publicationLost && generationReadyDir(genDir) {
-			reg, err = claimBuiltGeneration(genDir, claim)
+		if publicationLost {
+			if existing, found := claimReadyGeneration(genDir, claim); found {
+				reg, err = existing, nil
+			}
 		}
 	}()
 
@@ -2518,15 +3041,19 @@ func adoptFlatShards(cpath, gensig string, shardDirs []string, admitted *Manifes
 		}
 	}
 
-	if err := moveFlatCacheEntry(stage, genDir); err != nil {
-		// The private claim has never acquired its published path. Release it
-		// before restoring files or acquiring a concurrent winner's claim.
+	if err := input.checkPublication(); err != nil {
 		reg.Close()
-		publicationLost = generationReadyDir(genDir)
-		return nil, false, fmt.Errorf("adopting migrated generation %q: %w", gensig, err)
+		return nil, false, migrationPublicationError(err)
 	}
-	reg.start()
-	return reg, true, nil
+	reg, published, publicationLost, err = input.publishGeneration(cpath, stage, claim, reg, true)
+	return reg, published, migrationPublicationError(err)
+}
+
+func migrationPublicationError(err error) error {
+	if errors.Is(err, ErrDumpSourceChanged) {
+		return generationSourceError{err}
+	}
+	return err
 }
 
 // fileExists reports whether path exists and is a regular file.

@@ -144,7 +144,10 @@ func (opts IndexOptions) prepareServeGeneration(ctx context.Context, dumpDir, ca
 	// Reap abandoned .building-* temp generation dirs left by a builder that died
 	// mid-build (SIGKILL / OOM / power loss) before adopting or rolling back — nothing
 	// else reaps them. Best-effort: a reap error must never fail a serve open.
-	if reaped, rErr := reapStaleBuildDirs(cpath); rErr != nil {
+	if reaped, rErr := reapStaleBuildDirsFor(ctx, cpath, gensig); rErr != nil {
+		if errors.Is(rErr, errGenerationWait) || ctx.Err() != nil {
+			return nil, rErr
+		}
 		slog.Warn("serve index: stale build-dir reap failed", "dump", dumpDir, "error", rErr)
 	} else if len(reaped) > 0 {
 		slog.Info("serve index: reaped abandoned build temp dirs", "dump", dumpDir, "reaped", reaped)
@@ -167,7 +170,7 @@ func (opts IndexOptions) prepareServeGeneration(ctx context.Context, dumpDir, ca
 		var sourceErr generationSourceError
 		var rollbackErr flatMigrationRollbackError
 		switch {
-		case errors.As(adoptErr, &rollbackErr), errors.As(adoptErr, &sourceErr):
+		case errors.As(adoptErr, &rollbackErr), errors.As(adoptErr, &sourceErr), errors.Is(adoptErr, errGenerationWait):
 			return nil, adoptErr
 		case ctx.Err() != nil:
 			reg.Close()

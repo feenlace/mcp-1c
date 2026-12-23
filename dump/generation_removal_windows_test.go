@@ -2,6 +2,7 @@ package dump
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -84,6 +86,111 @@ func TestForceRebuildGeneration_WindowsSharing(t *testing.T) {
 		}
 		f.requireReplacement(t)
 	})
+	t.Run("VanishedDuringRetry", func(t *testing.T) {
+		f := newWindowsRebuildFixture(t)
+		file := f.openMarker(t)
+		reserve := removalReservePath(filepath.Dir(f.genDir), f.sig)
+		originalDecision := beforeGenerationDecision
+		defer func() { beforeGenerationDecision = originalDecision }()
+		var deleteErr error
+		beforeGenerationDecision = func(stage, path string) {
+			if stage == "reserve-busy" && path == f.genDir {
+				deleteErr = os.RemoveAll(reserve)
+			}
+		}
+		f.rebuildAfterSharingConflict(t, func() error {
+			if err := file.Close(); err != nil {
+				return err
+			}
+			if err := os.Rename(f.genDir, reserve); err != nil {
+				return err
+			}
+			// A delete may remain pending until the saved identity handle closes.
+			_ = os.RemoveAll(reserve)
+			_, err := os.Lstat(f.genDir)
+			if !os.IsNotExist(err) {
+				return fmt.Errorf("old generation did not leave its canonical path: %v", err)
+			}
+			return nil
+		})
+		if deleteErr != nil {
+			t.Fatal(deleteErr)
+		}
+		if _, err := os.Lstat(reserve); !os.IsNotExist(err) {
+			t.Fatalf("the old reserve remains: %v", err)
+		}
+		f.requireReplacement(t)
+	})
+	for _, restore := range []bool{true, false} {
+		t.Run(fmt.Sprintf("LegacyLateReader/restore=%t", restore), func(t *testing.T) {
+			f := newWindowsRebuildFixture(t)
+			file := f.openMarker(t)
+			reserve := removalReservePath(filepath.Dir(f.genDir), f.sig)
+			var late *readerRegistration
+			defer func() { late.Close() }()
+			var restoreErr error
+			var sawReserve bool
+			originalDecision := beforeGenerationDecision
+			defer func() { beforeGenerationDecision = originalDecision }()
+			beforeGenerationDecision = func(stage, path string) {
+				if sawReserve || stage != "reserve-busy" || path != f.genDir {
+					return
+				}
+				sawReserve = true
+				if _, err := os.Lstat(f.genDir); !os.IsNotExist(err) {
+					restoreErr = fmt.Errorf("reindex occupied the legacy reserve's canonical name: %v", err)
+					return
+				}
+				if restore {
+					restoreErr = os.Rename(reserve, f.genDir)
+				}
+			}
+			move := func() error {
+				if err := file.Close(); err != nil {
+					return err
+				}
+				var err error
+				late, err = registerReader(f.genDir)
+				if err != nil {
+					return err
+				}
+				if err := os.Rename(f.genDir, reserve); err != nil {
+					return err
+				}
+				return readerClaimVisible(filepath.Join(reserve, readersDirName), filepath.Base(late.path))
+			}
+			if restore {
+				f.rebuildAfterSharingConflict(t, move)
+			} else {
+				observer := &windowsSharingLogObserver{levelRecorder: &levelRecorder{}, gen: f.sig, onBusy: move}
+				prev := slog.Default()
+				slog.SetDefault(slog.New(observer))
+				err := ForceRebuildGeneration(f.dumpDir, f.cacheDir, f.sig)
+				slog.SetDefault(prev)
+				if observer.err != nil || observer.conflicts != 1 || !errors.Is(err, errGenerationWait) {
+					t.Fatalf("want bounded wait preserving the legacy reserve: conflicts=%d fixture=%v err=%v",
+						observer.conflicts, observer.err, err)
+				}
+				if _, err := os.Lstat(f.genDir); !os.IsNotExist(err) {
+					t.Fatalf("reindex occupied the legacy reserve's canonical name: %v", err)
+				}
+				restoreErr = os.Rename(reserve, f.genDir)
+			}
+			if !sawReserve || restoreErr != nil {
+				t.Fatalf("legacy reserve check/restore: observed=%t error=%v", sawReserve, restoreErr)
+			}
+			requireRebuildMarker(t, f.marker, "original")
+			if err := checkServeClaimEntry(late, f.genDir); err != nil {
+				t.Fatal(err)
+			}
+			f.requireSearch(t)
+			late.Close()
+			if err := ForceRebuildGeneration(f.dumpDir, f.cacheDir, f.sig); err != nil {
+				t.Fatal(err)
+			}
+			f.requireReplacement(t)
+		})
+	}
 	t.Run("LateReader", func(t *testing.T) {
 		f := newWindowsRebuildFixture(t)
 		file := f.openMarker(t)
@@ -149,6 +256,178 @@ func TestForceRebuildGeneration_WindowsSharing(t *testing.T) {
 		requireRebuildMarker(t, filepath.Join(saved, "rebuild-probe"), "original")
 		f.requireSearch(t)
 	})
+}
+
+func TestGenerationArenaWindowsPreservesReadyOnLockAccessDenied(t *testing.T) {
+	f := newWindowsRebuildFixture(t)
+	lockPath := filepath.Join(filepath.Dir(f.genDir), generationLockName)
+	original, err := windows.GetNamedSecurityInfo(lockPath, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := original.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenUser, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := tokenUser.User.Sid.String()
+	deny, err := windows.SecurityDescriptorFromString("D:P(D;;GR;;;" + sid + ")(A;;FA;;;" + sid + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied, _, err := deny.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(lockPath, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, denied, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := windows.SetNamedSecurityInfo(lockPath, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+			t.Error(err)
+		}
+	})
+	if lock, err := tryGenerationLock(lockPath); !errors.Is(err, os.ErrPermission) {
+		if lock != nil {
+			lock.Close()
+		}
+		t.Fatalf("the lock fixture did not deny access: %v", err)
+	}
+	gen, err := PrepareServeGeneration(t.Context(), f.dumpDir, f.cacheDir, true)
+	defer gen.Release()
+	if err != nil || gen.cacheUse != CacheKept {
+		t.Fatalf("reindex did not preserve the readable generation: %v", err)
+	}
+	requireRebuildMarker(t, f.marker, "original")
+	if err := checkServeClaimEntry(gen.claim(), f.genDir); err != nil {
+		t.Fatal(err)
+	}
+	f.requireSearch(t)
+}
+
+func TestGenerationArenaWindowsReservationErrorsLeaveTargetAlone(t *testing.T) {
+	t.Run("destination", func(t *testing.T) {
+		f := newWindowsRebuildFixture(t)
+		original := moveGenerationForRemoval
+		defer func() { moveGenerationForRemoval = original }()
+		var occupied string
+		moveGenerationForRemoval = func(from, to string, retry bool) (bool, error) {
+			occupied = to
+			if err := os.Mkdir(to, 0o700); err != nil {
+				return false, err
+			}
+			return original(from, to, retry)
+		}
+		if err := ForceRebuildGeneration(f.dumpDir, f.cacheDir, f.sig); err != nil {
+			t.Fatal(err)
+		}
+		requireRebuildMarker(t, f.marker, "original")
+		if _, err := os.Stat(occupied); err != nil {
+			t.Fatalf("occupied destination was disturbed: %v", err)
+		}
+		f.requireSearch(t)
+	})
+	t.Run("reserve-disappeared", func(t *testing.T) {
+		f := newWindowsRebuildFixture(t)
+		original := moveGenerationForRemoval
+		defer func() { moveGenerationForRemoval = original }()
+		moveGenerationForRemoval = func(from, to string, retry bool) (bool, error) {
+			moved, err := original(from, to, retry)
+			if err != nil || !moved {
+				return moved, err
+			}
+			return true, os.RemoveAll(to)
+		}
+		err := ForceRebuildGeneration(f.dumpDir, f.cacheDir, f.sig)
+		if err == nil || !strings.Contains(err.Error(), "restoring held generation") || generationReadyDir(f.genDir) {
+			t.Fatalf("disappearance after reserving must not authorize publication: %v", err)
+		}
+		moveGenerationForRemoval = original
+		if err := ForceRebuildGeneration(f.dumpDir, f.cacheDir, f.sig); err != nil {
+			t.Fatal(err)
+		}
+		f.requireReplacement(t)
+	})
+}
+
+func TestGenerationArenaWindowsRefusesLegacyReserveJunction(t *testing.T) {
+	f := newWindowsRebuildFixture(t)
+	gensDir := filepath.Dir(f.genDir)
+	ordinary := filepath.Join(gensDir, "ordinary-fixture")
+	if err := os.Rename(f.genDir, ordinary); err != nil {
+		t.Fatal(err)
+	}
+	reserve := removalReservePath(gensDir, f.sig)
+	mklinkJunction(t, gensDir, filepath.Base(reserve), filepath.Base(ordinary))
+	err := ForceRebuildGeneration(f.dumpDir, f.cacheDir, f.sig)
+	if err == nil || !strings.Contains(err.Error(), "not an ordinary directory") || generationReadyDir(f.genDir) {
+		t.Fatalf("reindex did not refuse the non-ordinary reserve: %v", err)
+	}
+	requireRebuildMarker(t, filepath.Join(ordinary, filepath.Base(f.marker)), "original")
+	if _, err := os.Lstat(reserve); err != nil {
+		t.Fatalf("reindex changed the legacy reserve entry: %v", err)
+	}
+}
+
+func TestGenerationArenaWindowsLeavesForeignAndMalformedReserves(t *testing.T) {
+	f := newWindowsRebuildFixture(t)
+	gensDir := filepath.Dir(f.genDir)
+	foreignSig := strings.Repeat("a", len(f.sig))
+	if f.sig == foreignSig {
+		foreignSig = strings.Repeat("b", len(f.sig))
+	}
+	foreign := removalReservePath(gensDir, foreignSig)
+	if err := os.Rename(f.genDir, foreign); err != nil {
+		t.Fatal(err)
+	}
+	malformed := filepath.Join(gensDir, generationReservePrefix+f.sig+"-123x-1000")
+	if err := os.Mkdir(malformed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{foreign, malformed} {
+		ageDirTree(t, path, time.Now().Add(-2*buildDirStaleAfter))
+	}
+	err := ForceRebuildGeneration(f.dumpDir, f.cacheDir, f.sig)
+	if !errors.Is(err, errGenerationWait) || generationReadyDir(f.genDir) {
+		t.Fatalf("reindex did not preserve the unresolved matching reserve: %v", err)
+	}
+	if err := os.Remove(malformed); err != nil {
+		t.Fatalf("the malformed reserve was removed or changed: %v", err)
+	}
+	requireRebuildMarker(t, filepath.Join(foreign, filepath.Base(f.marker)), "original")
+	if err := ForceRebuildGeneration(f.dumpDir, f.cacheDir, f.sig); err != nil {
+		t.Fatal(err)
+	}
+	requireRebuildMarker(t, filepath.Join(foreign, filepath.Base(f.marker)), "original")
+	f.requireReplacement(t)
+}
+
+func TestGenerationArenaRecoversAbandonedWindowsReserveOnDirectBuild(t *testing.T) {
+	for _, force := range []bool{true, false} {
+		t.Run(fmt.Sprintf("force=%t", force), func(t *testing.T) {
+			f := newWindowsRebuildFixture(t)
+			reserve := removalReservePath(filepath.Dir(f.genDir), f.sig)
+			if err := os.Rename(f.genDir, reserve); err != nil {
+				t.Fatal(err)
+			}
+			ageDirTree(t, reserve, time.Now().Add(-2*buildDirStaleAfter))
+			build := BuildGeneration
+			if force {
+				build = ForceRebuildGeneration
+			}
+			if err := build(f.dumpDir, f.cacheDir, f.sig); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(reserve); !os.IsNotExist(err) {
+				t.Fatalf("unheld abandoned reserve remains: %v", err)
+			}
+			f.requireReplacement(t)
+		})
+	}
 }
 
 type windowsRebuildFixture struct {
