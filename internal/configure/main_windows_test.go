@@ -12,7 +12,7 @@ import (
 
 // The fixtures stand for files of an ordinary user. An elevated runner would give them
 // to Administrators, and its TEMP may use an 8.3 name that the client checks refuse.
-// The behavior of an elevated process itself is tested in internal/profile.
+// A test of the owner that the client itself sets calls restoreProcessOwner first.
 func TestMain(m *testing.M) {
 	if err := useOrdinaryFixtures(); err != nil {
 		fmt.Fprintln(os.Stderr, "prepare Windows fixtures:", err)
@@ -20,6 +20,25 @@ func TestMain(m *testing.M) {
 	}
 	protectTestDir = allowOnlyUser
 	os.Exit(m.Run())
+}
+
+var processOwner *windows.SID
+
+// restoreProcessOwner gives new files of the test the owner they get without TestMain.
+func restoreProcessOwner(t *testing.T) {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := setTokenOwner(processOwner); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := setTokenOwner(user.User.Sid); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func allowOnlyUser(dir string) error {
@@ -49,15 +68,28 @@ func useOrdinaryFixtures() error {
 			return err
 		}
 	}
-	var token windows.Token
-	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_ADJUST_DEFAULT, &token); err != nil {
-		return err
-	}
-	defer token.Close()
+	token := windows.GetCurrentProcessToken()
 	user, err := token.GetTokenUser()
 	if err != nil {
 		return err
 	}
-	owner := struct{ sid *windows.SID }{user.User.Sid}
+	var buffer [128]uintptr
+	size := uint32(unsafe.Sizeof(buffer))
+	if err := windows.GetTokenInformation(token, windows.TokenOwner, (*byte)(unsafe.Pointer(&buffer[0])), size, &size); err != nil {
+		return err
+	}
+	if processOwner, err = (*(**windows.SID)(unsafe.Pointer(&buffer[0]))).Copy(); err != nil {
+		return err
+	}
+	return setTokenOwner(user.User.Sid)
+}
+
+func setTokenOwner(sid *windows.SID) error {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_DEFAULT, &token); err != nil {
+		return err
+	}
+	defer token.Close()
+	owner := struct{ sid *windows.SID }{sid}
 	return windows.SetTokenInformation(token, windows.TokenOwner, (*byte)(unsafe.Pointer(&owner)), uint32(unsafe.Sizeof(owner)))
 }
