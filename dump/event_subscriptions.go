@@ -51,19 +51,29 @@ type EventSubscriptions struct {
 
 // eventSourceKind returns the type a subscription names to select objects of the
 // kind, or "" for an unsupported kind. A constant is written through its value
-// manager. Reports, data processors and journals raise events only in the manager.
+// manager. The kinds listed last raise events only in the manager.
 func eventSourceKind(kind string) string {
 	switch kind {
 	case "Document", "Catalog", "ExchangePlan", "ChartOfAccounts", "ChartOfCharacteristicTypes", "ChartOfCalculationTypes", "BusinessProcess", "Task":
 		return kind + "Object"
-	case "InformationRegister", "AccumulationRegister", "AccountingRegister", "CalculationRegister", "Sequence":
+	case "InformationRegister", "AccumulationRegister", "AccountingRegister", "CalculationRegister", "Recalculation", "Sequence":
 		return kind + "RecordSet"
 	case "Constant":
 		return kind + "ValueManager"
-	case "Report", "DataProcessor", "DocumentJournal":
+	case "Report", "DataProcessor", "DocumentJournal", "Enum", "FilterCriterion", "SettingsStorage":
 		return kind + "Manager"
 	}
 	return ""
+}
+
+// eventSourceName reports whether name can identify an object of the kind. Only a
+// recalculation is nested, and its types carry the calculation register as well.
+func eventSourceName(kind, name string) bool {
+	if kind == "Recalculation" {
+		register, recalculation, _ := strings.Cut(name, ".")
+		return summaryIdentifier(NFC(register)) && summaryIdentifier(NFC(recalculation))
+	}
+	return summaryIdentifier(NFC(name))
 }
 
 // ReadEventSubscriptions finds subscriptions in the selected XML root without opening a code index or a live connection.
@@ -73,6 +83,15 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 		return result, err
 	}
 	sel.Name = NFC(sel.Name)
+	recalculation := ""
+	switch strings.ToLower(NFC(sel.ObjectType)) {
+	case "recalculation", "перерасчет", "перерасчёт":
+		if !eventSourceName("Recalculation", sel.Name) {
+			return result, errors.New("для перерасчёта передайте name в виде РегистрРасчета.Перерасчет")
+		}
+		sel.Name, recalculation, _ = strings.Cut(sel.Name, ".")
+		sel.ObjectType = "CalculationRegister"
+	}
 	if !summaryIdentifier(sel.Name) {
 		return result, errors.New("передайте name с именем объекта метаданных из выгрузки")
 	}
@@ -149,7 +168,7 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 		return result, errors.New("неподдерживаемый вид объекта для поиска подписок")
 	}
 	search := eventSourceSearch{
-		root: root, prefix: filepath.Join(prefix, "."), targetType: eventSourceKind(targetKind), targetName: targetName,
+		root: root, prefix: filepath.Join(prefix, "."),
 		directories: map[string][]os.DirEntry{}, definitions: definitions,
 		active: map[string]bool{}, resolved: map[string]eventTypeResolution{}, edges: map[string][]string{},
 	}
@@ -157,8 +176,24 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 	if err != nil {
 		return result, err
 	}
+	selected := target.child("Properties").value("Name")
+	if recalculation != "" {
+		nested := target.child("ChildObjects")
+		i := -1
+		if nested != nil {
+			i = slices.IndexFunc(nested.children, func(entry *summaryXML) bool {
+				return entry.name == "Recalculation" && SameName(strings.TrimSpace(entry.text), recalculation)
+			})
+		}
+		if i < 0 {
+			return result, fmt.Errorf("%s: перерасчёт с указанным именем не объявлен", targetSource.Path)
+		}
+		recalculation = "." + strings.TrimSpace(nested.children[i].text)
+		targetKind = "Recalculation"
+	}
+	search.targetType, search.targetName = eventSourceKind(targetKind), targetName+recalculation
 	result = EventSubscriptions{
-		Selection:     EventSubscriptionSelection{Name: target.child("Properties").value("Name"), ObjectType: targetKind},
+		Selection:     EventSubscriptionSelection{Name: selected + recalculation, ObjectType: targetKind},
 		Sources:       []MetadataSource{configSource, targetSource},
 		Subscriptions: []EventSubscription{},
 	}
@@ -388,7 +423,7 @@ func (s *eventSourceSearch) resolve(ctx context.Context, token string) (eventSou
 				continue
 			}
 			sourceKind := eventSourceKind(base)
-			if sourceKind != "" && (sourceKind == kind || suffix == "Manager") && (!named || summaryIdentifier(NFC(name))) {
+			if sourceKind != "" && (sourceKind == kind || suffix == "Manager") && (!named || eventSourceName(base, name)) {
 				if sourceKind == s.targetType {
 					terminal := 0
 					if suffix == "Manager" {
@@ -410,9 +445,8 @@ func (s *eventSourceSearch) resolve(ctx context.Context, token string) (eventSou
 			}
 		}
 		switch kind {
-		case "RecalculationRecord", "RecalculationRecordSet", "RecalculationManager":
-			register, recalculation, _ := strings.Cut(name, ".")
-			if !named || summaryIdentifier(NFC(register)) && summaryIdentifier(NFC(recalculation)) {
+		case "RecalculationRecord":
+			if !named || eventSourceName("Recalculation", name) {
 				return paths, nil
 			}
 		}

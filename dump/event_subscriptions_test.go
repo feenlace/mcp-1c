@@ -311,6 +311,73 @@ func TestEventSubscriptionsConstantsAndManagers(t *testing.T) {
 	}
 }
 
+// The sources are spelled as Configurator 8.3.24 writes them to the dump.
+func TestEventSubscriptionsRecalculationsAndServiceManagers(t *testing.T) {
+	root := t.TempDir()
+	register := strings.Replace(eventObjectXML("CalculationRegister", "Accruals", ""), "</CalculationRegister>",
+		"<ChildObjects><Recalculation>Again</Recalculation><Recalculation>Later</Recalculation></ChildObjects></CalculationRegister>", 1)
+	for path, xml := range map[string]string{
+		"Configuration.xml": eventConfigXML(`
+			<CalculationRegister>Accruals</CalculationRegister><CalculationRegister>Again</CalculationRegister>
+			<Enum>Kinds</Enum><FilterCriterion>ByGoods</FilterCriterion><SettingsStorage>Store</SettingsStorage>
+			<EventSubscription>All</EventSubscription><EventSubscription>One</EventSubscription><EventSubscription>Other</EventSubscription><EventSubscription>Register</EventSubscription>`),
+		"CalculationRegisters/Accruals.xml": register,
+		"CalculationRegisters/Again.xml":    eventObjectXML("CalculationRegister", "Again", ""),
+		"Enums/Kinds.xml":                   eventObjectXML("Enum", "Kinds", ""),
+		"FilterCriteria/ByGoods.xml":        eventObjectXML("FilterCriterion", "ByGoods", ""),
+		"SettingsStorages/Store.xml":        eventObjectXML("SettingsStorage", "Store", ""),
+		"EventSubscriptions/All.xml":        eventSubXML("All", `<v8:TypeSet>cfg:RecalculationRecordSet</v8:TypeSet><v8:Type>cfg:EnumManager</v8:Type><v8:Type>cfg:SettingsStorageManager</v8:Type>`),
+		"EventSubscriptions/One.xml":        eventSubXML("One", `<v8:Type>cfg:RecalculationRecordSet.Accruals.Again</v8:Type><v8:Type>cfg:EnumManager.Kinds</v8:Type><v8:Type>cfg:FilterCriterionManager.ByGoods</v8:Type><v8:Type>cfg:SettingsStorageManager.Store</v8:Type>`),
+		"EventSubscriptions/Other.xml":      eventSubXML("Other", `<v8:Type>cfg:RecalculationRecordSet.Accruals.Later</v8:Type><v8:Type>cfg:RecalculationRecordSet.Again.Again</v8:Type><v8:Type>cfg:EnumManager.Store</v8:Type><v8:Type>cfg:FilterCriterionManager.Kinds</v8:Type><v8:Type>cfg:SettingsStorageManager.ByGoods</v8:Type>`),
+		"EventSubscriptions/Register.xml":   eventSubXML("Register", `<v8:Type>cfg:CalculationRegisterRecordSet.Accruals</v8:Type>`),
+	} {
+		writeSummarySelectionXML(t, root, path, xml)
+	}
+	match := func(kind, token string) []EventSubscriptionMatch {
+		return []EventSubscriptionMatch{{Kind: kind, Path: []string{token}}}
+	}
+	for _, tc := range []struct {
+		selection, selected EventSubscriptionSelection
+		want                map[string][]EventSubscriptionMatch
+	}{
+		{EventSubscriptionSelection{Name: "accruals.again", ObjectType: "Перерасчет"}, EventSubscriptionSelection{Name: "Accruals.Again", ObjectType: "Recalculation"}, map[string][]EventSubscriptionMatch{
+			"All": match("type_set", "cfg:RecalculationRecordSet"), "One": match("direct", "cfg:RecalculationRecordSet.Accruals.Again"),
+		}},
+		{EventSubscriptionSelection{Name: "Accruals"}, EventSubscriptionSelection{Name: "Accruals", ObjectType: "CalculationRegister"}, map[string][]EventSubscriptionMatch{
+			"Register": match("direct", "cfg:CalculationRegisterRecordSet.Accruals"),
+		}},
+		{EventSubscriptionSelection{Name: "Kinds", ObjectType: "Перечисление"}, EventSubscriptionSelection{Name: "Kinds", ObjectType: "Enum"}, map[string][]EventSubscriptionMatch{
+			"All": match("manager_type_set", "cfg:EnumManager"), "One": match("manager", "cfg:EnumManager.Kinds"),
+		}},
+		{EventSubscriptionSelection{Name: "ByGoods", ObjectType: "КритерийОтбора"}, EventSubscriptionSelection{Name: "ByGoods", ObjectType: "FilterCriterion"}, map[string][]EventSubscriptionMatch{
+			"One": match("manager", "cfg:FilterCriterionManager.ByGoods"),
+		}},
+		{EventSubscriptionSelection{Name: "Store", ObjectType: "ХранилищеНастроек"}, EventSubscriptionSelection{Name: "Store", ObjectType: "SettingsStorage"}, map[string][]EventSubscriptionMatch{
+			"All": match("manager_type_set", "cfg:SettingsStorageManager"), "One": match("manager", "cfg:SettingsStorageManager.Store"),
+		}},
+	} {
+		got, err := ReadEventSubscriptions(t.Context(), root, tc.selection)
+		if err != nil || !got.Complete || got.Count != len(tc.want) || got.Selection != tc.selected {
+			t.Errorf("%+v: %+v, error %v", tc.selection, got, err)
+			continue
+		}
+		for _, sub := range got.Subscriptions {
+			if !reflect.DeepEqual(sub.Matches, tc.want[sub.Name]) {
+				t.Errorf("%+v, %s: matches %+v, want %+v", tc.selection, sub.Name, sub.Matches, tc.want[sub.Name])
+			}
+		}
+	}
+	for name, want := range map[string]string{
+		"Again":            "РегистрРасчета.Перерасчет",
+		"Accruals.Missing": "перерасчёт с указанным именем не объявлен",
+		"Missing.Again":    "не объявлен в Configuration.xml",
+	} {
+		if _, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: name, ObjectType: "Recalculation"}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error %v, want %q", name, err, want)
+		}
+	}
+}
+
 func TestEventSubscriptionsPartial(t *testing.T) {
 	root := t.TempDir()
 	const match = "<v8:Type>cfg:DocumentObject.Orders</v8:Type>"
