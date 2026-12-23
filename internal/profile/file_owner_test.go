@@ -142,12 +142,17 @@ func TestInterruptedMigrationIsRolledBack(t *testing.T) {
 // Without a directory prepared by the parent the child stops before it opens a profile.
 func TestInterruptedMigrationNeedsItsOwnDirectory(t *testing.T) {
 	settingsHome(t)
-	for _, home := range []string{"1", t.TempDir()} {
+	unmarked := t.TempDir()
+	for _, home := range []string{"1", unmarked} {
 		if out, code := interruptedChild(t, "TestInterruptedMigrationIsRolledBack", home); code == interruptedExit {
 			t.Errorf("%q: the child interrupted a migration\n%s", home, out)
 		}
 		if _, err := Directory(false); !errors.Is(err, ErrMissing) {
 			t.Errorf("%q: the child created a profile: %v", home, err)
 		}
+	}
+	useSettingsHome(t, unmarked)
+	if _, err := Directory(false); !errors.Is(err, ErrMissing) {
+		t.Errorf("unmarked directory: the child created a profile: %v", err)
 	}
 }
