@@ -37,7 +37,7 @@ func (id generationDirectoryID) hasKnownFileID() bool {
 func renameGenerationForRemoval(source, destination string, retry bool) (bool, error) {
 	if !retry {
 		err := os.Rename(source, destination)
-		return err == nil, err
+		return err == nil, removalSourceError(source, destination, err)
 	}
 
 	sourcePath, identityErr := generationWindowsPath(source)
@@ -48,17 +48,22 @@ func renameGenerationForRemoval(source, destination string, retry bool) (bool, e
 		if identityErr == nil {
 			defer windows.CloseHandle(saved)
 			original, identityErr = generationDirectoryIdentity(saved)
+		} else if errors.Is(identityErr, os.ErrNotExist) {
+			identityErr = errGenerationVacant
 		}
 	}
 
 	err := os.Rename(source, destination)
 	cause := generationClaimBusyCode(err)
 	if cause == 0 {
-		return err == nil, err
+		return err == nil, removalSourceError(source, destination, err)
 	}
 	slog.Info("reindex: Windows removal claim is busy",
 		"gen", filepath.Base(source), "stage", "rename", "errno", uint32(cause))
 	if identityErr != nil {
+		if identityErr == errGenerationVacant {
+			return false, removalSourceError(source, destination, os.ErrNotExist)
+		}
 		return false, fmt.Errorf("generation directory identity unavailable: %v: %w", identityErr, err)
 	}
 
@@ -75,6 +80,9 @@ func renameGenerationForRemoval(source, destination string, retry bool) (bool, e
 			return false, fmt.Errorf("removal destination is not available: %w", statErr)
 		}
 		if checkErr := checkGenerationDirectory(&sourcePath[0], original); checkErr != nil {
+			if checkErr == errGenerationVacant {
+				checkErr = removalSourceError(source, destination, os.ErrNotExist)
+			}
 			return false, checkErr
 		}
 		if allowed, checkErr := canClaimGenerationForRemoval(source); checkErr != nil || !allowed {
@@ -84,10 +92,54 @@ func renameGenerationForRemoval(source, destination string, retry bool) (bool, e
 		var busy bool
 		busy, err = renameGenerationDirectory(&sourcePath[0], target, original)
 		if !busy {
+			if err == errGenerationVacant {
+				err = removalSourceError(source, destination, os.ErrNotExist)
+			}
 			return err == nil, err
 		}
 	}
 	return false, err
+}
+
+func removalSourceError(source, destination string, err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		if vacancy := generationVacant(source, destination); vacancy != nil {
+			return vacancy
+		}
+	}
+	return err
+}
+
+func moveAbandonedGeneration(source, destination string, observed os.FileInfo) (bool, error) {
+	sourcePath, err := generationWindowsPath(source)
+	if err != nil {
+		return false, err
+	}
+	h, err := openGenerationDirectory(&sourcePath[0], windows.FILE_READ_ATTRIBUTES, generationFullShare)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	file := os.NewFile(uintptr(h), source)
+	info, statErr := file.Stat()
+	id, identityErr := generationDirectoryIdentity(h)
+	if err := errors.Join(statErr, identityErr, file.Close()); err != nil {
+		return false, err
+	}
+	if !os.SameFile(observed, info) {
+		return false, nil
+	}
+	target, err := generationWindowsPath(destination)
+	if err != nil {
+		return false, err
+	}
+	_, err = renameGenerationDirectory(&sourcePath[0], target, id)
+	if err == errGenerationVacant {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func generationClaimBusyCode(err error) windows.Errno {
@@ -128,6 +180,9 @@ func generationDirectoryIdentity(handle windows.Handle) (generationDirectoryID, 
 
 func checkGenerationDirectory(path *uint16, original generationDirectoryID) error {
 	handle, err := openGenerationDirectory(path, windows.FILE_READ_ATTRIBUTES, generationFullShare)
+	if errors.Is(err, os.ErrNotExist) {
+		return errGenerationVacant
+	}
 	if err != nil {
 		return fmt.Errorf("opening generation directory to check its identity: %w", err)
 	}
@@ -149,6 +204,9 @@ func matchGenerationDirectory(handle windows.Handle, original generationDirector
 func renameGenerationDirectory(source *uint16, target []uint16, original generationDirectoryID) (bool, error) {
 	// Exclude other DELETE opens until this single attempt finishes.
 	handle, err := openGenerationDirectory(source, windows.FILE_READ_ATTRIBUTES|windows.DELETE, generationReadShare)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, errGenerationVacant
+	}
 	if err != nil {
 		return generationClaimBusyCode(err) != 0, fmt.Errorf("opening generation removal handle: %w", err)
 	}

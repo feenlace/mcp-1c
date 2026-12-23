@@ -673,7 +673,7 @@ func TestFlatAdoptionAndIncrementalMutationRequireAdmittedManifest(t *testing.T)
 					t.Fatal(err)
 				}
 			}
-			if _, _, err := adoptFlatShards(cpath, input.sig, dirs, admitted, noClaim); err == nil ||
+			if _, _, err := adoptFlatShards(cpath, input, dirs, admitted, noClaim); err == nil ||
 				GenerationReady(root, cache, input.sig) || !sameSnapshot(snapshotShardTree(t, dirs), before) {
 				t.Fatalf("adoption touched shards after losing the admitted stamp: %v", err)
 			}
@@ -794,14 +794,14 @@ func TestFlatMigrationIncompleteRollbackStopsStartup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	originalMove, originalBuild := moveFlatCacheEntry, buildFullGeneration
-	defer func() { moveFlatCacheEntry, buildFullGeneration = originalMove, originalBuild }()
+	originalMove, originalBuild := moveGenerationIntoPlace, buildFullGeneration
+	defer func() { moveGenerationIntoPlace, buildFullGeneration = originalMove, originalBuild }()
 	buildFullGeneration = func(IndexOptions, generationInput, string, string) (*generationCertificate, error) {
 		t.Fatal("terminal rollback must not reach the common producer")
 		return nil, nil
 	}
 	var staged string
-	moveFlatCacheEntry = func(source, dest string) error {
+	moveGenerationIntoPlace = func(source, dest string) error {
 		if dest == target {
 			staged = source
 			if err := os.Mkdir(flatShard, 0o755); err != nil {
@@ -828,8 +828,11 @@ func TestFlatMigrationIncompleteRollbackStopsStartup(t *testing.T) {
 	if filepath.Dir(staged) != filepath.Dir(cpath) {
 		t.Fatal("unstored flat entries are in a live cache cleanup scope")
 	}
-	if !strings.Contains(err.Error(), staged) || !maps.Equal(snapshotFlatMigrationTree(t, filepath.Join(staged, "shard_0")), before) {
-		t.Fatal("terminal error did not preserve the path and original shard bytes")
+	if rollbackErr.stage != staged || !strings.Contains(err.Error(), staged) {
+		t.Fatalf("terminal error did not preserve the staging path: %v", err)
+	}
+	if !maps.Equal(snapshotFlatMigrationTree(t, filepath.Join(staged, "shard_0")), before) {
+		t.Fatal("terminal error did not preserve the original shard bytes")
 	}
 	if _, err := os.Stat(manifestPath(cpath)); !os.IsNotExist(err) {
 		t.Fatalf("partial flat cache was given an admission manifest: %v", err)
@@ -887,15 +890,21 @@ func TestFlatMigrationRestoredOrNotStartedFallsBackOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			move, moveEmpty, build := moveFlatCacheEntry, moveEmptyMigrationStage, buildFullGeneration
-			defer func() { moveFlatCacheEntry, moveEmptyMigrationStage, buildFullGeneration = move, moveEmpty, build }()
+			move, moveEmpty, publish, build := moveFlatCacheEntry, moveEmptyMigrationStage, moveGenerationIntoPlace, buildFullGeneration
+			defer func() {
+				moveFlatCacheEntry, moveEmptyMigrationStage, moveGenerationIntoPlace, buildFullGeneration = move, moveEmpty, publish, build
+			}()
 			moves, builds := 0, 0
 			moveFlatCacheEntry = func(source, dest string) error {
 				moves++
-				if dest == target {
+				return move(source, dest)
+			}
+			moveGenerationIntoPlace = func(source, dest string) error {
+				if dest == target && strings.HasPrefix(filepath.Base(source), flatMigrationPrefix) {
+					moves++
 					return &os.LinkError{Op: "rename", Old: source, New: dest, Err: os.ErrPermission}
 				}
-				return move(source, dest)
+				return publish(source, dest)
 			}
 			if name == "staging refusal before moves" {
 				moveEmptyMigrationStage = func(source, dest string) error {
@@ -950,14 +959,14 @@ func TestFlatMigrationOccupiedManifestIsPreserved(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			origMove, origBuild := moveFlatCacheEntry, buildFullGeneration
-			defer func() { moveFlatCacheEntry, buildFullGeneration = origMove, origBuild }()
+			origMove, origBuild := moveGenerationIntoPlace, buildFullGeneration
+			defer func() { moveGenerationIntoPlace, buildFullGeneration = origMove, origBuild }()
 			buildFullGeneration = func(IndexOptions, generationInput, string, string) (*generationCertificate, error) {
 				t.Fatal("incomplete restoration reached the full builder")
 				return nil, nil
 			}
 			const competing = "replacement created by the other fixture writer"
-			moveFlatCacheEntry = func(src, dst string) error {
+			moveGenerationIntoPlace = func(src, dst string) error {
 				if dst == target {
 					if err := os.WriteFile(manifestPath(cpath), []byte(competing), 0o644); err != nil {
 						t.Fatal(err)
@@ -1112,5 +1121,114 @@ func TestFlatMigrationInterruptionRetainsFilesAcrossCleanup(t *testing.T) {
 	separate := openReloadableIndex(t, dir, t.TempDir())
 	if s, r, e := countAllModes(t, separate, "FlatCrashRetainedMarker"); s != 1 || r != 1 || e != 1 {
 		t.Fatalf("the separate cache did not serve the source dump: %d/%d/%d", s, r, e)
+	}
+}
+
+func TestFlatMigrationRestoresWhenGenerationArenaWaitStops(t *testing.T) {
+	for _, stage := range []string{"cancel", "timeout", "root-change"} {
+		t.Run(stage, func(t *testing.T) {
+			parent, cache := t.TempDir(), t.TempDir()
+			dir := filepath.Join(parent, "dump")
+			migWriteModule(t, dir, "CommonModules/Original/Ext/Module.bsl", "// FlatWaitMarker\n")
+			if err := BuildCache(dir, cache, false); err != nil {
+				t.Fatal(err)
+			}
+			opts := IndexOptions{}
+			probe, err := opts.inspectDumpSource(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer probe.root.Close()
+			cpath := migCachePath(t, dir, cache)
+			genDir := generationDir(cpath, mustGenSig(t, dir))
+			flat := filepath.Join(cpath, "shard_0")
+			before := snapshotFlatMigrationTree(t, flat)
+			stamped, err := os.ReadFile(manifestPath(cpath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gensDir := filepath.Dir(genDir)
+			if err := os.MkdirAll(gensDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := lockGenerationArena(t.Context(), gensDir, &generationWait{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reached := make(chan struct{})
+			var once sync.Once
+			decision, build := beforeGenerationDecision, buildFullGeneration
+			defer func() { beforeGenerationDecision, buildFullGeneration = decision, build }()
+			beforeGenerationDecision = func(stage, _ string) {
+				if stage == "lock-busy" {
+					once.Do(func() { close(reached) })
+				}
+			}
+			buildFullGeneration = func(IndexOptions, generationInput, string, string) (*generationCertificate, error) {
+				t.Error("migration lock outcome started another build")
+				return nil, errors.New("unexpected fallback")
+			}
+			done := make(chan error, 1)
+			go func() {
+				gen, err := opts.prepareServeGeneration(ctx, dir, cache, false, nil, probe)
+				gen.Release()
+				done <- err
+			}()
+			select {
+			case <-reached:
+			case err := <-done:
+				t.Fatalf("migration did not contend for publication: %v", err)
+			}
+			_, staged := os.Stat(manifestPath(cpath))
+			want := errGenerationWait
+			var setupErr error
+			switch stage {
+			case "cancel":
+				want = context.Canceled
+				cancel()
+			case "root-change":
+				want = ErrDumpSourceChanged
+				_ = probe.root.Close()
+				setupErr = os.Rename(dir, filepath.Join(parent, "original"))
+				if setupErr == nil {
+					setupErr = os.Mkdir(dir, 0o700)
+				}
+				_ = lock.Close()
+			}
+			err = <-done
+			if setupErr != nil || !os.IsNotExist(staged) || !errors.Is(err, want) {
+				t.Fatalf("migration publication: setup=%v manifest while waiting=%v result=%v want=%v", setupErr, staged, err, want)
+			}
+			if stage == "root-change" {
+				var sourceErr generationSourceError
+				if !errors.As(err, &sourceErr) {
+					t.Fatalf("source change did not retain its classification: %v", err)
+				}
+			}
+			restored, err := os.ReadFile(manifestPath(cpath))
+			if err != nil || string(restored) != string(stamped) || !maps.Equal(snapshotFlatMigrationTree(t, flat), before) {
+				t.Fatalf("original flat cache not restored: %v", err)
+			}
+			if _, err := os.Lstat(genDir); !os.IsNotExist(err) {
+				t.Fatalf("unexpected generation after stopped migration: %v", err)
+			}
+			_ = lock.Close()
+			if stage == "root-change" {
+				if err := os.Remove(dir); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(filepath.Join(parent, "original"), dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gen, err := opts.PrepareServeGeneration(t.Context(), dir, cache, false)
+			defer gen.Release()
+			if err != nil || gen.cacheUse != CacheReused {
+				t.Fatalf("flat cache could not be adopted after contention: %v", err)
+			}
+		})
 	}
 }

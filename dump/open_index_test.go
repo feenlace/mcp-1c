@@ -398,7 +398,7 @@ func TestPrepareDumpCacheCancellationAtPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			genDir := generationDir(first.CachePath, mustGenSig(t, dir))
-			old, err := os.Stat(readySentinelPath(genDir))
+			old, err := generationReadyInfo(genDir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -419,7 +419,7 @@ func TestPrepareDumpCacheCancellationAtPublication(t *testing.T) {
 			} else if !errors.Is(err, context.Canceled) || rep.Disposition != "" {
 				t.Fatalf("canceled force = %+v, error = %v", rep, err)
 			}
-			current, err := os.Stat(readySentinelPath(genDir))
+			current, err := generationReadyInfo(genDir)
 			if err != nil || os.SameFile(old, current) == tt.published {
 				t.Fatalf("unexpected previous generation state after cancellation: %v", err)
 			}
