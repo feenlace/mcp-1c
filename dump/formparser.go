@@ -182,7 +182,9 @@ type FormElementInfo struct {
 	// Events lists this element's own direct <Events> handlers (e.g. an
 	// InputField's OnChange, a Table's OnActivateRow). Handlers belonging
 	// to nested ChildItems are attached to their own elements, not propagated
-	// up - each element keeps only its direct events.
+	// up - each element keeps only its direct events. The handlers of the
+	// element's extended tooltip, which is not an element of its own, are here
+	// too, with the event name prefixed: "ExtendedTooltip.URLProcessing".
 	Events []FormHandlerInfo
 }
 
@@ -1010,7 +1012,10 @@ func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int, 
 					// Element-level <Events> belong to this element only.
 					// Nested ChildItems will keep their own <Events> attached
 					// to their own elements via the same code path.
-					elem.Events = parseEventsSection(decoder, depth)
+					// Appended: <ExtendedTooltip> precedes <Events> in the file.
+					elem.Events = append(elem.Events, parseEventsSection(decoder, depth)...)
+				case local == "ExtendedTooltip":
+					elem.Events = append(elem.Events, parseTooltipEvents(decoder, depth)...)
 				case local == "ChildItems":
 					nested = append(nested, parseChildItemsRecursive(decoder, depth, lang)...)
 				case isTransparentContainerTag(local):
@@ -1405,6 +1410,40 @@ func parseEventsSection(decoder *xml.Decoder, depth *int) []FormHandlerInfo {
 		case xml.EndElement:
 			*depth--
 			if *depth < sectionDepth {
+				return handlers
+			}
+		}
+	}
+}
+
+// parseTooltipEvents reads an <ExtendedTooltip> and returns only its own
+// events, prefixed with the tag so they differ from the same events of the
+// element the tooltip belongs to.
+func parseTooltipEvents(decoder *xml.Decoder, depth *int) []FormHandlerInfo {
+	var handlers []FormHandlerInfo
+	tooltipDepth := *depth
+
+	for {
+		tok, err := decoder.Token()
+		if err != nil {
+			return handlers
+		}
+
+		switch t := tok.(type) {
+		case xml.StartElement:
+			*depth++
+			if t.Name.Local == "Events" {
+				for _, h := range parseEventsSection(decoder, depth) {
+					h.Event = "ExtendedTooltip." + h.Event
+					handlers = append(handlers, h)
+				}
+			} else {
+				skipElement(decoder, depth)
+			}
+
+		case xml.EndElement:
+			*depth--
+			if *depth < tooltipDepth {
 				return handlers
 			}
 		}
