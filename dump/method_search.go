@@ -21,6 +21,7 @@ const MaxMethodTermLength = 256
 type MethodTerms struct {
 	original []string
 	lower    []string
+	composed []string // lower in NFC, looked for beside it
 }
 
 func PrepareMethodTerms(raw []string) (MethodTerms, error) {
@@ -33,9 +34,14 @@ func PrepareMethodTerms(raw []string) (MethodTerms, error) {
 			return MethodTerms{}, fmt.Errorf("terms: каждый признак должен содержать от 1 до %d символов, без перевода строки и состоять не только из пробелов", MaxMethodTermLength)
 		}
 		lower := strings.ToLower(term)
-		if !slices.Contains(terms.lower, lower) {
+		composed := NFC(lower)
+		if i := slices.Index(terms.composed, composed); i < 0 {
 			terms.original = append(terms.original, term)
 			terms.lower = append(terms.lower, lower)
+			terms.composed = append(terms.composed, composed)
+		} else if terms.lower[i] == composed {
+			// The same word spelled with two runes: keep that spelling too.
+			terms.lower[i] = lower
 		}
 	}
 	if terms.Count() < 2 {
@@ -61,7 +67,8 @@ func (t MethodTerms) matchLine(line string, mask uint16) uint16 {
 	}
 	lower := strings.ToLower(line)
 	for i, term := range t.lower {
-		if mask&(1<<i) == 0 && strings.Contains(lower, term) {
+		composed := t.composed[i]
+		if mask&(1<<i) == 0 && (strings.Contains(lower, term) || composed != term && strings.Contains(lower, composed)) {
 			mask |= 1 << i
 		}
 	}
