@@ -243,7 +243,7 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 	}
 	// The same marker classifyManifest uses. An extension dump holds no base subscriptions.
 	if props := conf.child("Properties"); props.value("ObjectBelonging") == "Adopted" {
-		advice := "Объект объявлен только в расширении. Подписки на весь его вид проверьте в выгрузке основной конфигурации отдельно, по другому объекту того же вида."
+		advice := "Объект объявлен только в расширении. Подписки на весь его вид проверьте в основной конфигурации отдельно. Если там есть другой объект того же вида, выполните поиск по нему."
 		if target.child("Properties").value("ObjectBelonging") == "Adopted" {
 			advice = "Повторите вызов на выгрузке основной конфигурации: там могут быть подписки на этот объект и на весь его вид."
 			if recalculation != "" {

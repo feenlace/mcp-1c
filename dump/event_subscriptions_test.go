@@ -74,9 +74,9 @@ func TestEventSubscriptionsExtensionDumpOmitsBase(t *testing.T) {
 		advice                        string
 	}{
 		{"base", "", base, "", ""},
-		{"own object", "", extension, "", "по другому объекту того же вида"},
+		{"own object", "", extension, "", "Подписки на весь его вид проверьте в основной конфигурации отдельно. Если там есть другой объект того же вида, выполните поиск по нему"},
 		{"adopted object", "", extension, "<ObjectBelonging>Adopted</ObjectBelonging>", "Повторите вызов на выгрузке основной конфигурации"},
-		{"wrapped extension", "Wrapped", extension, "", "по другому объекту того же вида"},
+		{"wrapped extension", "Wrapped", extension, "", "Подписки на весь его вид проверьте в основной конфигурации отдельно. Если там есть другой объект того же вида, выполните поиск по нему"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			root := t.TempDir()
