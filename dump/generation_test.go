@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1299,8 +1300,9 @@ func TestGenerationCheckTimeSurvivesDelayedServeOpen(t *testing.T) {
 	observeGenerationForVerification = func(opts IndexOptions, ctx context.Context, path string) (generationInput, error) {
 		input, err := original(opts, ctx, path)
 		verified = input.checkTime()
-		// A coarse clock can give the beginning and the completion the same time.
-		if err == nil && (input.checkedAt == nil || verified.Before(input.observedAt)) {
+		// The coarse Windows clock can give the beginning and the completion the same time.
+		completed := verified.After(input.observedAt) || runtime.GOOS == "windows" && input.checkedAt != nil && verified.Equal(input.observedAt)
+		if err == nil && !completed {
 			t.Error("source verification recorded its beginning instead of its completion")
 		}
 		return input, err
