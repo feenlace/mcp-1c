@@ -11,6 +11,8 @@ import (
 
 func createDirectory(path string) error { return os.Mkdir(path, 0700) }
 
+func ownNewFiles() error { return nil }
+
 func checkPrivate(path string, directory bool) error {
 	info, err := os.Lstat(path)
 	if err != nil {

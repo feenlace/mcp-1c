@@ -2,6 +2,7 @@ package profile
 
 import (
 	"os"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -24,6 +25,45 @@ func createDirectory(path string) error {
 	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
 	sa.Length = uint32(unsafe.Sizeof(*sa))
 	return windows.CreateDirectory(name, sa)
+}
+
+// ownNewFiles makes the user the owner of the files this process creates from now on.
+// An elevated token otherwise gives them to Administrators, and checkPrivate refuses
+// them on the next open. The setting belongs to the whole process because SQLite
+// creates and deletes -journal, -wal and -shm by itself, whenever it needs them.
+func ownNewFiles() error {
+	owned, err := newFilesBelongToUser()
+	if err != nil || owned {
+		return err
+	}
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_ADJUST_DEFAULT, &token); err != nil {
+		return err
+	}
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	owner := struct{ sid *windows.SID }{user.User.Sid} // TOKEN_OWNER
+	err = windows.SetTokenInformation(token, windows.TokenOwner, (*byte)(unsafe.Pointer(&owner)), uint32(unsafe.Sizeof(owner)))
+	runtime.KeepAlive(user)
+	return err
+}
+
+func newFilesBelongToUser() (bool, error) {
+	token := windows.GetCurrentProcessToken()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return false, err
+	}
+	var buffer [128]uintptr
+	size := uint32(unsafe.Sizeof(buffer))
+	if err := windows.GetTokenInformation(token, windows.TokenOwner, (*byte)(unsafe.Pointer(&buffer[0])), size, &size); err != nil {
+		return false, err
+	}
+	owner := *(**windows.SID)(unsafe.Pointer(&buffer[0]))
+	return owner != nil && owner.Equals(user.User.Sid), nil
 }
 
 func checkPrivate(path string, directory bool) error {

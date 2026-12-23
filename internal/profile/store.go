@@ -127,6 +127,9 @@ func open(ctx context.Context, editor, unchanged bool) (*Store, error) {
 
 func openDirectory(ctx context.Context, dir string, editor, unchanged bool) (*Store, error) {
 	path := filepath.Join(dir, databaseName)
+	if err := ownNewFiles(); err != nil {
+		return nil, errDatabase
+	}
 	if editor && !unchanged {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err == nil {
