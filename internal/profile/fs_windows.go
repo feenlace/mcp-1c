@@ -2,6 +2,7 @@ package profile
 
 import (
 	"os"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -26,54 +27,28 @@ func createDirectory(path string) error {
 	return windows.CreateDirectory(name, sa)
 }
 
-// createPrivateFile names the user as the owner. An elevated token otherwise gives
-// new files to Administrators, and checkPrivate refuses them on the next open.
-func createPrivateFile(path string) (*os.File, error) {
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return nil, err
-	}
-	sid := user.User.Sid.String()
-	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;FA;;;" + sid + ")")
-	if err != nil {
-		return nil, err
-	}
-	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
-	sa.Length = uint32(unsafe.Sizeof(*sa))
-	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, sa,
-		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "create", Path: path, Err: err}
-	}
-	return os.NewFile(uintptr(h), path), nil
-}
-
-// prepareCompanions creates the WAL files before SQLite does when SQLite's own files
-// would belong to Administrators. SQLite treats an empty WAL as absent and truncates
-// the shared memory file on first use. Existing files are left to checkCompanions.
-func prepareCompanions(database string) error {
+// ownNewFiles makes the user the owner of the files this process creates from now on.
+// An elevated token otherwise gives them to Administrators, and checkPrivate refuses
+// them on the next open. The setting belongs to the whole process because SQLite
+// creates and deletes -journal, -wal and -shm by itself, whenever it needs them.
+func ownNewFiles() error {
 	owned, err := newFilesBelongToUser()
 	if err != nil || owned {
 		return err
 	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		f, err := createPrivateFile(database + suffix)
-		if os.IsExist(err) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if err := f.Close(); err != nil {
-			return err
-		}
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_ADJUST_DEFAULT, &token); err != nil {
+		return err
 	}
-	return nil
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	owner := struct{ sid *windows.SID }{user.User.Sid} // TOKEN_OWNER
+	err = windows.SetTokenInformation(token, windows.TokenOwner, (*byte)(unsafe.Pointer(&owner)), uint32(unsafe.Sizeof(owner)))
+	runtime.KeepAlive(user)
+	return err
 }
 
 func newFilesBelongToUser() (bool, error) {

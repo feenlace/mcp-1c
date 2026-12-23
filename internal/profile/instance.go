@@ -91,7 +91,10 @@ func LockInstallTarget(target string) (*os.File, error) {
 
 func lockFile(path string, tryLock func(*os.File) (bool, error)) (*os.File, *installLockFailure) {
 	stage := installLockCreateFile
-	f, err := createPrivateFile(path)
+	if err := ownNewFiles(); err != nil {
+		return nil, newInstallLockFailure(stage, err, errDatabase)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if os.IsExist(err) {
 		if err := checkPrivate(path, false); err != nil {
 			return nil, newInstallLockFailure(installLockCheckFile, err, errPrivate)

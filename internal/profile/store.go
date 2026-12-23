@@ -127,8 +127,11 @@ func open(ctx context.Context, editor, unchanged bool) (*Store, error) {
 
 func openDirectory(ctx context.Context, dir string, editor, unchanged bool) (*Store, error) {
 	path := filepath.Join(dir, databaseName)
+	if err := ownNewFiles(); err != nil {
+		return nil, errDatabase
+	}
 	if editor && !unchanged {
-		f, err := createPrivateFile(path)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err == nil {
 			if f.Close() != nil {
 				return nil, errDatabase
@@ -142,9 +145,6 @@ func openDirectory(ctx context.Context, dir string, editor, unchanged bool) (*St
 			return nil, ErrMissing
 		}
 		return nil, errPrivate
-	}
-	if err := prepareCompanions(path); err != nil {
-		return nil, errDatabase
 	}
 	if err := checkCompanions(path); err != nil {
 		return nil, err
@@ -230,13 +230,6 @@ func (s *Store) initialize(ctx context.Context, editor, unchanged bool) error {
 		}
 		if mode != "wal" {
 			return errDatabase
-		}
-		// SQLite opens the WAL files at the first read after the switch. Read now, so
-		// another window cannot delete them on close and leave SQLite to recreate them
-		// with the default owner (see prepareCompanions).
-		var objects int
-		if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&objects); err != nil {
-			return databaseError(err)
 		}
 	} else if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM sqlite_schema WHERE name='marketplace' AND type='table')`).Scan(&s.marketplace); err != nil {
