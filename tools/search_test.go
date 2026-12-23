@@ -892,7 +892,7 @@ func TestSearchCodeDescription_EnglishFilterNamesHold(t *testing.T) {
 			t.Errorf("the %s description no longer offers %s and %s; update this table with it", tt.param, tt.english, tt.russian)
 		}
 		english, russian := answer(tt.param, tt.english), answer(tt.param, tt.russian)
-		if english != russian || strings.Contains(russian, "Ничего не найдено") {
+		if english != russian || searchRenderedMatches(russian) == 0 {
 			t.Errorf("%s %s and %s are answered differently, or with nothing:\n%s\n--- %s:\n%s",
 				tt.param, tt.english, tt.russian, english, tt.russian, russian)
 		}
@@ -1241,6 +1241,33 @@ func TestSearchCodeFreshnessKeepsIndependentNotices(t *testing.T) {
 	}
 }
 
+// TestSearchCodeFiltersWithoutModules pins that filters selecting no module are
+// reported as such, and that a query without matches still says so. The all_of
+// mode is covered by TestSearchAllOfFiltersAndPartial.
+func TestSearchCodeFiltersWithoutModules(t *testing.T) {
+	dir := t.TempDir()
+	mkBSL(t, dir, "CommonModules/Job/Ext/Module.bsl", "Procedure Needle()\nEndProcedure")
+	mkBSL(t, dir, "Documents/Order/Ext/ObjectModule.bsl", "Procedure Other()\nEndProcedure")
+	eachIndexAndMode(t, dir, func(t *testing.T, index *dump.Index, mode string) {
+		for _, tc := range []struct{ category, module, namespace, query, want string }{
+			{"Докумнет", "", "", "Needle", noModulesForFiltersMessage},
+			{"", "МодульОбекта", "", "Needle", noModulesForFiltersMessage},
+			{"", "", "ext", "Needle", noExtensionModulesMessage},
+			{"Document", "", "ext", "Needle", noExtensionModulesMessage},
+			{"CommonModule", "ObjectModule", "", "Needle", noModulesForFiltersMessage},
+			{"Document", "", "", "Needle", "Ничего не найдено.\n"},
+			{"", "", "", "Absent", "Ничего не найдено.\n"},
+		} {
+			text := searchCodeText(t, index, map[string]any{
+				"query": tc.query, "mode": mode, "category": tc.category, "module": tc.module, "namespace": tc.namespace,
+			})
+			if !strings.Contains(text, tc.want) || strings.Contains(text, "Ничего не найдено") != strings.HasPrefix(tc.want, "Ничего не найдено") {
+				t.Errorf("%+v: got %s", tc, text)
+			}
+		}
+	})
+}
+
 func TestSearchCodePathWithoutModules(t *testing.T) {
 	dir := t.TempDir()
 	const path = "CommonModules/Job/Ext/Module.bsl"
@@ -1259,6 +1286,7 @@ func TestSearchCodePathWithoutModules(t *testing.T) {
 			{"Missing/", "Ничего не найдено.", "", "модули в индексе не найдены"},
 			{"commonmodules/Job/Ext/Module.bsl", "Needle", "", "модули в индексе не найдены"},
 			{path, "Needle", "Document", "модули в индексе не найдены"},
+			{"Missing/", "Needle", "", "Если выгрузку недавно обновили, после завершения выгрузки вызовите reload_dump"},
 			{path, "Absent", "", "Ничего не найдено"},
 			{path, "Needle", "CommonModule", "строк с совпадениями: 1"},
 			{"CommonModules/Job/", "Needle", "", "строк с совпадениями: 1"},
@@ -1274,6 +1302,9 @@ func TestSearchCodePathWithoutModules(t *testing.T) {
 			}
 			if !strings.Contains(text, tc.want) {
 				t.Errorf("%s %s: wanted %q, got %s", mode, tc.path, tc.want, text)
+			}
+			if n := strings.Count(text, "reload_dump"); n > 1 {
+				t.Errorf("%s %s: reload_dump is advised %d times: %s", mode, tc.path, n, text)
 			}
 		}
 	}

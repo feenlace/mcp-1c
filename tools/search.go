@@ -119,6 +119,15 @@ const emptyIndexMessage = "Индекс пуст: в каталоге, указ�
 	"1. Указан ли в --dump путь к каталогу выгрузки конфигурации.\n" +
 	"2. Выполнена ли сама выгрузка: Конфигуратор, Конфигурация -> Выгрузить конфигурацию в файлы."
 
+// noModulesForFiltersMessage replaces «Ничего не найдено» when the filters select
+// no module: the query was compared with nothing, so the answer is about the filters.
+const noModulesForFiltersMessage = "По выбранным фильтрам модули в индексе не найдены. " +
+	"Проверьте написание, регистр и сочетание фильтров category, module и namespace.\n"
+
+// noExtensionModulesMessage answers namespace=ext over an index without extension
+// modules, where no spelling of the other filters would help.
+const noExtensionModulesMessage = "В индексе нет модулей расширений. Уберите фильтр namespace.\n"
+
 type indexOpening struct {
 	waited time.Duration
 }
@@ -244,7 +253,7 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 		}
 		body := emptyIndexMessage
 		if stats.Total != 0 || !selection.Empty() {
-			page := searchPageOutput{limit: limit, offset: int(offset), filtered: path != "", freshness: freshness}
+			page := searchPageOutput{limit: limit, offset: int(offset), filtered: path != "", noExtensions: input.Namespace != "" && selection.NoExtensions(), freshness: freshness}
 			body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths, &page)
 			if mode != dump.SearchModeSmart {
 				freshness = index.SearchSelectionFreshness(selection)
@@ -413,6 +422,7 @@ func FormatSearchResultWithStats(matches []dump.Match, stats dump.SearchStats, q
 type searchPageOutput struct {
 	limit, offset int
 	filtered      bool
+	noExtensions  bool // namespace=ext over an index without extension modules
 	freshness     dump.SearchFreshness
 }
 
@@ -453,8 +463,14 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 			return b.String()
 		}
 		if stats.Unreadable == 0 {
-			if linePage && page.filtered && stats.ScopedModules == 0 {
-				b.WriteString("По указанному path и выбранным фильтрам модули в индексе не найдены. Проверьте путь, регистр и фильтры. Если выгрузку недавно обновили, вызовите reload_dump.\n")
+			if page != nil && page.noExtensions {
+				b.WriteString(noExtensionModulesMessage)
+			} else if linePage && page.filtered && stats.ScopedModules == 0 {
+				// The advice on reload_dump depends on the state of the index and is
+				// given once, by searchCheckHint or searchFreshnessNotice.
+				b.WriteString("По указанному path и выбранным фильтрам модули в индексе не найдены. Проверьте путь, регистр и фильтры.\n")
+			} else if page != nil && stats.ScopedModules == 0 {
+				b.WriteString(noModulesForFiltersMessage)
 			} else {
 				b.WriteString("Ничего не найдено.\n")
 			}

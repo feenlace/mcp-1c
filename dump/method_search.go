@@ -82,6 +82,7 @@ type MethodSearchResult struct {
 	Matches                         []MethodMatch
 	Full, Partial                   int
 	Unscanned, Malformed, Collapsed int
+	ScopedModules                   int // indexed modules the filters selected
 	Selection                       SearchSelection
 }
 
@@ -152,6 +153,7 @@ func (idx *Index) SearchMethods(ctx context.Context, terms MethodTerms, params S
 	idx.mu.RLock()
 	result := MethodSearchResult{Selection: idx.searchSelectionLocked()}
 	candidates := distinctNames(idx.filterModulesLocked(params.Namespace, params.Category, params.Module))
+	result.ScopedModules = len(candidates)
 	for _, name := range candidates {
 		result.Collapsed += max(0, idx.KeyMultiplicity(name)-1)
 	}

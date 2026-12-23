@@ -1145,7 +1145,9 @@ const (
 // number smaller than the first while nothing about it is an error, and the
 // difference has to travel with the result rather than be inferred from it.
 type SearchStats struct {
-	// ScopedModules is the number of indexed modules selected for a path scan.
+	// ScopedModules is the number of indexed modules the path and the filters
+	// selected. Smart search counts them only when nothing matched, to tell a
+	// query without matches from filters that select no module.
 	ScopedModules int
 
 	// Total is the number of matches the index counts for the query. It is what
@@ -3606,13 +3608,18 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 	// the values always describe the generation searched: a reload that changes
 	// how a kind is stored (Documents/ to Document/) cannot leave the query
 	// asking the new shards for the old spelling and answering with a false zero.
+	scoped := 0
 	result, err := func() (*bleve.SearchResult, error) {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
 		*selection = idx.searchSelectionLocked()
 		req.Query = idx.filteredQuery(mq, params)
 		beforeSmartSearch()
-		return idx.alias.Search(req)
+		result, err := idx.alias.Search(req)
+		if err == nil && result.Total == 0 {
+			scoped = len(distinctNames(idx.filterModulesLocked(params.Namespace, params.Category, params.Module)))
+		}
+		return result, err
 	}()
 	if err != nil {
 		// AN INDEX WITH NOTHING IN IT IS NOT A FAILED SEARCH. bleve refuses to search
@@ -3761,9 +3768,10 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 	}
 
 	return matches, SearchStats{
-		Total:      int(result.Total),
-		Unreadable: unreadable,
-		Unit:       SearchUnitModules,
+		Total:         int(result.Total),
+		Unreadable:    unreadable,
+		Unit:          SearchUnitModules,
+		ScopedModules: scoped,
 	}, nil
 }
 

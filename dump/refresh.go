@@ -32,13 +32,18 @@ func (n *attachmentNotice) recordCheck(checkedAt time.Time) {
 
 // SearchSelection carries the search's attachment through response formatting.
 type SearchSelection struct {
-	notice    *attachmentNotice
-	checkedAt *time.Time // immutable snapshot of the selected attachment
-	empty     bool
-	unsigned  bool
+	notice       *attachmentNotice
+	checkedAt    *time.Time // immutable snapshot of the selected attachment
+	empty        bool
+	unsigned     bool
+	noExtensions bool // the path index is built and holds no extension module
 }
 
 func (s SearchSelection) Empty() bool { return s.empty }
+
+// NoExtensions reports that the searched index holds no extension module, so a
+// namespace filter selects nothing whatever the other filters are.
+func (s SearchSelection) NoExtensions() bool { return s.noExtensions }
 
 // CheckAge is the time since completion of the last successful source signature
 // check accepted for the selected attachment.
@@ -84,10 +89,11 @@ func (idx *Index) searchSelectionLocked() SearchSelection {
 		checkedAt = idx.attachmentNotice.checkedAt.Load()
 	}
 	return SearchSelection{
-		notice:    idx.attachmentNotice,
-		checkedAt: checkedAt,
-		empty:     len(idx.names) == 0,
-		unsigned:  idx.refreshDone != nil && idx.attachmentNotice == nil,
+		notice:       idx.attachmentNotice,
+		checkedAt:    checkedAt,
+		empty:        len(idx.names) == 0,
+		unsigned:     idx.refreshDone != nil && idx.attachmentNotice == nil,
+		noExtensions: idx.pathIndex != nil && len(idx.pathIndex.byNamespace[extKeyNamespace]) == 0,
 	}
 }
 
