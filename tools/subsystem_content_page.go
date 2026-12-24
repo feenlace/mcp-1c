@@ -21,9 +21,6 @@ func parseSubsystemPage(offsetRaw, limitRaw json.RawMessage, objectType string) 
 	if offsetRaw == nil && limitRaw == nil {
 		return nil, nil
 	}
-	if objectType != "Subsystem" {
-		return nil, fmt.Errorf("subsystem_content_offset and subsystem_content_limit require object_type=Subsystem")
-	}
 	page := &subsystemContentPage{Limit: 50}
 	for _, field := range []struct {
 		name string
@@ -34,13 +31,16 @@ func parseSubsystemPage(offsetRaw, limitRaw json.RawMessage, objectType string) 
 			continue
 		}
 		if bytes.Equal(bytes.TrimSpace(field.raw), []byte("null")) {
-			return nil, fmt.Errorf("%s must not be null", field.name)
+			return nil, InvalidParams(fmt.Errorf("%s must not be null", field.name))
 		}
 		var n JSONInteger
 		if err := n.unmarshalJSON(field.raw, field.name); err != nil {
-			return nil, err
+			return nil, InvalidParams(argumentDecodeError(err))
 		}
 		*field.dest = int(n)
+	}
+	if objectType != "Subsystem" {
+		return nil, fmt.Errorf("subsystem_content_offset and subsystem_content_limit require object_type=Subsystem")
 	}
 	if page.Offset < 0 || page.Offset > 2147483647 {
 		return nil, fmt.Errorf("subsystem_content_offset must be an integer from 0 to 2147483647")

@@ -90,7 +90,7 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		objectType, objectName := dump.CanonicalKind(input.ObjectType), dump.NFC(input.ObjectName)
 		page, err := parseSubsystemPage(input.Offset, input.Limit, objectType)
 		if err != nil {
-			return nil, InvalidParams(err)
+			return nil, err
 		}
 		format := func(obj *onec.ObjectStructure) string {
 			if page == nil || len(obj.Ambiguous) > 0 {

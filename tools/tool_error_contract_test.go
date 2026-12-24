@@ -63,8 +63,8 @@ const (
 	wantSites = 76
 
 	// Only protocol failures carry a JSON-RPC code. Operational failures are tool results.
-	wantProtocolSites    = 26
-	wantOperationalSites = 50
+	wantProtocolSites    = 25
+	wantOperationalSites = 51
 
 	// wantToolHandlerFuncs is every top-level func in the package returning
 	// mcp.ToolHandler, INCLUDING the two wrappers that are not constructors. It is
@@ -101,7 +101,7 @@ var wantPerConstructor = map[string]siteClasses{
 	"NewEventLogHandler":                      {protocol: 1, operational: 4},
 	"newFormStructureHandler":                 {protocol: 1, operational: 6},
 	"NewMetadataHandler":                      {protocol: 1, operational: 1},
-	"NewObjectStructureHandlerWithConnection": {protocol: 3, operational: 4},
+	"NewObjectStructureHandlerWithConnection": {protocol: 2, operational: 5},
 	"NewQueryHandler":                         {protocol: 5, operational: 5},
 	"NewObservedReloadDumpHandler":            {protocol: 0, operational: 2},
 	"NewSearchCodeHandler":                    {protocol: 4, operational: 7},
