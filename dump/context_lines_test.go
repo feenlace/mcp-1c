@@ -93,22 +93,54 @@ func TestClipLineKeepsCharactersWhole(t *testing.T) {
 	}
 }
 
-// TestLocateWordsPrefersWholeWord pins the place a long line is cut around in the
-// smart mode: the word itself, then a longer name that holds it.
-func TestLocateWordsPrefersWholeWord(t *testing.T) {
+// TestSearchSmartKeepsTheFoundWordInView pins the place a long line is cut around in
+// the smart mode: the word the index found the module by, whatever the order of the
+// query, and not a longer name that only holds another part of the query.
+func TestSearchSmartKeepsTheFoundWordInView(t *testing.T) {
+	far := " + \"" + strings.Repeat("А", 720) + "\" + "
 	for _, tt := range []struct {
-		line          string
-		words         []string
-		first, length int
+		name, line string
+		words      [2]string // of the query, tried in both orders
+		want       string
 	}{
-		{"Кодировка = 1; Код = 2;", []string{"код"}, 15, 3},
-		{"Кодировка = 1;", []string{"код"}, 0, 3},
-		{"Х = 1; Макс(1, 2);", []string{"max", "макс"}, 7, 4},
-		{"Х = Печать(1);", []string{"печать("}, 4, 7},
-		{"Х = 1;", []string{"код"}, 0, 0},
+		{"sign beside a word", "Кодировка = 0" + far + "Печать(1);", [2]string{"Код", "Печать("}, "Печать(1)"},
+		{"another case", "Кодировка = 0" + far + "печать(1);", [2]string{"КОД", "ПЕЧАТЬ("}, "печать(1)"},
+		{"sign on its own", "Кодировка = 0" + far + "Печать = 1;", [2]string{"=", "Печать"}, "Печать = 1"},
+		{"longer name earlier", "НоваяПечать(0)" + far + "Печать(1);", [2]string{"Нов", "Печать("}, " Печать(1)"},
+		{"dotted name earlier", "Объект.Печать(0)" + far + "Печать(1);", [2]string{"Код", "Печать("}, " Печать(1)"},
+		{"synonym", "Кодировка = 0" + far + "СтрНайти(А, Б);", [2]string{"Код", "StrFind("}, "СтрНайти(А, Б)"},
+		{"synonym, the other way", "Кодировка = 0" + far + "StrFind(А, Б);", [2]string{"Код", "СтрНайти"}, "StrFind(А, Б)"},
+		{"synonym the index lacks", "Кодировка = 0" + far + "Макс(1, 2);", [2]string{"Код", "Max("}, "Макс(1, 2)"},
+		{"final sigma", "МаксЦена = 0" + far + "ΚΌΣΜΟΣ;", [2]string{"Макс", "κόσμος"}, "ΚΌΣΜΟΣ"},
+		{"final sigma in the query", "МаксЦена = 0" + far + "κόσμος;", [2]string{"Макс", "ΚΌΣΜΟΣ"}, "κόσμος"},
+		{"short I is another letter", "Раион(0)" + far + "Район(1);", [2]string{"Ра", "Район("}, "Район(1)"},
+		{"IO is another letter", "Елка(0)" + far + "Ёлка(1);", [2]string{"Ел", "Ёлка("}, "Ёлка(1)"},
 	} {
-		if first, length := locateWords(tt.line, tt.words); first != tt.first || length != tt.length {
-			t.Errorf("%q in %q: %d, %d, want %d, %d", tt.words, tt.line, first, length, tt.first, tt.length)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeSearchFixture(t, dir, "CommonModules/Общий/Ext/Module.bsl", tt.line)
+			idx := openBuiltIndex(t, dir)
+			for _, query := range []string{tt.words[0] + " " + tt.words[1], tt.words[1] + " " + tt.words[0]} {
+				matches, _, err := idx.Search(SearchParams{Query: query})
+				if err != nil || len(matches) != 1 || matches[0].Line != 1 {
+					t.Fatalf("%q: matches=%+v err=%v, want line 1", query, matches, err)
+				}
+				if got := matches[0].Context; !strings.Contains(got, tt.want) {
+					t.Errorf("%q: %q is not in view:\n%s", query, tt.want, got)
+				}
+			}
+		})
+	}
+}
+
+// TestSearchSmartKeepsASubstringInView: a line chosen for a part of a longer name
+// is cut around that part when it holds no whole word of the query.
+func TestSearchSmartKeepsASubstringInView(t *testing.T) {
+	dir := t.TempDir()
+	writeSearchFixture(t, dir, "CommonModules/Общий/Ext/Module.bsl",
+		"Х = \""+strings.Repeat("А", 720)+"\" + Кодировка;\nПечать(Бланк);\n")
+	matches, _, err := openBuiltIndex(t, dir).Search(SearchParams{Query: "Код Печать()"})
+	if err != nil || len(matches) != 1 || !strings.Contains(matches[0].Context, "Кодировка;") {
+		t.Errorf("matches=%+v err=%v, want Кодировка in view", matches, err)
 	}
 }

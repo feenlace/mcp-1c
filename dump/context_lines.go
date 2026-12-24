@@ -3,10 +3,11 @@ package dump
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/blevesearch/bleve/v2/analysis"
+	"github.com/blevesearch/bleve/v2/analysis/token/lowercase"
 	"github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
 )
 
@@ -65,45 +66,78 @@ func runeSpan(s string, from, to int) (first, length int) {
 	return utf8.RuneCountInString(s[:from]), utf8.RuneCountInString(s[from:to])
 }
 
-// locateQuery finds the first match of a regex or exact query in a line.
-func locateQuery(params SearchParams, line string) (first, length int) {
-	if params.Mode != SearchModeRegex {
-		return locateText(line, strings.ToLower(params.Query))
+// findRegex returns the line check of the regex mode for searchLines. A line that may
+// have to be cut is matched together with the place of the match, so it is not
+// searched twice. For the others the place is not needed and is not asked for.
+func findRegex(re *regexp.Regexp) func(line string) (first, length int, ok bool) {
+	return func(line string) (first, length int, ok bool) {
+		if !longLine(line) {
+			return 0, 0, re.MatchString(line)
+		}
+		at := re.FindStringIndex(line)
+		if at == nil {
+			return 0, 0, false
+		}
+		first, length = runeSpan(line, at[0], at[1])
+		return first, length, true
 	}
-	re, err := regexp.Compile(params.Query)
-	if err != nil {
-		return 0, 0
-	}
-	at := re.FindStringIndex(line)
-	if at == nil {
-		return 0, 0
-	}
-	return runeSpan(line, at[0], at[1])
 }
 
-// locateWords finds in a line the first of the lowercase words of a smart query: a
-// whole word as the index splits the line or, without one, a substring.
-func locateWords(line string, words []string) (first, length int) {
-	for _, token := range unicode.NewUnicodeTokenizer().Tokenize([]byte(line)) {
-		if slices.Contains(words, strings.ToLower(string(token.Term))) {
+// locateSmart finds in a line that has to be cut what a smart query found: a word of
+// the query or its synonym as the index splits and lowercases both, or, when the line
+// holds none, a part of the query as a substring. It runs after searchSmart has
+// loaded the synonyms. For a line that is not cut it returns 0, 0.
+func locateSmart(query, line string) (first, length int) {
+	if !longLine(line) {
+		return 0, 0
+	}
+	words := make(map[string]bool)
+	add := func(word string) {
+		words[word] = true
+		if synonym, ok := cachedSynonymMap[word]; ok {
+			words[synonym] = true
+		}
+	}
+	for _, token := range analyzeText(query) {
+		add(string(token.Term))
+		for _, synonym := range missingSynonyms[string(token.Term)] {
+			add(synonym)
+		}
+	}
+	for _, token := range analyzeText(line) {
+		if words[string(token.Term)] {
 			return runeSpan(line, token.Start, token.End)
 		}
 	}
-	for _, word := range words {
-		if first, length = locateText(line, word); length > 0 {
+
+	parts := strings.Fields(strings.ToLower(query))
+	for _, part := range parts {
+		if synonym, ok := cachedSynonymMap[part]; ok {
+			parts = append(parts, synonym)
+		}
+	}
+	lower := strings.ToLower(line)
+	for _, part := range parts {
+		if first, length = locateText(lower, part); length > 0 {
 			return first, length
 		}
 	}
 	return 0, 0
 }
 
-// locateText finds lowercase text in a line. The answer is in characters, because
-// a lowercase letter can take another number of bytes.
+// analyzeText splits text into words and lowercases them the way the full-text index
+// does. The filter spells a final sigma as the index does, unlike strings.ToLower.
+func analyzeText(text string) analysis.TokenStream {
+	return lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(text)))
+}
+
+// locateText finds text in a line. The answer is in characters, so it also holds for
+// the line before it was lowercased: a lowercase letter can take another number of
+// bytes.
 func locateText(line, text string) (first, length int) {
-	lower := strings.ToLower(line)
-	at := strings.Index(lower, text)
+	at := strings.Index(line, text)
 	if at < 0 {
 		return 0, 0
 	}
-	return runeSpan(lower, at, at+len(text))
+	return runeSpan(line, at, at+len(text))
 }
