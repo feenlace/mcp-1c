@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -3411,14 +3410,9 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 		params.Query = addComposedWords(params.Query)
 		return idx.searchSmart(params, selection)
 	case SearchModeRegex:
-		re, err := regexp.Compile(params.Query)
+		re, err := compileSearchRegex(params.Query)
 		if err != nil {
 			return nil, SearchStats{}, fmt.Errorf("invalid regex %q: %w", params.Query, err)
-		}
-		if q := addComposedLetters(params.Query); q != params.Query {
-			if both, err := regexp.Compile(q); err == nil {
-				re = both
-			}
 		}
 		return idx.searchLineByLine(params, func(line, _ string) bool {
 			return re.MatchString(line)

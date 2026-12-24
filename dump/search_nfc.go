@@ -27,6 +27,22 @@ func addComposedWords(query string) string {
 	return b.String()
 }
 
+// compileSearchRegex compiles a pattern together with its composed letters. The error
+// is always about the pattern as written.
+func compileSearchRegex(pattern string) (*regexp.Regexp, error) {
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	if composed := addComposedLetters(pattern); composed != pattern {
+		// The longer pattern can exceed a size limit the given one keeps within.
+		if both, err := regexp.Compile(composed); err == nil {
+			return both, nil
+		}
+	}
+	return re, nil
+}
+
 // quantified matches the rest of a pattern whose quantifier applies to the rune
 // before it. An empty quote and a flag group are not operands, so the quantifier
 // reaches over them.
