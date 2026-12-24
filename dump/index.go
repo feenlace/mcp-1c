@@ -411,7 +411,7 @@ type Match struct {
 	// mode only; regex and exact always report a real line). Context is empty
 	// whenever Line is 0, because there is no line to quote.
 	Line    int
-	Context string  // Surrounding lines for context
+	Context string  // Surrounding lines for context, each cut at MaxContextLineLength
 	Score   float64 // BM25 relevance score (smart mode only)
 	// LinesMatched is how many lines of this module carry the query, of which
 	// Line is the one shown. SMART MODE ONLY, and it is the answer to a customer
@@ -441,11 +441,21 @@ func splitLines(content string) []string {
 	return lines
 }
 
-// extractContext returns lines around the given index with a context window.
-func extractContext(lines []string, idx, window int) string {
+// extractContext returns lines around the given index with a context window, each
+// cut at MaxContextLineLength. locate finds the match in the line at idx, as its
+// first character and its length, and is asked only when that line has to be cut.
+func extractContext(lines []string, idx, window int, locate func(line string) (first, length int)) string {
 	start := max(idx-window, 0)
 	end := min(idx+window+1, len(lines))
-	return strings.Join(lines[start:end], "\n")
+	shown := slices.Clone(lines[start:end])
+	for i, line := range shown {
+		first, length := 0, 0
+		if start+i == idx && longLine(line) {
+			first, length = locate(line)
+		}
+		shown[i] = clipLine(line, first, length)
+	}
+	return strings.Join(shown, "\n")
 }
 
 // synonymMapOnce ensures buildSynonymMap is called only once.
@@ -3757,7 +3767,9 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 			continue
 		}
 
-		ctx := extractContext(lines, lineNum-1, 2)
+		ctx := extractContext(lines, lineNum-1, 2, func(line string) (int, int) {
+			return locateWords(line, append(slices.Concat(lineTerms...), expandedTokens...))
+		})
 		matches = append(matches, Match{
 			Module:       hit.ID,
 			Line:         lineNum,
@@ -3841,7 +3853,10 @@ func (idx *Index) searchLineByLine(params SearchParams, match func(line, q strin
 			if match(matchLine, q) {
 				count++
 				if count > drop && len(ms) < take {
-					ms = append(ms, Match{Module: name, Line: li + 1, Context: extractContext(lines, li, 2)})
+					shown := extractContext(lines, li, 2, func(line string) (int, int) {
+						return locateQuery(params, line)
+					})
+					ms = append(ms, Match{Module: name, Line: li + 1, Context: shown})
 					if !countAll && len(ms) == take {
 						break
 					}
