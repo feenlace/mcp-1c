@@ -162,12 +162,14 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		// Composed, the spelling 1C names its metadata in: a name copied from a
 		// dump unpacked on macOS arrives decomposed and would not be found. The
 		// kind goes as the service's case-sensitive table of kinds spells it.
-		endpoint := fmt.Sprintf("/form/%s/%s", dump.CanonicalKind(input.ObjectType), url.PathEscape(dump.NFC(input.ObjectName)))
 		var httpErr error
 		if !offline && !dumpOnlyKind {
 			if client == nil {
 				httpErr = errors.New("transport_unavailable")
+			} else if hasObjectNameURLControl(input.ObjectName) {
+				httpErr = errObjectNameURLControl
 			} else {
+				endpoint := fmt.Sprintf("/form/%s/%s", dump.CanonicalKind(input.ObjectType), url.PathEscape(dump.NFC(input.ObjectName)))
 				httpErr = client.Get(ctx, endpoint, &form)
 			}
 		}

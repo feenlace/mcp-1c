@@ -119,6 +119,9 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 			}
 		}
 
+		if hasObjectNameURLControl(objectName) {
+			return nil, errObjectNameURLControl
+		}
 		ctx, client, err := live(ctx)
 		if err != nil {
 			return nil, err
@@ -131,6 +134,13 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 
 		return textResult(format(&obj)), nil
 	})
+}
+
+var errObjectNameURLControl = errors.New("В object_name есть управляющий символ. Укажите техническое имя объекта без управляющих символов.")
+
+func hasObjectNameURLControl(name string) bool {
+	// PathEscape encodes the ASCII controls that net/url otherwise refuses.
+	return strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
 // formatObjectStructure formats the object structure as markdown text.

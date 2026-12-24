@@ -197,4 +197,26 @@ func TestObjectAndFormHTTPNames(t *testing.T) {
 			}
 		})
 	}
+	for _, tool := range []string{"get_object_structure", "get_form_structure"} {
+		t.Run(tool+"/controls", func(t *testing.T) {
+			h := NewObjectStructureHandler(client)
+			if tool == "get_form_structure" {
+				h = NewFormStructureHandler(client, "")
+			}
+			for _, control := range []rune{0, '\n', 0x7f} {
+				args := map[string]string{"object_type": "Catalog", "object_name": "Товары" + string(control)}
+				raw, _ := json.Marshal(args)
+				result, err := h(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: tool, Arguments: raw}})
+				text := failureText(t, result, err)
+				if !strings.Contains(text, "object_name") {
+					t.Errorf("refusal for control U+%04X does not name object_name", control)
+				}
+				select {
+				case <-paths:
+					t.Errorf("control U+%04X reached the HTTP server", control)
+				default:
+				}
+			}
+		})
+	}
 }
