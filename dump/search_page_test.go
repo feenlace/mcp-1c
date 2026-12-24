@@ -158,10 +158,10 @@ func TestSearchPage113SameSampleAfterReload(t *testing.T) {
 	go func() {
 		defer close(finished)
 		var sel SearchSelection
-		ms, st, err := idx.searchLineByLine(p, func(line, q string) bool {
+		ms, st, err := idx.searchLineByLine(p, func(line string) (from, to int) {
 			once.Do(func() { close(sampled); <-resume })
-			return strings.Contains(line, q)
-		}, p.Query, false, oldPath, 1, &sel)
+			return findText(line, p.Query)
+		}, false, oldPath, 1, &sel)
 		done <- result{ms, st, sel, err}
 	}()
 	defer func() {

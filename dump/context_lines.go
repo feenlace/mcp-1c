@@ -133,13 +133,19 @@ func analyzeText(text string) analysis.TokenStream {
 	return lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(text)))
 }
 
+// findText returns the bytes text takes in a line, or a negative from.
+func findText(line, text string) (from, to int) {
+	from = strings.Index(line, text)
+	return from, from + len(text)
+}
+
 // locateText finds text in a line. The answer is in characters, so it also holds for
 // the line before it was lowercased: a lowercase letter can take another number of
 // bytes.
 func locateText(line, text string) (first, length int) {
-	at := strings.Index(line, text)
-	if at < 0 {
+	from, to := findText(line, text)
+	if from < 0 {
 		return 0, 0
 	}
-	return runeSpan(line, at, at+len(text))
+	return runeSpan(line, from, to)
 }

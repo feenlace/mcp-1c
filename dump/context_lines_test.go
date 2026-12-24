@@ -149,3 +149,93 @@ func TestLocateSmartKeepsASubstringInView(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchCutsAroundTheSpellingFound: a query spelling short I or IO as two runes
+// also finds the composed letter, and a long line is cut around the spelling it
+// holds, the first one when it holds both. A composed query finds only itself.
+func TestSearchCutsAroundTheSpellingFound(t *testing.T) {
+	type hit struct {
+		line int
+		word string
+	}
+	asIs := func(s string) string { return s }
+	far := strings.Repeat("Ж", 700)
+	for _, word := range []struct{ name, composed, decomposed string }{
+		{"short I", districtNFC, districtNFD},
+		{"IO", volumeNFC, volumeNFD},
+	} {
+		for _, source := range []struct {
+			name string
+			to   func(string) string
+		}{{"as is", asIs}, {"upper", strings.ToUpper}, {"lower", strings.ToLower}} {
+			composed, decomposed := source.to(word.composed), source.to(word.decomposed)
+			lines := []string{
+				far + " " + composed,
+				far + " " + decomposed,
+				far + " " + composed + " " + far + " " + decomposed,
+				far + " " + decomposed + " " + far + " " + composed,
+			}
+			dir := t.TempDir()
+			writeSearchFixture(t, dir, "CommonModules/Общий/Ext/Module.bsl", strings.Join(lines, "\n"))
+			idx := openBuiltIndex(t, dir)
+
+			for _, query := range []struct {
+				text string
+				want []hit
+			}{
+				{word.decomposed, []hit{{1, composed}, {2, decomposed}, {3, composed}, {4, decomposed}}},
+				{word.composed, []hit{{1, composed}, {3, composed}, {4, composed}}},
+			} {
+				for _, text := range []string{query.text, strings.ToUpper(query.text), strings.ToLower(query.text)} {
+					for _, params := range []SearchParams{
+						{Mode: SearchModeExact, Query: text, Limit: 1},
+						{Mode: SearchModeRegex, Query: "(?i)" + text, Limit: 1},
+					} {
+						for offset, want := range query.want {
+							name := fmt.Sprintf("%s, source %s, %s %+q, offset %d", word.name, source.name, params.Mode, params.Query, offset)
+							matches, stats, _, err := idx.SearchPageWithSelection(params, "", offset)
+							if err != nil || stats.Total != len(query.want) || len(matches) != 1 || matches[0].Line != want.line {
+								t.Fatalf("%s: total %d, matches %+v, err %v, want line %d of %d", name, stats.Total, matches, err, want.line, len(query.want))
+							}
+							other := composed
+							if want.word == composed {
+								other = decomposed
+							}
+							if got := matches[0].Context; !strings.Contains(got, want.word) || strings.Contains(got, other) {
+								t.Errorf("%s: want only %+q in view:\n%s", name, want.word, got)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestSearchSmartCutsAroundTheSpellingFound is the same for the smart mode, which
+// shows one line of a module.
+func TestSearchSmartCutsAroundTheSpellingFound(t *testing.T) {
+	far := strings.Repeat("Ж", 700)
+	for _, word := range [][2]string{{districtNFC, districtNFD}, {volumeNFC, volumeNFD}} {
+		composed, decomposed := word[0], word[1]
+		for _, tt := range []struct{ line, want string }{
+			{far + " " + composed, composed},
+			{far + " " + decomposed, decomposed},
+			{far + " " + composed + " " + far + " " + decomposed, composed},
+			{far + " " + decomposed + " " + far + " " + composed, decomposed},
+		} {
+			dir := t.TempDir()
+			writeSearchFixture(t, dir, "CommonModules/Общий/Ext/Module.bsl", tt.line)
+			idx := openBuiltIndex(t, dir)
+			for _, query := range []string{decomposed, strings.ToUpper(decomposed)} {
+				matches, total, err := idx.Search(SearchParams{Query: query})
+				if err != nil || total != 1 || len(matches) != 1 || matches[0].Line != 1 {
+					t.Fatalf("%+q: total %d, matches %+v, err %v, want line 1", query, total, matches, err)
+				}
+				if got := matches[0].Context; !strings.Contains(got, tt.want) {
+					t.Errorf("%+q: %+q is not in view:\n%s", query, tt.want, got)
+				}
+			}
+		}
+	}
+}

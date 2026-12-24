@@ -3428,9 +3428,15 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 	case SearchModeExact:
 		lower := strings.ToLower(params.Query)
 		composed := NFC(lower)
-		return idx.searchLineByLine(params, func(line, _ string) bool {
-			return strings.Contains(line, lower) || composed != lower && strings.Contains(line, composed)
-		}, lower, true, path, offset, selection)
+		return idx.searchLineByLine(params, func(line string) (from, to int) {
+			from, to = findText(line, lower)
+			if composed != lower {
+				if at, end := findText(line, composed); at >= 0 && (from < 0 || at < from) {
+					return at, end
+				}
+			}
+			return from, to
+		}, true, path, offset, selection)
 	default:
 		return nil, SearchStats{}, fmt.Errorf("unknown search mode: %q", params.Mode)
 	}
@@ -3788,20 +3794,23 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 	}, nil
 }
 
-// searchLineByLine is searchLines for a match that is the text q itself, the exact
-// mode. When preLower is true, each line is pre-lowered once and the lowered version
-// is passed to the match function (avoids redundant ToLower per line).
-func (idx *Index) searchLineByLine(params SearchParams, match func(line, q string) bool, q string, preLower bool, path string, offset int, selection *SearchSelection) ([]Match, SearchStats, error) {
+// searchLineByLine is searchLines for a match that is a plain text, the exact mode.
+// The match function returns the bytes of the line it matched, so a line is cut around
+// the text that was found, or a negative from. When preLower is true, each line is
+// pre-lowered once and the lowered version is passed to the match function (avoids
+// redundant ToLower per line).
+func (idx *Index) searchLineByLine(params SearchParams, match func(line string) (from, to int), preLower bool, path string, offset int, selection *SearchSelection) ([]Match, SearchStats, error) {
 	return idx.searchLines(params, func(line string) (first, length int, ok bool) {
 		long := longLine(line)
 		if preLower {
 			line = strings.ToLower(line)
 		}
-		if !match(line, q) {
+		from, to := match(line)
+		if from < 0 {
 			return 0, 0, false
 		}
 		if long {
-			first, length = locateText(line, q)
+			first, length = runeSpan(line, from, to)
 		}
 		return first, length, true
 	}, path, offset, selection)
