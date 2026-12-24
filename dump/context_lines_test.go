@@ -133,26 +133,19 @@ func TestSearchSmartKeepsTheFoundWordInView(t *testing.T) {
 	}
 }
 
-// TestSearchSmartKeepsASubstringInView: a line chosen for a part of a longer name
-// is cut around that part when it holds no whole word of the query.
-func TestSearchSmartKeepsASubstringInView(t *testing.T) {
-	dir := t.TempDir()
-	writeSearchFixture(t, dir, "CommonModules/Общий/Ext/Module.bsl",
-		"Х = \""+strings.Repeat("А", 720)+"\" + Кодировка;\nПечать(Бланк);\n")
-	matches, _, err := openBuiltIndex(t, dir).Search(SearchParams{Query: "Код Печать()"})
-	if err != nil || len(matches) != 1 || !strings.Contains(matches[0].Context, "Кодировка;") {
-		t.Errorf("matches=%+v err=%v, want Кодировка in view", matches, err)
-	}
-
-	// Two parts of longer names: the longer one is shown whatever the order of the query.
-	dir = t.TempDir()
-	writeSearchFixture(t, dir, "CommonModules/Общий/Ext/Module.bsl",
-		"Кодировка = \""+strings.Repeat("А", 720)+"\" + Форма.Печать(1);\nПечать = 0;\n")
-	idx := openBuiltIndex(t, dir)
-	for _, query := range []string{"Код Печать(", "Печать( Код"} {
-		matches, _, err := idx.Search(SearchParams{Query: query})
-		if err != nil || len(matches) != 1 || matches[0].Line != 1 || !strings.Contains(matches[0].Context, "Форма.Печать(1)") {
-			t.Errorf("%q: matches=%+v err=%v, want Форма.Печать(1) in view", query, matches, err)
+// TestLocateSmartKeepsASubstringInView: a line that holds no whole word of the query is
+// cut around a part of a longer name, the longest one whatever the order of the query.
+// The line is given directly: which line of a module is shown is not decided here.
+func TestLocateSmartKeepsASubstringInView(t *testing.T) {
+	far := " = \"" + strings.Repeat("А", 720) + "\" + "
+	for _, tt := range []struct{ query, line, want string }{
+		{"Код Печать()", "Х" + far + "Кодировка;", "Кодировка;"},
+		{"Код Печать(", "Кодировка" + far + "Форма.Печать(1);", "Форма.Печать(1)"},
+		{"Печать( Код", "Кодировка" + far + "Форма.Печать(1);", "Форма.Печать(1)"},
+	} {
+		first, length := locateSmart(tt.query, tt.line)
+		if got := clipLine(tt.line, first, length); !strings.Contains(got, tt.want) {
+			t.Errorf("%q: %q is not in view:\n%s", tt.query, tt.want, got)
 		}
 	}
 }
