@@ -893,6 +893,21 @@ func unreachableAdvice(heading string) string {
 	return remedyUnreachable
 }
 
+// SourceHint returns the note on what the XML dump offers instead of the named
+// tool when no 1C connection is selected, or "" for a tool without such a note.
+// It is the same note the tool's description opens with.
+func SourceHint(tool string) string {
+	switch tool {
+	case ObjectStructureTool().Name:
+		return objectSourceHint
+	case MetadataTool().Name:
+		return metadataSourceHint
+	case ValidateQueryTool().Name:
+		return validateQuerySourceHint
+	}
+	return ""
+}
+
 func eventLogAccount(source onec.BaseSource) string {
 	if source == onec.BaseEPF {
 		return " При EPF это текущий пользователь открытого сеанса 1С."

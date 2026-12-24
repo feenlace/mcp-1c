@@ -69,8 +69,8 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 		return withDump(opts.AcquireDump, initial, factory)
 	}
 	connect := liveConnection(onecClient, opts)
-	offline := func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return toolError(ErrOffline)
+	offline := func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return toolError(offlineError(req.Params.Name))
 	}
 	bind := func(factory func(*onec.Client) mcp.ToolHandler) mcp.ToolHandler {
 		return bound(func(src DumpSource) mcp.ToolHandler {
@@ -85,7 +85,7 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 		return tools.NewObjectStructureHandlerWithConnection(tools.DumpObjectStructFunc(src.Root),
 			func(ctx context.Context) (context.Context, *onec.Client, error) {
 				if src.Offline {
-					return ctx, nil, ErrOffline
+					return ctx, nil, offlineError(tools.ObjectStructureTool().Name)
 				}
 				ctx, client, _, err := connect(ctx)
 				return ctx, client, err
