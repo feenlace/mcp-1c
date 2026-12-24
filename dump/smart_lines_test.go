@@ -23,6 +23,9 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 		// for as written, alone and beside a plain word.
 		{"token with punctuation", "Отказ)", "Отказать = 1;\nПроцедура ПередЗаписью(Отказ)\nКонецПроцедуры\n", 2, 1},
 		{"punctuation beside a word", "Код Печать(", "Кодировка = 1;\nПечать(Бланк);\nКод = 2;\n", 2, 2},
+		{"directive inside a longer one", "&НаСервере", "&НаСервереБезКонтекста\nПроцедура А()\nКонецПроцедуры\n&НаСервере\n", 4, 1},
+		{"call inside a longer name", "Печать(", "НоваяПечать(1);\nНоваяПечать(Печать(2));\n", 2, 1},
+		{"longer directive as the fallback", "&НаСервере", "Х = 1;\n&НаСервереБезКонтекста\nПроцедура А()\n// насервере\n", 2, 1},
 		// A lone sign does not make a line match, but it helps to choose among matching ones.
 		{"sign without the word", "Код =", "Кодировка = 1;\nСообщить(Код);\nХ = 2;\n", 2, 1},
 		{"sign beside the word", "Код =", "Сообщить(Код);\nКод = 2;\n", 2, 2},

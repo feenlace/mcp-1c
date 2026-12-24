@@ -3,6 +3,7 @@ package dump
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/blevesearch/bleve/v2/analysis/token/lowercase"
 	"github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
@@ -53,11 +54,31 @@ func classifyTokens(tokens []string) (words, signs map[string]bool) {
 	return words, signs
 }
 
+// standsApart reports whether the line holds the token outside a longer name:
+// "&насервере" is not in "&насерверебезконтекста".
+func standsApart(line, token string) bool {
+	first, size := utf8.DecodeRuneInString(token)
+	last, _ := utf8.DecodeLastRuneInString(token)
+	for from := 0; ; from += size {
+		at := strings.Index(line[from:], token)
+		if at < 0 {
+			return false
+		}
+		from += at
+		before, _ := utf8.DecodeLastRuneInString(line[:from])
+		after, _ := utf8.DecodeRuneInString(line[from+len(token):])
+		if !(identifierRune(first) && identifierRune(before)) && !(identifierRune(last) && identifierRune(after)) {
+			return true
+		}
+	}
+}
+
 // lineScores counts the query tokens a line holds: whole, where a token from
 // words must be a word of the line, and part, where a substring is enough. A
-// token that is not one word is compared as a substring in both. The index does
-// not look for signs, so they count only on a line that holds another token. The
-// line is split only when it holds such a substring, which most lines do not.
+// token that is not one word is whole where it does not continue a longer name.
+// The index does not look for signs, so they count only on a line that holds
+// another token. The line is split only when it holds such a substring, which
+// most lines do not.
 func lineScores(line string, tokens []string, words, signs map[string]bool) (whole, part int) {
 	lower := strings.ToLower(line)
 	var split []string
@@ -78,6 +99,8 @@ func lineScores(line string, tokens []string, words, signs map[string]bool) (who
 			if !slices.Contains(split, token) {
 				continue
 			}
+		} else if !standsApart(lower, token) {
+			continue
 		}
 		whole++
 	}
