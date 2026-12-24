@@ -25,10 +25,11 @@ type smartLines struct {
 //   - the words of the query the line holds, each counted once: as words of the index or
 //     in a part that stands there as written, a dot before it being no obstacle;
 //   - the parts that stand in the line as written, in the same way;
-//   - the parts that stand in the line as written or inside a longer name;
 //   - the lone signs, which the index does not look for;
+//   - the parts that stand in the line as written or inside a longer name;
+//   - whether the query stands there as a whole, a dot being as good as a space;
 //   - the words that stand in the line as words of the index alone.
-type lineRank [5]int
+type lineRank [6]int
 
 // add takes the rank of the next line. A zero rank is a line that did not match.
 func (s *smartLines) add(line int, rank lineRank) {
@@ -77,10 +78,17 @@ type queryPart struct {
 	all     [][]string // for each word, own and the synonyms
 }
 
-// newQueryParts splits a smart query. With equal set, a synonym counts as the word
-// itself, the way searchSmart ranks a query it has expanded. A part that repeats another
-// one adds nothing.
-func newQueryParts(query string, equal bool) []queryPart {
+// smartQuery is a smart query split into parts.
+type smartQuery struct {
+	parts []queryPart
+	words int    // how many different words it has
+	whole string // the query as a whole, see spaced
+}
+
+// newSmartQuery splits a query. With equal set, a synonym counts as the word itself, the
+// way searchSmart ranks a query it has expanded. A part that repeats another one adds
+// nothing.
+func newSmartQuery(query string, equal bool) smartQuery {
 	var parts []queryPart
 	numbers := make(map[string]int)
 	for _, text := range strings.Fields(query) {
@@ -107,7 +115,12 @@ func newQueryParts(query string, equal bool) []queryPart {
 		}
 		parts = append(parts, p)
 	}
-	return parts
+	return smartQuery{parts: parts, words: len(numbers), whole: spaced(strings.ToLower(query))}
+}
+
+// spaced writes a text with single spaces in place of its dots and other spaces.
+func spaced(text string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(text, ".", " ")), " ")
 }
 
 // foldSigma makes the two lowercase spellings of sigma one.
@@ -194,20 +207,20 @@ func (l *sourceLine) holdsPart(p queryPart) bool {
 	return false
 }
 
-// standsApart reports whether the line holds the part outside a longer name. Unlike
-// holdsPart it lets a dot stand beside it: "Записать(Отказ)" is in
+// standsApart reports whether a line holds the text outside a longer name, both in lower
+// case. Unlike holdsPart it lets a dot stand beside it: "Записать(Отказ)" is in
 // "Объект.Записать(Отказ)", but not in "ПерезаписьЗаписать(Отказ)".
-func (l *sourceLine) standsApart(p queryPart) bool {
-	first, size := utf8.DecodeRuneInString(p.lower)
-	last, _ := utf8.DecodeLastRuneInString(p.lower)
+func standsApart(line, text string) bool {
+	first, size := utf8.DecodeRuneInString(text)
+	last, _ := utf8.DecodeLastRuneInString(text)
 	for from := 0; ; from += size {
-		at := strings.Index(l.lower[from:], p.lower)
+		at := strings.Index(line[from:], text)
 		if at < 0 {
 			return false
 		}
 		from += at
-		before, _ := utf8.DecodeLastRuneInString(l.lower[:from])
-		after, _ := utf8.DecodeRuneInString(l.lower[from+len(p.lower):])
+		before, _ := utf8.DecodeLastRuneInString(line[:from])
+		after, _ := utf8.DecodeRuneInString(line[from+len(text):])
 		if !(identifierRune(first) && identifierRune(before)) && !(identifierRune(last) && identifierRune(after)) {
 			return true
 		}
@@ -219,34 +232,28 @@ func (l *sourceLine) standsApart(p queryPart) bool {
 // only contains the text of the query does not stand for the module. The exception is a
 // line that holds several words of the query as written, such as "Объект.Записать();"
 // for "Объект Записать()": the index sees a single word there.
-func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string) lineRank {
+func (l *sourceLine) rank(query smartQuery, forms func(p queryPart) [][]string) lineRank {
 	// A part stands in the line as written only beside a word of it, so this is enough.
-	if !slices.ContainsFunc(parts, func(p queryPart) bool { return slices.ContainsFunc(forms(p), l.mayHold) }) {
+	if !slices.ContainsFunc(query.parts, func(p queryPart) bool { return slices.ContainsFunc(forms(p), l.mayHold) }) {
 		return lineRank{}
 	}
-	different := 0
-	for _, p := range parts {
-		for _, number := range p.numbers {
-			different = max(different, number+1)
-		}
-	}
-	held, indexed := make([]bool, different), make([]bool, different)
+	held, indexed := make([]bool, query.words), make([]bool, query.words)
 	var rank lineRank
-	for _, p := range parts {
+	for _, p := range query.parts {
 		inside := strings.Contains(l.lower, p.lower)
 		if len(p.words) == 0 {
 			// The index does not look for lone signs, they only help to choose.
 			if inside {
-				rank[3]++
+				rank[2]++
 			}
 			continue
 		}
-		written := l.holdsPart(p) || inside && l.standsApart(p)
+		written := l.holdsPart(p) || inside && standsApart(l.lower, p.lower)
 		if written {
 			rank[1]++
 		}
 		if written || inside {
-			rank[2]++
+			rank[3]++
 		}
 		for i, word := range forms(p) {
 			number := p.numbers[i]
@@ -259,19 +266,22 @@ func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string)
 			rank[0]++
 		}
 		if indexed[number] {
-			rank[4]++
+			rank[5]++
 		}
 	}
-	if rank[4] == 0 && rank[0] < 2 {
+	if rank[5] == 0 && rank[0] < 2 {
 		return lineRank{}
+	}
+	if rank[0] == query.words && len(query.parts) > 1 && standsApart(spaced(l.lower), query.whole) {
+		rank[4] = 1
 	}
 	return rank
 }
 
 // substrings ranks the line by the texts of the parts alone, wherever they stand.
-func (l *sourceLine) substrings(parts []queryPart, text func(p queryPart) string) lineRank {
+func (l *sourceLine) substrings(query smartQuery, text func(p queryPart) string) lineRank {
 	n, signs := 0, 0
-	for _, p := range parts {
+	for _, p := range query.parts {
 		if len(p.words) == 0 {
 			if strings.Contains(l.lower, p.lower) {
 				signs++
@@ -283,7 +293,7 @@ func (l *sourceLine) substrings(parts []queryPart, text func(p queryPart) string
 	if n == 0 {
 		return lineRank{}
 	}
-	return lineRank{n, 0, 0, signs, 0}
+	return lineRank{n, 0, signs}
 }
 
 // chooseLine picks the line of a module to show for a smart query and counts the lines
@@ -298,37 +308,43 @@ func (l *sourceLine) substrings(parts []queryPart, text func(p queryPart) string
 // When no part is anywhere in the module, not even inside a longer name, no line is
 // claimed: "ПередЗаписью()" is not shown as "ПередЗаписью(Отказ)". With equal set, a
 // query expanded by searchSmart, a synonym is the word itself and there is no such limit.
-func chooseLine(lines []string, parts []queryPart, equal bool) smartLines {
-	var own, written smartLines
+func chooseLine(lines []string, query smartQuery, equal bool) smartLines {
 	source := make([]*sourceLine, len(lines))
 	for i, text := range lines {
 		source[i] = newSourceLine(text)
-		rank := source[i].rank(parts, func(p queryPart) [][]string { return p.own })
-		own.add(i+1, rank)
-		if rank[1] > 0 {
-			written.add(i+1, rank)
+	}
+	best := func(forms func(p queryPart) [][]string) smartLines {
+		var found, written smartLines
+		for i, line := range source {
+			rank := line.rank(query, forms)
+			found.add(i+1, rank)
+			if rank[1] > 0 {
+				written.add(i+1, rank)
+			}
 		}
+		if found.rank[1] > 0 {
+			// The best line is among those written, so it is the best of them too.
+			return written
+		}
+		return found
 	}
-	if own.rank[1] > 0 {
-		// The best line is among those written, so it is the best of them too.
-		return written
-	}
-	if equal {
+	own := best(func(p queryPart) [][]string { return p.own })
+	if equal || own.rank[1] > 0 {
 		return own
 	}
 
-	var all, substring, synonym smartLines
+	var substring, synonym smartLines
 	for i, line := range source {
-		if own.line == 0 {
-			all.add(i+1, line.rank(parts, func(p queryPart) [][]string { return p.all }))
-		}
-		substring.add(i+1, line.substrings(parts, func(p queryPart) string { return p.lower }))
-		synonym.add(i+1, line.substrings(parts, func(p queryPart) string { return p.synonym }))
+		substring.add(i+1, line.substrings(query, func(p queryPart) string { return p.lower }))
+		synonym.add(i+1, line.substrings(query, func(p queryPart) string { return p.synonym }))
 	}
 	if substring.line == 0 && synonym.line == 0 {
 		return smartLines{}
 	}
-	for _, found := range []smartLines{own, all, substring} {
+	if own.line != 0 {
+		return own
+	}
+	for _, found := range []smartLines{best(func(p queryPart) [][]string { return p.all }), substring} {
 		if found.line != 0 {
 			return found
 		}

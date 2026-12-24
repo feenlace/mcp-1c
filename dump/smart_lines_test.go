@@ -93,6 +93,13 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 		{"sign beside a dotted call", "= Записать(Код)", "Сообщить(Записать(Код));\nХ = Объект.Записать(Код);\n", 2, 2},
 		{"sign beside a dotted call, the other order", "= Записать(Код)", "Х = Объект.Записать(Код);\nСообщить(Записать(Код));\n", 1, 2},
 		{"call without an object beside the same sign", "= Записать(Код)", "Х = Объект.Записать(Код);\nХ = Записать(Код);\n", 2, 2},
+		{"sign beside a longer name", "Код = Отказ", "НовыйКод(Отказ);\nОтказ = Истина;\n", 2, 2},
+		{"sign beside a longer name, the other order", "Код = Отказ", "Отказ = Истина;\nНовыйКод(Отказ);\n", 1, 2},
+		// The whole query decides before the dot does too.
+		{"whole query after a dot", "Код = Отказ", "Результат = Проверить(Код, Отказ);\nОбъект.Код  = Отказ;\n", 2, 2},
+		{"whole query after a dot, the other order", "Код = Отказ", "Объект.Код  = Отказ;\nРезультат = Проверить(Код, Отказ);\n", 1, 2},
+		{"whole query with a dot for its space", "Объект Записать()", "Х = Объект + Записать();\nОбъект.Записать();\n", 2, 2},
+		{"whole query inside a longer name", "Код Отказ", "Записать(Отказ, Код);\nНовыйКод Отказ + Объект.Код;\n", 1, 2},
 		// One word of a part does not outweigh a call that is there as written.
 		{"argument of another call", "Печать(Бланк) Закрыть()", "Закрыть(Бланк);\nПечать(Бланк);\n", 2, 1},
 		{"argument of another call, the other order", "Печать(Бланк) Закрыть()", "Печать(Бланк);\nЗакрыть(Бланк);\n", 1, 1},
@@ -109,6 +116,9 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 		// The synonym of a word with punctuation beside it, after the word itself.
 		{"synonym of a word of a part", "StrLen(", "МойStrLen(1);\nСтрДлина(Имя);\n", 2, 1},
 		{"synonym of a word of a part, the other order", "StrLen(", "СтрДлина(Имя);\nМойStrLen(1);\n", 1, 1},
+		// Lines with the synonym alone are not counted beside one that holds a part as written.
+		{"synonym and a word after a dot", "StrLen Код", "СтрДлина(Имя);\nХ = СтрДлина(Объект.Код);\n", 2, 1},
+		{"synonym and a word after a dot, the other order", "StrLen Код", "Х = СтрДлина(Объект.Код);\nСтрДлина(Имя);\n", 1, 1},
 		{"word of a part before its synonym", "StrLen(", "СтрДлина(Имя);\nМойStrLen(1);\nStrLen (Имя);\n", 3, 1},
 		// The part is nowhere in the module, not even inside a name: no line is claimed.
 		{"part that is nowhere", "Печать(", "Печать (2);\n", 0, 0},
@@ -155,7 +165,7 @@ func TestChooseLineSubstringIsLast(t *testing.T) {
 		{"StrLen", []string{"МояСтрДлина(1);", "MyStrLen(1);"}, 2, 1},
 		{"=", []string{"Х = 1;"}, 0, 0},
 	} {
-		if got := chooseLine(tt.lines, newQueryParts(tt.query, false), false); got.line != tt.line || got.matched != tt.matched {
+		if got := chooseLine(tt.lines, newSmartQuery(tt.query, false), false); got.line != tt.line || got.matched != tt.matched {
 			t.Errorf("%q in %q: line %d, matched %d, want %d, %d", tt.query, tt.lines, got.line, got.matched, tt.line, tt.matched)
 		}
 	}

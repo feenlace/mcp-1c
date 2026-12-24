@@ -3654,7 +3654,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
 	}
 
-	parts := newQueryParts(params.Query, expanded)
+	query := newSmartQuery(params.Query, expanded)
 	var matches []Match
 	unreadable := 0
 	for _, hit := range result.Hits {
@@ -3676,7 +3676,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		// and it is free here: the loop already visits every line and already knows
 		// whether this one matched. Computing it anywhere else would mean reading
 		// the module a second time.
-		best := chooseLine(lines, parts, expanded)
+		best := chooseLine(lines, query, expanded)
 		lineNum, linesMatched := best.line, best.matched
 
 		if lineNum == 0 {
