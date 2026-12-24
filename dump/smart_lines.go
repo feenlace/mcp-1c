@@ -22,14 +22,13 @@ type smartLines struct {
 // lineRank says how well a line fits a smart query. An earlier number decides, a later
 // one only between lines that are equal so far:
 //
-//   - the parts of the query the line holds in any way;
-//   - the words of these parts that stand in the line as words of the index or, when
-//     several parts stand there as written, inside a dotted name;
-//   - the parts that stand in the line as written, a dot before them being no obstacle;
+//   - the words of the query the line holds, each counted once: as words of the index or
+//     in a part that stands there as written, a dot before it being no obstacle;
+//   - the parts that stand in the line as written, in the same way;
 //   - the parts that stand in the line as written or inside a longer name;
 //   - the words that stand in the line as words of the index alone;
 //   - the lone signs, which the index does not look for.
-type lineRank [6]int
+type lineRank [5]int
 
 // add takes the rank of the next line. A zero rank is a line that did not match.
 func (s *smartLines) add(line int, rank lineRank) {
@@ -71,9 +70,9 @@ func spellings(term string) []string {
 type queryPart struct {
 	text    string // as it is written in the query
 	lower   string // looked for as a substring
-	lead    int    // where the first word begins in lower
 	synonym string // of the part itself, looked for as a substring; "" when it has none
 	words   analysis.TokenStream
+	numbers []int      // for each word, its number among the different words of the query
 	own     [][]string // for each word, the forms that count as the word itself
 	all     [][]string // for each word, own and the synonyms
 }
@@ -83,13 +82,19 @@ type queryPart struct {
 // one adds nothing.
 func newQueryParts(query string, equal bool) []queryPart {
 	var parts []queryPart
+	numbers := make(map[string]int)
 	for _, text := range strings.Fields(query) {
 		p := queryPart{text: text, lower: strings.ToLower(text), words: indexWords(text)}
-		if slices.ContainsFunc(parts, func(q queryPart) bool { return foldSigma(q.lower) == foldSigma(p.lower) }) {
-			continue
+		for _, word := range p.words {
+			number, ok := numbers[string(word.Term)]
+			if !ok {
+				number = len(numbers)
+				numbers[string(word.Term)] = number
+			}
+			p.numbers = append(p.numbers, number)
 		}
-		if len(p.words) > 0 {
-			p.lead = len(strings.ToLower(text[:p.words[0].Start]))
+		if slices.ContainsFunc(parts, func(q queryPart) bool { return q.lower == p.lower && slices.Equal(q.numbers, p.numbers) }) {
+			continue
 		}
 		p.synonym = cachedSynonymMap[p.lower]
 		for _, word := range p.words {
@@ -158,18 +163,12 @@ func (l *sourceLine) split() analysis.TokenStream {
 	return l.words
 }
 
-// countWords counts the words that stand in the line as words of the index, each in
-// any of its forms.
-func (l *sourceLine) countWords(words [][]string) int {
-	n := 0
-	for _, forms := range words {
-		if l.mayHold(forms) && slices.ContainsFunc(l.split(), func(word *analysis.Token) bool {
-			return slices.Contains(forms, string(word.Term))
-		}) {
-			n++
-		}
-	}
-	return n
+// holdsWord reports whether a word stands in the line as a word of the index, in any of
+// the given forms.
+func (l *sourceLine) holdsWord(forms []string) bool {
+	return l.mayHold(forms) && slices.ContainsFunc(l.split(), func(word *analysis.Token) bool {
+		return slices.Contains(forms, string(word.Term))
+	})
 }
 
 // holdsPart reports whether every word of the part stands in the line as a word of
@@ -198,98 +197,73 @@ func (l *sourceLine) holdsPart(p queryPart) bool {
 // standsApart reports whether the line holds the part outside a longer name. Unlike
 // holdsPart it lets a dot stand beside it: "Записать(Отказ)" is in
 // "Объект.Записать(Отказ)", but not in "ПерезаписьЗаписать(Отказ)".
-func (l *sourceLine) standsApart(p queryPart) bool { return l.apartFrom(p, 0) >= 0 }
-
-// apartFrom returns the first place at or after from where the part stands that way, or
-// -1. from is the start of a character of the lowercase line.
-func (l *sourceLine) apartFrom(p queryPart, from int) int {
+func (l *sourceLine) standsApart(p queryPart) bool {
 	first, size := utf8.DecodeRuneInString(p.lower)
 	last, _ := utf8.DecodeLastRuneInString(p.lower)
-	for ; ; from += size {
+	for from := 0; ; from += size {
 		at := strings.Index(l.lower[from:], p.lower)
 		if at < 0 {
-			return -1
+			return false
 		}
 		from += at
 		before, _ := utf8.DecodeLastRuneInString(l.lower[:from])
 		after, _ := utf8.DecodeRuneInString(l.lower[from+len(p.lower):])
 		if !(identifierRune(first) && identifierRune(before)) && !(identifierRune(last) && identifierRune(after)) {
-			return from
+			return true
 		}
 	}
-}
-
-// severalPlaces reports whether the parts that stand apart begin in more than one place
-// of the line: "Записать(" and "Записать()" are both in "Объект.Записать()", but they
-// are one word of it.
-func (l *sourceLine) severalPlaces(parts []queryPart, apart []bool) bool {
-	place := -1
-	for i, p := range parts {
-		if !apart[i] {
-			continue
-		}
-		_, size := utf8.DecodeRuneInString(p.lower)
-		for at := l.apartFrom(p, 0); at >= 0; at = l.apartFrom(p, at+size) {
-			if place < 0 {
-				place = at + p.lead
-			} else if at+p.lead != place {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // rank compares the line with a query by the given forms of its words. The index finds
 // a module by whole words, so a line without one gets a zero rank: a longer name that
 // only contains the text of the query does not stand for the module. The exception is a
-// line with several parts of the query as written, such as "Объект.Записать();" for
-// "Объект Записать()", which is a single word of the index.
+// line that holds several words of the query as written, such as "Объект.Записать();"
+// for "Объект Записать()": the index sees a single word there.
 func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string) lineRank {
 	// A part stands in the line as written only beside a word of it, so this is enough.
 	if !slices.ContainsFunc(parts, func(p queryPart) bool { return slices.ContainsFunc(forms(p), l.mayHold) }) {
 		return lineRank{}
 	}
-	words := make([]int, len(parts))
-	total := 0
-	for i, p := range parts {
-		words[i] = l.countWords(forms(p))
-		total += words[i]
-	}
-	apart := make([]bool, len(parts))
-	written := 0
-	for i, p := range parts {
-		if len(p.words) > 0 && (l.holdsPart(p) || l.standsApart(p)) {
-			apart[i] = true
-			written++
+	different := 0
+	for _, p := range parts {
+		for _, number := range p.numbers {
+			different = max(different, number+1)
 		}
 	}
-	if total == 0 && (written < 2 || !l.severalPlaces(parts, apart)) {
-		return lineRank{}
-	}
-	rank := lineRank{0, total, written, 0, total, 0}
-	if written > 1 {
-		for i, p := range parts {
-			if apart[i] {
-				rank[1] += len(p.words) - words[i]
-			}
-		}
-	}
-	for i, p := range parts {
+	held, indexed := make([]bool, different), make([]bool, different)
+	var rank lineRank
+	for _, p := range parts {
 		inside := strings.Contains(l.lower, p.lower)
 		if len(p.words) == 0 {
 			// The index does not look for lone signs, they only help to choose.
 			if inside {
-				rank[5]++
+				rank[4]++
 			}
 			continue
 		}
-		if words[i] > 0 || apart[i] {
+		written := l.holdsPart(p) || inside && l.standsApart(p)
+		if written {
+			rank[1]++
+		}
+		if written || inside {
+			rank[2]++
+		}
+		for i, word := range forms(p) {
+			number := p.numbers[i]
+			indexed[number] = indexed[number] || l.holdsWord(word)
+			held[number] = held[number] || written || indexed[number]
+		}
+	}
+	for number := range held {
+		if held[number] {
 			rank[0]++
 		}
-		if apart[i] || inside {
+		if indexed[number] {
 			rank[3]++
 		}
+	}
+	if rank[3] == 0 && rank[0] < 2 {
+		return lineRank{}
 	}
 	return rank
 }
@@ -309,11 +283,11 @@ func (l *sourceLine) substrings(parts []queryPart, text func(p queryPart) string
 	if n == 0 {
 		return lineRank{}
 	}
-	return lineRank{n, 0, 0, 0, 0, signs}
+	return lineRank{n, 0, 0, 0, signs}
 }
 
 // chooseLine picks the line of a module to show for a smart query and counts the lines
-// that carry it. Lines with a word of the query, or with several parts of it as written
+// that carry it. Lines with a word of the query, or with several words of it as written
 // inside a dotted name, are compared first, see rank. When there are none,
 // lines with a synonym are, then lines that only hold a part of the query as a
 // substring, then its synonym as a substring. Substrings are left for a text that
@@ -331,11 +305,11 @@ func chooseLine(lines []string, parts []queryPart, equal bool) smartLines {
 		source[i] = newSourceLine(text)
 		rank := source[i].rank(parts, func(p queryPart) [][]string { return p.own })
 		own.add(i+1, rank)
-		if rank[2] > 0 {
+		if rank[1] > 0 {
 			written.add(i+1, rank)
 		}
 	}
-	if own.rank[2] > 0 {
+	if own.rank[1] > 0 {
 		// The best line is among those written, so it is the best of them too.
 		return written
 	}

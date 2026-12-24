@@ -422,7 +422,7 @@ type Match struct {
 	//
 	// It is counted by the scan that already runs to choose Line, so it costs
 	// nothing extra, and it counts by the SAME rule that scan uses: a line carries
-	// the query when it holds a word of it as a word of the index, or several parts of
+	// the query when it holds a word of it as a word of the index, or several words of
 	// it as written inside a dotted name, and, if the line shown holds a part of the
 	// query as it is written, holds one that way too. When no line does, a synonym and
 	// a substring are tried in turn, see chooseLine.
