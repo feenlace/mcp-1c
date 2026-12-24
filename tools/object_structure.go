@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -122,7 +123,7 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		if err != nil {
 			return nil, err
 		}
-		endpoint := fmt.Sprintf("/object/%s/%s", objectType, objectName)
+		endpoint := fmt.Sprintf("/object/%s/%s", objectType, url.PathEscape(objectName))
 		var obj onec.ObjectStructure
 		if err := client.Get(ctx, endpoint, &obj); err != nil {
 			return nil, fmt.Errorf("fetching object structure from 1C: %w", err)
