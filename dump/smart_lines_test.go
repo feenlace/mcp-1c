@@ -25,7 +25,8 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 		{"punctuation beside a word", "Код Печать(", "Кодировка = 1;\nПечать(Бланк);\nКод = 2;\n", 2, 2},
 		{"directive inside a longer one", "&НаСервере", "&НаСервереБезКонтекста\nПроцедура А()\nКонецПроцедуры\n&НаСервере\n", 4, 1},
 		{"call inside a longer name", "Печать(", "НоваяПечать(1);\nНоваяПечать(Печать(2));\n", 2, 1},
-		{"longer directive as the fallback", "&НаСервере", "Х = 1;\n&НаСервереБезКонтекста\nПроцедура А()\n// насервере\n", 2, 1},
+		// The index found the module by the word in the comment, not by the longer directive.
+		{"longer directive and the word without the sign", "&НаСервере", "Х = 1;\n&НаСервереБезКонтекста\nПроцедура А()\n// насервере\n", 4, 1},
 		// A lone sign does not make a line match, but it helps to choose among matching ones.
 		{"sign without the word", "Код =", "Кодировка = 1;\nСообщить(Код);\nХ = 2;\n", 2, 1},
 		{"sign beside the word", "Код =", "Сообщить(Код);\nКод = 2;\n", 2, 2},
@@ -44,7 +45,7 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 		{"the word itself beside a sign, English code", "StrLen =", "Message(StrLen(Name));\nLength = StrLen(Name);\n", 2, 2},
 		{"two synonyms on a line", "StrLen StrFind", "А = СтрДлина(Б);\nА = СтрДлина(Б) + СтрНайти(Б, В);\n", 2, 2},
 		{"synonym the index lacks beside a sign", "Max =", "Сообщить(Макс(1, 2));\nХ = Макс(1, 2);\n", 2, 2},
-		{"synonym as a substring beside a sign", "StrLen = &НаСервере()", "МояСтрДлина(1);\nХ = МояСтрДлина(1);\n//НаСервере\n", 2, 2},
+		{"word of a part before a synonym inside a name", "StrLen = &НаСервере()", "МояСтрДлина(1);\nХ = МояСтрДлина(1);\n//НаСервере\n", 3, 1},
 		// The index spells the last sigma of a word in its own way.
 		{"final sigma", "ΟΣ", "ΟΣ = 1;\nοσ = 2;\n", 1, 1},
 		{"final sigma, the other order", "ΟΣ", "οσ = 2;\nΟΣ = 1;\n", 2, 1},
@@ -52,8 +53,32 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 		{"lowercase final sigma", "ος", "οσ = 1;\nΟΣ = 2;\n", 2, 1},
 		{"final sigma beside a sign", "ΟΣ(", "οσ(1);\nΟΣ(2);\n", 2, 1},
 		{"short I and IO are other letters", "Ёлка Район", "Елка = 1;\nРаион = 1;\nРайон = 2;\nЁЛКА = 3;\n", 3, 2},
-		// No line holds a token whole, so a substring is what is left to show.
-		{"substring as the fallback", "Код Печать()", "Х = 1;\nКодировка = 1;\nПечать(Бланк);\n", 2, 1},
+		// No line holds the part as written: a line with its word is what the index found.
+		{"space before the bracket", "Печать(", "Объект.Печать(1);\nПечать (2);\n", 2, 1},
+		{"space before the bracket, the other order", "Печать(", "Печать (2);\nОбъект.Печать(1);\n", 1, 1},
+		{"word in a comment", "Печать(", "Объект.Печать(1);\n// Печать формы\n", 2, 1},
+		{"word in a comment, the other order", "Печать(", "// Печать формы\nОбъект.Печать(1);\n", 1, 1},
+		{"longer name and the word", "Печать(", "НоваяПечать(1);\nПечать (2);\n", 2, 1},
+		{"two lines with the word", "Печать(", "Объект.Печать(1);\nПечать (2);\n// печать\n", 2, 2},
+		{"word twice on a line", "Печать(", "Объект.Печать(1);\nПечать (Печать (2));\n", 2, 1},
+		{"more words of a part win", "Товары[Код]", "МоиТовары[Код] = Объект.Товары[Код];\nТовары = 1;\nТовары [Код] = 1;\n", 3, 3},
+		{"part of another word earlier", "Код Печать()", "Х = 1;\nКодировка = 1;\nПечать(Бланк);\n", 3, 1},
+		{"part of another word later", "Код Печать()", "Печать(Бланк);\nКодировка = 1;\n", 1, 1},
+		{"sign beside the word of a part", "Печать( =", "Х = Объект.Печать(1);\nПечать (2);\nХ = Печать (3);\n", 3, 2},
+		{"final sigma of a part", "ΟΣ(", "Х.ΟΣ(1);\nοσ (1);\nΟΣ (2);\n", 3, 1},
+		{"part as written before its word", "Печать(", "Печать = 0;\nОбъект.Печать(1);\nПечать(2);\n", 3, 1},
+		// The synonym of a word with punctuation beside it, after the word itself.
+		{"synonym of a word of a part", "StrLen(", "МойStrLen(1);\nСтрДлина(Имя);\n", 2, 1},
+		{"synonym of a word of a part, the other order", "StrLen(", "СтрДлина(Имя);\nМойStrLen(1);\n", 1, 1},
+		{"word of a part before its synonym", "StrLen(", "СтрДлина(Имя);\nМойStrLen(1);\nStrLen (Имя);\n", 3, 1},
+		// The part is nowhere in the module, not even inside a name: no line is claimed.
+		{"part that is nowhere", "Печать(", "Печать (2);\n", 0, 0},
+		{"signs alone do not choose", "Печать() =", "Х = 1;\nПечать(Бланк);\n", 0, 0},
+		// Synonyms the index lacks follow the same order.
+		{"call by a synonym the index lacks", "Макс(", "Макс = 0;\nХ = Макс(1, 2);\n", 2, 1},
+		{"call by a synonym the index lacks, the other order", "Макс(", "Х = Макс(1, 2);\nМакс = 0;\n", 1, 1},
+		{"call by a synonym the index lacks, the other language", "Макс(", "Max = 0;\nХ = Max(1, 2);\n", 2, 1},
+		{"call by a synonym the index lacks, no such call", "Max()", "Х = 1;\nХ = Макс(1, 2);\n", 2, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -66,6 +91,34 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 				t.Errorf("line %d, matched %d, want line %d, matched %d", got.Line, got.LinesMatched, tt.line, tt.matched)
 			}
 		})
+	}
+}
+
+// TestChooseLineSubstringIsLast: a substring chooses the line only when no line holds
+// a word of the query or its synonym, which the text the index was built from does not
+// allow. So the lines are given directly.
+func TestChooseLineSubstringIsLast(t *testing.T) {
+	dir := t.TempDir()
+	writeSearchFixture(t, dir, "CommonModules/Отчеты/Ext/Module.bsl", "Код = 1;\n")
+	if _, _, err := openBuiltIndex(t, dir).Search(SearchParams{Query: "Код"}); err != nil { // loads the synonyms
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		query         string
+		lines         []string
+		line, matched int
+	}{
+		{"Код", []string{"Х = 1;", "Кодировка = 1;"}, 2, 1},
+		{"Печать(", []string{"Х = 1;", "НоваяПечать(1);", "Объект.Печать(2);"}, 2, 2},
+		{"&НаСервере", []string{"Х = 1;", "&НаСервереБезКонтекста"}, 2, 1},
+		{"Печать( =", []string{"НоваяПечать(1);", "Х = НоваяПечать(1);"}, 2, 2},
+		{"StrLen", []string{"Х = 1;", "МояСтрДлина(1);"}, 2, 1},
+		{"StrLen", []string{"МояСтрДлина(1);", "MyStrLen(1);"}, 2, 1},
+		{"=", []string{"Х = 1;"}, 0, 0},
+	} {
+		if got := chooseLine(tt.lines, newQueryParts(tt.query, false), false); got.line != tt.line || got.matched != tt.matched {
+			t.Errorf("%q in %q: line %d, matched %d, want %d, %d", tt.query, tt.lines, got.line, got.matched, tt.line, tt.matched)
+		}
 	}
 }
 

@@ -422,10 +422,10 @@ type Match struct {
 	//
 	// It is counted by the scan that already runs to choose Line, so it costs
 	// nothing extra, and it counts by the SAME rule that scan uses: a line carries
-	// the query when it holds at least one token of it as a whole word or, when no
-	// line does, a synonym of one. Only when no line holds either is a substring
-	// enough. Queries expanded for a synonym collision count both forms together,
-	// using the index tokenizer.
+	// the query when it holds at least one part of it, as it is written, on the
+	// boundaries of words. When no line does, a word of a part, a synonym of one and
+	// a substring are tried in turn, see chooseLine. Queries expanded for a synonym
+	// collision count both forms together, using the index tokenizer.
 	LinesMatched int
 }
 
@@ -3570,7 +3570,6 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		}
 	}
 	queryText := params.Query
-	var lineTerms [][]string
 	if expanded {
 		// One ordered query gives both spellings the same BM25 scoring on old indexes.
 		var queryTerms []string
@@ -3579,17 +3578,6 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 			choices := append([]string{term}, missingSynonyms[term]...)
 			slices.Sort(choices)
 			queryTerms = append(queryTerms, choices...)
-			group := []string{term}
-			if indexed, ok := cachedSynonymMap[term]; ok {
-				group = append(group, indexed)
-			}
-			for _, synonym := range missingSynonyms[term] {
-				group = append(group, synonym)
-				if indexed, ok := cachedSynonymMap[synonym]; ok {
-					group = append(group, indexed)
-				}
-			}
-			lineTerms = append(lineTerms, group)
 		}
 		queryText = strings.Join(queryTerms, " ")
 	}
@@ -3665,17 +3653,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
 	}
 
-	// Pre-build the synonym-expanded parts of the query for fallback when Bleve
-	// matched via synonym expansion but the original ones do not appear in the source.
-	var parts, expandedParts []queryPart
-	for _, text := range strings.Fields(params.Query) {
-		part := newQueryPart(text)
-		parts = append(parts, part)
-		expandedParts = append(expandedParts, part)
-		if syn, ok := cachedSynonymMap[part.lower]; ok {
-			expandedParts = append(expandedParts, newQueryPart(syn))
-		}
-	}
+	parts := newQueryParts(params.Query, expanded)
 	var matches []Match
 	unreadable := 0
 	for _, hit := range result.Hits {
@@ -3692,59 +3670,12 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		// Score each line by counting how many distinct query tokens it contains.
 		// Pick the line with the highest score; on ties, prefer the first occurrence.
 		//
-		// The index found the module by whole words, so a line holding one is shown
-		// before a line where the token is only a part of a longer name.
-		//
 		// The same pass counts how many lines carry the query at all. That number
 		// is what turns "here is a line from this module" into "here is one of N",
 		// and it is free here: the loop already visits every line and already knows
 		// whether this one matched. Computing it anywhere else would mean reading
 		// the module a second time.
-		var best, part smartLines
-		for i, line := range lines {
-			if !expanded {
-				w, p := lineScores(line, parts)
-				best.add(i+1, w)
-				part.add(i+1, p)
-				continue
-			}
-			score := 0
-			// Use the index tokenizer for both forms, including punctuation and dotted names.
-			lineTokens := lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(line)))
-			for _, group := range lineTerms {
-				for _, token := range lineTokens {
-					if slices.Contains(group, string(token.Term)) {
-						score++
-						break
-					}
-				}
-			}
-			if score > 0 {
-				score += countSigns(strings.ToLower(line), parts)
-			}
-			best.add(i+1, score)
-		}
-
-		// Fallbacks, when no line holds an original token as a whole word: a synonym
-		// as a whole word, then the original tokens and the synonyms as substrings.
-		// The count follows the same fallback, because a count taken under one rule
-		// beside a line chosen under another would describe two different searches.
-		if !expanded && best.line == 0 {
-			var synonym, synonymPart smartLines
-			if len(expandedParts) > len(parts) {
-				for i, line := range lines {
-					w, p := lineScores(line, expandedParts)
-					synonym.add(i+1, w)
-					synonymPart.add(i+1, p)
-				}
-			}
-			for _, found := range []smartLines{synonym, part, synonymPart} {
-				if found.line != 0 {
-					best = found
-					break
-				}
-			}
-		}
+		best := chooseLine(lines, parts, expanded)
 		lineNum, linesMatched := best.line, best.matched
 
 		if lineNum == 0 {
