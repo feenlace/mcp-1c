@@ -178,22 +178,24 @@ func schemaArguments(tool *mcp.Tool) map[string]json.RawMessage {
 	return schema.Properties
 }
 
-// unknownArgument returns the first, in alphabetical order, top-level name of raw
+// decodeKnownArguments decodes the arguments of a tool and refuses a top-level name
 // that is not in known. The names are compared exactly, as the schema compares them.
 // json.Decoder.DisallowUnknownFields is not enough: it takes "Path" for "path", and
 // the later of the two replaces the filter. Arguments that are not a JSON object
-// hold no names, their own decode reports them.
-func unknownArgument(raw json.RawMessage, known map[string]json.RawMessage) (string, bool) {
+// hold no names, the decode itself reports them.
+func decodeKnownArguments(raw json.RawMessage, known map[string]json.RawMessage, input any) error {
 	var given map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &given); err != nil {
-		return "", false
-	}
-	for _, name := range slices.Sorted(maps.Keys(given)) {
-		if _, ok := known[name]; !ok {
-			return name, true
+	if json.Unmarshal(raw, &given) == nil {
+		for _, name := range slices.Sorted(maps.Keys(given)) {
+			if _, ok := known[name]; !ok {
+				return fmt.Errorf("неизвестный аргумент %q", name)
+			}
 		}
 	}
-	return "", false
+	if err := json.Unmarshal(raw, input); err != nil {
+		return argumentDecodeError(err)
+	}
+	return nil
 }
 
 // NewSearchCodeHandler returns a ToolHandler that searches BSL code in a local dump.
@@ -207,11 +209,8 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 		var input searchCodeInput
 		// A misspelled filter must be refused: dropped in silence, it turns a
 		// filtered search into a search over the whole dump.
-		if name, found := unknownArgument(req.Params.Arguments, known); found {
-			return nil, InvalidParams(fmt.Errorf("неизвестный аргумент %q", name))
-		}
-		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := decodeKnownArguments(req.Params.Arguments, known, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 		var path string
 		var offset JSONInteger
