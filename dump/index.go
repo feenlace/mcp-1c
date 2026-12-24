@@ -422,9 +422,10 @@ type Match struct {
 	//
 	// It is counted by the scan that already runs to choose Line, so it costs
 	// nothing extra, and it counts by the SAME rule that scan uses: a line carries
-	// the query when it holds at least one token of it, or, on the synonym
-	// fallback path, at least one expanded token. Queries expanded for a synonym
-	// collision count both forms together, using the index tokenizer.
+	// the query when it holds at least one token of it as a whole word or, when no
+	// line does, a synonym of one. Only when no line holds either is a substring
+	// enough. Queries expanded for a synonym collision count both forms together,
+	// using the index tokenizer.
 	LinesMatched int
 }
 
@@ -3677,6 +3678,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 			expandedTokens = append(expandedTokens, syn)
 		}
 	}
+	words := wholeWords(expandedTokens)
 	var matches []Match
 	unreadable := 0
 	for _, hit := range result.Hits {
@@ -3693,66 +3695,57 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		// Score each line by counting how many distinct query tokens it contains.
 		// Pick the line with the highest score; on ties, prefer the first occurrence.
 		//
+		// The index found the module by whole words, so a line holding one is shown
+		// before a line where the token is only a part of a longer name.
+		//
 		// The same pass counts how many lines carry the query at all. That number
 		// is what turns "here is a line from this module" into "here is one of N",
 		// and it is free here: the loop already visits every line and already knows
 		// whether this one matched. Computing it anywhere else would mean reading
 		// the module a second time.
-		lineNum := 0
-		bestScore := 0
-		linesMatched := 0
+		var best, part smartLines
 		for i, line := range lines {
+			if !expanded {
+				w, p := lineScores(line, tokens, words)
+				best.add(i+1, w)
+				part.add(i+1, p)
+				continue
+			}
 			score := 0
-			if expanded {
-				// Use the index tokenizer for both forms, including punctuation and dotted names.
-				lineTokens := lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(line)))
-				for _, group := range lineTerms {
-					for _, token := range lineTokens {
-						if slices.Contains(group, string(token.Term)) {
-							score++
-							break
-						}
-					}
-				}
-			} else {
-				ll := strings.ToLower(line)
-				for _, tok := range tokens {
-					if strings.Contains(ll, tok) {
+			// Use the index tokenizer for both forms, including punctuation and dotted names.
+			lineTokens := lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(line)))
+			for _, group := range lineTerms {
+				for _, token := range lineTokens {
+					if slices.Contains(group, string(token.Term)) {
 						score++
-					}
-				}
-			}
-			if score > 0 {
-				linesMatched++
-			}
-			if score > bestScore {
-				bestScore = score
-				lineNum = i + 1
-			}
-		}
-
-		// Synonym fallback: if no original token matched any line, try expanded tokens.
-		// The count follows the same fallback, because a count taken under one rule
-		// beside a line chosen under another would describe two different searches.
-		if !expanded && lineNum == 0 && len(expandedTokens) > len(tokens) {
-			for i, line := range lines {
-				ll := strings.ToLower(line)
-				hit := false
-				for _, tok := range expandedTokens {
-					if strings.Contains(ll, tok) {
-						hit = true
 						break
 					}
 				}
-				if !hit {
-					continue
+			}
+			best.add(i+1, score)
+		}
+
+		// Fallbacks, when no line holds an original token as a whole word: a synonym
+		// as a whole word, then the original tokens and the synonyms as substrings.
+		// The count follows the same fallback, because a count taken under one rule
+		// beside a line chosen under another would describe two different searches.
+		if !expanded && best.line == 0 {
+			var synonym, synonymPart smartLines
+			if len(expandedTokens) > len(tokens) {
+				for i, line := range lines {
+					w, p := lineScores(line, expandedTokens, words)
+					synonym.add(i+1, min(w, 1))
+					synonymPart.add(i+1, min(p, 1))
 				}
-				linesMatched++
-				if lineNum == 0 {
-					lineNum = i + 1
+			}
+			for _, found := range []smartLines{synonym, part, synonymPart} {
+				if found.line != 0 {
+					best = found
+					break
 				}
 			}
 		}
+		lineNum, linesMatched := best.line, best.matched
 
 		if lineNum == 0 {
 			// No line of the current file carries a query token or a synonym of
