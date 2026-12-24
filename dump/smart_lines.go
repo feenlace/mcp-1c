@@ -26,8 +26,8 @@ type smartLines struct {
 //     in a part that stands there as written, a dot before it being no obstacle;
 //   - the parts that stand in the line as written, in the same way;
 //   - the parts that stand in the line as written or inside a longer name;
-//   - the words that stand in the line as words of the index alone;
-//   - the lone signs, which the index does not look for.
+//   - the lone signs, which the index does not look for;
+//   - the words that stand in the line as words of the index alone.
 type lineRank [5]int
 
 // add takes the rank of the next line. A zero rank is a line that did not match.
@@ -237,7 +237,7 @@ func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string)
 		if len(p.words) == 0 {
 			// The index does not look for lone signs, they only help to choose.
 			if inside {
-				rank[4]++
+				rank[3]++
 			}
 			continue
 		}
@@ -259,10 +259,10 @@ func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string)
 			rank[0]++
 		}
 		if indexed[number] {
-			rank[3]++
+			rank[4]++
 		}
 	}
-	if rank[3] == 0 && rank[0] < 2 {
+	if rank[4] == 0 && rank[0] < 2 {
 		return lineRank{}
 	}
 	return rank
@@ -283,7 +283,7 @@ func (l *sourceLine) substrings(parts []queryPart, text func(p queryPart) string
 	if n == 0 {
 		return lineRank{}
 	}
-	return lineRank{n, 0, 0, 0, signs}
+	return lineRank{n, 0, 0, signs, 0}
 }
 
 // chooseLine picks the line of a module to show for a smart query and counts the lines

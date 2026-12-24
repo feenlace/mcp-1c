@@ -87,6 +87,12 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 		{"sign beside a word of a call", "СтрДлина =", "Сообщить(СтрДлина(Имя));\nДлина = СтрДлина(Текст);\n", 2, 2},
 		{"repeated word beside a sign", "Код = Код;", "Объект.Код = Ссылка.Код;\nСообщить(Код);\n", 2, 1},
 		{"two spellings of a final sigma", "ΟΣ οσ", "ΟΣ = 1;\nΧ = ΟΣ + οσ;\n", 2, 2},
+		// With as many words of the query as written, the sign decides before the dot does.
+		{"sign beside a dotted name", "Код = Отказ", "Записать(Отказ, Код);\nОбъект.Код = Отказ;\n", 2, 2},
+		{"sign beside a dotted name, the other order", "Код = Отказ", "Объект.Код = Отказ;\nЗаписать(Отказ, Код);\n", 1, 2},
+		{"sign beside a dotted call", "= Записать(Код)", "Сообщить(Записать(Код));\nХ = Объект.Записать(Код);\n", 2, 2},
+		{"sign beside a dotted call, the other order", "= Записать(Код)", "Х = Объект.Записать(Код);\nСообщить(Записать(Код));\n", 1, 2},
+		{"call without an object beside the same sign", "= Записать(Код)", "Х = Объект.Записать(Код);\nХ = Записать(Код);\n", 2, 2},
 		// One word of a part does not outweigh a call that is there as written.
 		{"argument of another call", "Печать(Бланк) Закрыть()", "Закрыть(Бланк);\nПечать(Бланк);\n", 2, 1},
 		{"argument of another call, the other order", "Печать(Бланк) Закрыть()", "Печать(Бланк);\nЗакрыть(Бланк);\n", 1, 1},
