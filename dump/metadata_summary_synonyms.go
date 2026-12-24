@@ -28,15 +28,15 @@ func summarySynonymMatches(query, content string) bool {
 	return strings.EqualFold(query, norm.NFC.String(strings.TrimSpace(content)))
 }
 
-func summaryObjectSynonymHint(ctx context.Context, root *os.Root, prefix, folder, kind, input string, declarations *summaryXML, cause error) error {
+func summaryObjectSynonymHint(ctx context.Context, root *os.Root, prefix, folder, kind, input string, declarations *summaryXML, cause error, extensionWarning string) error {
 	query := summarySynonymQuery(input)
 	if query == "" {
-		return cause
+		return summarySelectionFailure(cause, extensionWarning)
 	}
 	prefix = filepath.Join(prefix, ".")
 	layout, err := readDirInRoot(root, prefix)
 	if err != nil {
-		return summarySynonymHint(cause, nil, true)
+		return summarySynonymHint(cause, nil, true, extensionWarning)
 	}
 	var layoutEntries []os.DirEntry
 	for _, entry := range layout {
@@ -62,14 +62,14 @@ func summaryObjectSynonymHint(ctx context.Context, root *os.Root, prefix, folder
 		}
 		parent, err := summaryFixedDir(root, prefix, folderName, layoutEntries)
 		if err != nil {
-			return summarySynonymHint(cause, nil, true)
+			return summarySynonymHint(cause, nil, true, extensionWarning)
 		}
 		if _, seen := folders[parent]; parent == "" || seen {
 			continue
 		}
 		entries, err := readDirInRoot(root, parent)
 		if err != nil {
-			return summarySynonymHint(cause, nil, true)
+			return summarySynonymHint(cause, nil, true, extensionWarning)
 		}
 		groups := map[string][]os.DirEntry{}
 		for _, entry := range entries {
@@ -126,22 +126,31 @@ func summaryObjectSynonymHint(ctx context.Context, root *os.Root, prefix, folder
 		return err
 	}
 	sort.Strings(matches)
-	return summarySynonymHint(cause, matches, incomplete)
+	return summarySynonymHint(cause, matches, incomplete, extensionWarning)
 }
 
-func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix string, subs []Subsystem, warnings []string, name string, cause error) error {
+func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix string, subs []Subsystem, warnings []string, name string, declarations *summaryXML, extensionWarning string) error {
+	cause := errSubsystemNotFound
 	query := summarySynonymQuery(name)
 	if query == "" || strings.HasPrefix(query, "Подсистема.") {
-		return cause
+		return summarySelectionFailure(cause, extensionWarning)
 	}
 	for _, warning := range warnings {
 		if strings.HasPrefix(NFC(warning), "подсистема "+name+": ") {
-			return cause
+			return summarySelectionFailure(cause, extensionWarning)
 		}
 	}
 	counts := map[string]int{}
 	var candidates []Subsystem
-	incomplete := len(warnings) != 0
+	var topNames []string
+	if declarations != nil {
+		for _, child := range declarations.children {
+			if name := strings.TrimSpace(child.text); child.name == "Subsystem" && name != "" {
+				topNames = append(topNames, name)
+			}
+		}
+	}
+	incomplete := len(warnings) != 0 || summarySubsystemsMissing(subs, topNames)
 	var walk func([]Subsystem, bool)
 	walk = func(nodes []Subsystem, validAncestors bool) {
 		for _, s := range nodes {
@@ -154,6 +163,7 @@ func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix stri
 				counts[short]++
 			}
 			valid := validAncestors && summaryIdentifier(short)
+			incomplete = incomplete || summarySubsystemsMissing(s.Children, s.declaredChildren)
 			for _, synonym := range s.synonyms {
 				if summarySynonymMatches(query, synonym.Content) {
 					if valid {
@@ -203,7 +213,23 @@ func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix stri
 		return err
 	}
 	sort.Strings(matches)
-	return summarySynonymHint(cause, matches, incomplete)
+	return summarySynonymHint(cause, matches, incomplete, extensionWarning)
+}
+
+func summarySubsystemsMissing(nodes []Subsystem, declared []string) bool {
+	if len(declared) == 0 {
+		return false
+	}
+	found := make(map[string]bool, len(nodes))
+	for _, node := range nodes {
+		found[NFC(node.Name)] = true
+	}
+	for _, name := range declared {
+		if !found[NFC(name)] {
+			return true
+		}
+	}
+	return false
 }
 
 func summarySubsystemSynonymListing(root *os.Root) func(string, string) ([]os.DirEntry, error) {

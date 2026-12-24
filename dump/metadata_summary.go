@@ -474,21 +474,20 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		kind, folder = found.element, found.folder
 	}
 	if kind == "Subsystem" {
-		return readSubsystemSummary(ctx, root, dir, prefix, sel, result, extensionWarning)
+		return readSubsystemSummary(ctx, root, dir, prefix, sel, result, conf.child("ChildObjects"), extensionWarning)
 	}
 	if folder == "" {
 		return result, errors.New("select a supported metadata kind and identifier")
 	}
 	if !summaryIdentifier(sel.Name) {
-		return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), errors.New("select a supported metadata kind and identifier"))
+		return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), errors.New("select a supported metadata kind and identifier"), "")
 	}
 	obj, source, err := readSummarySelectedObject(ctx, root, prefix, folder, kind, sel.Name)
 	if err != nil {
-		cause := summarySelectionFailure(err, extensionWarning)
 		if errors.Is(err, errMetadataNotFound) {
-			cause = summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), cause)
+			return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), err, extensionWarning)
 		}
-		return result, cause
+		return result, summarySelectionFailure(err, extensionWarning)
 	}
 	result.Sources = append(result.Sources, source)
 	if predefinedType(kind) != "" {
@@ -894,7 +893,7 @@ func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, pr
 	return selected, source, nil
 }
 
-func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string, sel MetadataSelection, result MetadataSummary, extensionWarning string) (MetadataSummary, error) {
+func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string, sel MetadataSelection, result MetadataSummary, declarations *summaryXML, extensionWarning string) (MetadataSummary, error) {
 	subs, warnings, err := ParseAllSubsystemsCtx(ctx, filepath.Join(dir, prefix))
 	if err != nil {
 		return result, err
@@ -924,8 +923,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 				return result, errSubsystemSummarySource
 			}
 		}
-		cause := summarySelectionFailure(errSubsystemNotFound, extensionWarning)
-		return result, summarySubsystemSynonymHint(ctx, root, prefix, subs, warnings, sel.Name, cause)
+		return result, summarySubsystemSynonymHint(ctx, root, prefix, subs, warnings, sel.Name, declarations, extensionWarning)
 	}
 	if len(matches) > 1 {
 		message := "selected subsystem is ambiguous"

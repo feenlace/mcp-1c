@@ -119,3 +119,29 @@ func TestMetadataSummarySubsystemSynonymHints(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataSummarySubsystemSynonymMissingDeclarations(t *testing.T) {
+	label := summarySynonymItem("en", "OrderControl")
+	const expected = "Подсистема.Sales"
+	for _, tc := range []struct{ name, descriptor, missingTop, missingChild string }{
+		{"hierarchical top level", "Subsystems/Sales.xml", "<Subsystem>Purchases</Subsystem>", ""},
+		{"legacy top level", "Subsystems/Sales/Ext/Subsystem.xml", "<Subsystem>Purchases</Subsystem>", ""},
+		{"hierarchical child", "Subsystems/Sales.xml", "", "<ChildObjects><Subsystem>Purchases</Subsystem></ChildObjects>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			config := strings.Replace(summarySelectionObjectXML("Configuration", "Fixture"), "</Configuration>", "<ChildObjects><Subsystem>Sales</Subsystem>"+tc.missingTop+"</ChildObjects></Configuration>", 1)
+			writeSummarySelectionXML(t, root, "Configuration.xml", config)
+			sub := strings.Replace(summarySynonymFixtureXML("Subsystem", "Sales", label), "</Subsystem>", tc.missingChild+"</Subsystem>", 1)
+			writeSummarySelectionXML(t, root, tc.descriptor, sub)
+			got, err := ReadMetadataSummary(t.Context(), root, MetadataSelection{Kind: "subsystem", Name: "OrderControl"})
+			if err == nil || got.Name != "" || !strings.Contains(err.Error(), expected) || !strings.Contains(err.Error(), "Проверены не все объекты") || strings.Contains(err.Error(), "Purchases") {
+				t.Fatalf("got summary %+v and error %v, want the verified path and a completeness notice", got, err)
+			}
+			got, err = ReadMetadataSummary(t.Context(), root, MetadataSelection{Kind: "object", ObjectType: "Subsystem", Name: expected})
+			if err != nil || got.Name != "Sales" || len(got.Children) != 0 {
+				t.Fatalf("exact subsystem request returned %+v, %v", got, err)
+			}
+		})
+	}
+}
