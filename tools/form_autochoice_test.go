@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,8 +11,8 @@ import (
 
 // SILENCE USED TO BE HARMLESS AND IS NOT ANY MORE.
 //
-// With no form_name the dump leg picks the first form in order. That was always
-// so, and while the answer only carried elements, commands and handlers, a
+// Without a usable default the dump leg picks the first form in order.
+// While the answer only carried elements, commands and handlers, a
 // reader took a thin answer for a thin form. The answer now also carries a
 // dynamic-list section, and an ABSENT section reads as a finding: this form
 // declares no dynamic list. When the form was chosen by this code rather than by
@@ -55,6 +57,7 @@ func TestNewFormStructureHandler_AutoChosenFormIsNamedWithTheAlternatives(t *tes
 
 	for _, want := range []string{
 		"Имя формы не задано",
+		"первая по алфавиту",
 		"`АФормаВыбора`",
 		"`БФормаЭлемента`",
 		"`ЯФормаСписка`",
@@ -73,6 +76,30 @@ func TestNewFormStructureHandler_AutoChosenFormIsNamedWithTheAlternatives(t *tes
 			t.Errorf("the answer quotes the reference-dump figure %q, which is not a fact about "+
 				"the dump this server was pointed at:\n%s", forbidden, text)
 		}
+	}
+}
+
+func TestNewFormStructureHandler_DefaultFormPropertyIsNamed(t *testing.T) {
+	srv := formHTTPServer(t, "АВыбор", "Выбор валюты")
+	dir := t.TempDir()
+	writeDumpForm(t, dir, "Catalogs", "Валюты", "АВыбор", formXMLWithTitle("Выбор валюты", "ПолеВыбора"))
+	writeDumpForm(t, dir, "Catalogs", "Валюты", "ЯСписок", listsOnlyFormXML)
+	xml := `<MetaDataObject><Catalog><Properties><Name>Валюты</Name><DefaultListForm>Catalog.Валюты.Form.ЯСписок</DefaultListForm></Properties></Catalog></MetaDataObject>`
+	if err := os.WriteFile(filepath.Join(dir, "Catalogs", "Валюты.xml"), []byte(xml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := callFormHandler(t, srv.URL, dir, "Catalog", "Валюты", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := resultText(t, result)
+	for _, want := range []string{"# Форма: ЯСписок", "`DefaultListForm`", "`ЯСписок`", "`АВыбор`", "`form_name`"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in default selection:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "по алфавиту") {
+		t.Errorf("the selected default was reported as alphabetical:\n%s", text)
 	}
 }
 
@@ -139,7 +166,7 @@ func TestFormAutoChosenNote_BoundsTheNameList(t *testing.T) {
 	for i := range 242 {
 		others = append(others, string(rune('А'+i%32))+"Форма"+strings.Repeat("х", 1+i%3))
 	}
-	note := formAutoChosenNote("АПерваяФорма", others)
+	note := formAutoChosenNote("АПерваяФорма", "", others)
 
 	if strings.Count(note, "\n") != 1 || !strings.HasSuffix(note, "\n") {
 		t.Errorf("the note is not one blockquote line: %q", note)
@@ -154,7 +181,7 @@ func TestFormAutoChosenNote_BoundsTheNameList(t *testing.T) {
 	}
 
 	// A short list is printed whole, with no remainder clause.
-	short := formAutoChosenNote("АПервая", []string{"БВторая", "ВТретья"})
+	short := formAutoChosenNote("АПервая", "", []string{"БВторая", "ВТретья"})
 	if strings.Contains(short, "и ещё") {
 		t.Errorf("two other forms fit under the cap, so nothing is left over:\n%s", short)
 	}
@@ -178,7 +205,7 @@ func TestFormAutoChosenNote_BoundsTheNameList(t *testing.T) {
 // there is no specimen in the corpus to draw on.
 func TestFormAutoChosenNote_HostileFormNameCannotLeaveTheBlockquote(t *testing.T) {
 	note := formAutoChosenNote(
-		"Фор\nма```Один",
+		"Фор\nма```Один", "DefaultForm",
 		[]string{"Втор\u2028ая", "Треть``я", "> # Заголовок"})
 
 	if strings.Count(note, "\n") != 1 {
@@ -226,7 +253,7 @@ func TestFormAutoChosenNote_CarriesNoDash(t *testing.T) {
 
 	// The names are the CALLER's data, not our prose, so the scan runs over a
 	// note built from names that carry none.
-	note := formAutoChosenNote("ФормаОдин", []string{"ФормаДва", "ФормаТри"})
+	note := formAutoChosenNote("ФормаОдин", "", []string{"ФормаДва", "ФормаТри"})
 	for i, r := range note {
 		for _, d := range dashes {
 			if r == d {

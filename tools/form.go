@@ -41,7 +41,7 @@ func FormStructureTool() *mcp.Tool {
 				},
 				"form_name": {
 					"type": "string",
-					"description": "Имя формы. Учитывается только при запуске сервера с флагом --dump: имя ищется среди форм объекта в выгрузке, и если не указано - берётся первая форма по алфавиту. Если формы с таким именем у объекта нет, возвращается ошибка со списком доступных форм. Без --dump параметр не действует, форму выбирает сам HTTP-сервис 1С."
+					"description": "Имя формы. С --dump выбирается указанная форма объекта из выгрузки. Если такой формы нет, возвращается ошибка со списком доступных форм. Если имя не задано, выбирается первая доступная форма из свойств XML объекта в порядке DefaultObjectForm, DefaultListForm, DefaultChoiceForm, DefaultForm. Если ни одна из них не найдена, выбирается первая форма по алфавиту. Без --dump параметр не действует, форму выбирает сам HTTP-сервис 1С."
 				}
 			},
 			"required": ["object_type", "object_name"]
@@ -327,7 +327,7 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		// the answer is about a form they did not choose has already read the
 		// sections as if they were about the one they meant.
 		if dumpRead.autoChosenForm != "" {
-			text += formAutoChosenNote(dumpRead.autoChosenForm, dumpRead.otherForms)
+			text += formAutoChosenNote(dumpRead.autoChosenForm, dumpRead.defaultFormProperty, dumpRead.otherForms)
 		}
 		// Two independent ifs rather than an if/else. The parser guarantees the
 		// two are mutually exclusive, so at most one fires; writing it as a chain
@@ -490,8 +490,7 @@ const formServiceNotAskedClause = "HTTP-сервис 1С о формах это�
 const maxOtherFormNames = 10
 
 // formAutoChosenNote is appended when the caller named no form and the object
-// has more than one in the dump, so the dump leg picked one by itself: the first
-// in order.
+// has more than one in the dump. It explains the default or alphabetical pick.
 //
 // THE PICK IS OLDER THAN THIS NOTE AND SO IS THE SILENCE; WHAT CHANGED IS THE
 // COST. A form the caller did not ask for used to mean the element list might
@@ -516,7 +515,7 @@ const maxOtherFormNames = 10
 // markdown in an answer the model reads as this server's own words.
 //
 // Customer-facing RU: no тире.
-func formAutoChosenNote(chosen string, others []string) string {
+func formAutoChosenNote(chosen, defaultProperty string, others []string) string {
 	shown := others
 	extra := 0
 	if len(shown) > maxOtherFormNames {
@@ -528,9 +527,13 @@ func formAutoChosenNote(chosen string, others []string) string {
 		quoted = append(quoted, inlineCode(name))
 	}
 
-	note := "> Имя формы не задано, поэтому из выгрузки прочитана первая по порядку: " +
-		inlineCode(chosen) + ". У объекта в выгрузке есть и другие формы: " +
-		strings.Join(quoted, ", ")
+	note := "> Имя формы не задано. Из выгрузки выбрана "
+	if defaultProperty != "" {
+		note += "форма " + inlineCode(chosen) + ", указанная в свойстве " + inlineCode(defaultProperty)
+	} else {
+		note += "форма " + inlineCode(chosen) + ", первая по алфавиту"
+	}
+	note += ". У объекта в выгрузке есть и другие формы: " + strings.Join(quoted, ", ")
 	if extra > 0 {
 		note += fmt.Sprintf(" и ещё %d", extra)
 	}
@@ -977,7 +980,7 @@ type dumpFormRead struct {
 
 	// autoChosenForm is the form the dump leg picked BY ITSELF, set only when the
 	// caller named none and the object has more than one form. otherForms lists
-	// the rest, in the same order the pick was made from, and is never empty when
+	// the rest in alphabetical order, and is never empty when
 	// autoChosenForm is set.
 	//
 	// WHY THIS IS RECORDED AT ALL, when the picking is older than this file's
@@ -993,8 +996,9 @@ type dumpFormRead struct {
 	// dynamic lists while another form of the same object carries some, and 874
 	// lists sit in those other forms. The figures do not go into the answer;
 	// they are why the note exists.
-	autoChosenForm string
-	otherForms     []string
+	autoChosenForm      string
+	defaultFormProperty string
+	otherForms          []string
 }
 
 // formFromDump loads form structure from a DumpConfigToFiles XML file.
@@ -1019,10 +1023,11 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 		return nil, dumpFormRead{}, nil, fmt.Errorf("%w: %s.%s", errNoFormsInDump, objectType, objectName)
 	}
 
-	// Select the requested form or pick the first one.
+	// Prefer the requested form, then the object's defaults, then alphabetical order.
 	var selectedPath string
 	var selectedName string
 	var autoChosen string
+	var defaultFormProperty string
 	var otherForms []string
 	if formName != "" {
 		// Names are compared as 1C compares them (dump.SameName, through
@@ -1038,9 +1043,7 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 		}
 		selectedName, selectedPath = name, formFiles[name]
 	} else {
-		// Pick the first form alphabetically for deterministic results, by the
-		// composed name, so a dump unpacked on macOS picks the form the same
-		// dump picks elsewhere.
+		// Sort by composed name for stable alternatives and fallback on macOS.
 		keys := make([]string, 0, len(formFiles))
 		for name := range formFiles {
 			keys = append(keys, name)
@@ -1048,7 +1051,10 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 		slices.SortFunc(keys, func(a, b string) int {
 			return cmp.Or(cmp.Compare(dump.NFC(a), dump.NFC(b)), cmp.Compare(a, b))
 		})
-		selectedName = keys[0]
+		selectedName, defaultFormProperty = dump.DefaultForm(dumpDir, objectType, objectName, formFiles)
+		if selectedName == "" {
+			selectedName = keys[0]
+		}
 		selectedPath = formFiles[selectedName]
 		// Recorded only when there WAS a choice. One form is not a pick, and a
 		// note saying which of one form was taken is noise on every object that
@@ -1056,7 +1062,11 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 		// exactly one, so this stays quiet for those and speaks for the rest.
 		if len(keys) > 1 {
 			autoChosen = selectedName
-			otherForms = keys[1:]
+			for _, name := range keys {
+				if name != selectedName {
+					otherForms = append(otherForms, name)
+				}
+			}
 		}
 	}
 
@@ -1085,12 +1095,13 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 	}
 
 	return convertDumpForm(selectedName, parsed), dumpFormRead{
-		attributes:      parsed.Attributes,
-		partial:         parsed.ParseIncomplete,
-		noFormRoot:      parsed.NoFormRoot,
-		unknownElements: parsed.UnknownElements,
-		autoChosenForm:  autoChosen,
-		otherForms:      otherForms,
+		attributes:          parsed.Attributes,
+		partial:             parsed.ParseIncomplete,
+		noFormRoot:          parsed.NoFormRoot,
+		unknownElements:     parsed.UnknownElements,
+		autoChosenForm:      autoChosen,
+		defaultFormProperty: defaultFormProperty,
+		otherForms:          otherForms,
 	}, parsed.DynamicLists, nil
 }
 
@@ -1146,8 +1157,8 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 // The two sources do not necessarily describe the same form. The HTTP endpoint
 // answers about the form its BSL handler resolved (ПолучитьОсновнуюФорму in
 // extension/src/HTTPServices/MCPService/Ext/Module.bsl), while formFromDump
-// answers about the form named in form_name or, when none was given, the first
-// one alphabetically. So whenever the dump supplied the structure, the identity
+// answers about the requested form, an available default or the alphabetical
+// fallback. So whenever the dump supplied the structure, the identity
 // is taken from the dump too: a header naming one form above another form's
 // elements is not a partial answer, it is a wrong one.
 //
