@@ -13,8 +13,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const objectSourceHint = "Для чтения структуры нужна база 1С, кроме случая, когда указан --dump и object_type=Subsystem. Тогда подсистема читается из XML. " +
-	"Для сводки по объекту из XML вызови metadata_summary с kind=object и поддерживаемым object_type. Имя из object_name передай в name."
+const objectSourceHint = "Для чтения структуры нужна база 1С, кроме случая, когда указан --dump и object_type=Subsystem. Тогда подсистема читается из XML. " + objectDumpHint
+
+const objectDumpHint = "Для сводки по объекту из XML вызови metadata_summary с kind=object и поддерживаемым object_type. Имя из object_name передай в name."
 
 // ObjectStructureTool returns the MCP tool definition for get_object_structure.
 func ObjectStructureTool() *mcp.Tool {

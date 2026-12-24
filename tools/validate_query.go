@@ -14,7 +14,9 @@ type validateQueryInput struct {
 	Query string `json:"query"`
 }
 
-const validateQuerySourceHint = "Для проверки синтаксиса запроса нужно подключение к базе 1С. По XML-выгрузке проверить запрос нельзя."
+const validateQuerySourceHint = "Для проверки синтаксиса запроса нужно подключение к базе 1С. " + validateQueryDumpHint
+
+const validateQueryDumpHint = "По XML-выгрузке проверить запрос нельзя."
 
 // ValidateQueryTool returns the MCP tool definition for validate_query.
 func ValidateQueryTool() *mcp.Tool {

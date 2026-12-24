@@ -16,7 +16,7 @@ var errDumpUnavailable = errors.New("Откройте настройки, выб
 // offlineError is ErrOffline with the named tool's own note on what the dump offers
 // instead, so the refusal does not end at the advice to connect a base.
 func offlineError(tool string) error {
-	if hint := tools.SourceHint(tool); hint != "" {
+	if hint := tools.DumpHint(tool); hint != "" {
 		return fmt.Errorf("%w. %s", ErrOffline, hint)
 	}
 	return ErrOffline
