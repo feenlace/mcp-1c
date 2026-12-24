@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -46,6 +47,7 @@ func SearchCodeTool() *mcp.Tool {
 			"Точка между двумя буквами русского или латинского алфавита слово не делит: модуль, где Номенклатура стоит только внутри имён вроде Справочники.Номенклатура.НайтиПоКоду, по запросу Номенклатура этот режим не находит, а такие вхождения находит режим exact.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
+			"additionalProperties": false,
 			"properties": {
 				"terms": {
 					"type": "array", "minItems": 2, "maxItems": 16,
@@ -171,7 +173,11 @@ func waitForInitialIndex(ctx context.Context, index *dump.Index) error {
 func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 	return withIndexProtectionNotice(index, WithToolErrors(headingSearch, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input searchCodeInput
-		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
+		// A misspelled filter must be refused: dropped in silence, it turns a
+		// filtered search into a search over the whole dump.
+		decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
 			return nil, InvalidParams(argumentDecodeError(err))
 		}
 		var path string
