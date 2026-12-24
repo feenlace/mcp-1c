@@ -3408,28 +3408,20 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 	// (NFC) beside the query as written, so a module holding two runes is still found.
 	switch params.Mode {
 	case SearchModeSmart:
-		// Any word selects a module, so the composed words are simply added.
-		for _, word := range strings.Fields(params.Query) {
-			if composed := NFC(word); composed != word {
-				params.Query += " " + composed
-			}
-		}
+		params.Query = addComposedWords(params.Query)
 		return idx.searchSmart(params, selection)
 	case SearchModeRegex:
 		re, err := regexp.Compile(params.Query)
 		if err != nil {
 			return nil, SearchStats{}, fmt.Errorf("invalid regex %q: %w", params.Query, err)
 		}
-		// Composing can change a pattern: a quantifier then covers the whole
-		// letter, and a class range may stop compiling. Hence never instead of re.
-		composed := re
-		if q := NFC(params.Query); q != params.Query {
-			if c, err := regexp.Compile(q); err == nil {
-				composed = c
+		if q := addComposedLetters(params.Query); q != params.Query {
+			if both, err := regexp.Compile(q); err == nil {
+				re = both
 			}
 		}
 		return idx.searchLineByLine(params, func(line, _ string) bool {
-			return re.MatchString(line) || composed != re && composed.MatchString(line)
+			return re.MatchString(line)
 		}, params.Query, false, path, offset, selection)
 	case SearchModeExact:
 		lower := strings.ToLower(params.Query)

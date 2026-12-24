@@ -19,9 +19,9 @@ const MaxMethodTermLength = 256
 // MethodTerms are validated, distinct literal search terms in caller order.
 // A zero value is invalid.
 type MethodTerms struct {
-	original []string
-	lower    []string
-	composed []string // lower in NFC, looked for beside it
+	original  []string
+	composed  []string   // the term in lower case and NFC, which makes it distinct
+	spellings [][]string // composed, then every other lower case spelling given
 }
 
 func PrepareMethodTerms(raw []string) (MethodTerms, error) {
@@ -35,13 +35,15 @@ func PrepareMethodTerms(raw []string) (MethodTerms, error) {
 		}
 		lower := strings.ToLower(term)
 		composed := NFC(lower)
-		if i := slices.Index(terms.composed, composed); i < 0 {
+		i := slices.Index(terms.composed, composed)
+		if i < 0 {
+			i = terms.Count()
 			terms.original = append(terms.original, term)
-			terms.lower = append(terms.lower, lower)
 			terms.composed = append(terms.composed, composed)
-		} else if terms.lower[i] == composed {
-			// The same word spelled with two runes: keep that spelling too.
-			terms.lower[i] = lower
+			terms.spellings = append(terms.spellings, []string{composed})
+		}
+		if !slices.Contains(terms.spellings[i], lower) {
+			terms.spellings[i] = append(terms.spellings[i], lower)
 		}
 	}
 	if terms.Count() < 2 {
@@ -50,7 +52,7 @@ func PrepareMethodTerms(raw []string) (MethodTerms, error) {
 	return terms, nil
 }
 
-func (t MethodTerms) Count() int { return len(t.lower) }
+func (t MethodTerms) Count() int { return len(t.composed) }
 func (t MethodTerms) Missing(m MethodMatch) []string {
 	var missing []string
 	for i, term := range t.original {
@@ -60,16 +62,21 @@ func (t MethodTerms) Missing(m MethodMatch) []string {
 	}
 	return missing
 }
-func (t MethodTerms) fullMask() uint16 { return uint16((1 << len(t.lower)) - 1) }
+func (t MethodTerms) fullMask() uint16 { return uint16((1 << t.Count()) - 1) }
 func (t MethodTerms) matchLine(line string, mask uint16) uint16 {
 	if mask == t.fullMask() || line == "" {
 		return mask
 	}
 	lower := strings.ToLower(line)
-	for i, term := range t.lower {
-		composed := t.composed[i]
-		if mask&(1<<i) == 0 && (strings.Contains(lower, term) || composed != term && strings.Contains(lower, composed)) {
-			mask |= 1 << i
+	for i, spellings := range t.spellings {
+		if mask&(1<<i) != 0 {
+			continue
+		}
+		for _, spelling := range spellings {
+			if strings.Contains(lower, spelling) {
+				mask |= 1 << i
+				break
+			}
 		}
 	}
 	return mask
