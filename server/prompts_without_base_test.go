@@ -115,8 +115,8 @@ func TestPromptsNameNoRefusingToolWithoutAWayOut(t *testing.T) {
 	}
 }
 
-// TestPromptAdviceWithoutBaseCanBeFollowed makes the calls the prompts advise, with
-// the argument names taken from their texts.
+// TestPromptAdviceWithoutBaseCanBeFollowed makes the calls the prompts advise. The
+// argument names for an object and a register are taken from the texts of the prompts.
 func TestPromptAdviceWithoutBaseCanBeFollowed(t *testing.T) {
 	object := regexp.MustCompile(`metadata_summary с kind=(\w+), (\w+) и именем объекта в (\w+), если доступна XML-выгрузка`)
 	register := regexp.MustCompile(`например, (\w+)\.(\p{L}+) читает metadata_summary с kind=(\w+), (\w+)=(\w+) и (\w+)=(\p{L}+)`)
