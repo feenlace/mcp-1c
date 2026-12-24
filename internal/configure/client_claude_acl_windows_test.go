@@ -10,6 +10,7 @@ import (
 )
 
 func TestWindowsClaudeReplacementKeepsPermissions(t *testing.T) {
+	restoreProcessOwner(t)
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		t.Fatal(err)

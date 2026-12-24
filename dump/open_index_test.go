@@ -298,6 +298,9 @@ func TestSelectedSourceRejectsReplacementAfterInspection(t *testing.T) {
 		t.Fatal("original XML source was not recognized")
 	}
 	if err := os.Rename(dir, filepath.Join(parent, "previous")); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, windowsSharingViolation) {
+			t.Skipf("Windows does not let the inspected folder be replaced while it is open: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {

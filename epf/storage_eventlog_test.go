@@ -115,7 +115,7 @@ func TestStorageEventLogNativeContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(data)
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	start := strings.Index(text, "// Fixed native storage map and bounded Administration-only event log.")
 	if start < 0 {
 		t.Fatal("native storage/log helpers missing")

@@ -1198,6 +1198,10 @@ func TestGenerationAbandonedReserveCleanupChecksShapeAndIdentity(t *testing.T) {
 	}
 	bogus := filepath.Join(gensDir, generationReservePrefix+sig+"-other-1234")
 	unclear := removalReservePath(gensDir, sig)
+	// The name ends with the time, and the Windows clock may not have ticked yet.
+	for unclear == changed {
+		unclear = removalReservePath(gensDir, sig)
+	}
 	for _, path := range []string{bogus, unclear} {
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)
