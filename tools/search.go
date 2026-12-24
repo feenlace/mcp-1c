@@ -1,10 +1,11 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,19 +166,51 @@ func waitForInitialIndex(ctx context.Context, index *dump.Index) error {
 	return nil
 }
 
+// schemaArguments returns the argument names the published schema of a tool lists.
+func schemaArguments(tool *mcp.Tool) map[string]json.RawMessage {
+	var schema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(tool.InputSchema.(json.RawMessage), &schema); err != nil {
+		// Programming error: the schema is a literal, should never fail.
+		panic("failed to read the schema of " + tool.Name + ": " + err.Error())
+	}
+	return schema.Properties
+}
+
+// unknownArgument returns the first, in alphabetical order, top-level name of raw
+// that is not in known. The names are compared exactly, as the schema compares them.
+// json.Decoder.DisallowUnknownFields is not enough: it takes "Path" for "path", and
+// the later of the two replaces the filter. Arguments that are not a JSON object
+// hold no names, their own decode reports them.
+func unknownArgument(raw json.RawMessage, known map[string]json.RawMessage) (string, bool) {
+	var given map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &given); err != nil {
+		return "", false
+	}
+	for _, name := range slices.Sorted(maps.Keys(given)) {
+		if _, ok := known[name]; !ok {
+			return name, true
+		}
+	}
+	return "", false
+}
+
 // NewSearchCodeHandler returns a ToolHandler that searches BSL code in a local dump.
 //
 // The handler is wrapped so every answer it gives carries the index-protection
 // notice while the served generation is unprotected. search_code IS the index, so
 // this is the surface where that state has to be visible; see index_notice.go.
 func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
+	known := schemaArguments(SearchCodeTool())
 	return withIndexProtectionNotice(index, WithToolErrors(headingSearch, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input searchCodeInput
 		// A misspelled filter must be refused: dropped in silence, it turns a
 		// filtered search into a search over the whole dump.
-		decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&input); err != nil {
+		if name, found := unknownArgument(req.Params.Arguments, known); found {
+			return nil, InvalidParams(fmt.Errorf("неизвестный аргумент %q", name))
+		}
+		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
 			return nil, InvalidParams(argumentDecodeError(err))
 		}
 		var path string
