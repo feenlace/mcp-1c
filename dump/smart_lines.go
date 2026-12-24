@@ -181,7 +181,9 @@ func (l *sourceLine) standsApart(p queryPart) bool {
 
 // rank compares the line with a query by the given forms of its words. The index finds
 // a module by whole words, so a line without one gets a zero rank: a longer name that
-// only contains the text of the query does not stand for the module.
+// only contains the text of the query does not stand for the module. The exception is a
+// line with several parts of the query as written, such as "Объект.Записать();" for
+// "Объект Записать()", which is a single word of the index.
 func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string) lineRank {
 	words := make([]int, len(parts))
 	total := 0
@@ -189,10 +191,18 @@ func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string)
 		words[i] = l.countWords(forms(p))
 		total += words[i]
 	}
-	if total == 0 {
+	apart := make([]bool, len(parts))
+	written := 0
+	for i, p := range parts {
+		if len(p.words) > 0 && (l.holdsPart(p) || l.standsApart(p)) {
+			apart[i] = true
+			written++
+		}
+	}
+	if total == 0 && written < 2 {
 		return lineRank{}
 	}
-	rank := lineRank{0, total}
+	rank := lineRank{0, total, written}
 	for i, p := range parts {
 		inside := strings.Contains(l.lower, p.lower)
 		if len(p.words) == 0 {
@@ -202,14 +212,10 @@ func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string)
 			}
 			continue
 		}
-		apart := l.holdsPart(p) || inside && l.standsApart(p)
-		if words[i] > 0 || apart {
+		if words[i] > 0 || apart[i] {
 			rank[0]++
 		}
-		if apart {
-			rank[2]++
-		}
-		if apart || inside {
+		if apart[i] || inside {
 			rank[3]++
 		}
 	}
