@@ -3665,20 +3665,17 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
 	}
 
-	lower := strings.ToLower(params.Query)
-	tokens := strings.Fields(lower)
-
-	// Pre-build synonym-expanded token set for fallback when Bleve matched
-	// via synonym expansion but original tokens do not appear in the source.
-	synMap := cachedSynonymMap
-	expandedTokens := make([]string, 0, len(tokens)*2)
-	for _, tok := range tokens {
-		expandedTokens = append(expandedTokens, tok)
-		if syn, ok := synMap[tok]; ok {
-			expandedTokens = append(expandedTokens, syn)
+	// Pre-build the synonym-expanded parts of the query for fallback when Bleve
+	// matched via synonym expansion but the original ones do not appear in the source.
+	var parts, expandedParts []queryPart
+	for _, text := range strings.Fields(params.Query) {
+		part := newQueryPart(text)
+		parts = append(parts, part)
+		expandedParts = append(expandedParts, part)
+		if syn, ok := cachedSynonymMap[part.lower]; ok {
+			expandedParts = append(expandedParts, newQueryPart(syn))
 		}
 	}
-	words, signs := classifyTokens(expandedTokens)
 	var matches []Match
 	unreadable := 0
 	for _, hit := range result.Hits {
@@ -3706,7 +3703,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		var best, part smartLines
 		for i, line := range lines {
 			if !expanded {
-				w, p := lineScores(line, tokens, words, signs)
+				w, p := lineScores(line, parts)
 				best.add(i+1, w)
 				part.add(i+1, p)
 				continue
@@ -3722,6 +3719,9 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 					}
 				}
 			}
+			if score > 0 {
+				score += countSigns(strings.ToLower(line), parts)
+			}
 			best.add(i+1, score)
 		}
 
@@ -3731,11 +3731,11 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		// beside a line chosen under another would describe two different searches.
 		if !expanded && best.line == 0 {
 			var synonym, synonymPart smartLines
-			if len(expandedTokens) > len(tokens) {
+			if len(expandedParts) > len(parts) {
 				for i, line := range lines {
-					w, p := lineScores(line, expandedTokens, words, signs)
-					synonym.add(i+1, min(w, 1))
-					synonymPart.add(i+1, min(p, 1))
+					w, p := lineScores(line, expandedParts)
+					synonym.add(i+1, w)
+					synonymPart.add(i+1, p)
 				}
 			}
 			for _, found := range []smartLines{synonym, part, synonymPart} {

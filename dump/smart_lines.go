@@ -1,10 +1,10 @@
 package dump
 
 import (
-	"slices"
+	"bytes"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/blevesearch/bleve/v2/analysis"
 	"github.com/blevesearch/bleve/v2/analysis/token/lowercase"
 	"github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
 )
@@ -27,88 +27,92 @@ func (s *smartLines) add(line, score int) {
 	}
 }
 
-// indexWords splits text into lowercase words the way the full-text index does.
-func indexWords(text string) []string {
-	tokens := lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(text)))
-	words := make([]string, len(tokens))
-	for i, token := range tokens {
-		words[i] = string(token.Term)
-	}
-	return words
+// indexWords splits text into lowercase words the way the full-text index does. The
+// positions of the words are those of text itself. The filter spells the last sigma
+// of a word as the index does, unlike strings.ToLower.
+func indexWords(text string) analysis.TokenStream {
+	return lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(text)))
 }
 
-// classifyTokens returns the lowercase query tokens that are one word of the index,
-// and the lone signs, such as "=", that hold no word of it at all. The rest carry
-// punctuation beside a word, such as "передзаписью()", so no word of a line can
-// equal them.
-func classifyTokens(tokens []string) (words, signs map[string]bool) {
-	words, signs = make(map[string]bool, len(tokens)), make(map[string]bool)
-	for _, token := range tokens {
-		switch split := indexWords(token); {
-		case len(split) == 0:
-			signs[token] = true
-		case len(split) == 1 && split[0] == token:
-			words[token] = true
-		}
-	}
-	return words, signs
+// queryPart is a piece of a smart query between spaces. It is a word of the index,
+// a word with punctuation beside it, such as "ПередЗаписью()", or a lone sign, such
+// as "=", that has no words at all.
+type queryPart struct {
+	text  string // as it is written in the query
+	lower string // looked for as a substring
+	words analysis.TokenStream
 }
 
-// standsApart reports whether the line holds the token outside a longer name:
-// "&насервере" is not in "&насерверебезконтекста".
-func standsApart(line, token string) bool {
-	first, size := utf8.DecodeRuneInString(token)
-	last, _ := utf8.DecodeLastRuneInString(token)
-	for from := 0; ; from += size {
-		at := strings.Index(line[from:], token)
-		if at < 0 {
-			return false
+func newQueryPart(text string) queryPart {
+	return queryPart{text: text, lower: strings.ToLower(text), words: indexWords(text)}
+}
+
+// foldSigma makes the two lowercase spellings of sigma one.
+func foldSigma(lower string) string { return strings.ReplaceAll(lower, "ς", "σ") }
+
+// wholeIn reports whether the line holds the part with every word of it standing as
+// a word of the line, and the punctuation as it is written: "Печать(" is not in
+// "НоваяПечать(1)" and not in "Объект.Печать(1)", which is one word of the index.
+func (p queryPart) wholeIn(line string, words analysis.TokenStream) bool {
+	last := len(p.words) - 1
+	for i := 0; i+last < len(words); i++ {
+		found := strings.HasSuffix(line[:words[i].Start], p.text[:p.words[0].Start]) &&
+			strings.HasPrefix(line[words[i+last].End:], p.text[p.words[last].End:])
+		for j := 0; found && j <= last; j++ {
+			found = bytes.Equal(words[i+j].Term, p.words[j].Term) &&
+				(j == 0 || line[words[i+j-1].End:words[i+j].Start] == p.text[p.words[j-1].End:p.words[j].Start])
 		}
-		from += at
-		before, _ := utf8.DecodeLastRuneInString(line[:from])
-		after, _ := utf8.DecodeRuneInString(line[from+len(token):])
-		if !(identifierRune(first) && identifierRune(before)) && !(identifierRune(last) && identifierRune(after)) {
+		if found {
 			return true
 		}
 	}
+	return false
 }
 
-// lineScores counts the query tokens a line holds: whole, where a token from
-// words must be a word of the line, and part, where a substring is enough. A
-// token that is not one word is whole where it does not continue a longer name.
-// The index does not look for signs, so they count only on a line that holds
-// another token. The line is split only when it holds such a substring, which
-// most lines do not.
-func lineScores(line string, tokens []string, words, signs map[string]bool) (whole, part int) {
+// countSigns counts the lone signs of the query a lowercase line holds.
+func countSigns(lower string, parts []queryPart) int {
+	n := 0
+	for _, part := range parts {
+		if len(part.words) == 0 && strings.Contains(lower, part.lower) {
+			n++
+		}
+	}
+	return n
+}
+
+// lineScores counts the parts of a query a line holds: whole, where the words of a
+// part must be words of the line, and part, where a substring is enough. The index
+// does not look for signs, so they count only on a line that holds another part. The
+// line is split only when it can hold a part whole, which most lines can not.
+func lineScores(line string, parts []queryPart) (whole, part int) {
 	lower := strings.ToLower(line)
-	var split []string
-	extra := 0
-	for _, token := range tokens {
-		if !strings.Contains(lower, token) {
+	folded := foldSigma(lower)
+	var words analysis.TokenStream
+	for _, p := range parts {
+		if len(p.words) == 0 {
 			continue
 		}
-		if signs[token] {
-			extra++
+		if strings.Contains(lower, p.lower) {
+			part++
+		}
+		if !strings.Contains(folded, foldSigma(p.lower)) {
 			continue
 		}
-		part++
-		if words[token] {
-			if split == nil {
-				split = indexWords(line)
-			}
-			if !slices.Contains(split, token) {
-				continue
-			}
-		} else if !standsApart(lower, token) {
-			continue
+		if words == nil {
+			words = indexWords(line)
 		}
-		whole++
+		if p.wholeIn(line, words) {
+			whole++
+		}
 	}
-	if whole > 0 {
-		whole += extra
-	}
-	if part > 0 {
-		part += extra
+	if whole > 0 || part > 0 {
+		signs := countSigns(lower, parts)
+		if whole > 0 {
+			whole += signs
+		}
+		if part > 0 {
+			part += signs
+		}
 	}
 	return whole, part
 }
