@@ -1624,7 +1624,7 @@ func TestFormFromDump_FormNameMatchesADecomposedDirectory(t *testing.T) {
 	writeDumpForm(t, dumpDir, "Catalogs", "Валюты", decomposed, formXMLWithTitle("Настройки", "Поле"))
 
 	for _, formName := range []string{composed, decomposed, ""} {
-		form, _, _, err := formFromDump(dumpDir, "Catalog", "Валюты", formName)
+		form, _, _, err := formFromDump(t.Context(), dumpDir, "Catalog", "Валюты", formName)
 		if err != nil {
 			t.Fatalf("form_name %q: %v", formName, err)
 		}

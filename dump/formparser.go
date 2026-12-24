@@ -364,17 +364,9 @@ var ErrFormXMLUnreadable = errors.New("файл формы не удалось �
 // be worse than refusing. Customer-facing RU: no тире, no absolute path.
 var ErrFormXMLTooLarge = errors.New("файл формы слишком велик и не прочитан")
 
-// maxFormFileBytes caps how many bytes one Form.xml may contribute before it is
-// refused. Declared as a var, not a const, so a test can tighten it and exercise
-// the boundary without building two 16 MiB files; the same technique and the
-// same ceiling as maxSubsystemFileBytes in subsystem_reader.go, which guards the
-// same class of input for the same reason.
-//
-// It is a defensive ceiling, not a budget: measured on a 2.9 GB reference dump,
-// the largest of 5665 Form.xml files is 1739122 bytes, which is 10.4 per cent of
-// this limit. What it stops is a dump that is not a normal one, most plainly an
-// in-dump symlink to an endless device.
-var maxFormFileBytes int64 = 16 << 20
+// maxFormFileBytes bounds one form read. Tests can tighten it to exercise the
+// boundary without building full-size files.
+var maxFormFileBytes int64 = 128 << 20
 
 // FindFormFiles locates all Form.xml files for the given object in the dump directory.
 // It returns a map of form name to absolute file path. An object form is named as
@@ -708,25 +700,61 @@ func ParseFormXMLLang(path, lang string) (*FormInfo, error) {
 		return nil, ErrFormXMLNotRegular
 	}
 
-	// Bounded read rather than os.ReadFile: the size is taken from the bytes
-	// actually delivered, not from the Lstat above, so a file that grows between
-	// the two calls is still refused. One byte over the limit is enough to tell
-	// the two cases apart, which is why the reader is given limit+1.
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|nonblockOpenFlag, 0)
 	if err != nil {
 		return nil, ErrFormXMLUnreadable
 	}
 	defer func() { _ = f.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(f, maxFormFileBytes+1))
+	opened, err := f.Stat()
 	if err != nil {
 		return nil, ErrFormXMLUnreadable
 	}
-	if int64(len(data)) > maxFormFileBytes {
+	if !opened.Mode().IsRegular() {
+		return nil, ErrFormXMLNotRegular
+	}
+	if !os.SameFile(st, opened) {
+		return nil, ErrFormXMLUnreadable
+	}
+	if opened.Size() > maxFormFileBytes {
 		return nil, ErrFormXMLTooLarge
 	}
+	return parseBoundedFormXML(f, lang, maxFormFileBytes)
+}
 
-	return parseFormXMLDataLang(data, lang)
+func parseBoundedFormXML(r io.Reader, lang string, limit int64) (*FormInfo, error) {
+	source := &formXMLReader{reader: r}
+	bounded := &io.LimitedReader{R: source, N: limit + 1}
+	form := parseFormXMLReader(bounded, lang)
+
+	// A syntax error may stop parsing before the file's actual end. Check
+	// the rest of the same bounded input before keeping the partial result.
+	if form.ParseIncomplete && source.err == nil {
+		_, _ = io.Copy(io.Discard, bounded)
+	}
+	if source.err != nil && source.err != io.EOF {
+		return nil, ErrFormXMLUnreadable
+	}
+	if bounded.N == 0 {
+		return nil, ErrFormXMLTooLarge
+	}
+	return form, nil
+}
+
+// formXMLReader keeps the terminal read error even if the decoder has buffer
+// left or stops on malformed XML before surfacing that error.
+type formXMLReader struct {
+	reader io.Reader
+	err    error
+}
+
+func (r *formXMLReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	n, err := r.reader.Read(p)
+	r.err = err
+	return n, err
 }
 
 // parseFormXMLData parses XML data from a 1C form dump file.
@@ -766,7 +794,11 @@ func parseFormXMLData(data []byte) (*FormInfo, error) {
 // parseFormXMLDataLang is parseFormXMLData with the preferred title language
 // described at ParseFormXMLLang.
 func parseFormXMLDataLang(data []byte, lang string) (*FormInfo, error) {
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	return parseFormXMLReader(bytes.NewReader(data), lang), nil
+}
+
+func parseFormXMLReader(r io.Reader, lang string) *FormInfo {
+	decoder := xml.NewDecoder(r)
 	form := &FormInfo{}
 
 	// We track XML depth so we can disambiguate top-level vs nested sections
@@ -869,7 +901,7 @@ func parseFormXMLDataLang(data []byte, lang string) (*FormInfo, error) {
 	}
 
 	form.UnknownElements = unknownElements(form.Elements)
-	return form, nil
+	return form
 }
 
 // unknownElements counts the recorded elements whose tag is not in

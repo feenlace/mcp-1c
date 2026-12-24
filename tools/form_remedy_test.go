@@ -309,26 +309,7 @@ func TestNewFormStructureHandler_DumpFailureReasonReachesTheAnswer(t *testing.T)
 	srv := formHTTPServer(t, "ФормаСписка", "Список валют")
 	dumpDir := t.TempDir()
 
-	// A real Form.xml over the 16 MiB shipped ceiling. maxFormFileBytes is
-	// unexported in package dump and this test cannot tighten it from here
-	// (unlike the dump package's own boundary tests), so the fixture is built
-	// at the shipped size instead.
-	formDir := filepath.Join(dumpDir, "Catalogs", "Валюты", "Forms", "ФормаСписка", "Ext")
-	if err := os.MkdirAll(formDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const head = `<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
-		`<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"><!--`
-	const tail = `--></Form>`
-	const wantSize = (16 << 20) + 1
-	pad := wantSize - len(head) - len(tail)
-	body := head + strings.Repeat("x", pad) + tail
-	if len(body) != wantSize {
-		t.Fatalf("control failed: built %d bytes, want %d", len(body), wantSize)
-	}
-	if err := os.WriteFile(filepath.Join(formDir, "Form.xml"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeOversizedDumpForm(t, dumpDir, "Catalogs", "Валюты", "ФормаСписка")
 
 	result, err := callFormHandler(t, srv.URL, dumpDir, "Catalog", "Валюты", "")
 	if err != nil {
@@ -359,6 +340,15 @@ func TestNewFormStructureHandler_DumpFailureReasonReachesTheAnswer(t *testing.T)
 	if strings.Contains(text, wrongAdvice) {
 		t.Errorf("the answer still carries the generic path/completeness advice, which the "+
 			"too_large reason text explicitly contradicts:\n%s", text)
+	}
+}
+
+func writeOversizedDumpForm(t *testing.T, dir, kind, object, name string) {
+	t.Helper()
+	writeDumpForm(t, dir, kind, object, name, "<Form/>")
+	path := filepath.Join(dir, kind, object, "Forms", name, "Ext", "Form.xml")
+	if err := os.Truncate(path, (128<<20)+1); err != nil {
+		t.Fatal(err)
 	}
 }
 

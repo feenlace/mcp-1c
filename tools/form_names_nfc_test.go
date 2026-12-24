@@ -42,7 +42,7 @@ func TestFormFromDump_CommonFormNameInEitherNormalForm(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, "Form.xml"), []byte(formXMLWithTitle("", "Поле")), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				form, _, _, err := formFromDump(dumpDir, kind, tc.object, tc.form)
+				form, _, _, err := formFromDump(t.Context(), dumpDir, kind, tc.object, tc.form)
 				if err != nil {
 					t.Fatalf("form_name refused: %v", err)
 				}
@@ -173,7 +173,7 @@ func TestFormFromDump_FormNameInAnyCase(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "Form.xml"), []byte(formXMLWithTitle("", "Поле")), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		form, _, _, err := formFromDump(dumpDir, "CommonForm", "настройки", "Настройки")
+		form, _, _, err := formFromDump(t.Context(), dumpDir, "CommonForm", "настройки", "Настройки")
 		if err != nil {
 			t.Fatalf("form_name refused: %v", err)
 		}
@@ -184,14 +184,14 @@ func TestFormFromDump_FormNameInAnyCase(t *testing.T) {
 	t.Run("object form", func(t *testing.T) {
 		dumpDir := t.TempDir()
 		writeDumpForm(t, dumpDir, "Catalogs", "Валюты", "ФормаЭлемента", formXMLWithTitle("", "Поле"))
-		form, _, _, err := formFromDump(dumpDir, "Catalog", "валюты", "формаэлемента")
+		form, _, _, err := formFromDump(t.Context(), dumpDir, "Catalog", "валюты", "формаэлемента")
 		if err != nil {
 			t.Fatalf("form_name refused: %v", err)
 		}
 		if form.Name != "ФормаЭлемента" || len(form.Elements) != 1 {
 			t.Errorf("form = %+v, want ФормаЭлемента as listed, with one element", form)
 		}
-		_, _, _, err = formFromDump(dumpDir, "Catalog", "Валюты", "ФормаСписка")
+		_, _, _, err = formFromDump(t.Context(), dumpDir, "Catalog", "Валюты", "ФормаСписка")
 		if !errors.Is(err, errFormNotInDump) || !strings.Contains(err.Error(), "ФормаЭлемента") {
 			t.Errorf("an unknown form_name: err = %v, want not found listing ФормаЭлемента", err)
 		}
@@ -206,7 +206,7 @@ func TestFormFromDump_AutoChoiceByComposedName(t *testing.T) {
 	dumpDir := t.TempDir()
 	writeDumpForm(t, dumpDir, "Catalogs", "Валюты", "Иволга", formXMLWithTitle("", "Поле"))
 	writeDumpForm(t, dumpDir, "Catalogs", "Валюты", "И\u0306од", formXMLWithTitle("", "Поле"))
-	form, read, _, err := formFromDump(dumpDir, "Catalog", "Валюты", "")
+	form, read, _, err := formFromDump(t.Context(), dumpDir, "Catalog", "Валюты", "")
 	if err != nil {
 		t.Fatal(err)
 	}

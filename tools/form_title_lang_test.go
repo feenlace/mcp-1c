@@ -102,7 +102,7 @@ func TestFormFromDump_TitlesFollowTheConfigurationLanguage(t *testing.T) {
 			}
 			writeDumpForm(t, dumpDir, "DataProcessors", "RegisterChanges", "NodeMessageNumbers", formXML)
 
-			form, _, _, err := formFromDump(dumpDir, "DataProcessor", "RegisterChanges", "")
+			form, _, _, err := formFromDump(t.Context(), dumpDir, "DataProcessor", "RegisterChanges", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +131,7 @@ func TestFormFromDump_LanguageFileNameDecomposed(t *testing.T) {
 	}
 	writeDumpForm(t, dumpDir, "DataProcessors", "RegisterChanges", "NodeMessageNumbers", vietnameseLastFormXML)
 
-	form, _, _, err := formFromDump(dumpDir, "DataProcessor", "RegisterChanges", "")
+	form, _, _, err := formFromDump(t.Context(), dumpDir, "DataProcessor", "RegisterChanges", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestFormFromDump_LanguageCodeInAnotherCase(t *testing.T) {
 	writeDumpLanguage(t, dumpDir, "English", "EN")
 	writeDumpForm(t, dumpDir, "DataProcessors", "RegisterChanges", "NodeMessageNumbers", multilingualTitleFormXML)
 
-	form, _, _, err := formFromDump(dumpDir, "DataProcessor", "RegisterChanges", "")
+	form, _, _, err := formFromDump(t.Context(), dumpDir, "DataProcessor", "RegisterChanges", "")
 	if err != nil {
 		t.Fatal(err)
 	}

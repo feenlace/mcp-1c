@@ -91,6 +91,55 @@ func TestSelectedDumpAdmission(t *testing.T) {
 	}
 }
 
+func TestSelectedDumpFormProbeKeepsSixteenMiBLimit(t *testing.T) {
+	const form = "<Form/>"
+	const limit = 16 << 20
+	chunk := "<!--" + strings.Repeat("x", 1017) + "-->"
+	atLimit := form + strings.Repeat(chunk, (limit-len(form))/len(chunk))
+	atLimit += strings.Repeat(" ", limit-len(atLimit))
+	for _, tt := range []struct {
+		name, xml    string
+		anotherForm  bool
+		wantAccepted bool
+	}{
+		{name: "exact boundary", xml: atLimit, wantAccepted: true},
+		{name: "one byte over", xml: atLimit + " "},
+		{name: "other form confirms scope", xml: atLimit + " ", anotherForm: true, wantAccepted: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, cache := t.TempDir(), t.TempDir()
+			mkBSLFile(t, dir, "Catalogs/Example/Forms/A/Ext/Form.xml", tt.xml)
+			if tt.anotherForm {
+				mkBSLFile(t, dir, "Catalogs/Example/Forms/B/Ext/Form.xml", form)
+			}
+			opts := IndexOptions{}
+			prepared, err := opts.PrepareDumpCache(t.Context(), dir, cache, false, nil)
+			if tt.wantAccepted {
+				if err != nil || !prepared.Source.XML || prepared.Modules != 0 || prepared.Source.Marker != "" {
+					t.Fatalf("cache preparation=%+v err=%v, want recognition from form XML", prepared, err)
+				}
+			} else if !errors.Is(err, ErrUnrecognizedDump) {
+				t.Fatalf("cache preparation=%+v err=%v, want an unrecognized dump", prepared, err)
+			}
+
+			// A separate cache exercises selected open independently of preparation.
+			idx := opts.OpenSelectedDump(t.Context(), dir, t.TempDir(), nil)
+			defer idx.Close()
+			<-idx.Done()
+			if idx.Ready() != tt.wantAccepted {
+				t.Fatalf("selected open: ready=%v err=%v, want ready=%v", idx.Ready(), idx.BuildError(), tt.wantAccepted)
+			}
+			if tt.wantAccepted {
+				if source := idx.DumpSource(); !source.XML || source.Marker != "" || idx.ModuleCount() != 0 {
+					t.Fatalf("selected open recognized something other than form XML: %+v", source)
+				}
+			} else if !errors.Is(idx.BuildError(), ErrUnrecognizedDump) {
+				t.Fatalf("selected open: got %v, want an unrecognized dump", idx.BuildError())
+			}
+		})
+	}
+}
+
 func TestPrepareDumpCacheTracksProgressAndRealReplacement(t *testing.T) {
 	dir, cache := t.TempDir(), t.TempDir()
 	opts, err := NewIndexOptions(3)

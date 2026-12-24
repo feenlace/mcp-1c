@@ -714,25 +714,17 @@ func TestParseFormXML_TwoListsInOneCommonForm(t *testing.T) {
 }
 
 // TestParseFormXML_RefusesAFileOverTheReadLimit pins the ceiling on a single
-// Form.xml. ParseFormXML read the whole file with os.ReadFile and no bound at
-// all, so one oversized or endless file inside the dump was an unbounded
-// allocation; the neighbouring subsystem reader has carried the same 16 MiB
-// ceiling for exactly this reason.
-//
-// Measured for scale, not as the source of the number: the largest Form.xml in
-// the 2.9 GB reference dump is 1739122 bytes, which is 10.4 per cent of the
-// limit, so no real form comes near it.
+// Form.xml independently of the size limit used during dump recognition.
 func TestParseFormXML_RefusesAFileOverTheReadLimit(t *testing.T) {
 	// The shipped ceiling is asserted separately from the boundary behaviour,
 	// because the boundary is exercised with the ceiling tightened and a test
 	// that only tightened it would never state what ships.
-	if maxFormFileBytes != 16<<20 {
-		t.Errorf("shipped read limit is %d bytes, want %d (16 MiB)", maxFormFileBytes, 16<<20)
+	if maxFormFileBytes != 128<<20 {
+		t.Errorf("shipped read limit is %d bytes, want %d (128 MiB)", maxFormFileBytes, 128<<20)
 	}
 
 	// Tightened so the boundary can be exercised with kilobytes instead of
-	// building two 16 MiB files. Same technique, and same reason, as the
-	// subsystem reader's own bounds.
+	// building two 128 MiB files.
 	original := maxFormFileBytes
 	t.Cleanup(func() { maxFormFileBytes = original })
 	const limit = 4096

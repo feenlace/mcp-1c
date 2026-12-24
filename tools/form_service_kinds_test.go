@@ -33,7 +33,7 @@ func TestFormFromDump_ReadsServiceKindForms(t *testing.T) {
 			dumpDir := t.TempDir()
 			writeDumpForm(t, dumpDir, tc.dir, "Interactions", "ListForm", formXML)
 
-			form, _, _, err := formFromDump(dumpDir, tc.kind, "Interactions", "ListForm")
+			form, _, _, err := formFromDump(t.Context(), dumpDir, tc.kind, "Interactions", "ListForm")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,8 +116,7 @@ func TestNewFormStructureHandler_ServiceKindFormsAreRefusedLocally(t *testing.T)
 		{"FilterCriterion", "FilterCriteria"},
 	} {
 		oversized := t.TempDir()
-		writeDumpForm(t, oversized, tc.dir, "Interactions", "ListForm",
-			`<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"><!--`+strings.Repeat("x", 16<<20)+`--></Form>`)
+		writeOversizedDumpForm(t, oversized, tc.dir, "Interactions", "ListForm")
 		notADirectory := filepath.Join(t.TempDir(), "dump")
 		if err := os.WriteFile(notADirectory, nil, 0o644); err != nil {
 			t.Fatal(err)
