@@ -88,6 +88,7 @@ type Subsystem struct {
 	Synonym  string
 	Content  []string
 	Children []Subsystem
+	synonyms []xmlLocalizedItem
 }
 
 // ---------------------------------------------------------------------------
@@ -223,9 +224,10 @@ func convertSubsystem(x xmlSubsystem, parentPath string) Subsystem {
 		path = parentPath + "." + x.Properties.Name
 	}
 	s := Subsystem{
-		Name:    x.Properties.Name,
-		Path:    path,
-		Synonym: x.Properties.Synonym.pick(),
+		Name:     x.Properties.Name,
+		Path:     path,
+		Synonym:  x.Properties.Synonym.pick(),
+		synonyms: x.Properties.Synonym.Items,
 	}
 	for _, raw := range x.Properties.Content.Items {
 		if p := canonicalizeContentPath(raw); p != "" {
@@ -262,7 +264,7 @@ func parseSubsystemHierarchical(r io.Reader, parentPath string) (Subsystem, erro
 	} else {
 		path = parentPath + "." + name
 	}
-	s := Subsystem{Name: name, Path: path, Synonym: doc.Subsystem.Properties.Synonym.pick()}
+	s := Subsystem{Name: name, Path: path, Synonym: doc.Subsystem.Properties.Synonym.pick(), synonyms: doc.Subsystem.Properties.Synonym.Items}
 	for _, raw := range doc.Subsystem.Properties.Content.Items {
 		if p := canonicalizeContentPath(raw); p != "" {
 			s.Content = append(s.Content, p)

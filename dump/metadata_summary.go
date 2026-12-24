@@ -100,6 +100,7 @@ var (
 	// Layout failures invalidate a whole kind of metadata objects.
 	errMetadataLayout    = fmt.Errorf("%w", errMetadataSource)
 	errMetadataMatch     = errors.New("selected metadata XML is missing or ambiguous")
+	errMetadataNotFound  = fmt.Errorf("%w", errMetadataMatch)
 	errSubsystemNotFound = errors.New("selected subsystem was not found")
 )
 
@@ -429,14 +430,10 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if err != nil {
 		return result, err
 	}
+	var extensionWarning string
 	if names := unaccountedExtensionNames(root, prefix); len(names) != 0 {
-		warning := UnaccountedExtensionsWarning(names)
-		result.Warnings = append(result.Warnings, warning)
-		defer func() {
-			if errors.Is(err, errMetadataMatch) || errors.Is(err, errSubsystemNotFound) {
-				err = fmt.Errorf("%w. %s", err, warning)
-			}
-		}()
+		extensionWarning = UnaccountedExtensionsWarning(names)
+		result.Warnings = append(result.Warnings, extensionWarning)
 	}
 	if sel.Kind == "" || sel.Kind == "configuration" {
 		result.Selection.Kind = "configuration"
@@ -477,14 +474,21 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		kind, folder = found.element, found.folder
 	}
 	if kind == "Subsystem" {
-		return readSubsystemSummary(ctx, root, dir, prefix, sel, result)
+		return readSubsystemSummary(ctx, root, dir, prefix, sel, result, extensionWarning)
 	}
-	if folder == "" || !summaryIdentifier(sel.Name) {
+	if folder == "" {
 		return result, errors.New("select a supported metadata kind and identifier")
+	}
+	if !summaryIdentifier(sel.Name) {
+		return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), errors.New("select a supported metadata kind and identifier"))
 	}
 	obj, source, err := readSummarySelectedObject(ctx, root, prefix, folder, kind, sel.Name)
 	if err != nil {
-		return result, err
+		cause := summarySelectionFailure(err, extensionWarning)
+		if errors.Is(err, errMetadataNotFound) {
+			cause = summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), cause)
+		}
+		return result, cause
 	}
 	result.Sources = append(result.Sources, source)
 	if predefinedType(kind) != "" {
@@ -661,6 +665,14 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	}
 	return result, nil
 }
+
+func summarySelectionFailure(cause error, extensionWarning string) error {
+	if extensionWarning != "" && (errors.Is(cause, errMetadataMatch) || errors.Is(cause, errSubsystemNotFound)) {
+		return fmt.Errorf("%w. %s", cause, extensionWarning)
+	}
+	return cause
+}
+
 func summaryList(n *summaryXML, itemName, otherItem string, qualifiers ...string) ([]string, bool) {
 	var values []string
 	unsupported := strings.TrimSpace(n.text) != ""
@@ -876,13 +888,13 @@ func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, pr
 		selected, source, selectedOutsideText = object, current, doc.outsideText
 	}
 	if selected == nil {
-		return nil, MetadataSource{}, errMetadataMatch
+		return nil, MetadataSource{}, errMetadataNotFound
 	}
 	selected.outsideText = selectedOutsideText
 	return selected, source, nil
 }
 
-func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string, sel MetadataSelection, result MetadataSummary) (MetadataSummary, error) {
+func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string, sel MetadataSelection, result MetadataSummary, extensionWarning string) (MetadataSummary, error) {
 	subs, warnings, err := ParseAllSubsystemsCtx(ctx, filepath.Join(dir, prefix))
 	if err != nil {
 		return result, err
@@ -912,7 +924,8 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 				return result, errSubsystemSummarySource
 			}
 		}
-		return result, errSubsystemNotFound
+		cause := summarySelectionFailure(errSubsystemNotFound, extensionWarning)
+		return result, summarySubsystemSynonymHint(ctx, root, prefix, subs, warnings, sel.Name, cause)
 	}
 	if len(matches) > 1 {
 		message := "selected subsystem is ambiguous"
@@ -954,42 +967,15 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 		return result, errors.New(message)
 	}
 	selected := matches[0].node
-	names := strings.Split(strings.TrimPrefix(NFC(selected.Path), "Подсистема."), ".")
-	for _, n := range names {
-		if !summaryIdentifier(n) {
-			return result, errors.New("unsupported subsystem identity")
-		}
-	}
-	hierarchicalParts := []string{"Subsystems"}
-	for _, name := range names[:len(names)-1] {
-		hierarchicalParts = append(hierarchicalParts, name, "Subsystems")
-	}
-	hierarchicalParts = append(hierarchicalParts, names[len(names)-1]+".xml")
-	hierarchical, err := summarySubsystemPath(root, prefix, hierarchicalParts...)
+	path, identity, err := summarySubsystemSourcePath(root, prefix, selected, func(dir, _ string) ([]os.DirEntry, error) {
+		return readDirInRoot(root, dir)
+	})
 	if err != nil {
 		return result, err
 	}
-	legacy, err := summarySubsystemPath(root, prefix, "Subsystems", names[0], "Ext", "Subsystem.xml")
+	source, err := readSummarySubsystemSource(ctx, root, path, identity)
 	if err != nil {
 		return result, err
-	}
-	if (hierarchical == "") == (legacy == "") {
-		return result, errSubsystemSummarySource
-	}
-	path, expected := hierarchical, NFC(selected.Name)
-	if path == "" {
-		path, expected = legacy, names[0]
-	}
-	obj, source, err := summaryRead(ctx, root, path)
-	if err != nil {
-		return result, err
-	}
-	obj, err = summaryObject(obj, "Subsystem")
-	if err != nil {
-		return result, err
-	}
-	if NFC(obj.child("Properties").value("Name")) != expected {
-		return result, errors.New("subsystem source identity does not match selection")
 	}
 	result.Name = selected.Name
 	result.Content = selected.Content
@@ -1014,13 +1000,57 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	return result, nil
 }
 
+func summarySubsystemSourcePath(root *os.Root, prefix string, selected Subsystem, readDir func(string, string) ([]os.DirEntry, error)) (string, string, error) {
+	names := strings.Split(strings.TrimPrefix(NFC(selected.Path), "Подсистема."), ".")
+	for _, n := range names {
+		if !summaryIdentifier(n) {
+			return "", "", errors.New("unsupported subsystem identity")
+		}
+	}
+	hierarchicalParts := []string{"Subsystems"}
+	for _, name := range names[:len(names)-1] {
+		hierarchicalParts = append(hierarchicalParts, name, "Subsystems")
+	}
+	hierarchicalParts = append(hierarchicalParts, names[len(names)-1]+".xml")
+	hierarchical, err := summarySubsystemPath(root, prefix, readDir, hierarchicalParts...)
+	if err != nil {
+		return "", "", err
+	}
+	legacy, err := summarySubsystemPath(root, prefix, readDir, "Subsystems", names[0], "Ext", "Subsystem.xml")
+	if err != nil {
+		return "", "", err
+	}
+	if (hierarchical == "") == (legacy == "") {
+		return "", "", errSubsystemSummarySource
+	}
+	if hierarchical == "" {
+		return legacy, names[0], nil
+	}
+	return hierarchical, NFC(selected.Name), nil
+}
+
+func readSummarySubsystemSource(ctx context.Context, root *os.Root, path, expected string) (MetadataSource, error) {
+	obj, source, err := summaryRead(ctx, root, path)
+	if err != nil {
+		return MetadataSource{}, err
+	}
+	obj, err = summaryObject(obj, "Subsystem")
+	if err != nil {
+		return MetadataSource{}, err
+	}
+	if NFC(obj.child("Properties").value("Name")) != expected {
+		return MetadataSource{}, errors.New("subsystem source identity does not match selection")
+	}
+	return source, nil
+}
+
 var errSubsystemSummarySource = errors.New("selected subsystem source is missing or ambiguous")
 
 // Resolve the real spelling of every component, without arbitrarily choosing an NFC alias.
-func summarySubsystemPath(root *os.Root, parent string, parts ...string) (string, error) {
+func summarySubsystemPath(root *os.Root, parent string, readDir func(string, string) ([]os.DirEntry, error), parts ...string) (string, error) {
 	parent = filepath.Join(parent, ".")
 	for i, part := range parts {
-		entries, err := readDirInRoot(root, parent)
+		entries, err := readDir(parent, part)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, errNotDirectory) {
 				return "", nil
