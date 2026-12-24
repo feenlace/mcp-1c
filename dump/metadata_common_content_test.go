@@ -11,11 +11,13 @@ import (
 const commonContentXML = `<Content>` +
 	`<xr:Item><xr:Metadata>Catalog.Shelves</xr:Metadata><xr:Use>Use</xr:Use><xr:ConditionalSeparation/></xr:Item>` +
 	`<xr:Item><xr:Metadata>Document.Приёмка</xr:Metadata><xr:Use>DontUse</xr:Use><xr:ConditionalSeparation>Constant.SplitShelves</xr:ConditionalSeparation></xr:Item>` +
-	`</Content><AutoUse>DontUse</AutoUse>`
+	`<xr:Item><xr:Metadata>Catalog.Bins</xr:Metadata><xr:Use>Auto</xr:Use><xr:ConditionalSeparation/></xr:Item>` +
+	`</Content><AutoUse>Use</AutoUse>`
 
 var commonContentItems = []MetadataCommonContentItem{
 	{Metadata: "Catalog.Shelves", Use: "Use"},
 	{Metadata: "Document.Приёмка", Use: "DontUse", ConditionalSeparation: "Constant.SplitShelves"},
+	{Metadata: "Catalog.Bins", Use: "Auto"}, // as in the XML: AutoUse stays in properties
 }
 
 func checkCommonContent(t *testing.T, label string, got MetadataSummary, status string, total int, items []MetadataCommonContentItem) {
@@ -43,11 +45,11 @@ func TestMetadataSummaryCommonContent(t *testing.T) {
 					t.Errorf("%s: %v", label, err)
 					continue
 				}
-				checkCommonContent(t, label, got, "ok", 2, commonContentItems)
+				checkCommonContent(t, label, got, "ok", 3, commonContentItems)
 				if len(got.Warnings) != 0 || len(got.ReferenceLists) != 0 {
 					t.Errorf("%s: warnings %v, reference lists %v", label, got.Warnings, got.ReferenceLists)
 				}
-				if last := got.Properties[len(got.Properties)-1]; last != (MetadataProperty{"AutoUse", "DontUse"}) {
+				if last := got.Properties[len(got.Properties)-1]; last != (MetadataProperty{"AutoUse", "Use"}) {
 					t.Errorf("%s: properties %v", label, got.Properties)
 				}
 			}
