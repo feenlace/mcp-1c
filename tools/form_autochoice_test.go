@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,7 +103,7 @@ func TestNewFormStructureHandler_DefaultFormPropertyIsNamed(t *testing.T) {
 	if strings.Contains(text, "по алфавиту") {
 		t.Errorf("the selected default was reported as alphabetical:\n%s", text)
 	}
-	if strings.Contains(text, "HTTP-сервис 1С вернул другую форму") {
+	if strings.Contains(text, "1С вернула другую форму") {
 		t.Errorf("the heading and content came from the selected default:\n%s", text)
 	}
 }
@@ -123,7 +125,7 @@ func TestNewFormStructureHandler_EmptyDefaultKeepsServiceForm(t *testing.T) {
 	text := resultText(t, result)
 	for _, want := range []string{
 		"# Форма: A", "ЭлементОтСервиса", "`Z`", "`DefaultObjectForm`", "`A`, `B`",
-		"Состав других форм из XML в ответ не включён", "HTTP-сервис 1С вернул другую форму",
+		"Состав других форм из XML в ответ не включён", "1С вернула другую форму",
 		"имя в заголовке и сведения о составе",
 	} {
 		if !strings.Contains(text, want) {
@@ -134,13 +136,23 @@ func TestNewFormStructureHandler_EmptyDefaultKeepsServiceForm(t *testing.T) {
 		t.Errorf("the answer denies the service form's content:\n%s", text)
 	}
 
-	headerOnly := formHTTPServer(t, "A", "")
+	// EPF returns static metadata and a warning through the same client.
+	headerOnly := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name":"A","title":"Счёт","elements":[],"commands":[],"handlers":[],"warnings":["EPF прочитал только статические имя и заголовок формы."]}`))
+	}))
+	defer headerOnly.Close()
 	result, err = callFormHandler(t, headerOnly.URL, dir, "Catalog", "Invoice", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text = resultText(t, result)
-	if !strings.Contains(text, "В заголовке указано её имя") || strings.Contains(text, "и сведения о составе") {
+	for _, want := range []string{"# Форма: A", "**Заголовок:** Счёт", "EPF прочитал", "1С вернула другую форму", "В заголовке указано её имя"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in EPF reply:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "HTTP") || strings.Contains(text, "и сведения о составе") {
 		t.Errorf("the service supplied only the heading:\n%s", text)
 	}
 }

@@ -23,7 +23,7 @@ func FormStructureTool() *mcp.Tool {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Получить структуру управляемой формы объекта 1С: элементы интерфейса, реквизиты, команды, кнопки, обработчики событий и сводку динамических списков формы. " +
 			"Используй когда нужно понять как выглядит форма документа, справочника или обработки. " +
-			"Полный состав формы (элементы, реквизиты, команды, обработчики) читается из выгрузки, из Form.xml, поэтому для него нужен запуск сервера с флагом --dump (выгрузка конфигурации в файлы). Без --dump возвращается только то, что отдал HTTP-сервис 1С, и на практике это имя и заголовок формы. " +
+			"Полный состав формы (элементы, реквизиты, команды, обработчики) читается из выгрузки, из Form.xml, поэтому для него нужен запуск сервера с флагом --dump (выгрузка конфигурации в файлы). Без --dump доступны только данные из 1С, обычно это имя и заголовок формы. " +
 			"Общие формы, а также формы журналов документов, хранилищ настроек и критериев отбора (CommonForm, DocumentJournal, SettingsStorage, FilterCriterion) читаются только из выгрузки. При отсутствии --dump или нужного XML инструмент сообщает локальную причину. " +
 			"Сводка динамических списков перечисляет имя реквизита, признак произвольного запроса и основную таблицу. " +
 			"Текст запроса в неё не входит намеренно: это ответ о структуре, а один такой запрос бывает и в несколько сотен строк. " +
@@ -41,7 +41,7 @@ func FormStructureTool() *mcp.Tool {
 				},
 				"form_name": {
 					"type": "string",
-					"description": "Имя формы. С --dump указанная форма ищется в выгрузке без замены другой формой. Если её нет, возвращается ошибка со списком доступных форм. Без имени выбирается первая пригодная форма. Сначала проверяются назначения в XML объекта в порядке DefaultObjectForm, DefaultListForm, DefaultChoiceForm, DefaultForm, затем остальные формы по алфавиту. Подходит и корректная пустая форма. При ошибке XML достаточно прочитать заголовок или часть состава. Без --dump параметр не действует, форму выбирает сам HTTP-сервис 1С."
+					"description": "Имя формы. С --dump указанная форма ищется в выгрузке без замены другой формой. Если её нет, возвращается ошибка со списком доступных форм. Без имени выбирается первая пригодная форма. Сначала проверяются назначения в XML объекта в порядке DefaultObjectForm, DefaultListForm, DefaultChoiceForm, DefaultForm, затем остальные формы по алфавиту. Подходит и корректная пустая форма. При ошибке XML достаточно прочитать заголовок или часть состава. Без --dump параметр не действует, форму выбирает 1С."
 				}
 			},
 			"required": ["object_type", "object_name"]
@@ -331,9 +331,9 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		if dumpRead.autoChosenForm != "" || (dumpRead.autoExhausted && dumpRead.skippedForms > 1) {
 			text += formAutoChosenNote(dumpRead)
 			if dumpRead.autoChosenForm != "" && serviceNamedForm && !dump.SameName(form.Name, dumpRead.autoChosenForm) {
-				text += "> Из XML формы " + inlineCode(dumpRead.autoChosenForm) + " состав не получен. HTTP-сервис 1С вернул другую форму. "
+				text += "> Из XML формы " + inlineCode(dumpRead.autoChosenForm) + " состав не получен. 1С вернула другую форму. "
 				if bodyHasComposition {
-					text += "Из его ответа взяты её имя в заголовке и сведения о составе.\n"
+					text += "Из ответа взяты её имя в заголовке и сведения о составе.\n"
 				} else {
 					text += "В заголовке указано её имя.\n"
 				}
@@ -385,8 +385,8 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 // invisible in the default stdio mode, so the body is the only place the user
 // can learn that the answer is about a form they did not ask for.
 const formNameNeedsDumpNote = "> Параметр `form_name` не применялся: выбор формы по имени работает " +
-	"только при запуске сервера с флагом `--dump`. Без него имя формы в 1С не передаётся, " +
-	"форму выбирает сам HTTP-сервис, и выше возвращена именно она. С `--dump` форма ищется " +
+	"только при запуске сервера с флагом `--dump`. Без него 1С выбирает форму сама " +
+	"и не получает указанное имя. С `--dump` форма ищется " +
 	"по имени в выгрузке конфигурации, откуда читаются также состав элементов, команды и обработчики.\n"
 
 // formDumpUnreadableNote is appended when --dump is configured and the 1C
@@ -413,8 +413,8 @@ const formNameNeedsDumpNote = "> Параметр `form_name` не примен�
 // note asserting they are absent is falsified the moment the body above it
 // lists them.
 func formDumpUnreadableNote(reason dumpLegReason) string {
-	return "> Состав формы не прочитан из выгрузки: выше только то, что вернул " +
-		"HTTP-сервис 1С, поэтому элементы, команды и обработчики могут быть неполными или отсутствовать. " +
+	return "> Состав формы не прочитан из выгрузки: выше только данные из 1С, " +
+		"поэтому элементы, команды и обработчики могут быть неполными или отсутствовать. " +
 		"Причина `" + reason.code() + "`: " + dumpLegReasonText[reason] + "\n"
 }
 
@@ -429,8 +429,7 @@ func formDumpUnreadableNote(reason dumpLegReason) string {
 // in the dump at all is the common case, and describing it as "the form could
 // not be read" sends the user hunting for a corrupt file that was never there.
 const formNameDumpUnreadableNote = "> Параметр `form_name` при этом не применялся: форма с таким именем " +
-	"ищется в выгрузке, а выгрузка её не дала по причине выше. Форму выбрал сам HTTP-сервис 1С, " +
-	"и выше возвращена именно она.\n"
+	"ищется в выгрузке, а выгрузка её не дала по причине выше. В ответе показана форма, которую выбрала 1С.\n"
 
 // formNameNoStructureNote is appended when --dump is configured, the caller
 // passed form_name, the dump HAS that form, and it supplied no composition at
@@ -458,7 +457,7 @@ const formNameDumpUnreadableNote = "> Параметр `form_name` при это
 // returned no name.
 //
 // The clause naming who chose the form is CONDITIONAL, and that is the whole
-// point of the parameter. "Форму для ответа выбирает сам HTTP-сервис 1С" is true
+// point of the parameter. "Форму для ответа выбирает 1С" is true
 // only while the service supplied a name of its own; when it did not, the merge
 // filled the heading from the dump form, the dump form is the one form_name
 // selected, and the sentence is refuted by the heading two lines above it.
@@ -473,11 +472,11 @@ func formNameNoStructureNote(serviceNamedForm, serviceAsked bool) string {
 		"не прочитано, и в разделы состава формы выше из выгрузки не попало ничего. "
 	switch {
 	case serviceNamedForm:
-		note += "Форму для ответа выбирает сам HTTP-сервис 1С, параметр `form_name` " +
+		note += "Форму для ответа выбирает 1С, параметр `form_name` " +
 			"на этот выбор не влияет. "
 	case serviceAsked:
 		note += "Имя формы в заголовке выше взято из выгрузки именно по этому параметру: " +
-			"своего имени формы HTTP-сервис 1С не вернул. "
+			"1С не вернула имя формы. "
 	default:
 		note += "Имя формы в заголовке выше взято из выгрузки именно по этому параметру: " +
 			formServiceNotAskedClause + ". "
@@ -490,7 +489,7 @@ func formNameNoStructureNote(serviceNamedForm, serviceAsked bool) string {
 // (dump.IsDumpOnlyFormKind).
 //
 // Customer-facing RU: no тире.
-const formServiceNotAskedClause = "HTTP-сервис 1С о формах этого вида не запрашивается"
+const formServiceNotAskedClause = "для форм этого вида запрос в 1С не отправляется"
 
 // maxOtherFormNames caps how many of the object's remaining form names the note
 // below prints.
@@ -718,14 +717,14 @@ func formPartialParseNote(bodyHasComposition, serviceAsked bool) string {
 	switch {
 	case bodyHasComposition && serviceAsked:
 		note += "Из выгрузки в ответ могло попасть мало или совсем ничего, а разделы состава формы " +
-			"выше могут содержать данные, которые вернул HTTP-сервис 1С. Состав формы выше может " +
+			"выше могут содержать данные, которые вернула 1С. Состав формы выше может " +
 			"быть неполным. "
 	case bodyHasComposition:
 		note += "Разделы состава формы выше взяты только из выгрузки, из прочитанной части файла, " +
 			"и могут быть неполными: " + formServiceNotAskedClause + ". "
 	case serviceAsked:
 		note += "Разделов состава формы выше нет ни одного: до места ошибки из файла не прочитано " +
-			"ни элементов, ни команд, ни обработчиков, и HTTP-сервис 1С их тоже не дал. "
+			"ни элементов, ни команд, ни обработчиков, и 1С их тоже не вернула. "
 	default:
 		note += "Разделов состава формы выше нет ни одного: до места ошибки из файла не прочитано " +
 			"ни элементов, ни команд, ни обработчиков, а " + formServiceNotAskedClause + ". "
@@ -779,10 +778,10 @@ func formNoFormRootNote(bodyHasComposition, serviceAsked bool) string {
 		"ни команды, ни обработчики. "
 	switch {
 	case bodyHasComposition:
-		note += "Всё, что показано выше в разделах состава формы, вернул HTTP-сервис 1С. "
+		note += "Всё, что показано выше в разделах состава формы, вернула 1С. "
 	case serviceAsked:
 		note += "Разделов состава формы выше нет ни одного: выгрузка состава не дала, " +
-			"и HTTP-сервис 1С его тоже не вернул. "
+			"и 1С его тоже не вернула. "
 	default:
 		note += "Разделов состава формы выше нет ни одного: выгрузка состава не дала, а " +
 			formServiceNotAskedClause + ". "

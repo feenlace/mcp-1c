@@ -327,7 +327,7 @@ func TestNewFormStructureHandler_AutomaticPartialTitleMatchesResponseForm(t *tes
 				}
 			}
 			if strings.Contains(body, "имя в заголовке и сведения о составе") != (tc.serviceName == "A") ||
-				strings.Contains(body, dir) || strings.Contains(body, "из их XML не читался") {
+				strings.Contains(body, "HTTP-сервис") || strings.Contains(body, dir) || strings.Contains(body, "из их XML не читался") {
 				t.Errorf("incorrect source or diagnostic: %s", body)
 			}
 		})

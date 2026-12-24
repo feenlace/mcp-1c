@@ -480,8 +480,8 @@ func TestNewFormStructureHandler_NoNoteClaimsAnAbsentBody(t *testing.T) {
 	// has to see them. Hand-typed on purpose, as a control over the matcher and
 	// never as the assertion about the product.
 	for _, control := range []string{
-		"Всё, что показано выше в разделах состава формы, вернул HTTP-сервис 1С.",
-		"а разделы состава формы выше могут содержать данные, которые вернул HTTP-сервис 1С",
+		"Всё, что показано выше в разделах состава формы, вернула 1С.",
+		"а разделы состава формы выше могут содержать данные, которые вернула 1С",
 	} {
 		if !containsAny(control, claimsSomethingIsShownAbove) {
 			t.Fatalf("the scan does not detect the claim it was handed directly: %q", control)

@@ -203,7 +203,7 @@ func TestNewFormStructureHandler_ServiceKindNotesDoNotCreditTheService(t *testin
 	}))
 	t.Cleanup(srv.Close)
 
-	const notAsked = "HTTP-сервис 1С о формах этого вида не запрашивается"
+	const notAsked = "для форм этого вида запрос в 1С не отправляется"
 	for _, c := range []struct {
 		name, xml, formName, note string
 	}{
@@ -234,7 +234,7 @@ func TestNewFormStructureHandler_ServiceKindNotesDoNotCreditTheService(t *testin
 			if !strings.Contains(text, notAsked) {
 				t.Errorf("the note does not say the service is not asked:\n%s", text)
 			}
-			for _, wrong := range []string{"вернул HTTP-сервис 1С", "HTTP-сервис 1С их тоже не дал", "HTTP-сервис 1С его тоже не вернул", "HTTP-сервис 1С не вернул"} {
+			for _, wrong := range []string{"вернула 1С", "1С их тоже не вернула", "1С его тоже не вернула", "1С не вернула", "HTTP-сервис"} {
 				if strings.Contains(text, wrong) {
 					t.Errorf("the note credits the service with %q:\n%s", wrong, text)
 				}
