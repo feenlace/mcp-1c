@@ -119,10 +119,12 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 			}
 		}
 
+		var client *onec.Client
 		if hasObjectNameURLControl(objectName) {
-			return nil, errObjectNameURLControl
+			err = errObjectNameURLControl
+		} else {
+			ctx, client, err = live(ctx)
 		}
-		ctx, client, err := live(ctx)
 		if err != nil {
 			return nil, err
 		}
