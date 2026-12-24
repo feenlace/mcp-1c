@@ -143,4 +143,16 @@ func TestSearchSmartKeepsASubstringInView(t *testing.T) {
 	if err != nil || len(matches) != 1 || !strings.Contains(matches[0].Context, "Кодировка;") {
 		t.Errorf("matches=%+v err=%v, want Кодировка in view", matches, err)
 	}
+
+	// Two parts of longer names: the longer one is shown whatever the order of the query.
+	dir = t.TempDir()
+	writeSearchFixture(t, dir, "CommonModules/Общий/Ext/Module.bsl",
+		"Кодировка = \""+strings.Repeat("А", 720)+"\" + Форма.Печать(1);\nПечать = 0;\n")
+	idx := openBuiltIndex(t, dir)
+	for _, query := range []string{"Код Печать(", "Печать( Код"} {
+		matches, _, err := idx.Search(SearchParams{Query: query})
+		if err != nil || len(matches) != 1 || matches[0].Line != 1 || !strings.Contains(matches[0].Context, "Форма.Печать(1)") {
+			t.Errorf("%q: matches=%+v err=%v, want Форма.Печать(1) in view", query, matches, err)
+		}
+	}
 }

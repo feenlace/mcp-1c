@@ -85,7 +85,7 @@ func findRegex(re *regexp.Regexp) func(line string) (first, length int, ok bool)
 
 // locateSmart finds in a line that has to be cut what a smart query found: a word of
 // the query or its synonym as the index splits and lowercases both, or, when the line
-// holds none, a part of the query as a substring. It runs after searchSmart has
+// holds none, the longest part of the query as a substring. It runs after searchSmart has
 // loaded the synonyms. For a line that is not cut it returns 0, 0.
 func locateSmart(query, line string) (first, length int) {
 	if !longLine(line) {
@@ -117,12 +117,14 @@ func locateSmart(query, line string) (first, length int) {
 		}
 	}
 	lower := strings.ToLower(line)
+	// The longest part tells most, so the place does not depend on the order of the query.
 	for _, part := range parts {
-		if first, length = locateText(lower, part); length > 0 {
-			return first, length
+		at, found := locateText(lower, part)
+		if found > length || found == length && found > 0 && at < first {
+			first, length = at, found
 		}
 	}
-	return 0, 0
+	return first, length
 }
 
 // analyzeText splits text into words and lowercases them the way the full-text index
