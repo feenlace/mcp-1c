@@ -48,7 +48,7 @@ func TestMetadataSummaryDocumentsAndUse(t *testing.T) {
 
 func TestMetadataSummaryDocumentsAndUseInExtension(t *testing.T) {
 	root := t.TempDir()
-	writeSummarySelectionXML(t, root, "Configuration.xml", strings.Replace(eventConfigXML(`<Sequence>Posting</Sequence>`),
+	writeSummarySelectionXML(t, root, "Configuration.xml", strings.Replace(eventConfigXML(`<Sequence>Posting</Sequence><FunctionalOptionsParameter>Posting</FunctionalOptionsParameter>`),
 		"<Properties>", "<Properties><ObjectBelonging>Adopted</ObjectBelonging>", 1))
 	for _, tc := range []struct {
 		kind, property, xml string
