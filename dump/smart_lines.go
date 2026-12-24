@@ -3,27 +3,38 @@ package dump
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/blevesearch/bleve/v2/analysis"
 	"github.com/blevesearch/bleve/v2/analysis/token/lowercase"
 	"github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
 )
 
-// smartLines is what one way of comparing lines with a smart query found in a
-// module: the line to show and how many lines matched.
+// smartLines is what a smart query found in a module: the line to show and how many
+// lines matched.
 type smartLines struct {
-	line    int // 1-based, the first line with the highest score; 0 when none matched
-	score   int
+	line    int // 1-based, the first line with the highest rank; 0 when none matched
+	rank    lineRank
 	matched int
 }
 
-// add takes the score of the next line. A score of 0 is a line that did not match.
-func (s *smartLines) add(line, score int) {
-	if score > 0 {
-		s.matched++
+// lineRank says how well a line fits a smart query. An earlier number decides, a later
+// one only between lines that are equal so far:
+//
+//   - the parts of the query the line holds in any way, and the lone signs;
+//   - the words of these parts that stand in the line as words of the index;
+//   - the parts that stand in the line as written, a dot before them being no obstacle;
+//   - the parts that stand in the line as written or inside a longer name.
+type lineRank [4]int
+
+// add takes the rank of the next line. A zero rank is a line that did not match.
+func (s *smartLines) add(line int, rank lineRank) {
+	if rank == (lineRank{}) {
+		return
 	}
-	if score > s.score {
-		s.score, s.line = score, line
+	s.matched++
+	if slices.Compare(rank[:], s.rank[:]) > 0 {
+		s.rank, s.line = rank, line
 	}
 }
 
@@ -148,71 +159,120 @@ func (l *sourceLine) holdsPart(p queryPart) bool {
 	return false
 }
 
-// score sums count over the parts that have words. The index does not look for lone
-// signs, so they are added only to a line that scored without them.
-func (l *sourceLine) score(parts []queryPart, count func(p queryPart) int) int {
+// standsApart reports whether the line holds the part outside a longer name. Unlike
+// holdsPart it lets a dot stand beside it: "Записать(Отказ)" is in
+// "Объект.Записать(Отказ)", but not in "ПерезаписьЗаписать(Отказ)".
+func (l *sourceLine) standsApart(p queryPart) bool {
+	first, size := utf8.DecodeRuneInString(p.lower)
+	last, _ := utf8.DecodeLastRuneInString(p.lower)
+	for from := 0; ; from += size {
+		at := strings.Index(l.lower[from:], p.lower)
+		if at < 0 {
+			return false
+		}
+		from += at
+		before, _ := utf8.DecodeLastRuneInString(l.lower[:from])
+		after, _ := utf8.DecodeRuneInString(l.lower[from+len(p.lower):])
+		if !(identifierRune(first) && identifierRune(before)) && !(identifierRune(last) && identifierRune(after)) {
+			return true
+		}
+	}
+}
+
+// rank compares the line with a query by the given forms of its words. The index finds
+// a module by whole words, so a line without one gets a zero rank: a longer name that
+// only contains the text of the query does not stand for the module.
+func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string) lineRank {
+	words := make([]int, len(parts))
+	total := 0
+	for i, p := range parts {
+		words[i] = l.countWords(forms(p))
+		total += words[i]
+	}
+	if total == 0 {
+		return lineRank{}
+	}
+	rank := lineRank{0, total}
+	for i, p := range parts {
+		inside := strings.Contains(l.lower, p.lower)
+		if len(p.words) == 0 {
+			// The index does not look for lone signs, they only help to choose.
+			if inside {
+				rank[0]++
+			}
+			continue
+		}
+		apart := l.holdsPart(p) || inside && l.standsApart(p)
+		if words[i] > 0 || apart {
+			rank[0]++
+		}
+		if apart {
+			rank[2]++
+		}
+		if apart || inside {
+			rank[3]++
+		}
+	}
+	return rank
+}
+
+// substrings ranks the line by the texts of the parts alone, wherever they stand.
+func (l *sourceLine) substrings(parts []queryPart, text func(p queryPart) string) lineRank {
 	n, signs := 0, 0
 	for _, p := range parts {
-		if len(p.words) > 0 {
-			n += count(p)
-		} else if strings.Contains(l.lower, p.lower) {
-			signs++
+		if len(p.words) == 0 {
+			if strings.Contains(l.lower, p.lower) {
+				signs++
+			}
+		} else if t := text(p); t != "" && strings.Contains(l.lower, t) {
+			n++
 		}
 	}
 	if n == 0 {
-		return 0
+		return lineRank{}
 	}
-	return n + signs
+	return lineRank{n + signs}
 }
 
-// one is the score of a part that is either in a line or not.
-func one(found bool) int {
-	if found {
-		return 1
-	}
-	return 0
-}
-
-// chooseLine picks the line of a module to show for a smart query. Each next way of
-// comparing is used only when the ones before it found no line, and the lines are
-// counted by the way that chose one:
+// chooseLine picks the line of a module to show for a smart query and counts the lines
+// that carry it. Lines with a word of the query are compared first. When there are none,
+// lines with a synonym are, then lines that only hold a part of the query as a
+// substring, then its synonym as a substring. Substrings are left for a text that
+// differs from the one the index was built from, which always has a word or a synonym.
 //
-//  1. a part of the query as it is written, on the boundaries of words;
-//  2. a word of a part that has punctuation beside it;
-//  3. a synonym of a word;
-//  4. a part as a substring, then its synonym as a substring.
-//
-// The index finds a module by whole words, so one of the first three holds for the
-// text it was built from, and a longer name does not stand for the module.
+// When the line shown holds a part of the query as written, only such lines are counted.
 //
 // When no part is anywhere in the module, not even inside a longer name, no line is
 // claimed: "ПередЗаписью()" is not shown as "ПередЗаписью(Отказ)". With equal set, a
-// query expanded by searchSmart, there are only the first two ways and no such limit.
+// query expanded by searchSmart, a synonym is the word itself and there is no such limit.
 func chooseLine(lines []string, parts []queryPart, equal bool) smartLines {
-	var written smartLines
+	var own, written smartLines
 	source := make([]*sourceLine, len(lines))
 	for i, text := range lines {
-		line := newSourceLine(text)
-		source[i] = line
-		written.add(i+1, line.score(parts, func(p queryPart) int { return one(line.holdsPart(p)) }))
+		source[i] = newSourceLine(text)
+		rank := source[i].rank(parts, func(p queryPart) [][]string { return p.own })
+		own.add(i+1, rank)
+		if rank[2] > 0 {
+			written.add(i+1, rank)
+		}
 	}
-	if written.line != 0 {
+	if own.rank[2] > 0 {
+		// The best line is among those written, so it is the best of them too.
 		return written
 	}
-
-	var own, all, substring, synonym smartLines
-	for i, line := range source {
-		own.add(i+1, line.score(parts, func(p queryPart) int { return line.countWords(p.own) }))
-		if equal {
-			continue
-		}
-		all.add(i+1, line.score(parts, func(p queryPart) int { return line.countWords(p.all) }))
-		substring.add(i+1, line.score(parts, func(p queryPart) int { return one(strings.Contains(line.lower, p.lower)) }))
-		synonym.add(i+1, line.score(parts, func(p queryPart) int {
-			return one(p.synonym != "" && strings.Contains(line.lower, p.synonym))
-		}))
+	if equal {
+		return own
 	}
-	if !equal && substring.line == 0 && synonym.line == 0 {
+
+	var all, substring, synonym smartLines
+	for i, line := range source {
+		if own.line == 0 {
+			all.add(i+1, line.rank(parts, func(p queryPart) [][]string { return p.all }))
+		}
+		substring.add(i+1, line.substrings(parts, func(p queryPart) string { return p.lower }))
+		synonym.add(i+1, line.substrings(parts, func(p queryPart) string { return p.synonym }))
+	}
+	if substring.line == 0 && synonym.line == 0 {
 		return smartLines{}
 	}
 	for _, found := range []smartLines{own, all, substring} {

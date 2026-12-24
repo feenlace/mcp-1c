@@ -422,10 +422,10 @@ type Match struct {
 	//
 	// It is counted by the scan that already runs to choose Line, so it costs
 	// nothing extra, and it counts by the SAME rule that scan uses: a line carries
-	// the query when it holds at least one part of it, as it is written, on the
-	// boundaries of words. When no line does, a word of a part, a synonym of one and
-	// a substring are tried in turn, see chooseLine. Queries expanded for a synonym
-	// collision count both forms together, using the index tokenizer.
+	// the query when it holds a word of it as a word of the index and, if the line
+	// shown holds a part of the query as it is written, holds one that way too. When
+	// no line does, a synonym and a substring are tried in turn, see chooseLine.
+	// Queries expanded for a synonym collision count both forms together.
 	LinesMatched int
 }
 

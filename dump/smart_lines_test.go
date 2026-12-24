@@ -67,6 +67,15 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 		{"sign beside the word of a part", "Печать( =", "Х = Объект.Печать(1);\nПечать (2);\nХ = Печать (3);\n", 3, 2},
 		{"final sigma of a part", "ΟΣ(", "Х.ΟΣ(1);\nοσ (1);\nΟΣ (2);\n", 3, 1},
 		{"part as written before its word", "Печать(", "Печать = 0;\nОбъект.Печать(1);\nПечать(2);\n", 3, 1},
+		// The text of the query inside a dotted call decides between lines with as many words of it.
+		{"call through an object with an argument", "Записать(Отказ)", "Процедура ПередЗаписью(Отказ)\n\tОбъект.Записать(Отказ);\nКонецПроцедуры\n", 2, 1},
+		{"call through an object with an argument, the other order", "Записать(Отказ)", "Объект.Записать(Отказ);\nПроцедура ПередЗаписью(Отказ)\nКонецПроцедуры\n", 1, 1},
+		{"call with a quoted argument", "УстановитьПараметр(\"Ссылка\", Ссылка)", "Процедура Заполнить(Ссылка)\n\tЗапрос.УстановитьПараметр(\"Ссылка\", Ссылка);\nКонецПроцедуры\n", 2, 2},
+		{"call with a quoted argument, the other order", "УстановитьПараметр(\"Ссылка\", Ссылка)", "Запрос.УстановитьПараметр(\"Ссылка\", Ссылка);\nПроцедура Заполнить(Ссылка)\nКонецПроцедуры\n", 1, 2},
+		{"more of the query through a dotted call", "Выборка Запрос Выполнить()", "Выборка = Запрос;\nВыборка = Запрос.Выполнить();\n", 2, 2},
+		{"word of the query beside a dotted call", "Номенклатура НайтиПоКоду(Код)", "Номенклатура = 1;\nХ = Справочники.Номенклатура.НайтиПоКоду(Код);\n", 2, 2},
+		{"longer name with an argument", "Заполнить(Отказ)", "Процедура ПередЗаписью(Отказ)\n\tПерезаполнить(Отказ);\nКонецПроцедуры\n", 2, 2},
+		{"more words of a part by a synonym the index lacks", "Макс(Сумма, 0)", "Сообщить(0);\nХ = Макс(Итог, 0);\n", 2, 2},
 		// The synonym of a word with punctuation beside it, after the word itself.
 		{"synonym of a word of a part", "StrLen(", "МойStrLen(1);\nСтрДлина(Имя);\n", 2, 1},
 		{"synonym of a word of a part, the other order", "StrLen(", "СтрДлина(Имя);\nМойStrLen(1);\n", 1, 1},
