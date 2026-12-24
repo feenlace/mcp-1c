@@ -11,17 +11,19 @@ import (
 )
 
 func MetadataSummaryTool() *mcp.Tool {
-	return &mcp.Tool{Name: "metadata_summary", Title: "Краткая сводка XML метаданных", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, Description: "Сводка XML-выгрузки без подключения к базе и без индекса кода. kind=configuration даёт сведения о конфигурации и количество объектов по видам (object_counts) без списка имён. Для состава одного объекта укажи kind=object, поддерживаемый object_type и name. Для подсистемы укажи kind=subsystem и name. Имена форм, макетов и команд указаны в forms, templates и commands, списки ссылок по именам свойств XML в reference_lists, дополнительные типы в type_properties. Для HTTPService возвращаются url_templates с методами и обработчиками, для WebService — operations с именами процедур. Неподдержанные сведения отмечаются в warnings. Для ExchangePlan возвращается exchange_content из Ext/Content.xml с metadata и auto_record. exchange_content_offset (с нуля) и exchange_content_limit (1–500, по умолчанию 50) задают страницу. При status=ok total содержит число всех записей. При смене пути или SHA-256 начни сначала. missing означает отсутствие файла, unavailable — недоступный путь, invalid — повреждённые данные, unsupported — неподдерживаемый формат. Для Catalog, ChartOfAccounts, ChartOfCharacteristicTypes и ChartOfCalculationTypes запрос kind=object автоматически возвращает predefined с предопределёнными элементами, группами, непосредственными родителями и типами значений ПВХ. predefined_offset (с нуля) и predefined_limit (1–500, по умолчанию 50) задают страницу. При status=ok или partial total учитывает всё дерево; продолжай с offset + len(items), пока не достигнут total. При смене пути или SHA-256 начни сначала. missing означает отсутствие файла в выгрузке; unavailable — недоступный путь, invalid — повреждённые данные, unsupported — неподдерживаемый формат. partial означает, что известны все элементы, но не все поля. Нераспознанные сложные свойства и дочерние узлы отмечаются в warnings. Возвращает относительный источник и SHA-256, не утверждает соответствие текущей базе. Не читает модули и не строит граф влияния.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["configuration","object","subsystem"]},"object_type":{"type":"string","description":"Вид объекта при kind=object: ключ object_counts из ответа на kind=configuration, например Catalog, CommonModule или DefinedType. Подходят только ключи поддерживаемых видов: часть коллекций, например Interface, object_counts только подсчитывает, и объект такого вида не открывается. Принимается и множественное число (Catalogs), и русское название вида (Справочник, Справочники)."},"name":{"type":"string"},"exchange_content_offset":{"type":"integer","minimum":0,"maximum":2147483647,"default":0},"exchange_content_limit":{"type":"integer","minimum":1,"maximum":500,"default":50},"predefined_offset":{"type":"integer","minimum":0,"maximum":2147483647,"default":0},"predefined_limit":{"type":"integer","minimum":1,"maximum":500,"default":50}},"required":["kind"]}`)}
+	return &mcp.Tool{Name: "metadata_summary", Title: "Краткая сводка XML метаданных", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, Description: "Сводка XML-выгрузки без подключения к базе и без индекса кода. kind=configuration даёт сведения о конфигурации и количество объектов по видам (object_counts) без списка имён. Для состава одного объекта укажи kind=object, поддерживаемый object_type и name. Для подсистемы укажи name и выбери kind=subsystem или kind=object с object_type=Subsystem. В content входят только прямые ссылки выбранной подсистемы. Без параметров страницы возвращается весь доступный состав. Для обоих вариантов запроса подсистемы можно задать subsystem_content_offset (с нуля) или subsystem_content_limit (от 1 до 500, по умолчанию 50). Для продолжения прибавляй длину content к subsystem_content_offset, пока смещение меньше subsystem_content_total. При изменении выгрузки начни сначала. Имена форм, макетов и команд указаны в forms, templates и commands, списки ссылок по именам свойств XML в reference_lists, дополнительные типы в type_properties. Для HTTPService возвращаются url_templates с методами и обработчиками, для WebService — operations с именами процедур. Неподдержанные сведения отмечаются в warnings. Для ExchangePlan возвращается exchange_content из Ext/Content.xml с metadata и auto_record. exchange_content_offset (с нуля) и exchange_content_limit (1–500, по умолчанию 50) задают страницу. При status=ok total содержит число всех записей. При смене пути или SHA-256 начни сначала. missing означает отсутствие файла, unavailable — недоступный путь, invalid — повреждённые данные, unsupported — неподдерживаемый формат. Для Catalog, ChartOfAccounts, ChartOfCharacteristicTypes и ChartOfCalculationTypes запрос kind=object автоматически возвращает predefined с предопределёнными элементами, группами, непосредственными родителями и типами значений ПВХ. predefined_offset (с нуля) и predefined_limit (1–500, по умолчанию 50) задают страницу. При status=ok или partial total учитывает всё дерево; продолжай с offset + len(items), пока не достигнут total. При смене пути или SHA-256 начни сначала. missing означает отсутствие файла в выгрузке; unavailable — недоступный путь, invalid — повреждённые данные, unsupported — неподдерживаемый формат. partial означает, что известны все элементы, но не все поля. Нераспознанные сложные свойства и дочерние узлы отмечаются в warnings. Возвращает относительный источник и SHA-256, не утверждает соответствие текущей базе. Не читает модули и не строит граф влияния.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["configuration","object","subsystem"]},"object_type":{"type":"string","description":"Вид объекта при kind=object: ключ object_counts из ответа на kind=configuration, например Catalog, CommonModule или DefinedType. Подходят только ключи поддерживаемых видов: часть коллекций, например Interface, object_counts только подсчитывает, и объект такого вида не открывается. Принимается и множественное число (Catalogs), и русское название вида (Справочник, Справочники)."},"name":{"type":"string"},` + subsystemContentPageSchema + `,"exchange_content_offset":{"type":"integer","minimum":0,"maximum":2147483647,"default":0},"exchange_content_limit":{"type":"integer","minimum":1,"maximum":500,"default":50},"predefined_offset":{"type":"integer","minimum":0,"maximum":2147483647,"default":0},"predefined_limit":{"type":"integer","minimum":1,"maximum":500,"default":50}},"required":["kind"]}`)}
 }
 func decodeMetadataSummaryInput(data []byte, sel *dump.MetadataSelection) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	input := struct {
 		*dump.MetadataSelection
-		Offset         json.RawMessage `json:"predefined_offset"`
-		ExchangeOffset json.RawMessage `json:"exchange_content_offset"`
-		ExchangeLimit  json.RawMessage `json:"exchange_content_limit"`
-		Limit          json.RawMessage `json:"predefined_limit"`
+		SubsystemOffset json.RawMessage `json:"subsystem_content_offset"`
+		SubsystemLimit  json.RawMessage `json:"subsystem_content_limit"`
+		Offset          json.RawMessage `json:"predefined_offset"`
+		ExchangeOffset  json.RawMessage `json:"exchange_content_offset"`
+		ExchangeLimit   json.RawMessage `json:"exchange_content_limit"`
+		Limit           json.RawMessage `json:"predefined_limit"`
 	}{MetadataSelection: sel}
 	if err := decoder.Decode(&input); err != nil {
 		return err
@@ -30,7 +32,7 @@ func decodeMetadataSummaryInput(data []byte, sel *dump.MetadataSelection) error 
 		name string
 		raw  json.RawMessage
 		dest **int
-	}{{"predefined_offset", input.Offset, &sel.PredefinedOffset}, {"predefined_limit", input.Limit, &sel.PredefinedLimit}, {"exchange_content_offset", input.ExchangeOffset, &sel.ExchangeContentOffset}, {"exchange_content_limit", input.ExchangeLimit, &sel.ExchangeContentLimit}} {
+	}{{"subsystem_content_offset", input.SubsystemOffset, &sel.SubsystemContentOffset}, {"subsystem_content_limit", input.SubsystemLimit, &sel.SubsystemContentLimit}, {"predefined_offset", input.Offset, &sel.PredefinedOffset}, {"predefined_limit", input.Limit, &sel.PredefinedLimit}, {"exchange_content_offset", input.ExchangeOffset, &sel.ExchangeContentOffset}, {"exchange_content_limit", input.ExchangeLimit, &sel.ExchangeContentLimit}} {
 		if field.raw == nil {
 			continue
 		}
@@ -60,7 +62,19 @@ func NewMetadataSummaryHandler(root string) mcp.ToolHandler {
 		if err != nil {
 			return nil, err
 		}
-		data, _ := json.MarshalIndent(summary, "", "  ")
+		var data []byte
+		if summary.SubsystemContentTotal != nil {
+			content := summary.Content
+			if content == nil {
+				content = []string{}
+			}
+			data, _ = json.MarshalIndent(struct {
+				dump.MetadataSummary
+				Content []string `json:"content"`
+			}{summary, content}, "", "  ")
+		} else {
+			data, _ = json.MarshalIndent(summary, "", "  ")
+		}
 		return textResult("# Сводка XML метаданных\n\nИсточник: XML-выгрузка, без обращения к базе.\n\n```json\n" + string(data) + "\n```"), nil
 	})
 }

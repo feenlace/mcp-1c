@@ -19,13 +19,15 @@ import (
 
 // MetadataSelection selects configuration, object, or subsystem XML, never code modules.
 type MetadataSelection struct {
-	Kind                  string `json:"kind"`
-	ObjectType            string `json:"object_type,omitempty"`
-	Name                  string `json:"name,omitempty"`
-	PredefinedOffset      *int   `json:"predefined_offset,omitempty"`
-	PredefinedLimit       *int   `json:"predefined_limit,omitempty"`
-	ExchangeContentOffset *int   `json:"exchange_content_offset,omitempty"`
-	ExchangeContentLimit  *int   `json:"exchange_content_limit,omitempty"`
+	SubsystemContentOffset *int   `json:"subsystem_content_offset,omitempty"`
+	SubsystemContentLimit  *int   `json:"subsystem_content_limit,omitempty"`
+	Kind                   string `json:"kind"`
+	ObjectType             string `json:"object_type,omitempty"`
+	Name                   string `json:"name,omitempty"`
+	PredefinedOffset       *int   `json:"predefined_offset,omitempty"`
+	PredefinedLimit        *int   `json:"predefined_limit,omitempty"`
+	ExchangeContentOffset  *int   `json:"exchange_content_offset,omitempty"`
+	ExchangeContentLimit   *int   `json:"exchange_content_limit,omitempty"`
 }
 type MetadataSource struct {
 	Kind   string `json:"kind"`
@@ -63,31 +65,34 @@ type MetadataOperation struct {
 	Procedure string `json:"procedure"`
 }
 type MetadataSummary struct {
-	Selection       MetadataSelection        `json:"selection"`
-	Name            string                   `json:"name"`
-	Version         string                   `json:"version,omitempty"`
-	Vendor          string                   `json:"vendor,omitempty"`
-	ObjectCounts    map[string]int           `json:"object_counts,omitempty"`
-	Properties      []MetadataProperty       `json:"properties,omitempty"`
-	Attributes      []MetadataAttribute      `json:"attributes,omitempty"`
-	Dimensions      []MetadataAttribute      `json:"dimensions,omitempty"`
-	Resources       []MetadataAttribute      `json:"resources,omitempty"`
-	Values          []MetadataEnumValue      `json:"values,omitempty"`
-	Types           []string                 `json:"types,omitempty"`
-	TableParts      []MetadataTablePart      `json:"table_parts,omitempty"`
-	Forms           []string                 `json:"forms,omitempty"`
-	Templates       []string                 `json:"templates,omitempty"`
-	Commands        []string                 `json:"commands,omitempty"`
-	ReferenceLists  map[string][]string      `json:"reference_lists,omitempty"`
-	TypeProperties  map[string][]string      `json:"type_properties,omitempty"`
-	Content         []string                 `json:"content,omitempty"`
-	Children        []string                 `json:"children,omitempty"`
-	Sources         []MetadataSource         `json:"sources"`
-	Warnings        []string                 `json:"warnings,omitempty"`
-	Predefined      *MetadataPredefined      `json:"predefined,omitempty"`
-	ExchangeContent *MetadataExchangeContent `json:"exchange_content,omitempty"`
-	URLTemplates    []MetadataURLTemplate    `json:"url_templates,omitempty"`
-	Operations      []MetadataOperation      `json:"operations,omitempty"`
+	SubsystemContentOffset *int                     `json:"subsystem_content_offset,omitempty"`
+	SubsystemContentLimit  *int                     `json:"subsystem_content_limit,omitempty"`
+	SubsystemContentTotal  *int                     `json:"subsystem_content_total,omitempty"`
+	Selection              MetadataSelection        `json:"selection"`
+	Name                   string                   `json:"name"`
+	Version                string                   `json:"version,omitempty"`
+	Vendor                 string                   `json:"vendor,omitempty"`
+	ObjectCounts           map[string]int           `json:"object_counts,omitempty"`
+	Properties             []MetadataProperty       `json:"properties,omitempty"`
+	Attributes             []MetadataAttribute      `json:"attributes,omitempty"`
+	Dimensions             []MetadataAttribute      `json:"dimensions,omitempty"`
+	Resources              []MetadataAttribute      `json:"resources,omitempty"`
+	Values                 []MetadataEnumValue      `json:"values,omitempty"`
+	Types                  []string                 `json:"types,omitempty"`
+	TableParts             []MetadataTablePart      `json:"table_parts,omitempty"`
+	Forms                  []string                 `json:"forms,omitempty"`
+	Templates              []string                 `json:"templates,omitempty"`
+	Commands               []string                 `json:"commands,omitempty"`
+	ReferenceLists         map[string][]string      `json:"reference_lists,omitempty"`
+	TypeProperties         map[string][]string      `json:"type_properties,omitempty"`
+	Content                []string                 `json:"content,omitempty"`
+	Children               []string                 `json:"children,omitempty"`
+	Sources                []MetadataSource         `json:"sources"`
+	Warnings               []string                 `json:"warnings,omitempty"`
+	Predefined             *MetadataPredefined      `json:"predefined,omitempty"`
+	ExchangeContent        *MetadataExchangeContent `json:"exchange_content,omitempty"`
+	URLTemplates           []MetadataURLTemplate    `json:"url_templates,omitempty"`
+	Operations             []MetadataOperation      `json:"operations,omitempty"`
 }
 
 var (
@@ -389,6 +394,9 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		result.Warnings = warnings
 	}()
 	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	if err := validateSubsystemContentSelection(sel); err != nil {
 		return result, err
 	}
 	if err := validateExchangeContentSelection(sel); err != nil {
@@ -985,6 +993,20 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	}
 	result.Name = selected.Name
 	result.Content = selected.Content
+	if sel.SubsystemContentOffset != nil || sel.SubsystemContentLimit != nil {
+		offset, limit := 0, 50
+		if sel.SubsystemContentOffset != nil {
+			offset = *sel.SubsystemContentOffset
+		}
+		if sel.SubsystemContentLimit != nil {
+			limit = *sel.SubsystemContentLimit
+		}
+		total := len(selected.Content)
+		start := min(offset, total)
+		end := min(start+limit, total)
+		result.Content = selected.Content[start:end]
+		result.SubsystemContentOffset, result.SubsystemContentLimit, result.SubsystemContentTotal = &offset, &limit, &total
+	}
 	result.Sources = append(result.Sources, source)
 	for _, child := range selected.Children {
 		result.Children = append(result.Children, child.Path)
