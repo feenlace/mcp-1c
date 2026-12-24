@@ -134,9 +134,12 @@ func (l *sourceLine) mayHold(forms []string) bool {
 	})
 }
 
-// joinsWord reports whether the tokenizer never divides two such characters.
+// joinsWord reports whether r is a character the tokenizer does not divide from
+// another such one: a digit, an underscore or a letter of the scripts the code of 1C is
+// written in.
 func joinsWord(r rune) bool {
-	return r == '_' || r >= '0' && r <= '9' || stdunicode.In(r, stdunicode.Latin, stdunicode.Cyrillic, stdunicode.Greek)
+	return r == '_' || r >= '0' && r <= '9' ||
+		stdunicode.IsLetter(r) && stdunicode.In(r, stdunicode.Latin, stdunicode.Cyrillic, stdunicode.Greek)
 }
 
 func (l *sourceLine) split() analysis.TokenStream {
@@ -276,7 +279,8 @@ func (l *sourceLine) substrings(parts []queryPart, text func(p queryPart) string
 }
 
 // chooseLine picks the line of a module to show for a smart query and counts the lines
-// that carry it. Lines with a word of the query are compared first. When there are none,
+// that carry it. Lines with a word of the query, or with several parts of it as written
+// inside a dotted name, are compared first, see rank. When there are none,
 // lines with a synonym are, then lines that only hold a part of the query as a
 // substring, then its synonym as a substring. Substrings are left for a text that
 // differs from the one the index was built from, which always has a word or a synonym.

@@ -422,9 +422,10 @@ type Match struct {
 	//
 	// It is counted by the scan that already runs to choose Line, so it costs
 	// nothing extra, and it counts by the SAME rule that scan uses: a line carries
-	// the query when it holds a word of it as a word of the index and, if the line
-	// shown holds a part of the query as it is written, holds one that way too. When
-	// no line does, a synonym and a substring are tried in turn, see chooseLine.
+	// the query when it holds a word of it as a word of the index, or several parts of
+	// it as written inside a dotted name, and, if the line shown holds a part of the
+	// query as it is written, holds one that way too. When no line does, a synonym and
+	// a substring are tried in turn, see chooseLine.
 	// Queries expanded for a synonym collision count both forms together.
 	LinesMatched int
 }
@@ -3667,8 +3668,8 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		}
 		lines := splitLines(content)
 
-		// Score each line by counting how many distinct query tokens it contains.
-		// Pick the line with the highest score; on ties, prefer the first occurrence.
+		// Rank each line by how much of the query it holds and in what way. Pick the
+		// line with the highest rank; on ties, prefer the first occurrence.
 		//
 		// The same pass counts how many lines carry the query at all. That number
 		// is what turns "here is a line from this module" into "here is one of N",
