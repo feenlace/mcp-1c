@@ -3,6 +3,7 @@ package dump
 import (
 	"slices"
 	"strings"
+	stdunicode "unicode"
 	"unicode/utf8"
 
 	"github.com/blevesearch/bleve/v2/analysis"
@@ -111,10 +112,31 @@ func newSourceLine(text string) *sourceLine {
 	return &sourceLine{text: text, lower: lower, folded: foldSigma(lower)}
 }
 
-// mayHold reports whether the line holds one of the forms at least as a substring.
-// Most lines do not, and need not be split.
+// mayHold reports whether one of the forms stands in the line outside a longer name, as
+// every word of the index does. Most lines hold none, and need not be split.
 func (l *sourceLine) mayHold(forms []string) bool {
-	return slices.ContainsFunc(forms, func(form string) bool { return strings.Contains(l.folded, foldSigma(form)) })
+	return slices.ContainsFunc(forms, func(form string) bool {
+		form = foldSigma(form)
+		first, size := utf8.DecodeRuneInString(form)
+		last, _ := utf8.DecodeLastRuneInString(form)
+		for from := 0; ; from += size {
+			at := strings.Index(l.folded[from:], form)
+			if at < 0 {
+				return false
+			}
+			from += at
+			before, _ := utf8.DecodeLastRuneInString(l.folded[:from])
+			after, _ := utf8.DecodeRuneInString(l.folded[from+len(form):])
+			if !(joinsWord(before) && joinsWord(first)) && !(joinsWord(last) && joinsWord(after)) {
+				return true
+			}
+		}
+	})
+}
+
+// joinsWord reports whether the tokenizer never divides two such characters.
+func joinsWord(r rune) bool {
+	return r == '_' || r >= '0' && r <= '9' || stdunicode.In(r, stdunicode.Latin, stdunicode.Cyrillic, stdunicode.Greek)
 }
 
 func (l *sourceLine) split() analysis.TokenStream {
@@ -187,6 +209,10 @@ func (l *sourceLine) standsApart(p queryPart) bool {
 // line with several parts of the query as written, such as "Объект.Записать();" for
 // "Объект Записать()", which is a single word of the index.
 func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string) lineRank {
+	// A part stands in the line as written only beside a word of it, so this is enough.
+	if !slices.ContainsFunc(parts, func(p queryPart) bool { return slices.ContainsFunc(forms(p), l.mayHold) }) {
+		return lineRank{}
+	}
 	words := make([]int, len(parts))
 	total := 0
 	for i, p := range parts {
