@@ -22,10 +22,12 @@ type smartLines struct {
 // one only between lines that are equal so far:
 //
 //   - the parts of the query the line holds in any way, and the lone signs;
-//   - the words of these parts that stand in the line as words of the index;
+//   - the words of these parts that stand in the line as words of the index or, when
+//     several parts stand there as written, inside a dotted name;
 //   - the parts that stand in the line as written, a dot before them being no obstacle;
-//   - the parts that stand in the line as written or inside a longer name.
-type lineRank [4]int
+//   - the parts that stand in the line as written or inside a longer name;
+//   - the words that stand in the line as words of the index alone.
+type lineRank [5]int
 
 // add takes the rank of the next line. A zero rank is a line that did not match.
 func (s *smartLines) add(line int, rank lineRank) {
@@ -202,7 +204,14 @@ func (l *sourceLine) rank(parts []queryPart, forms func(p queryPart) [][]string)
 	if total == 0 && written < 2 {
 		return lineRank{}
 	}
-	rank := lineRank{0, total, written}
+	rank := lineRank{0, total, written, 0, total}
+	if written > 1 {
+		for i, p := range parts {
+			if apart[i] {
+				rank[1] += len(p.words) - words[i]
+			}
+		}
+	}
 	for i, p := range parts {
 		inside := strings.Contains(l.lower, p.lower)
 		if len(p.words) == 0 {
