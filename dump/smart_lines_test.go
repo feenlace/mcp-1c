@@ -23,6 +23,9 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 		// for as written, alone and beside a plain word.
 		{"token with punctuation", "Отказ)", "Отказать = 1;\nПроцедура ПередЗаписью(Отказ)\nКонецПроцедуры\n", 2, 1},
 		{"punctuation beside a word", "Код Печать(", "Кодировка = 1;\nПечать(Бланк);\nКод = 2;\n", 2, 2},
+		// A lone sign does not make a line match, but it helps to choose among matching ones.
+		{"sign without the word", "Код =", "Кодировка = 1;\nСообщить(Код);\nХ = 2;\n", 2, 1},
+		{"sign beside the word", "Код =", "Сообщить(Код);\nКод = 2;\n", 2, 2},
 		// No line holds a token whole, so a substring is what is left to show.
 		{"substring as the fallback", "Код Печать()", "Х = 1;\nКодировка = 1;\nПечать(Бланк);\n", 2, 1},
 	} {

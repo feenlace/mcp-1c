@@ -3678,7 +3678,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 			expandedTokens = append(expandedTokens, syn)
 		}
 	}
-	words := wholeWords(expandedTokens)
+	words, signs := classifyTokens(expandedTokens)
 	var matches []Match
 	unreadable := 0
 	for _, hit := range result.Hits {
@@ -3706,7 +3706,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		var best, part smartLines
 		for i, line := range lines {
 			if !expanded {
-				w, p := lineScores(line, tokens, words)
+				w, p := lineScores(line, tokens, words, signs)
 				best.add(i+1, w)
 				part.add(i+1, p)
 				continue
@@ -3733,7 +3733,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 			var synonym, synonymPart smartLines
 			if len(expandedTokens) > len(tokens) {
 				for i, line := range lines {
-					w, p := lineScores(line, expandedTokens, words)
+					w, p := lineScores(line, expandedTokens, words, signs)
 					synonym.add(i+1, min(w, 1))
 					synonymPart.add(i+1, min(p, 1))
 				}

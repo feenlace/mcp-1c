@@ -36,28 +36,38 @@ func indexWords(text string) []string {
 	return words
 }
 
-// wholeWords returns those of the lowercase query tokens that are one word of the
-// index. The rest carry punctuation, such as "передзаписью()", so no word of a
-// line can equal them.
-func wholeWords(tokens []string) map[string]bool {
-	words := make(map[string]bool, len(tokens))
+// classifyTokens returns the lowercase query tokens that are one word of the index,
+// and the lone signs, such as "=", that hold no word of it at all. The rest carry
+// punctuation beside a word, such as "передзаписью()", so no word of a line can
+// equal them.
+func classifyTokens(tokens []string) (words, signs map[string]bool) {
+	words, signs = make(map[string]bool, len(tokens)), make(map[string]bool)
 	for _, token := range tokens {
-		if split := indexWords(token); len(split) == 1 && split[0] == token {
+		switch split := indexWords(token); {
+		case len(split) == 0:
+			signs[token] = true
+		case len(split) == 1 && split[0] == token:
 			words[token] = true
 		}
 	}
-	return words
+	return words, signs
 }
 
 // lineScores counts the query tokens a line holds: whole, where a token from
 // words must be a word of the line, and part, where a substring is enough. A
-// token that is not one word is compared as a substring in both. The line is
-// split only when it holds such a substring, which most lines do not.
-func lineScores(line string, tokens []string, words map[string]bool) (whole, part int) {
+// token that is not one word is compared as a substring in both. The index does
+// not look for signs, so they count only on a line that holds another token. The
+// line is split only when it holds such a substring, which most lines do not.
+func lineScores(line string, tokens []string, words, signs map[string]bool) (whole, part int) {
 	lower := strings.ToLower(line)
 	var split []string
+	extra := 0
 	for _, token := range tokens {
 		if !strings.Contains(lower, token) {
+			continue
+		}
+		if signs[token] {
+			extra++
 			continue
 		}
 		part++
@@ -70,6 +80,12 @@ func lineScores(line string, tokens []string, words map[string]bool) (whole, par
 			}
 		}
 		whole++
+	}
+	if whole > 0 {
+		whole += extra
+	}
+	if part > 0 {
+		part += extra
 	}
 	return whole, part
 }
