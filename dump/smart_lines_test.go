@@ -73,6 +73,17 @@ func TestSearchSmartShowsWholeWordLine(t *testing.T) {
 		{"call with a quoted argument", "УстановитьПараметр(\"Ссылка\", Ссылка)", "Процедура Заполнить(Ссылка)\n\tЗапрос.УстановитьПараметр(\"Ссылка\", Ссылка);\nКонецПроцедуры\n", 2, 2},
 		{"call with a quoted argument, the other order", "УстановитьПараметр(\"Ссылка\", Ссылка)", "Запрос.УстановитьПараметр(\"Ссылка\", Ссылка);\nПроцедура Заполнить(Ссылка)\nКонецПроцедуры\n", 1, 2},
 		{"more of the query through a dotted call", "Выборка Запрос Выполнить()", "Выборка = Запрос;\nВыборка = Запрос.Выполнить();\n", 2, 2},
+		// A repeated word is one part of the query, and one place of a dotted name is not two.
+		{"repeated word", "Код = Код", "Объект.Код = 2;\nСообщить(Код);\n", 2, 1},
+		{"repeated word, the other order", "Код = Код", "Сообщить(Код);\nОбъект.Код = 2;\n", 1, 1},
+		{"repeated word in another case", "Код = код", "Объект.Код = 2;\nСообщить(Код);\n", 2, 1},
+		{"two parts in one place", "Записать( Записать()", "Объект.Записать();\nЗаписать = 1;\n", 2, 1},
+		// A lone sign decides only between lines that hold the words equally well.
+		{"sign beside a call with an argument", "= СтрДлина(Имя)", "Сообщить(СтрДлина(Имя));\nДлина = СтрДлина(Текст);\n", 1, 1},
+		{"sign beside a call with an argument, the other order", "= СтрДлина(Имя)", "Длина = СтрДлина(Текст);\nСообщить(СтрДлина(Имя));\n", 2, 1},
+		{"sign beside a call", "Печать() =", "Печать();\nХ = Печать(Бланк);\n", 1, 1},
+		{"sign beside a call, the other order", "Печать() =", "Х = Печать(Бланк);\nПечать();\n", 2, 1},
+		{"sign beside a word of a call", "СтрДлина =", "Сообщить(СтрДлина(Имя));\nДлина = СтрДлина(Текст);\n", 2, 2},
 		{"object and method of a dotted call", "Объект Записать()", "Объект = Ссылка.ПолучитьОбъект();\nОбъект.Записать();\n", 2, 2},
 		{"object and method of a dotted call, the other order", "Записать() Объект", "Объект.Записать();\nОбъект = Ссылка.ПолучитьОбъект();\n", 1, 2},
 		{"object, method and arguments", "Структура Вставить(\"Ссылка\", Ссылка)", "Структура = Новый Структура(\"Ссылка, Дата\", Ссылка, Дата);\nСтруктура.Вставить(\"Ссылка\", Ссылка);\n", 2, 2},
