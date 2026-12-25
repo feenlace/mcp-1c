@@ -64,6 +64,7 @@ func TestQueryCommentAboveTheKeyword(t *testing.T) {
 		"//\nВЫБРАТЬ(1) КАК Поле",
 		"// ВЫБРАТЬ 2 КАК Поле2\nВЫБРАТЬ // строка\n 1 КАК Поле",
 		"// Остатки\nВЫБРАТЬ\"а б\", 1 КАК Поле",
+		"// Остатки\nВЫБРАТЬ\"1\" КАК Поле",
 	} {
 		got := send(query)
 		if got == "" {
@@ -87,6 +88,13 @@ func TestQueryCommentAboveTheKeyword(t *testing.T) {
 		"// Остатки\nУДАЛИТЬ Справочник.Товары",
 		"// ВЫБРАТЬ\nУДАЛИТЬ Справочник.Товары",
 		"/ Остатки\nВЫБРАТЬ 1",
+		// The first word only begins with the keyword: cutting it would change the query.
+		"// Остатки\nВЫБРАТЬ1 КАК Поле",
+		"// Остатки\nВЫБРАТЬ_1 КАК Поле",
+		"// Остатки\nSELECT_field",
+		"// Остатки\nSELECT1",
+		"// Остатки\nSELECTED 1",
+		"// Остатки\nВЫБРАТЬ1",
 	} {
 		if got := send(query); got != "" {
 			t.Errorf("%q was sent as %q", query, got)

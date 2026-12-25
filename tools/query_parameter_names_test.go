@@ -14,7 +14,7 @@ import (
 // structure has no key such as "&Склад". The name is refused before the call, and
 // the refusal says what to change.
 func TestQueryParameterNames(t *testing.T) {
-	tr := &queryReferenceTransport{status: 200, response: `{"columns":["П"],"rows":[["x"]],"total":1,"truncated":false}`}
+	tr := &queryReferenceTransport{status: 200, response: `{"columns":["П"],"rows":[["x"]],"total":1,"truncated":false,"references":[]}`}
 	client := onec.NewClient("http://example.test", "", "")
 	client.HTTPClient.Transport = tr
 	handler := NewQueryHandler(client)
@@ -53,8 +53,8 @@ func TestQueryParameterNames(t *testing.T) {
 		"Последнии\u0306": "Последни\u0439", "Объе\u0308м": "Объ\u0451м"} {
 		before := tr.calls
 		for _, value := range []any{1, reference} {
-			if res, err := call(name, value); err != nil {
-				t.Errorf("parameter %q did not reach 1C: %+v, %v", name, res, err)
+			if res, err := call(name, value); err != nil || res == nil || res.IsError {
+				t.Errorf("parameter %q with value %v: %+v, %v", name, value, res, err)
 			}
 			if !strings.Contains(tr.body, `"parameters":{"`+sent+`":`) {
 				t.Errorf("parameter %q went to 1C as %s", name, tr.body)
@@ -65,10 +65,20 @@ func TestQueryParameterNames(t *testing.T) {
 		}
 	}
 
-	before := tr.calls
-	args := json.RawMessage(`{"query":"ВЫБРАТЬ 1","parameters":{"Последнии\u0306":1,"Последни\u0439":2}}`)
-	_, err := handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "execute_query", Arguments: args}})
-	if err == nil || !strings.Contains(err.Error(), "передан дважды") || tr.calls != before {
-		t.Errorf("two spellings of one name: %v, %d calls to 1C", err, tr.calls-before)
+	// 1C tells no upper case from lower in a structure key and in a query parameter: of two
+	// such values it would silently take one.
+	for _, parameters := range []string{
+		`{"Последнии\u0306":1,"Последни\u0439":2}`,
+		`{"Мои\u0306":1,"мой":2}`,
+		`{"мой":2,"Мои\u0306":1}`,
+		`{"Склад":1,"склад":2}`,
+		`{"СКЛАД":1,"Warehouse":3,"Склад":2}`,
+	} {
+		before := tr.calls
+		args := json.RawMessage(`{"query":"ВЫБРАТЬ 1","parameters":` + parameters + `}`)
+		_, err := handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "execute_query", Arguments: args}})
+		if err == nil || !strings.Contains(err.Error(), "передан дважды") || tr.calls != before {
+			t.Errorf("%s: %v, %d calls to 1C", parameters, err, tr.calls-before)
+		}
 	}
 }

@@ -71,7 +71,7 @@ func QueryTool() *mcp.Tool {
 			"properties": {
 				"query": {
 					"type": "string",
-					"description": "Текст запроса на языке запросов 1С. Только ВЫБРАТЬ/SELECT. Параметры указывай через &ИмяПараметра."
+					"description": "Текст запроса на языке запросов 1С. Только ВЫБРАТЬ/SELECT, перед ними допустимы строки комментариев //. Параметры указывай через &ИмяПараметра."
 				},
 				"limit": {
 					"type": "integer",
@@ -79,7 +79,7 @@ func QueryTool() *mcp.Tool {
 				},
 				"parameters": {
 					"type": "object",
-					"description": "Параметры без амперсанда: строки, числа, bool, null, ISO-даты и массивы простых значений для В (&Список). Ссылка передаётся отдельным параметром: {\"catalog_name\":\"Organizations\",\"uuid\":\"3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11\"} или {\"document_name\":\"CountDocs\",\"uuid\":\"3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11\"}. UUID берите из reference в результате include_references. Строка UUID или представления остаётся строкой, сравнение со ссылкой может дать пустую выборку. Уточните тип сравниваемого поля в get_object_structure. Даже корректная ссылка другого типа может дать пустую выборку. Если поле Склад допускает ссылку справочника Склады, передавайте reference из этого справочника. Для поиска склада по имени сравнивайте его реквизит, например Склад.Наименование = &ИмяСклада. Для предопределённых и пустых ссылок используйте ЗНАЧЕНИЕ(). Типизированные ссылки доступны через HTTP-расширение 0.4.12 и совместимую внешнюю обработку EPF."
+					"description": "Параметры без амперсанда: для &Склад в тексте запроса передай {\"Склад\":\"Основной\"}. В имени допустимы буквы, цифры и подчёркивание, первой не может быть цифра. Регистр букв в имени не различается. Значения: строки, числа, bool, null, ISO-даты и массивы простых значений для В (&Список). Ссылка передаётся отдельным параметром: {\"catalog_name\":\"Organizations\",\"uuid\":\"3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11\"} или {\"document_name\":\"CountDocs\",\"uuid\":\"3f2c1a4e-0b7d-4c55-9a1e-2d6f8b9c0e11\"}. UUID берите из reference в результате include_references. Строка UUID или представления остаётся строкой, сравнение со ссылкой может дать пустую выборку. Уточните тип сравниваемого поля в get_object_structure. Даже корректная ссылка другого типа может дать пустую выборку. Если поле Склад допускает ссылку справочника Склады, передавайте reference из этого справочника. Для поиска склада по имени сравнивайте его реквизит, например Склад.Наименование = &ИмяСклада. Для предопределённых и пустых ссылок используйте ЗНАЧЕНИЕ(). Типизированные ссылки доступны через HTTP-расширение 0.4.12 и совместимую внешнюю обработку EPF."
 				},
 				"include_references": {
 					"type": "boolean",
@@ -149,15 +149,17 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 
 		hasReferences := false
 		parameters := make(map[string]any, len(input.Parameters))
+		names := make(map[string]string, len(input.Parameters)) // lower case to the name sent
 		for given, value := range input.Parameters {
 			// 1C has no structure key with a decomposed «й», so the name goes composed.
 			name := dump.NFC(given)
 			if !onec.ValidIdentifier(name) {
 				return nil, InvalidParams(fmt.Errorf("параметр %q: "+queryParameterNameAdvice, given))
 			}
-			if _, twice := parameters[name]; twice {
-				return nil, InvalidParams(fmt.Errorf("параметр %q передан дважды", name))
+			if other, twice := names[strings.ToLower(name)]; twice {
+				return nil, InvalidParams(fmt.Errorf("параметр %q передан дважды: "+queryParameterCaseAdvice, min(name, other)))
 			}
+			names[strings.ToLower(name)] = name
 			parameters[name] = value
 			if object, ok := value.(map[string]any); ok {
 				reference, valid := parseQueryReference(object)
@@ -199,10 +201,11 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 	})
 }
 
-// commentsAfterKeyword trims the query and moves the comment lines above it behind its
-// first word, where the language allows them too: the extension looks for the keyword in
+// commentsAfterKeyword trims the query and moves the comment lines above it behind the
+// keyword, where the language allows them too: the extension looks for the keyword in
 // the first ten characters. Spaces stand in for the moved word, so an error of 1C names
-// the line and the column the caller sees.
+// the line and the column the caller sees. A first word that only begins with the keyword,
+// such as SELECT_field, stays where it is, and the query is refused.
 func commentsAfterKeyword(query string) string {
 	query = strings.TrimRightFunc(query, unicode.IsSpace)
 	text := strings.TrimSpace(query)
@@ -215,8 +218,11 @@ func commentsAfterKeyword(query string) string {
 		return text
 	}
 	word := text
-	if end := strings.IndexFunc(text, func(r rune) bool { return !unicode.IsLetter(r) }); end >= 0 {
+	if end := strings.IndexFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' }); end >= 0 {
 		word = text[:end]
+	}
+	if upper := strings.ToUpper(word); upper != "ВЫБРАТЬ" && upper != "SELECT" {
+		return strings.TrimSpace(query)
 	}
 	return word + " " + above + strings.Repeat(" ", utf8.RuneCountInString(word)) + text[len(word):]
 }
@@ -224,6 +230,8 @@ func commentsAfterKeyword(query string) string {
 // queryParameterNameAdvice is given before the call: the extension reads the body into
 // a structure, which has no such key, and would call the whole body invalid JSON.
 const queryParameterNameAdvice = "имя передаётся без амперсанда, он нужен только в тексте запроса. Допустимы буквы, цифры и подчёркивание, первой не может быть цифра"
+
+const queryParameterCaseAdvice = "регистр букв в имени не различается, а «й» и «ё» из двух символов приводятся к одному"
 
 const queryReferenceShapeAdvice = "ссылка должна иметь ровно catalog_name или document_name и ненулевой UUID. Передавайте её отдельным параметром, массив ссылок не поддерживается"
 
