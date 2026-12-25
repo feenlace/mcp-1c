@@ -429,7 +429,15 @@ var copyGenerationShard = func(shard bleve.Index, dst string) error {
 	return copyable.CopyTo(bleve.FileSystemDirectory(dst))
 }
 
+// recoverSeedDamage turns a panic of Bleve on a damaged seed segment into an error, which leads to a full build.
+func recoverSeedDamage(err *error) {
+	if value := recover(); value != nil {
+		*err = fmt.Errorf("damaged seed shard: %v", value)
+	}
+}
+
 func copySeedShard(source, target string, expected uint64) (err error) {
+	defer recoverSeedDamage(&err)
 	shards, err := openCachedShards([]string{source}, true, defaultBoltTimeout)
 	if err != nil {
 		return err
@@ -445,6 +453,7 @@ func copySeedShard(source, target string, expected uint64) (err error) {
 }
 
 func updatePrivateShard(target string, edits []generationEdit) (err error) {
+	defer recoverSeedDamage(&err) // the copy inherits the damage of the seed
 	shard, err := bleve.OpenUsing(target, map[string]any{
 		"read_only": false, "unsafe_batch": false, "bolt_timeout": defaultBoltTimeout,
 		"scorchPersisterOptions": map[string]any{"PersisterNapTimeMSec": 0},
@@ -500,6 +509,9 @@ func buildIncrementalGeneration(input generationInput, dumpDir, seedDir, seedSig
 	}
 	paths, err := numericGenerationShards(seedDir, count)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkGenerationFileSizes(seedDir); err != nil {
 		return nil, err
 	}
 	target := input.generationManifest()
