@@ -31,10 +31,11 @@ func HelpAddTool() *mcp.Tool {
 	return &mcp.Tool{Name: "help_add", Title: "Справка внешнего отчёта или обработки", Description: "Добавить безопасную справку ru к выбранному ExternalReport/ExternalDataProcessor в известном hierarchical2.20 XML-формате. Основной XML не меняется. manifest_path, expected_source_sha256 и language=ru обязательны; ровно одно content (экранируемый текст) или html (корректный XML-фрагмент из форматирующих тегов без атрибутов). До256KiB. overwrite явно разрешает замену существующей справки с backup. mode=patch работает без1С; patch_and_check требует явно настроенных оператором платформы, synthetic file DB и output root. Проверка только собирает доверенный source snapshot; не исполняет BSL/объект и не проверяет GUI. UIOpenStatus всегда NOT_RUN.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"manifest_path":{"type":"string"},"expected_source_sha256":{"type":"string"},"language":{"type":"string","enum":["ru"]},"content":{"type":"string"},"html":{"type":"string"},"overwrite":{"type":"boolean"},"mode":{"type":"string","enum":["patch","patch_and_check"]},"artifact_path":{"type":"string"}},"required":["manifest_path","expected_source_sha256","language","mode"]}`)}
 }
 func NewHelpAddHandler(root string, config *HelpCheckConfig) mcp.ToolHandler {
+	known := schemaArguments(HelpAddTool())
 	return WithToolErrors("Добавление справки не выполнено", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input HelpAddRequest
-		if err := localDecode(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := localArguments(req.Params.Arguments, known, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 		if input.Mode != "patch" && input.Mode != "patch_and_check" {
 			return nil, errors.New("mode must be patch or patch_and_check")
