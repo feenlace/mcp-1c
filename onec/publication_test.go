@@ -180,6 +180,7 @@ func TestObjectNotFoundMarkNeedsWholeBody(t *testing.T) {
 		want       bool
 	}{
 		{"whole", notFound, len(notFound), false, true},
+		{"invalid suffix", notFound + "\xd0", len(notFound) + 1, false, false},
 		{"up to the limit", padded(maxErrorBodyBytes), maxErrorBodyBytes, false, true},
 		{"lost connection", notFound, len(notFound) + 1, false, false},
 		{"timeout", notFound, len(notFound) + 1, true, false},

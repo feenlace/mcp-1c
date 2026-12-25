@@ -395,6 +395,7 @@ func (c *Client) statusError(resp *http.Response, endpoint string) *StatusError 
 	if truncated {
 		raw = raw[:maxErrorBodyBytes]
 	}
+	bodyBytes := len(raw)
 	raw = trimPartialRune(raw)
 
 	e := &StatusError{
@@ -410,8 +411,8 @@ func (c *Client) statusError(resp *http.Response, endpoint string) *StatusError 
 	}
 	if detail, kind, ok := extensionEnvelopeDetail(raw); ok {
 		e.BodyKind, e.Detail = kind, detail
-		// A body that was cut, by the connection or by the limit, may have said something else.
-		e.ObjectNotFound = readErr == nil && !truncated &&
+		// Trimmed bytes are omitted from diagnostics, but can invalidate the envelope.
+		e.ObjectNotFound = readErr == nil && !truncated && len(raw) == bodyBytes &&
 			resp.StatusCode == http.StatusNotFound && kind == BodyKindExtension && detail == objectNotFoundDetail
 	}
 	return e

@@ -246,28 +246,32 @@ func subsystemServer(t *testing.T, answer func(name string) (status int, body st
 	return srv.URL
 }
 
-// TestSubsystemNameRetryNeedsWholeBody: a 404 whose body was lost on the way does not
-// prove that the object is missing, so no other reading of the name is asked for.
+// A 404 with an incomplete or malformed body cannot authorize another lookup.
 func TestSubsystemNameRetryNeedsWholeBody(t *testing.T) {
 	const body = `{"error":"Object not found"}`
-	for connection, opts := range map[string][]onec.Option{"base": nil, "profile": {onec.WithPublicationScope()}} {
-		t.Run(connection, func(t *testing.T) {
-			var asked atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				asked.Add(1)
-				w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(body))
-			}))
-			defer srv.Close()
-			got, err := runHandlerText(t, NewObjectStructureHandler(onec.NewClient(srv.URL, "", "", opts...)), "get_object_structure", map[string]any{"object_type": "Subsystem", "object_name": "Подсистема.Розница"})
-			if err != nil {
-				got = err.Error()
-			}
-			if asked.Load() != 1 || !strings.Contains(got, "HTTP 404") {
-				t.Errorf("%d requests, want 1 and HTTP 404 in the answer:\n%s", asked.Load(), got)
-			}
-		})
+	for name, payload := range map[string]string{"lost connection": body, "invalid suffix": body + "\xd0"} {
+		for connection, opts := range map[string][]onec.Option{"base": nil, "profile": {onec.WithPublicationScope()}} {
+			t.Run(name+"/"+connection, func(t *testing.T) {
+				var asked atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if asked.Add(1) > 1 {
+						_, _ = w.Write([]byte(`{"name":"Розница","content":["Справочник.ДругаяВетка"]}`))
+						return
+					}
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(payload))
+				}))
+				defer srv.Close()
+				got, err := runHandlerText(t, NewObjectStructureHandler(onec.NewClient(srv.URL, "", "", opts...)), "get_object_structure", map[string]any{"object_type": "Subsystem", "object_name": "Подсистема.Розница"})
+				if err != nil {
+					got = err.Error()
+				}
+				if asked.Load() != 1 || !strings.Contains(got, "HTTP 404") || strings.Contains(got, "ДругаяВетка") {
+					t.Errorf("%d requests, want 1 and HTTP 404 in the answer:\n%s", asked.Load(), got)
+				}
+			})
+		}
 	}
 }
 
