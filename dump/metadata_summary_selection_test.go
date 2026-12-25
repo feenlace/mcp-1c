@@ -85,7 +85,7 @@ func TestMetadataSummaryObjectCaseVariantsAreAmbiguous(t *testing.T) {
 	}
 	writeSummarySelectionXML(t, root, second, summarySelectionObjectXML("Catalog", "currencies"))
 	selection := MetadataSelection{Kind: "object", ObjectType: "Catalog", Name: "Currencies"}
-	if _, err := ReadMetadataSummary(t.Context(), root, selection); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+	if _, err := ReadMetadataSummary(t.Context(), root, selection); err == nil || !strings.Contains(err.Error(), "не удалось однозначно определить объект") {
 		t.Fatalf("two descriptors for an exact-case request must be ambiguous, got %v", err)
 	}
 }
