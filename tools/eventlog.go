@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -191,6 +192,10 @@ func NewEventLogHandler(client *onec.Client) mcp.ToolHandler {
 					"поставьте идентификатор, например _$Session$_.Start", i+1)
 			}
 		}
+		start, end := civilSecond(body.StartDate), civilSecond(body.EndDate)
+		if start != "" && end != "" && start > end {
+			return nil, errors.New("start_date позже end_date. Укажите начало периода раньше конца или задайте одинаковые границы для событий одной секунды.")
+		}
 		body.Limit = clampLimit(body.Limit, defaultEventLogLimit, maxEventLogLimit)
 
 		var result eventLogResult
@@ -208,6 +213,16 @@ type eventLogResult struct {
 	StartDateDefaulted *bool   `json:"start_date_defaulted"`
 	EndDate            *string `json:"end_date"`
 	Truncated          *bool   `json:"truncated"`
+}
+
+func civilSecond(value string) string {
+	if len(value) == len("2006-01-02") {
+		value += "T00:00:00"
+	}
+	if !validEventLogDate(value) {
+		return ""
+	}
+	return value
 }
 
 func validEventLogDate(value string) bool {

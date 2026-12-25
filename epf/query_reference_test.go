@@ -23,7 +23,7 @@ func TestNativeQueryReferencesMatchHTTPContract(t *testing.T) {
 	}
 	boundary := func(text, endMarker string) string {
 		t.Helper()
-		start := strings.Index(text, "    ВыдатьСсылки = Ложь;")
+		start := strings.Index(text, "    ТекстЗапроса = \"\";")
 		end := strings.Index(text, endMarker)
 		if start < 0 || end <= start {
 			t.Fatal("query reference block missing")

@@ -172,6 +172,12 @@ func operationalSites() []operationalSite {
 			heading: headingStorage, wants: []string{oops},
 		},
 		{
+			name: "eventlog reversed range", site: `eventlog.go "start_date позже end_date"`,
+			build:   func(t *testing.T) mcp.ToolHandler { return NewEventLogHandler(nil) },
+			args:    `{"start_date":"2026-03-02","end_date":"2026-03-01T23:59:59"}`,
+			heading: headingEventLog, wants: []string{"start_date позже end_date"},
+		},
+		{
 			name: "eventlog read", site: `eventlog.go "reading event log from 1C"`,
 			build:   func(t *testing.T) mcp.ToolHandler { return NewEventLogHandler(envelope1C(t, 500, oops)) },
 			args:    `{}`,
@@ -342,6 +348,34 @@ func operationalSites() []operationalSite {
 			build:   func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(envelope1C(t, 500, oops)) },
 			args:    `{"query":"УДАЛИТЬ ИЗ Справочник.Валюты"}`,
 			heading: headingQuery, wants: []string{"ВЫБРАТЬ"},
+		},
+		{
+			name: "query parameter name", site: `query.go "Недопустимое имя параметра"`,
+			build:   func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(nil) },
+			args:    `{"query":"SELECT 1","parameters":{"&Склад":1}}`,
+			heading: headingQuery, wants: []string{"ключ Склад"},
+		},
+		{
+			name: "query date array value", site: `query.go validateQueryDateArray`,
+			build:   func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(nil) },
+			args:    `{"query":"SELECT 1","parameters":{"Dates":{"date_array":["2026-02-31"]}}}`,
+			heading: headingQuery, wants: []string{"Dates", "позиции 1"},
+		},
+		{
+			name: "query date array older handler", site: `query.go queryDateArrayUnsupported{err}`,
+			build:   func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(envelope1C(t, 400, "query is required")) },
+			args:    `{"query":"SELECT 1","parameters":{"Dates":{"date_array":["2026-01-01"]}}}`,
+			heading: headingQuery, wants: []string{"query is required", queryDateArrayScalarAdvice},
+		},
+		{
+			name: "query date array confirmation missing", site: `query.go "не подтвердил применение"`,
+			build: func(t *testing.T) mcp.ToolHandler {
+				client := onec.NewClient("http://example.test", "", "")
+				client.HTTPClient.Transport = &queryReferenceTransport{status: 200, response: `{"columns":[],"rows":[],"total":0}`}
+				return NewQueryHandler(client)
+			},
+			args:    `{"query":"SELECT 1","parameters":{"Dates":{"date_array":["2026-01-01"]}}}`,
+			heading: headingQuery, wants: []string{"не подтвердил применение", queryDateArrayScalarAdvice},
 		},
 		{
 			name: "query execution", site: `query.go "executing query in 1C"`,
@@ -570,6 +604,8 @@ func protocolSites() []protocolSite {
 			`not json`, jsonrpc.CodeInvalidParams},
 		{"query trailing JSON", `query.go "one JSON object"`, func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(nil) },
 			`{"query":"SELECT 1"} {}`, jsonrpc.CodeInvalidParams},
+		{"query date array duplicate keys", `query.go InvalidParams(keyErr)`, func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(nil) },
+			`{"query":"SELECT 1","parameters":{"Dates":{"date_array":["2026-01-01"]},"Dates":false}}`, jsonrpc.CodeInvalidParams},
 		{"query include_references type", `query.go "include_references boolean"`, func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(nil) },
 			`{"query":"SELECT 1","include_references":null}`, jsonrpc.CodeInvalidParams},
 		{"query reference shape", `query.go queryReferenceShapeAdvice`, func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(nil) },

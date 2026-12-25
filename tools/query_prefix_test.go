@@ -337,3 +337,46 @@ func TestQueryPrefixParity_RuneSafeTruncation(t *testing.T) {
 		})
 	}
 }
+
+func TestQueryLeadingCommentsAndParameterNames(t *testing.T) {
+	tr := &queryReferenceTransport{status: 200, response: `{"columns":["Matched"],"rows":[[1]],"total":1}`}
+	client := onec.NewClient("http://example.test", "", "")
+	client.HTTPClient.Transport = tr
+	handler := NewQueryHandler(client)
+	call := func(query, name string) (*mcp.CallToolResult, error) {
+		t.Helper()
+		args, err := json.Marshal(map[string]any{"query": query, "parameters": map[string]any{name: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return handler(context.Background(), &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "execute_query", Arguments: args},
+		})
+	}
+	for _, q := range []string{"// only", "// before update\r\n UPDATE X", "// before block\n /* block */ SELECT 1"} {
+		res, err := call(q, "Склад")
+		if got := failureText(t, res, err); err != nil || !strings.Contains(got, queryNotSelectMsg) {
+			t.Errorf("wanted read-only refusal: %s", got)
+		}
+	}
+	for _, name := range []string{"", "&Склад", "Мой Склад", "Склад\u00a0", "Склад\t2"} {
+		res, err := call("SELECT &Склад", name)
+		if got := failureText(t, res, err); err != nil || !strings.Contains(got, "&Склад") || !strings.Contains(got, "ключ Склад") {
+			t.Errorf("wanted a parameter-name tool error: %s", got)
+		}
+	}
+	if tr.calls != 0 {
+		t.Fatalf("%d invalid requests reached transport", tr.calls)
+	}
+	for i, keyword := range []string{"ВЫБРАТЬ", "select"} {
+		q := keyword + " \"// keep\" AS Значение, &Склад_2 // keep too\nГДЕ 1 = 1"
+		res, err := call("\r\n  // first\r\n \n // second\n   "+q+"  ", "Склад_2")
+		if err != nil || res == nil || res.IsError || tr.calls != i+1 {
+			t.Fatalf("valid query failed: %v, %v, calls=%d", res, err, tr.calls)
+		}
+		var body onec.QueryRequest
+		if err := json.Unmarshal([]byte(tr.body), &body); err != nil || body.Query != q || body.Parameters["Склад_2"] != float64(1) {
+			t.Errorf("unexpected query text or parameters: %s", tr.body)
+		}
+	}
+}

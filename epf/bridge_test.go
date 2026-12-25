@@ -143,49 +143,65 @@ func TestQueuedTaskRechecksAdmission(t *testing.T) {
 	}
 }
 func TestExistingClientEnvelope(t *testing.T) {
-	b, _ := New(token, nil)
-	session := pair(t, b)
-	done := make(chan error, 1)
-	go func() {
-		client := onec.NewClient("http://epf.invalid", "", "")
-		client.HTTPClient.Transport = b
-		var out onec.QueryResult
-		err := client.Post(context.Background(), "/query", onec.QueryRequest{Query: "SELECT 1", Limit: 1, Parameters: map[string]any{
-			"big":      json.Number("9007199254740993"),
-			"fraction": json.Number("0.12345678901234567891"),
-			"numbers":  []any{json.Number("9007199254740993")},
-		}}, &out)
-		if err == nil && (len(out.Rows) != 1 || out.Total != 1 || out.Columns[0] != "N") {
-			t.Error("lost existing client native envelope")
-		}
-		done <- err
-	}()
-	var task Task
-	for range 100 {
-		w := request(b, "POST", "/poll", session, `{"identity":"native-owner"}`)
-		if w.Code == 200 {
-			_ = json.Unmarshal(w.Body.Bytes(), &task)
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if task.Capability != "community.query" {
-		t.Fatal("wrong capability")
-	}
-	for _, want := range []string{`"big":9007199254740993`, `"fraction":0.12345678901234567891`, `"numbers":[9007199254740993]`} {
-		if !bytes.Contains(task.Body, []byte(want)) {
-			t.Errorf("query task body lost %s", want)
-		}
-	}
-	if bytes.Contains(task.Body, []byte("include_references")) {
-		t.Error("legacy query task acquired feature flag")
-	}
-	w := request(b, "POST", "/result/"+task.ID, session, `{"identity":"native-owner","status":200,"body":{"columns":["N"],"rows":[[1]],"total":1,"truncated":false}}`)
-	if w.Code != 204 {
-		t.Fatal(w.Code)
-	}
-	if e := <-done; e != nil {
-		t.Fatal(e)
+	legacy := onec.QueryRequest{Query: "SELECT 1", Limit: 1, Parameters: map[string]any{
+		"big":      json.Number("9007199254740993"),
+		"fraction": json.Number("0.12345678901234567891"),
+		"numbers":  []any{json.Number("9007199254740993")},
+	}}
+	const typed = `{"date_array_query":"SELECT 1","limit":1,"parameters":{"Dates":{"date_array":["2026-01-01"]}},"include_references":true}`
+	for _, tc := range []struct {
+		name      string
+		body      any
+		wire      string
+		confirmed int
+	}{
+		{"legacy", legacy, `{"query":"SELECT 1","limit":1,"parameters":{"big":9007199254740993,"fraction":0.12345678901234567891,"numbers":[9007199254740993]}}`, 0},
+		{"date array", json.RawMessage(typed), typed, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := New(token, nil)
+			session := pair(t, b)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			var out struct {
+				onec.QueryResult
+				DateArraysApplied int `json:"date_arrays_applied"`
+			}
+			go func() {
+				client := onec.NewClient("http://epf.invalid", "", "")
+				client.HTTPClient.Transport = b
+				done <- client.Post(ctx, "/query", tc.body, &out)
+			}()
+			var task Task
+			for range 100 {
+				w := request(b, "POST", "/poll", session, `{"identity":"native-owner"}`)
+				if w.Code == 200 {
+					if err := json.Unmarshal(w.Body.Bytes(), &task); err != nil {
+						t.Fatal(err)
+					}
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if task.Capability != "community.query" || string(task.Body) != tc.wire {
+				t.Fatalf("unexpected query task %q: %s", task.Capability, task.Body)
+			}
+			response := `{"identity":"native-owner","status":200,"body":{"columns":["N"],"rows":[[1]],"total":1,"truncated":false}}`
+			if tc.confirmed > 0 {
+				response = strings.TrimSuffix(response, "}}") + `,"date_arrays_applied":1,"references":[]}}`
+			}
+			w := request(b, "POST", "/result/"+task.ID, session, response)
+			if w.Code != 204 {
+				t.Fatal(w.Code)
+			}
+			if e := <-done; e != nil {
+				t.Fatal(e)
+			}
+			if len(out.Rows) != 1 || out.Total != 1 || len(out.Columns) != 1 || out.Columns[0] != "N" || out.DateArraysApplied != tc.confirmed {
+				t.Error("lost client native envelope")
+			}
+		})
 	}
 }
 

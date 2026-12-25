@@ -9,6 +9,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
@@ -28,14 +29,18 @@ type queryInput struct {
 }
 
 type queryRequest struct {
-	onec.QueryRequest
-	IncludeReferences bool `json:"include_references,omitempty"`
+	Query             string         `json:"query,omitempty"`
+	DateArrayQuery    string         `json:"date_array_query,omitempty"`
+	Limit             int            `json:"limit"`
+	Parameters        map[string]any `json:"parameters,omitempty"`
+	IncludeReferences bool           `json:"include_references,omitempty"`
 }
 
 // queryResponse preserves JSON numbers only for execute_query.
 type queryResponse struct {
 	onec.QueryResult
-	References json.RawMessage `json:"references"`
+	References        json.RawMessage `json:"references"`
+	DateArraysApplied json.RawMessage `json:"date_arrays_applied"`
 }
 
 func (r *queryResponse) UnmarshalJSON(data []byte) error {
@@ -99,6 +104,7 @@ const queryNotSelectMsg = "разрешены только запросы, на�
 // NewQueryHandler returns a ToolHandler that executes a read-only query in 1C.
 func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 	return WithToolErrors(headingQuery, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		keyErr := validateQueryDateArrayKeys(req.Params.Arguments)
 		var input queryInput
 		decoder := newToolArgumentDecoder(req.Params.Arguments)
 		if err := decoder.Decode(&input); err != nil {
@@ -107,21 +113,19 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 		if err := decoder.Decode(new(any)); err != io.EOF {
 			return nil, InvalidParams(errors.New(extraToolArgumentValue))
 		}
+		if keyErr != nil {
+			return nil, InvalidParams(keyErr)
+		}
 		if input.Query == "" {
 			return nil, fmt.Errorf("query is required")
 		}
 
-		// Client-side read-only check (hint for LLM callers).
-		// Server-side 1C extension enforces read-only execution.
-		//
-		// The trimmed text is what gets sent, because the extension applies the
-		// same rule in the opposite order: it truncates to ten characters and
-		// trims afterwards (ЗапросPOST in
-		// extension/src/HTTPServices/MCPService/Ext/Module.bsl). ВЫБРАТЬ is
-		// seven characters, so leading whitespace eats the keyword and the
-		// extension answers 400 for a query that visibly starts with it.
-		// Sending the trimmed text removes the divergence at the source.
+		// 1C checks the first ten characters of the text it receives.
 		queryText := strings.TrimSpace(input.Query)
+		for strings.HasPrefix(queryText, "//") {
+			_, rest, _ := strings.Cut(queryText, "\n")
+			queryText = strings.TrimSpace(rest)
+		}
 		prefix := queryText
 		if len(prefix) > 30 {
 			prefix = prefix[:30]
@@ -145,8 +149,19 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 		}
 
 		hasReferences := false
+		dateArrays := 0
 		for name, value := range input.Parameters {
+			if name == "" || strings.ContainsRune(name, '&') || strings.IndexFunc(name, unicode.IsSpace) >= 0 {
+				return nil, fmt.Errorf("Недопустимое имя параметра %q. В parameters укажите непустое имя без & и пробельных символов. Например, для &Склад в запросе укажите в JSON ключ Склад.", name)
+			}
 			if object, ok := value.(map[string]any); ok {
+				if dates, present := object["date_array"]; present {
+					if err := validateQueryDateArray(name, dates); err != nil {
+						return nil, err
+					}
+					dateArrays++
+					continue
+				}
 				reference, valid := parseQueryReference(object)
 				if !valid {
 					return nil, InvalidParams(errors.New(queryReferenceShapeAdvice))
@@ -158,19 +173,30 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 			}
 		}
 		needsReferences := includeReferences || hasReferences
-		body := queryRequest{
-			QueryRequest:      onec.QueryRequest{Query: queryText, Limit: limit, Parameters: input.Parameters},
-			IncludeReferences: includeReferences,
+		body := queryRequest{Limit: limit, Parameters: input.Parameters, IncludeReferences: includeReferences}
+		if dateArrays > 0 {
+			body.DateArrayQuery = queryText
+		} else {
+			body.Query = queryText
 		}
 		var result queryResponse
 		if err := client.Post(ctx, "/query", body, &result); err != nil {
 			var status *onec.StatusError
-			if needsReferences && errors.As(err, &status) && status.StatusCode == 400 && queryReferenceRemedy(status.Detail) == "" {
-				return nil, queryReferenceFailure{err}
+			if errors.As(err, &status) && status.StatusCode == 400 {
+				if dateArrays > 0 && status.BodyKind == onec.BodyKindExtension && status.Detail == "query is required" {
+					return nil, queryDateArrayUnsupported{err}
+				}
+				if dateArrays == 0 && needsReferences && queryReferenceRemedy(status.Detail) == "" {
+					return nil, queryReferenceFailure{err}
+				}
 			}
 			return nil, fmt.Errorf("executing query in 1C: %w", err)
 		}
 
+		if dateArrays > 0 && !bytes.Equal(bytes.TrimSpace(result.DateArraysApplied), strconv.AppendInt(nil, int64(dateArrays), 10)) {
+			return nil, errors.New("Обработчик 1С не подтвердил применение всех массивов дат date_array. Результат запроса не показан. " +
+				"Проверьте, поддерживает ли обработчик date_array. " + queryDateArrayScalarAdvice)
+		}
 		text := formatQueryResult(&result.QueryResult)
 		if needsReferences {
 			refs, err := validateQueryReferences(&result, includeReferences, client.BaseSource())
@@ -186,7 +212,7 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 	})
 }
 
-const queryReferenceShapeAdvice = "ссылка должна иметь ровно catalog_name или document_name и ненулевой UUID. Передавайте её отдельным параметром, массив ссылок не поддерживается"
+const queryReferenceShapeAdvice = "ссылка должна иметь ровно catalog_name или document_name и ненулевой UUID. Передавайте её отдельным параметром, массив ссылок не поддерживается. Для массива дат передайте отдельный объект с единственным полем date_array."
 
 const queryReferenceUpgradeAdvice = "Проверьте поддержку типизированных ссылок и include_references. Обновите HTTP-обработчик целиком до версии из этой сборки, включая его вспомогательные функции."
 const queryReferenceEPFUpgradeAdvice = "Проверьте соответствие внешней обработки этой сборке. Откройте обновлённый MCPConnector.epf и заново выполните штатное сопряжение."
@@ -202,6 +228,122 @@ func queryReferenceAdvice(source onec.BaseSource) string {
 type queryReferenceFailure struct{ error }
 
 func (e queryReferenceFailure) Unwrap() error { return e.error }
+
+const queryDateArrayScalarAdvice = "Пока обработчик не обновлён, передайте даты отдельными параметрами, например В (&Дата1, &Дата2)."
+
+type queryDateArrayUnsupported struct{ error }
+
+func (e queryDateArrayUnsupported) Unwrap() error { return e.error }
+
+func validateQueryDateArray(name string, value any) error {
+	dates, ok := value.([]any)
+	if !ok || len(dates) == 0 {
+		return fmt.Errorf("В параметре %q передайте в date_array непустой массив дат в формате YYYY-MM-DD или YYYY-MM-DDTHH:MM:SS.", name)
+	}
+	for i, value := range dates {
+		date, ok := value.(string)
+		if !ok || civilSecond(date) == "" {
+			return fmt.Errorf("В параметре %q элемент date_array в позиции %d должен быть строкой с существующей датой в формате YYYY-MM-DD или YYYY-MM-DDTHH:MM:SS.", name, i+1)
+		}
+	}
+	return nil
+}
+
+// Check raw keys before the decoded maps can hide a marked parameter.
+func validateQueryDateArrayKeys(data []byte) error {
+	root, err := queryObjectFields(data)
+	if err != nil {
+		return err
+	}
+	parameters := 0
+	seen := make(map[string]bool)
+	var marked bool
+	var collision, badObject *string
+	for _, field := range root {
+		if !strings.EqualFold(field.name, "parameters") {
+			continue
+		}
+		parameters++
+		members, err := queryObjectFields(field.value)
+		if err != nil {
+			return err
+		}
+		for _, member := range members {
+			name := foldQueryParameterName(member.name)
+			if seen[name] {
+				collision = &member.name
+			}
+			seen[name] = true
+			properties, err := queryObjectFields(member.value)
+			if err != nil {
+				return err
+			}
+			for _, property := range properties {
+				if property.name == "date_array" {
+					marked = true
+					if len(properties) != 1 {
+						badObject = &member.name
+					}
+					break
+				}
+			}
+		}
+	}
+	if !marked {
+		return nil
+	}
+	if parameters != 1 {
+		return errors.New("Передайте поле parameters только один раз.")
+	}
+	if collision != nil {
+		return fmt.Errorf("Имя параметра %q повторяется. В parameters укажите каждое имя один раз. В 1С регистр имён параметров не учитывается.", *collision)
+	}
+	if badObject != nil {
+		return fmt.Errorf("В параметре %q для массива дат укажите только одно поле date_array в нижнем регистре.", *badObject)
+	}
+	return nil
+}
+
+type queryObjectField struct {
+	name  string
+	value json.RawMessage
+}
+
+// Walk only object members. The standard decoder resolves escaped key names.
+func queryObjectFields(data []byte) ([]queryObjectField, error) {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || data[0] != '{' {
+		return nil, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	var fields []queryObjectField
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		field := queryObjectField{name: name.(string)}
+		if err := decoder.Decode(&field.value); err != nil {
+			return nil, err
+		}
+		fields = append(fields, field)
+	}
+	_, err := decoder.Token()
+	return fields, err
+}
+
+func foldQueryParameterName(name string) string {
+	return strings.Map(func(r rune) rune {
+		smallest := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			smallest = min(smallest, next)
+		}
+		return smallest
+	}, name)
+}
 
 func parseQueryReference(object map[string]any) (map[string]string, bool) {
 	if len(object) != 2 {
