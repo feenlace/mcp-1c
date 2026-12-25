@@ -59,6 +59,10 @@ func readSummarySchedule(ctx context.Context, root *os.Root, descriptor Metadata
 			return finish("unavailable", "Schedule.xml path changed during selection")
 		}
 		doc, source = cached.doc, cached.source
+		if doc == nil {
+			// Selection recognized the opening tag before the XML decoder failed.
+			return finish("invalid", "malformed or excessive Schedule.xml")
+		}
 	} else {
 		var err error
 		doc, source, err = summaryRead(ctx, root, path)

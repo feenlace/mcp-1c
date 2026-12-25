@@ -121,8 +121,9 @@ func TestMetadataSummaryScheduleStatuses(t *testing.T) {
 		}
 	})
 	t.Run("symlink", func(t *testing.T) {
+		root, sidecar, sel := jobScheduleFixture(t, "Cleanup")
 		path := filepath.Join(root, sidecar)
-		if err := os.Remove(path); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			t.Fatal(err)
 		}
 		outside := filepath.Join(t.TempDir(), "outside.xml")
@@ -180,7 +181,22 @@ func TestScheduledJobNamedSchedule(t *testing.T) {
 	writeSummarySelectionXML(t, root, sidecar, jobScheduleXML)
 	got := readJobSchedule(t, root, sel, "ok")
 	if got.Name != "Schedule" || len(got.Sources) != 2 || !reflect.DeepEqual(got.Schedule.Properties, jobScheduleProperties) {
-		t.Errorf("got %+v", got)
+		t.Fatalf("got %+v", got)
+	}
+	for _, tc := range []struct{ label, xml, status string }{
+		{"other namespace", strings.Replace(jobScheduleXML, scheduleNamespace, "urn:future", 1), "unsupported"},
+		{"text outside root", jobScheduleXML + "tail", "invalid"},
+		{"malformed nesting", strings.Replace(jobScheduleXML, "</Schedule>", "<Bad></Schedule>", 1), "invalid"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			writeSummarySelectionXML(t, root, sidecar, tc.xml)
+			summary := readJobSchedule(t, root, sel, tc.status)
+			if summary.Name != "Schedule" || len(summary.Schedule.Properties) != 0 ||
+				len(summary.Warnings) != 1 || !strings.HasPrefix(summary.Warnings[0], "schedule: ") ||
+				!reflect.DeepEqual(summary.Sources, got.Sources[:1]) {
+				t.Errorf("got %+v", summary)
+			}
+		})
 	}
 	writeSummarySelectionXML(t, root, sidecar, summarySelectionObjectXML("ScheduledJob", "Schedule"))
 	if _, err := ReadMetadataSummary(t.Context(), root, sel); err == nil {
