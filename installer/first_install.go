@@ -54,7 +54,7 @@ func (intent InstallIntent) accepts(state nativeExtensionState) bool {
 		return state.listed && state.count == 0
 	case InstallUpdateIntent:
 		return state.count == 1 && state.editor.valid() && state.editor == state.applied &&
-			(state.content.version == "0.4.8" || state.content.version == "0.4.10" || state.content.version == "0.4.11")
+			(state.content.version == "0.4.8" || state.content.version == "0.4.10" || state.content.version == "0.4.11" || state.content.version == "0.4.12")
 	case InstallRoleIntent:
 		return state.count == 1 && state.editor.valid() && state.editor == state.applied && state.content.version == bundledExtensionVersion
 	}

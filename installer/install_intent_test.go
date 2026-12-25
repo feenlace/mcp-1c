@@ -138,6 +138,17 @@ func TestInstallUpdateIntentKeepsRoleAndUsesTheConfirmedXMLHint(t *testing.T) {
 	}
 }
 
+func TestInstallUpdateIntentPreviewsKnown0412WithoutWriting(t *testing.T) {
+	target, input, dir := installIntentFixture(t, FirstInstallInput{Intent: InstallUpdateIntent}, "0.4.12")
+	preview, err := prepareInstallOnTarget(t.Context(), target, input)
+	if err != nil || preview.Target == nil || !preview.UpdateAvailable || preview.Unchanged || preview.InstalledVersion != "0.4.12" {
+		t.Fatalf("expected an update confirmation for the known 0.4.12: %+v, %v", preview, err)
+	}
+	if got := writtenOps(fakeCalls(t, dir)); len(got) != 0 {
+		t.Fatalf("update preview wrote to the database: %v", got)
+	}
+}
+
 func TestInstallUpdateIntentPreservesStrippedRoleAndOmittedRunMode(t *testing.T) {
 	for _, oldVersion := range []string{"0.4.10", "0.4.11"} {
 		t.Run(oldVersion, func(t *testing.T) {
