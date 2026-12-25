@@ -21,8 +21,8 @@ SERVER = ("server.start", "server.alive")
 
 
 def cut(rep: dict[str, Any]) -> list[str]:
-    """Почему отчёт неполный: сервер упал или сломалась сама проверка. Чего в нём нет, того не сравнить."""
-    return [c["title"] for c in rep["checks"] if c["status"] == "fail" and (c["id"] in SERVER or c["cause"] == "scanner-crash" and c["area"] != "source")]
+    """Почему отчёт неполный: упал сервер, сломалась проверка или не прошла самопроверка сканера. Такому отчёту верить нельзя."""
+    return [c["title"] for c in rep["checks"] if c["status"] == "fail" and (c["id"] in SERVER or c["cause"] == "scanner" or c["cause"] == "scanner-crash" and c["area"] != "source")]
 
 
 def build(lab: Lab, static: dict[str, Any], ws: Path, version: str, version_line: str, seconds: float) -> dict[str, Any]:
@@ -309,6 +309,7 @@ def html(rep: dict[str, Any], diff: dict[str, Any] | None, out: Path) -> None:
                       "tables": st.get("tables", {})}
     data["sources"], data["groups_of"], data["kinds"] = SOURCES, GROUPS, [[k.en, k.ru] for k in model.KINDS.values()]
     data["areas"], data["groups"], data["diff"], data["verdict"] = AREAS, groups(rep, diff), diff, rep.get("verdict")
+    data["gaps"], data["notes"] = rep.get("gaps", []), rep.get("notes", [])
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/").replace("<!--", "<\\!--").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     page = (HERE / "template.html").read_text(encoding="utf-8")
     out.write_text(page.replace("/*DATA*/null", text), encoding="utf-8")

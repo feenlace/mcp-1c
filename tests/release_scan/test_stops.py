@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 import scan
-from m1c import release, report, stands, static_go
+from m1c import checks, release, report, stands, static_go
 from m1c.fake1c import Fake1C
 from m1c.lab import Answer, Lab, fields
 from m1c.server import Server
@@ -35,6 +35,11 @@ def rep(version: str, *checks: dict) -> dict:
 
 
 CRASH = dict(status="fail", cause="scanner-crash", actual="AttributeError")
+SELF = ("scanner.damage", "scanner.effects")  # самопроверки сканера
+
+
+def blind(cid: str, status: str = "fail") -> dict:
+    return check(cid, status, cause="scanner", area="source", actual="порча не замечена")
 
 
 class Stops(unittest.TestCase):
@@ -281,7 +286,7 @@ class TwoRuns(unittest.TestCase):
 
     def test_cut_report_is_noticed(self) -> None:
         self.assertEqual(report.cut(rep("1.0.0", check("a", "fail"), check("scanner.crash.f.1", **CRASH, area="source"))), [])
-        for c in (check("server.start", "fail"), check("scanner.crash.f.1", **CRASH)):
+        for c in (check("server.start", "fail"), check("scanner.crash.f.1", **CRASH), *map(blind, SELF)):
             self.assertEqual(report.cut(rep("1.0.0", c)), [c["title"]])
 
 
@@ -294,6 +299,17 @@ class PreviousRelease(unittest.TestCase):
                     mock.patch.object(scan, "save"), mock.patch.object(release, "get", return_value=(None, None)), \
                     mock.patch("time.monotonic", side_effect=[0, seconds]):
                 self.assertIs(scan.by_version("1.0.0", mock.Mock(out=Path(tmp), fresh=False)), want)
+
+    def test_blind_report_is_not_taken_from_disk(self) -> None:
+        """Самопроверка не прошла в сохранённом отчёте: версия проверяется заново."""
+        for cid in SELF:
+            for status, again in (("fail", [rep("1.0.0", blind(cid)), rep("1.0.0", blind(cid, "pass"))]), ("fail", [rep("1.0.0", blind(cid))] * 2), ("pass", [])):
+                with self.subTest(cid, status=status), tempfile.TemporaryDirectory() as tmp, mock.patch.object(scan, "scan", side_effect=again) as run, \
+                        mock.patch.object(scan, "save"), mock.patch.object(release, "get", return_value=(None, None)):
+                    Path(tmp, "1.0.0").mkdir()
+                    Path(tmp, "1.0.0", "report.json").write_text(json.dumps(rep("1.0.0", blind(cid, status))), encoding="utf-8")
+                    got = scan.by_version("1.0.0", mock.Mock(out=Path(tmp), fresh=False))
+                    self.assertEqual((run.call_count, report.cut(got)), (len(again), report.cut(again[-1]) if again else []))
 
 
 class Codes(unittest.TestCase):
@@ -316,9 +332,10 @@ class Codes(unittest.TestCase):
         self.assertEqual(self.run_scan(rep("1.1.0-local", check("a")), rep("1.0.0", check("a")))[0], 0)
 
     def test_incomplete_comparison_stops(self) -> None:
-        damage = check("scanner.damage", "fail", cause="scanner", actual="порча не замечена")
-        cases = {"прошлый выпуск не скачался": (rep("1.1.0-local"), release.Unavailable("нет сети")), "отчёт прошлой версии оборван": (rep("1.1.0-local"), rep("1.0.0", check("server.start", "fail"))),
-                 "сканер не заметил порчу": (rep("1.1.0-local", damage), rep("1.0.0", damage))}
+        cases = {"прошлый выпуск не скачался": (rep("1.1.0-local"), release.Unavailable("нет сети")), "отчёт прошлой версии оборван": (rep("1.1.0-local"), rep("1.0.0", check("server.start", "fail")))}
+        for cid in SELF:
+            cases[f"{cid} у новой версии"] = rep("1.1.0-local", blind(cid)), rep("1.0.0", blind(cid, "pass"))
+            cases[f"{cid} у прошлой версии"] = rep("1.1.0-local", blind(cid, "pass")), rep("1.0.0", blind(cid))
         for name, (new, old) in cases.items():
             with self.subTest(name):
                 code, text = self.run_scan(new, old)
@@ -405,6 +422,58 @@ class Temporary(unittest.TestCase):
             sv.call("t", {}, 60)
             sv.proc.wait(5)
         self.assertIn("время прогона вышло", self.lab.fallen[0])
+
+
+class Subsystems(unittest.TestCase):
+    """Имена подсистем из ответа analyze_subsystems: проверяется каждое, а не только узнанные."""
+
+    PATHS = {"Склады": ["Склад", "Продажи.Розница"], "Документ.Оплата": ["Продажи.Розница.Касса"], "Контрагенты": ["Продажи", "Продажи.Розница"]}
+
+    def failed(self, change: dict[str, str], short: bool = False, root: dict[tuple[str, str], str] | None = None) -> set[str]:
+        """Что не прошло, если в ответах заменить пути. Остальные инструменты отвечают верно на всё, что им передали."""
+        class Fake(Lab):
+            def call(self, stand: str, tool: str, args: dict, *_: object, **__: object) -> Answer:
+                if tool == "analyze_subsystems":
+                    text = "\n".join(f"- {change.get(p, p.split('.')[-1] if short else p)} (корень: {(root or {}).get((args['object'], p), p.split('.')[0])})" for p in Subsystems.PATHS[args["object"]])
+                    return Answer(stand, tool, args, {"kind": "ok", "text": text, "ms": 0}, [])
+                name = args.get("object_name") or args.get("name") or ""
+                inside = next((c for p, c in checks.members() if name in (p, checks.full_name(p)) or short and p.split(".")[-1] == name), None)
+                names = [checks.m.ru_name(c) for c in inside or []]
+                text = json.dumps({"content": names}, ensure_ascii=False) if tool == "metadata_summary" else "## Состав\n" + "\n".join(f"- {n}" for n in names)
+                return Answer(stand, tool, args, {"kind": "refusal" if inside is None else "ok", "text": text, "ms": 0}, [])
+
+        lab = Fake(mock.Mock(), [])
+        checks.portable(lab)
+        return {c["id"].split(".", 2)[2] for c in lab.checks if c["status"] == "fail" and c["id"].startswith("names.subsystem.") and c["id"].count(".") == 3}
+
+    def test_every_shown_name_is_checked(self) -> None:
+        every = {"get_object_structure.dump", "metadata_summary.dump", "get_object_structure.live"}
+        self.assertEqual(self.failed({}), set())
+        self.assertEqual(self.failed({"Продажи.Розница": "Продажи.Неверная.Розница", "Продажи.Розница.Касса": "Продажи.Касса"}), every, "верные Продажи и Склад рядом не выручают")
+        self.assertEqual(self.failed({"Продажи.Розница.Касса": "Продажи.Касса"}), every)
+        for o in ("Склады", "Контрагенты"):  # второй ответ называет верный корень
+            self.assertEqual(self.failed({}, root={(o, "Продажи.Розница"): "Закупки"}), every)
+
+    def test_short_names_of_old_versions(self) -> None:
+        self.assertEqual(self.failed({}, short=True), set())
+        self.assertEqual(self.failed({"Продажи.Розница.Касса": "Кассы"}, short=True), {"get_object_structure.dump", "metadata_summary.dump", "get_object_structure.live"})
+        self.assertEqual(checks.located("Администрирование", "Продажи"), "Продажи.Администрирование")
+        self.assertEqual(checks.located("Администрирование", "Администрирование"), "Администрирование")
+        for name, root in (("Касса", "Склад"), ("Продажи.Касса", "Продажи"), ("Продажи.Розница", "Склад")):
+            self.assertIsNone(checks.located(name, root), (name, root))
+
+
+class Page(unittest.TestCase):
+    """Карта называет причину неполного сравнения до первого щелчка."""
+
+    def test_reason_is_on_the_page(self) -> None:
+        old, new = rep("1.0.0"), rep("1.1.0")
+        for r in (old, new):
+            r.update(version_line="", platform="", date="", static={})
+        for diff in (None, report.compare(new, old)):
+            with self.subTest(diff=bool(diff)), tempfile.TemporaryDirectory() as tmp:
+                report.html({**new, "gaps": ["прошлый выпуск не скачался"]}, diff, Path(tmp, "map.html"))
+                self.assertIn('"gaps":["прошлый выпуск не скачался"]', Path(tmp, "map.html").read_text(encoding="utf-8"))
 
 
 class Summary(unittest.TestCase):

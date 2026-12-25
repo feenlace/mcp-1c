@@ -6,7 +6,7 @@
   python scan.py --binary ./mcp-1c --source . --baseline 1.30.1
 
 Код возврата: 0 - ничего не отвалилось, 1 - отвалилось, 2 - сервер упал, 3 - сравнение неполное
-(прошлый выпуск не скачался, сканер не заметил порчу эталона), 4 - сбой сканера. Выпуск разрешает только 0.
+(прошлый выпуск не скачался, самопроверка сканера не прошла), 4 - сбой сканера. Выпуск разрешает только 0.
 """
 
 from __future__ import annotations
@@ -207,7 +207,7 @@ def main() -> int:
     by = {c["id"]: c for c in rep["checks"]}
     notes += [f"исходный код: {by[i]['title']}. {by[i].get('actual', '')}"[:300] for i in (diff["regressed"] if diff else []) if by[i]["area"] == "source" and by[i] not in broken_map and by[i]["cause"] != "scanner"]
     if base and report.cut(base):
-        gaps.append(f"Отчёт прошлой версии {base['version']} неполный, часть проверок сравнить не с чем: {'; '.join(report.cut(base))}")
+        gaps.append(f"Отчёт прошлой версии {base['version']} неполный, сравнению с ним верить нельзя. Не прошло: {'; '.join(report.cut(base))}")
     rep.update(gaps=gaps, notes=notes)
     new = save(rep, diff, args.out / version)
     print()

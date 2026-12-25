@@ -17,6 +17,8 @@ h1{font-size:clamp(30px,4vw,46px);line-height:1.05;font-weight:800;margin:0 0 12
 h2{font-size:22px;line-height:1.2;font-weight:800;margin:34px 0 12px}
 .verdict{font-size:20px;line-height:1.4;max-width:62ch;margin:0 0 8px}
 .meta{color:var(--mute);font-size:14px;margin:0}
+.gaps{max-width:78ch;margin:0 0 10px;padding:8px 12px;border-inline-start:4px solid var(--warn);overflow-wrap:anywhere}
+.gaps p{margin:4px 0}
 code,pre,.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace}
 a{color:var(--link)}
 button,input{font:inherit;color:inherit}
@@ -80,7 +82,7 @@ td.c button{display:inline-grid;place-items:center;min-width:32px;min-height:32p
 </style>
 </head>
 <body>
-<header class="band"><h1 id="title">Карта mcp-1c</h1><p class="verdict" id="verdict"></p><p class="meta" id="meta"></p></header>
+<header class="band"><h1 id="title">Карта mcp-1c</h1><p class="verdict" id="verdict"></p><div class="gaps" id="gaps" hidden></div><p class="meta" id="meta"></p></header>
 <nav class="band" aria-label="Разделы"><div role="tablist" id="tabs"></div></nav>
 <div class="band tools" id="filters"></div>
 <main class="band" id="main"></main>
@@ -202,10 +204,10 @@ const match=c=>{const q=state.q.toLowerCase();return!q||[c.id,c.title,c.tool,c.p
 
 // ── изменения ──
 function diffView(){
-  if(!diff)return[h('h2',{},'Сравнения нет'),h('p',{},'Запустите сканер с ключом --baseline и номером прошлой версии, и здесь появится, что отвалилось.')];
+  if(!diff)return[h('h2',{},'Сравнения нет'),h('p',{},D.gaps.length?'Почему - сказано вверху страницы.':'Запустите сканер с ключом --baseline и номером прошлой версии, и здесь появится, что отвалилось.')];
   const out=[];const sec=(t,ids,empty)=>{out.push(h('h2',{},t+': '+ids.length));if(!ids.length)out.push(h('p',{cls:'empty'},empty));const by={};for(const i of ids){const c=byId[i];if(c&&match(c))(by[c.tool||c.table||c.lang||'прочее']??=[]).push(c)}
     for(const[k,cs]of Object.entries(by).sort((a,b)=>b[1].length-a[1].length)){const d=h('details',{},h('summary',{},glyph(worst(cs)),h('span',{},k),h('small',{},plural(cs.length,'проверка','проверки','проверок'))));d.addEventListener('toggle',()=>{if(d.open&&!d.dataset.done){d.dataset.done=1;d.append(h('div',{cls:'body'},cs.map(c=>card(c))))}});out.push(d)}};
-  sec(`Отвалилось с версии ${diff.old}`,diff.regressed,'Ничего не отвалилось.');if(diff.appeared.length)sec('Сбои новых проверок',diff.appeared,'');
+  sec(`Отвалилось с версии ${diff.old}`,diff.regressed,D.gaps.length?'Не найдено, но сравнение неполное.':'Ничего не отвалилось.');if(diff.appeared.length)sec('Сбои новых проверок',diff.appeared,'');
   const gone=(t,note,list,text)=>{if(list.length)out.push(h('h2',{},t+': '+list.length),h('p',{cls:'desc'},note),...list.map(x=>h('details',{},h('summary',{},glyph('bad'),h('span',{},x.tool||x.table||'прочее'),h('small',{},text(x))),h('div',{cls:'body'},h('code',{},x.id)))))};
   gone('Схема менялась от прогона к прогону','Так ответил один прогон из двух. Выпуск это не останавливает.',diff.unstable||[],x=>(x.param?x.param+': ':'')+x.what);gone('Проверки пропали','В прошлой версии они проходили, а теперь не выполнились.',diff.vanished,x=>x.title);gone('Части ответа пропали','Этих полей, разделов или столбцов больше нет ни в одном ответе инструмента.',diff.fields,x=>x.field);
   sec('Исправлено',diff.fixed,'Исправлений проверки не заметили.');
@@ -249,7 +251,8 @@ $('title').textContent='Карта mcp-1c '+D.version;document.title=$('title').
 {const n=s=>D.checks.filter(c=>c.st===s).length;const v=D.verdict||{down:[],stops:{}},lost=diff?diff.regressed.filter(i=>!v.down.includes(i)):[];const tools=diff?[...new Set(lost.map(i=>byId[i]).filter(Boolean).sort((a,b)=>SEV.indexOf(a.sev)-SEV.indexOf(b.sev)).map(c=>c.tool||c.table||'документация'))]:[];
 const extra=Object.keys(v.stops).filter(i=>!reg.has(i)).length;
 const bugs=D.groups.filter(g=>g.kind==='bug').length,imp=D.groups.length-bugs;
-$('verdict').textContent=(v.down.length?'Сервер упал или не запустился. ':'')+(diff?(lost.length?`С версии ${diff.old} отвалилось: ${tools.join(', ')} (${plural(lost.length,'проверка','проверки','проверок')}). `:extra||v.down.length?'':`С версии ${diff.old} ничего не отвалилось. `):'')+(extra?`Выпуск останавливают ${lost.length||v.down.length?'и другие ':''}изменения (${extra}), они на вкладке «Изменения». `:'')+`Всего найдено ${plural(bugs,'причина ошибок','причины ошибок','причин ошибок')} и ${plural(imp,'повод','повода','поводов')} для улучшения.`;
+if(D.gaps.length){$('gaps').hidden=false;$('gaps').append(...D.gaps.map(t=>h('p',{},t)))}
+$('verdict').textContent=(v.down.length?'Сервер упал или не запустился. ':'')+(D.gaps.length?'Сравнение неполное, выпуск остановлен. ':'')+(diff?(lost.length?`С версии ${diff.old} отвалилось: ${tools.join(', ')} (${plural(lost.length,'проверка','проверки','проверок')}). `:extra||v.down.length||D.gaps.length?'':`С версии ${diff.old} ничего не отвалилось. `):'')+(extra?`Выпуск останавливают ${lost.length||v.down.length?'и другие ':''}изменения (${extra}), они на вкладке «Изменения». `:'')+`Всего найдено ${plural(bugs,'причина ошибок','причины ошибок','причин ошибок')} и ${plural(imp,'повод','повода','поводов')} для улучшения.`;
 $('meta').textContent=`${D.version_line}, ${D.platform}, ${D.date.slice(0,16).replace('T',' ')}. ${plural(D.checks.length,'проверка','проверки','проверок')}, ${plural(D.calls,'вызов','вызова','вызовов')} инструментов за ${Math.round(D.seconds)} с.`;
 $('tabs').append(...Object.entries(TABS).map(([k,[t]])=>h('button',{type:'button',role:'tab','data-t':k,onclick:()=>go(k)},t)));
 const s=h('input',{type:'search',id:'search',placeholder:'Инструмент, параметр, источник','aria-label':'Поиск'});s.addEventListener('input',()=>{state.q=s.value.trim();render()});

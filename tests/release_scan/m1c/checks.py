@@ -161,9 +161,9 @@ def objects(lab: Lab) -> None:
             add("хранение", "get_storage_structure", a.ok and "_IDRRef" in a.text, a, "таблица и колонки")
         # подсистемы
         a = lab.call("dump", "analyze_subsystems", {"action": "containing", "object": f"{k.en}.{o.name}"})
-        inside = re.findall(r"^- (\S+) \(корень", a.text, re.M)
+        inside = [located(*x) or x[0] for x in SHOWN.findall(a.text)]
         want_sub = sorted(p for p, c in members() if f"{k.en}.{o.name}" in c)
-        ok = a.ok and sorted(x.split(".")[-1] for x in inside) == sorted(x.split(".")[-1] for x in want_sub) and (bool(want_sub) or "Объект найден" in a.text or k.en in ("Language", "Bot", "IntegrationService"))
+        ok = a.ok and sorted(inside) == want_sub and (bool(want_sub) or "Объект найден" in a.text or k.en in ("Language", "Bot", "IntegrationService"))
         add("подсистемы", "analyze_subsystems", ok, a, "подсистемы: " + (", ".join(want_sub) or "нет, и сказано, что объект есть в конфигурации"))
 
 
@@ -173,6 +173,22 @@ def members(tree=None, path: str = "") -> list[tuple[str, list[str]]]:
         out.append((path + name, content))
         out += members(kids, path + name + ".")
     return out
+
+
+SHOWN = re.compile(r"^- (\S+) \(корень: ([^)]+)\)", re.M)  # подсистема в ответе analyze_subsystems
+
+
+def located(name: str, root: str) -> str | None:
+    """Путь подсистемы, которую назвал ответ, или None, если такой нет. До v1.30.1 включительно вместо пути стоит короткое имя: оно годится, когда под этим корнем такое одно."""
+    under = [p for p, _ in members() if p.split(".")[0] == root]
+    # Имя могут написать путём, путём с видом впереди и полным именем 1С.
+    exact = [p for p in under if name in (p, "Подсистема." + p, full_name(p))]
+    short = [p for p in under if p.split(".")[-1] == name]
+    return exact[0] if exact else short[0] if len(short) == 1 else None
+
+
+def full_name(path: str) -> str:
+    return "Подсистема." + path.replace(".", ".Подсистема.")
 
 
 # ─────────────────────────── только выгрузка ────────────────────────────────
@@ -239,33 +255,31 @@ ASK = [("get_object_structure", "get_object_structure", "object_name", {"object_
 
 def portable(lab: Lab) -> None:
     content = {path: sorted(m.ru_name(c) for c in objects) for path, objects in members()}
-    full = {path: "Подсистема." + path.replace(".", ".Подсистема.") for path in content}
-    # Как имя могут написать в ответе: путь, путь с видом впереди и полное имя 1С.
-    node = {**{full[p]: p for p in content}, **{"Подсистема." + p: p for p in content}, **{p: p for p in content}}
+    full = {path: full_name(path) for path in content}
     for stand, title in (("dump", "по выгрузке"), ("live", "по базе")):
-        shown = sorted({s for o in ("Склады", "Документ.Оплата", "Контрагенты") for s in re.findall(r"^- (\S+) \(корень", lab.call(stand, "analyze_subsystems", {"action": "containing", "object": o}).text, re.M)})
+        shown: dict[str, str | None] = {}
+        for o in ("Склады", "Документ.Оплата", "Контрагенты"):
+            for name, root in SHOWN.findall(lab.call(stand, "analyze_subsystems", {"action": "containing", "object": o}).text):
+                path = located(name, root)
+                shown[name] = path if shown.get(name, path) == path else None  # одно имя с разными корнями: верное не прикрывает неверное
         for tool, cid, param, more in ASK:
             if tool == "metadata_summary" and stand == "live":
                 continue
             kw = dict(tool=tool, param=param, table="XML подсистем" if stand == "dump" else "1С: object")
 
-            def ask(names: list[str]) -> tuple[list[str], Answer | None]:
-                """Имена, по которым пришёл не тот состав или отказ, и последний такой ответ."""
+            def add(what: str, text: str, names: dict[str, str | None]) -> None:
+                """names - {имя: путь подсистемы, которую оно означает; None - такой подсистемы нет}."""
                 wrong, last = [], None
-                for s in names:
+                for s, path in names.items():
                     a = lab.call(stand, tool, {**more, param: s})
-                    if not a.ok or direct(a) != content[node[s]]:
-                        wrong, last = [*wrong, s], a
-                return wrong, last
-
-            def add(what: str, text: str, names: list[str], **kw2: Any) -> None:
-                wrong, last = ask(names)
+                    if path is None or not a.ok or direct(a) != content[path]:
+                        wrong, last = [*wrong, s + (" (такой подсистемы нет)" if path is None else "")], a
                 lab.add(f"names.subsystem.{what}{cid}.{stand}", f"{text} ({title})", bool(names) and not wrong, call=last, expected="состав каждой подсистемы: " + ", ".join(names),
-                        actual="отказ или чужой состав: " + ", ".join(wrong) + "\n" + (last.short(400) if last else ""), **{**kw, "cause": "name-not-portable", **kw2})
+                        actual="отказ, чужой состав или неверное имя: " + ", ".join(wrong) + "\n" + (last.short(400) if last else ""), **{**kw, "cause": "name-not-portable"})
 
-            add("", f"Имена подсистем из analyze_subsystems принимает {cid}", [s for s in shown if s in node])
-            add("full.", f"Полное имя 1С принимает {cid}", [full["Продажи.Розница"], full["Продажи.Розница.Касса"]])
-            add("like_kind.", f"Подсистему с именем «Подсистема» по пути и по полному имени находит {cid}", ["Закупки.Подсистема.Заявки", full["Закупки.Подсистема.Заявки"]])
+            add("", f"Имена подсистем из analyze_subsystems принимает {cid}", dict(sorted(shown.items())))
+            add("full.", f"Полное имя 1С принимает {cid}", {full[p]: p for p in ("Продажи.Розница", "Продажи.Розница.Касса")})
+            add("like_kind.", f"Подсистему с именем «Подсистема» по пути и по полному имени находит {cid}", {n: "Закупки.Подсистема.Заявки" for n in ("Закупки.Подсистема.Заявки", full["Закупки.Подсистема.Заявки"])})
             for s, why in (("Закупки.Заявки", "такого пути нет, есть только Закупки.Подсистема.Заявки"), ("Продажи.Касса", "Касса лежит глубже, в Продажи.Розница")):
                 a = lab.call(stand, tool, {**more, param: s})
                 lab.add(f"names.subsystem.missing.{s}.{cid}.{stand}", f"Неверный путь {s} отклоняет {cid} ({title})", a.kind == "refusal", sev="crit", cause="wrong-subsystem", call=a, expected=f"отказ: {why}", **kw)
