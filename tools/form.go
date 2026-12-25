@@ -192,9 +192,7 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 				objectType := dump.CanonicalKind(input.ObjectType)
 				endpoint := fmt.Sprintf("/form/%s/%s", objectType, url.PathEscape(dump.NFC(input.ObjectName)))
 				httpErr = client.Get(ctx, endpoint, &form)
-				if isEPFMetadataKindFailure(httpErr, client.BaseSource(), objectType) {
-					httpErr = objectKindFailure{error: httpErr, epfAdvice: remedyEPFFormKind}
-				}
+				httpErr = withEPFMetadataRemedy(httpErr, client.BaseSource(), objectType, remedyEPFFormKind, false)
 			}
 		}
 

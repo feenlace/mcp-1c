@@ -25,6 +25,8 @@ const objectStructureKinds = "Catalog, Document, Enum, InformationRegister, Accu
 
 const remedyEPFObjectKind = "Через EPF нельзя получить структуру объекта этого вида. Поддерживаемые виды перечислены в описании object_type."
 
+const remedyEPFObjectName = "Мост EPF отклонил запрос. Проверьте object_name. Укажите техническое имя без префикса вида. Для Subsystem допустимо также полное имя с точками из ответа 1С."
+
 type objectKindFailure struct {
 	error
 	xmlKind   bool
@@ -37,9 +39,14 @@ func isObjectStructureKind(kind string) bool {
 	return slices.Contains(strings.Split(objectStructureKinds, ", "), kind)
 }
 
-func isEPFMetadataKindFailure(err error, source onec.BaseSource, kind string) bool {
-	return source == onec.BaseEPF && errors.Is(err, epf.ErrCapabilityUnavailable) &&
-		dump.IsMetadataObjectKind(kind) && !isObjectStructureKind(kind)
+func withEPFMetadataRemedy(err error, source onec.BaseSource, kind, kindAdvice string, suggestXML bool) error {
+	if source != onec.BaseEPF || !errors.Is(err, epf.ErrCapabilityUnavailable) {
+		return err
+	}
+	if isObjectStructureKind(kind) {
+		return objectKindFailure{error: err, epfAdvice: remedyEPFObjectName}
+	}
+	return objectKindFailure{error: err, epfAdvice: kindAdvice, xmlKind: suggestXML && dump.IsMetadataObjectKind(kind)}
 }
 
 // ObjectStructureTool returns the MCP tool definition for get_object_structure.
@@ -161,13 +168,12 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		var obj onec.ObjectStructure
 		if err := client.Get(ctx, endpoint, &obj); err != nil {
 			var status *onec.StatusError
-			switch {
-			case isEPFMetadataKindFailure(err, client.BaseSource(), objectType):
-				err = objectKindFailure{error: err, xmlKind: true, epfAdvice: remedyEPFObjectKind}
-			case errors.As(err, &status) && status.StatusCode == http.StatusNotFound &&
+			if errors.As(err, &status) && status.StatusCode == http.StatusNotFound &&
 				status.BodyKind == onec.BodyKindExtension && !status.Truncated && status.Detail == "Object not found" &&
-				!isObjectStructureKind(objectType):
+				!isObjectStructureKind(objectType) {
 				err = objectKindFailure{error: err, xmlKind: dump.IsMetadataObjectKind(objectType)}
+			} else {
+				err = withEPFMetadataRemedy(err, client.BaseSource(), objectType, remedyEPFObjectKind, true)
 			}
 			return nil, fmt.Errorf("fetching object structure from 1C: %w", err)
 		}
