@@ -120,7 +120,7 @@ func fakeExport(dir string, edited []byte, format string) bool {
 		version = "published-0.4.8"
 	case "0.4.10":
 		version = "current"
-	case "0.4.11", "0.4.12":
+	case "0.4.11", "0.4.12", "0.4.13":
 		version = "bundled-" + sourceVersion
 	default:
 		return false
@@ -137,7 +137,7 @@ func fakeExport(dir string, edited []byte, format string) bool {
 			return false
 		}
 		if name == "Configuration.xml" {
-			if (version == "bundled-0.4.11" || version == "bundled-0.4.12") && (!roles || !runMode) {
+			if strings.HasPrefix(version, "bundled-") && (!roles || !runMode) {
 				role, mode := "declared", "managed"
 				if !roles {
 					role = "stripped"

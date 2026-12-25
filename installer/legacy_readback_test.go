@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/feenlace/mcp-1c/extension"
 )
 
 func TestBundledExtensionVersionMatchesInstallerTarget(t *testing.T) {
@@ -75,7 +77,7 @@ func TestProtectedDesignerPreparationFailureSurvivesReadback(t *testing.T) {
 
 func TestNativeXMLFormatChangesOnlyTheExpectedRootVersion(t *testing.T) {
 	for _, format := range []string{"2.8", "2.20"} {
-		for _, version := range []string{"0.4.8", "0.4.10", "0.4.11", "0.4.12"} {
+		for _, version := range []string{"0.4.8", "0.4.10", "0.4.11", "0.4.12", "0.4.13"} {
 			t.Run(format+"-"+version, func(t *testing.T) {
 				config, err := fakeConfiguration(version)
 				if err != nil {
@@ -100,7 +102,7 @@ func TestNativeXMLFormatChangesOnlyTheExpectedRootVersion(t *testing.T) {
 		{"Configuration.xml", ` version="2.8"`, ` app:version="2.8"`},
 		{"Configuration.xml", `<MetaDataObject `, `<Unexpected `},
 		{"Configuration.xml", `uuid="a433a1ba`, `uuid="b433a1ba`},
-		{"Configuration.xml", `<Version>0.4.12</Version>`, `<Version>9.9.9</Version>`},
+		{"Configuration.xml", `<Version>0.4.13</Version>`, `<Version>9.9.9</Version>`},
 		{"Roles/MCP_ОсновнаяРоль/Ext/Rights.xml", "<value>true</value>", "<value>false</value>"},
 		{"HTTPServices/MCPService/Ext/Module.bsl", "", "// version=\"2.8\"\n"},
 	}
@@ -151,7 +153,7 @@ func TestKnownExportRecognizesAllCurrentVariants(t *testing.T) {
 			if !fakeExport(dir, config, "2.20") {
 				t.Fatal("could not read the native fixture")
 			}
-			want := extensionContent{"0.4.12", variant.stripRoles, variant.withoutRunMode}
+			want := extensionContent{"0.4.13", variant.stripRoles, variant.withoutRunMode}
 			if got := knownExport(dir, "2.20"); got != want {
 				t.Fatalf("classified native fixture as %+v, want %+v", got, want)
 			}
@@ -159,10 +161,31 @@ func TestKnownExportRecognizesAllCurrentVariants(t *testing.T) {
 	}
 }
 
+// TestKnownExportHoldsTheShippedModule: Designer exports the module as it was loaded, with
+// a BOM. A module changed without its hash would be installed and then reported as foreign.
+func TestKnownExportHoldsTheShippedModule(t *testing.T) {
+	const modulePath = "HTTPServices/MCPService/Ext/Module.bsl"
+	module, err := extension.Source.ReadFile("src/" + modulePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if !fakeExport(dir, []byte(shippedConfiguration(t)), "2.20") {
+		t.Fatal("could not read the native fixture")
+	}
+	exported, err := os.ReadFile(filepath.Join(dir, modulePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(exported, append([]byte("\uFEFF"), module...)) {
+		t.Fatal("the shipped module differs from the export the installer expects")
+	}
+}
+
 func TestKnownExportRejectsModuleFromAnOlderVersion(t *testing.T) {
 	const format = "2.20"
 	const modulePath = "HTTPServices/MCPService/Ext/Module.bsl"
-	oldConfig, err := fakeConfiguration("0.4.11")
+	oldConfig, err := fakeConfiguration("0.4.12")
 	if err != nil {
 		t.Fatal(err)
 	}

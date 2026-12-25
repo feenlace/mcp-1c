@@ -8,7 +8,7 @@ import (
 const (
 	MinimumExtensionVersion      = "0.4.10"
 	ReportSchemaExtensionVersion = "0.4.11"
-	ExpectedExtensionVersion     = "0.4.12"
+	ExpectedExtensionVersion     = "0.4.13"
 )
 
 type ExtensionVersionStatus uint8

@@ -60,3 +60,26 @@ func TestNativeQueryReferencesMatchHTTPContract(t *testing.T) {
 		t.Error("EPF query reference implementation drifted from the accepted HTTP semantics")
 	}
 }
+
+// TestNativeQueryParametersConvertLikeHTTP: the form keeps its own copy of the function
+// that turns ISO strings into dates, and one query must select the same rows either way.
+func TestNativeQueryParametersConvertLikeHTTP(t *testing.T) {
+	helper := func(path string) string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, body, found := strings.Cut(strings.ReplaceAll(string(raw), "\r\n", "\n"), "Функция ПреобразоватьЗначениеПараметра(")
+		body, _, closed := strings.Cut(body, "КонецФункции")
+		if !found || !closed {
+			t.Fatalf("%s: ПреобразоватьЗначениеПараметра is missing", path)
+		}
+		return body
+	}
+	http := helper("../extension/src/HTTPServices/MCPService/Ext/Module.bsl")
+	form := helper("source/MCPConnector/Forms/Main/Ext/Form/Module.bsl")
+	if form != http {
+		t.Errorf("EPF converts query parameters differently from HTTP:\n%s\nHTTP:\n%s", form, http)
+	}
+}

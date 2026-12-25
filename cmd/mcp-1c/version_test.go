@@ -28,7 +28,7 @@ func readBSLModule(t *testing.T) string {
 // TestExpectedExtensionVersion_MatchesBSL keeps the Go constant and the BSL
 // module in lockstep on the extension version.
 func TestExpectedExtensionVersion_MatchesBSL(t *testing.T) {
-	const want = "0.4.12"
+	const want = "0.4.13"
 
 	if expectedExtensionVersion != want {
 		t.Errorf("expectedExtensionVersion = %q, want %q", expectedExtensionVersion, want)
@@ -103,5 +103,18 @@ func TestQueryParamsConvertIsoDates(t *testing.T) {
 	const oldBinding = "Запрос1С.УстановитьПараметр(КлючИЗначение.Ключ, КлючИЗначение.Значение);"
 	if strings.Contains(module, oldBinding) {
 		t.Errorf("Module.bsl: still contains raw binding %q", oldBinding)
+	}
+}
+
+// TestQueryParamsConvertIsoDatesInArrays: 1C compares a date with a string without an
+// error, so a list of dates left as strings in В (&Список) selects nothing and says
+// nothing about it.
+func TestQueryParamsConvertIsoDatesInArrays(t *testing.T) {
+	_, helper, _ := strings.Cut(readBSLModule(t), "Функция ПреобразоватьЗначениеПараметра(")
+	helper, _, _ = strings.Cut(helper, "КонецФункции")
+	array := strings.Index(helper, `Если ТипЗнч(Значение) = Тип("Массив") Тогда`)
+	scalar := strings.Index(helper, `Если ТипЗнч(Значение) <> Тип("Строка") Тогда`)
+	if array < 0 || scalar < array || !strings.Contains(helper[array:scalar], "Результат.Добавить(ПреобразоватьЗначениеПараметра(Элемент));") {
+		t.Error("Module.bsl: ПреобразоватьЗначениеПараметра returns an array before its elements are converted")
 	}
 }

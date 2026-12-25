@@ -199,6 +199,7 @@ func TestVersionProbe_ReportSchemaWarningUsesHandlerFloor(t *testing.T) {
 		{"0.4.11", false},
 		{"0.4.12", false},
 		{"0.4.13", false},
+		{"0.4.14", false},
 		{"unknown", false},
 	} {
 		t.Run(tc.version, func(t *testing.T) {

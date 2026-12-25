@@ -298,19 +298,20 @@ type extensionContent struct {
 	stripRoles, withoutRunMode bool
 }
 
-const bundledExtensionVersion = "0.4.12"
+const bundledExtensionVersion = "0.4.13"
 
 func currentExtension(stripRoles, withoutRunMode bool) extensionContent {
 	return extensionContent{bundledExtensionVersion, stripRoles, withoutRunMode}
 }
 
 // Native hierarchical exports of Open 0.4.10 (v1.25.0/v1.25.1),
-// 0.4.8 (v1.21.1), 0.4.11 and 0.4.12, in that order.
+// 0.4.8 (v1.21.1), 0.4.11, 0.4.12 and 0.4.13, in that order.
 // ConfigDumpInfo.xml is a generated index. All six remaining files are matched in full.
-var knownFiles = map[string][4]string{
+var knownFiles = map[string][5]string{
 	"HTTPServices/MCPService.xml": {
 		"ff9c88946d1175cd119bfdc19bfcbc38f81aa14faee7cfa451776e4e6e0613df",
 		"7b65d09ba84908243d8a99d68b00ca2f9a4561d7a2bb9d452cc472752f4f7780",
+		"ff9c88946d1175cd119bfdc19bfcbc38f81aa14faee7cfa451776e4e6e0613df",
 		"ff9c88946d1175cd119bfdc19bfcbc38f81aa14faee7cfa451776e4e6e0613df",
 		"ff9c88946d1175cd119bfdc19bfcbc38f81aa14faee7cfa451776e4e6e0613df",
 	},
@@ -319,8 +320,10 @@ var knownFiles = map[string][4]string{
 		"fc745192b1d0b9642dca4e110b9c0a221856bddffb27402f384c585b14cef853",
 		"9e2cea75c27e2cdc2695f64699e46275a98b2bd974eb0f33488811757ad49b60",
 		"fbd7cef45c382792438453789d98d2fcdd09ae32a2105bf8879b6ff4e60042a6",
+		"a6e025a0ef96ae6ad9f198d5310a64922d61ef7125042853647df773dc8ad779",
 	},
 	"Languages/Русский.xml": {
+		"695bda1ef5474ce6f6af279ccad60f2cc76c1bc7db79a2972bac884cab6c8658",
 		"695bda1ef5474ce6f6af279ccad60f2cc76c1bc7db79a2972bac884cab6c8658",
 		"695bda1ef5474ce6f6af279ccad60f2cc76c1bc7db79a2972bac884cab6c8658",
 		"695bda1ef5474ce6f6af279ccad60f2cc76c1bc7db79a2972bac884cab6c8658",
@@ -331,10 +334,12 @@ var knownFiles = map[string][4]string{
 		"8e788a3203a27e2b8cd0e2075cd112888aba5ae3b468c627755935106c57000b",
 		"8e788a3203a27e2b8cd0e2075cd112888aba5ae3b468c627755935106c57000b",
 		"8e788a3203a27e2b8cd0e2075cd112888aba5ae3b468c627755935106c57000b",
+		"8e788a3203a27e2b8cd0e2075cd112888aba5ae3b468c627755935106c57000b",
 	},
 	"Roles/MCP_ОсновнаяРоль/Ext/Rights.xml": {
 		"ca20882b0b5e139822728f31acd4abb3ef4aa56c5bccfad5babd3c68c1aeecbb",
 		"569bf8fe7dcd9cce35fffe7777388522846f40f529cca4185099f5e2a7dfcfd9",
+		"ca20882b0b5e139822728f31acd4abb3ef4aa56c5bccfad5babd3c68c1aeecbb",
 		"ca20882b0b5e139822728f31acd4abb3ef4aa56c5bccfad5babd3c68c1aeecbb",
 		"ca20882b0b5e139822728f31acd4abb3ef4aa56c5bccfad5babd3c68c1aeecbb",
 	},
@@ -354,6 +359,10 @@ var knownConfigurations = map[string]extensionContent{
 	"b4b3bbffbf61b6bc16e0194b4b24978eae64f7c2e2d3ee0c4a9f50cafada3384": {"0.4.12", true, false},
 	"11e18cd2b3ee926548f0d51922d8aad839efdd9adf9b278dc27ba6ae2628d1cb": {"0.4.12", false, true},
 	"1258a84e9c80e1e5dfc9f9ee592edfb73667364267bc6195882c925b7c571fe3": {"0.4.12", true, true},
+	"83aeb967a2b2fc2062ea17a623140e397836e16ae10960eb4d9fbdee8f736dd6": {"0.4.13", false, false},
+	"a253146153e74577931ee8ec92c40c3509e6ecf8c8f8af3db92e293f1eb2248b": {"0.4.13", true, false},
+	"d76b1e26357040169d79c48d1130ec3a4902f90c0c2cec8833b53a348c5eedc8": {"0.4.13", false, true},
+	"e15d640d4ce7557fe1ad0debd803ab324908b9d560e811115eb1567264dc27bd": {"0.4.13", true, true},
 }
 
 func knownExport(dir, exportFormat string) extensionContent {
@@ -393,6 +402,8 @@ func knownExport(dir, exportFormat string) extensionContent {
 		index = 2
 	case "0.4.12":
 		index = 3
+	case "0.4.13":
+		index = 4
 	default:
 		return extensionContent{}
 	}
