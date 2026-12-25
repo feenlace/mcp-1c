@@ -39,7 +39,7 @@ func FormStructureTool() *mcp.Tool {
 				},
 				"object_name": {
 					"type": "string",
-					"description": "Имя объекта метаданных"
+					"description": "Техническое имя объекта, например Заказ или Документ.Заказ. Вид в имени должен соответствовать object_type. Если в выгрузке найдены формы по точному значению object_name, префикс сохраняется."
 				},
 				"form_name": {
 					"type": "string",

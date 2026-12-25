@@ -39,7 +39,7 @@ func ObjectStructureTool() *mcp.Tool {
 				},
 				"object_name": {
 					"type": "string",
-					"description": "Имя объекта метаданных, например РеализацияТоваровУслуг"
+					"description": "Техническое имя объекта, например Заказ или Документ.Заказ. Вид в имени должен соответствовать object_type. Для подсистемы можно указать полный путь, например Подсистема.Продажи.Заказы."
 				},` + subsystemContentPageSchema + `
 			},
 			"required": ["object_type", "object_name"]
