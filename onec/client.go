@@ -344,9 +344,14 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		refusal := c.statusError(resp, endpoint)
-		if c.publicationRoot != nil {
-			return &StatusError{StatusCode: resp.StatusCode, Endpoint: endpoint, Base: c.displayBase, ObjectNotFound: refusal.ObjectNotFound}
+		if c.publicationRoot == nil {
+			return c.statusError(resp, endpoint)
+		}
+		refusal := &StatusError{StatusCode: resp.StatusCode, Endpoint: endpoint, Base: c.displayBase}
+		// The mark decides whether another reading of a subsystem name is worth asking for.
+		// Every other refusal is told by its code and does not wait for the body.
+		if resp.StatusCode == http.StatusNotFound && strings.HasPrefix(endpoint, subsystemEndpoint) {
+			refusal.ObjectNotFound = c.statusError(resp, endpoint).ObjectNotFound
 		}
 		return refusal
 	}

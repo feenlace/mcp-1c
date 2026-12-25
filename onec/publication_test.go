@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestPublicationURL(t *testing.T) {
@@ -111,6 +112,55 @@ func TestObjectNotFoundMark(t *testing.T) {
 				t.Errorf("a profile error describes the body: %#v", refusal)
 			}
 		}
+	}
+}
+
+// TestProfileRefusalDoesNotWaitForBody: a profile client tells a refusal by its code as
+// soon as the headers arrive. Only the 404 for the structure of a subsystem is read further.
+func TestProfileRefusalDoesNotWaitForBody(t *testing.T) {
+	for _, tc := range []struct {
+		status   int
+		endpoint string
+	}{
+		{401, "/configuration"},
+		{404, "/configuration"},
+		{404, "/object/Catalog/Goods"},
+		{401, "/object/Subsystem/Sales"},
+		{503, "/object/Subsystem/Sales"},
+	} {
+		t.Run(fmt.Sprintf("%d %s", tc.status, tc.endpoint), func(t *testing.T) {
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				w.(http.Flusher).Flush()
+				<-release
+			}))
+			defer srv.Close()
+			defer close(release)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := NewClient(srv.URL, "", "", WithPublicationScope()).Get(ctx, tc.endpoint, new(ObjectStructure))
+			var refusal *StatusError
+			if !errors.As(err, &refusal) || refusal.StatusCode != tc.status {
+				t.Fatalf("got %v, want HTTP %d", err, tc.status)
+			}
+			if ctx.Err() != nil {
+				t.Error("the refusal waited for the body")
+			}
+		})
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		w.(http.Flusher).Flush()
+		time.Sleep(50 * time.Millisecond)
+		fmt.Fprint(w, `{"error":"Object not found"}`)
+	}))
+	defer srv.Close()
+	err := NewClient(srv.URL, "", "", WithPublicationScope()).Get(context.Background(), "/object/Subsystem/Sales", new(ObjectStructure))
+	var refusal *StatusError
+	if !errors.As(err, &refusal) || !refusal.ObjectNotFound {
+		t.Errorf("a late body of a subsystem 404 is not read: %#v", err)
 	}
 }
 

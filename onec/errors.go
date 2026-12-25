@@ -139,11 +139,14 @@ type StatusError struct {
 	Truncated bool
 	// ObjectNotFound marks the 404 the extension and the EPF give for an unknown
 	// object name. It is the only fact about the body that a client with
-	// WithPublicationScope reports.
+	// WithPublicationScope reports, and only for the structure of a subsystem.
 	ObjectNotFound bool
 }
 
-const objectNotFoundDetail = "Object not found"
+const (
+	objectNotFoundDetail = "Object not found"
+	subsystemEndpoint    = "/object/Subsystem/"
+)
 
 // IsRedirectStatus сообщает, пошёл ли бы по такому коду net/http. Набор взят у
 // redirectBehavior (/usr/local/go/src/net/http/client.go), а не у диапазона 3xx,
