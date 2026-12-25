@@ -129,6 +129,10 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		if err != nil {
 			return nil, err
 		}
+		if objectType == "Subsystem" {
+			// The service compares a path with ПолноеИмя().
+			objectName = dump.SubsystemFullName(objectName)
+		}
 		endpoint := fmt.Sprintf("/object/%s/%s", objectType, url.PathEscape(objectName))
 		var obj onec.ObjectStructure
 		if err := client.Get(ctx, endpoint, &obj); err != nil {

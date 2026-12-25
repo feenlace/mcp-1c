@@ -916,12 +916,13 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 		validIdentifiers bool
 	}
 	var matches []match
+	same := func(s Subsystem) bool { return NFC(s.Name) == sel.Name || NFC(s.Path) == sel.Name }
 	var walk func([]Subsystem, bool)
 	walk = func(nodes []Subsystem, validAncestors bool) {
 		for _, s := range nodes {
 			name := NFC(s.Name)
 			valid := validAncestors && summaryIdentifier(name)
-			if name == sel.Name || NFC(s.Path) == sel.Name {
+			if same(s) {
 				matches = append(matches, match{node: s, validIdentifiers: valid})
 			}
 			walk(s.Children, valid)
@@ -929,6 +930,11 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	}
 	short := summaryIdentifier(sel.Name)
 	walk(subs, short)
+	if len(matches) == 0 && !short {
+		full := SubsystemFullName(sel.Name)
+		same = func(s Subsystem) bool { return SubsystemFullName(s.Path) == full }
+		walk(subs, short)
+	}
 	if len(matches) == 0 {
 		for _, warning := range warnings {
 			if strings.HasSuffix(warning, ": "+ambiguousSubsystemDirectory) {

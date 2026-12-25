@@ -92,6 +92,29 @@ type Subsystem struct {
 	declaredChildren []string
 }
 
+// SubsystemFullName returns a subsystem path the way 1C spells it, with the kind
+// before every name: "Подсистема.<Root>.Подсистема.<Child>". The path may carry the
+// kind once, as in Subsystem.Path, or not at all, as analyze_subsystems prints it.
+// A short name and a path with the English kind are returned as they are.
+func SubsystemFullName(path string) string {
+	const kind = "Подсистема"
+	names := strings.Split(NFC(path), ".")
+	if len(names) == 1 || names[0] == "Subsystem" {
+		return path
+	}
+	if names[0] == kind {
+		full := len(names)%2 == 0
+		for i := 0; full && i < len(names); i += 2 {
+			full = names[i] == kind
+		}
+		if full {
+			return path
+		}
+		names = names[1:]
+	}
+	return kind + "." + strings.Join(names, "."+kind+".")
+}
+
 // ---------------------------------------------------------------------------
 // On-disk XML shapes (only the fields the reader uses are deserialized).
 // ---------------------------------------------------------------------------
