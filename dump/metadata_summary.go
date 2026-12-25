@@ -1061,19 +1061,22 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 		validIdentifiers bool
 	}
 	var matches []match
-	var walk func([]Subsystem, bool)
-	walk = func(nodes []Subsystem, validAncestors bool) {
+	var walk func([]Subsystem, bool, string)
+	walk = func(nodes []Subsystem, validAncestors bool, parentSource string) {
 		for _, s := range nodes {
+			if s.sourcePath == "" {
+				s.sourcePath = parentSource
+			}
 			name := NFC(s.Name)
 			valid := validAncestors && summaryIdentifier(name)
 			if name == sel.Name || NFC(s.Path) == sel.Name {
 				matches = append(matches, match{node: s, validIdentifiers: valid})
 			}
-			walk(s.Children, valid)
+			walk(s.Children, valid, s.sourcePath)
 		}
 	}
 	short := summaryIdentifier(sel.Name)
-	walk(subs, short)
+	walk(subs, short, "")
 	if len(matches) == 0 {
 		for _, warning := range warnings {
 			if strings.HasSuffix(warning, ": "+ambiguousSubsystemDirectory) {
@@ -1183,6 +1186,9 @@ func summarySubsystemSourcePath(root *os.Root, prefix string, selected Subsystem
 			return "", nil, errors.New("unsupported subsystem identity")
 		}
 	}
+	if names[len(names)-1] != NFC(selected.Name) {
+		return "", nil, errSubsystemSummaryIdentity
+	}
 	hierarchicalParts := []string{"Subsystems"}
 	for _, name := range names[:len(names)-1] {
 		hierarchicalParts = append(hierarchicalParts, name, "Subsystems")
@@ -1199,10 +1205,25 @@ func summarySubsystemSourcePath(root *os.Root, prefix string, selected Subsystem
 	if (hierarchical == "") == (legacy == "") {
 		return "", nil, errSubsystemSummarySource
 	}
-	if hierarchical == "" {
-		return legacy, names, nil
+	path, identity := legacy, names
+	if hierarchical != "" {
+		path, identity = hierarchical, names[len(names)-1:]
 	}
-	return hierarchical, names[len(names)-1:], nil
+	// The walker may reach a directory through a case alias of its XML filename.
+	if walked := filepath.Join(prefix, selected.sourcePath); path != walked {
+		if !SameName(path, walked) {
+			return "", nil, errSubsystemSummaryIdentity
+		}
+		parts := strings.Split(filepath.ToSlash(NFC(selected.sourcePath)), "/")
+		walkedPath, err := summarySubsystemPath(root, prefix, readDir, parts...)
+		if err != nil {
+			return "", nil, err
+		}
+		if path != walkedPath {
+			return "", nil, errSubsystemSummaryIdentity
+		}
+	}
+	return path, identity, nil
 }
 
 func readSummarySubsystemSource(ctx context.Context, root *os.Root, path, expected string) (*summaryXML, MetadataSource, error) {

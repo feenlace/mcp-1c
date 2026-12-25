@@ -151,11 +151,14 @@ func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix stri
 		}
 	}
 	incomplete := len(warnings) != 0 || summarySubsystemsMissing(subs, topNames)
-	var walk func([]Subsystem, bool)
-	walk = func(nodes []Subsystem, validAncestors bool) {
+	var walk func([]Subsystem, bool, string)
+	walk = func(nodes []Subsystem, validAncestors bool, parentSource string) {
 		for _, s := range nodes {
 			if ctx.Err() != nil {
 				return
+			}
+			if s.sourcePath == "" {
+				s.sourcePath = parentSource
 			}
 			path, short := NFC(s.Path), NFC(s.Name)
 			counts[path]++
@@ -174,10 +177,10 @@ func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix stri
 					break
 				}
 			}
-			walk(s.Children, valid)
+			walk(s.Children, valid, s.sourcePath)
 		}
 	}
-	walk(subs, true)
+	walk(subs, true, "")
 	readDir := summarySubsystemSynonymListing(root)
 	// Legacy children share the descriptor of their top-level subsystem.
 	verified := map[[2]string]bool{}

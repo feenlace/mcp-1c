@@ -90,6 +90,7 @@ type Subsystem struct {
 	Children         []Subsystem
 	synonyms         []xmlLocalizedItem
 	declaredChildren []string
+	sourcePath       string // relative to the dump root, inherited by children in the Ext layout
 }
 
 // ---------------------------------------------------------------------------
@@ -599,6 +600,7 @@ func (w *subsystemWalker) walkExt(relRoot string) ([]Subsystem, error) {
 			w.warn(e.Name(), "не удалось разобрать XML подсистемы")
 			continue
 		}
+		s.sourcePath = rel
 		w.nodes++
 		out = append(out, s)
 	}
@@ -688,6 +690,7 @@ func (w *subsystemWalker) walkHierarchical(relRoot, parentPath string, depth int
 			w.warn(stem, "не удалось разобрать XML подсистемы")
 			continue
 		}
+		s.sourcePath = rel
 		w.nodes++
 		childDir, found := childDirs[NFC(stem)]
 		if found && childDir == "" {

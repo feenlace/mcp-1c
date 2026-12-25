@@ -2,6 +2,9 @@ package dump
 
 import (
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -105,4 +108,78 @@ func TestMetadataSummarySelectedSubsystemProperties(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMetadataSummarySubsystemDescriptorIdentity(t *testing.T) {
+	const selectionName = "Подсистема.West.Orders"
+	const configuration = `<MetaDataObject><Configuration><Properties><Name>Fixture</Name></Properties></Configuration></MetaDataObject>`
+	const westFile = "Subsystems/West/Subsystems/Orders.xml"
+	const westBody = `<MetaDataObject><Subsystem><Properties><Name>Orders</Name><Comment>FromWest</Comment><Content><Item>Catalog.FromWest</Item></Content></Properties></Subsystem></MetaDataObject>`
+	const eastBody = `<MetaDataObject><Subsystem><Properties><Name>Orders</Name><Comment>FromEast</Comment><Synonym><item><lang>en</lang><content>EastOrdersLabel</content></item></Synonym><Content><Item>Catalog.FromEast</Item></Content></Properties></Subsystem></MetaDataObject>`
+	selections := []MetadataSelection{
+		{Kind: "subsystem", Name: selectionName},
+		{Kind: "object", ObjectType: "Subsystem", Name: selectionName},
+	}
+	for _, scenario := range []string{"swapped parents", "flat dotted name", "legacy duplicate names"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			writeSummarySelectionXML(t, root, "Configuration.xml", configuration)
+			want := errSubsystemSummaryIdentity
+			switch scenario {
+			case "swapped parents":
+				writeSummarySelectionXML(t, root, westFile, westBody)
+				writeSummarySelectionXML(t, root, "Subsystems/East/Subsystems/Orders.xml", eastBody)
+				for _, region := range []string{"West", "East"} {
+					writeSummarySelectionXML(t, root, "Subsystems/"+region+".xml", summarySelectionObjectXML("Subsystem", region))
+				}
+				for _, sel := range selections {
+					got, err := ReadMetadataSummary(t.Context(), root, sel)
+					if err != nil || !reflect.DeepEqual(got.Content, []string{"Справочник.FromWest"}) || !reflect.DeepEqual(got.Properties, []MetadataProperty{{"Comment", "FromWest"}}) || len(got.Sources) != 1 || got.Sources[0].Path != westFile {
+						t.Fatalf("ordinary source: got %+v, error %v", got, err)
+					}
+				}
+				writeSummarySelectionXML(t, root, "Subsystems/West.xml", summarySelectionObjectXML("Subsystem", "East"))
+				writeSummarySelectionXML(t, root, "Subsystems/East.xml", summarySelectionObjectXML("Subsystem", "West"))
+				_, err := ReadMetadataSummary(t.Context(), root, MetadataSelection{Kind: "subsystem", Name: "EastOrdersLabel"})
+				if !errors.Is(err, errSubsystemNotFound) || strings.Contains(err.Error(), selectionName) {
+					t.Fatalf("synonym advertised a mismatched descriptor: %v", err)
+				}
+			case "flat dotted name":
+				writeSummarySelectionXML(t, root, westFile, westBody)
+				writeSummarySelectionXML(t, root, "Subsystems/Flat.xml", summarySelectionObjectXML("Subsystem", "West.Orders"))
+			case "legacy duplicate names":
+				writeSummarySelectionXML(t, root, "Subsystems/West/Ext/Subsystem.xml", `<MetaDataObject><Subsystem><Properties><Name>West</Name></Properties><ChildObjects>
+					<Subsystem><Properties><Name>Orders</Name><Name>Other</Name><Comment>First</Comment><Content><Item>Catalog.First</Item></Content></Properties></Subsystem>
+					<Subsystem><Properties><Name>Other</Name><Name>Orders</Name><Comment>Second</Comment><Content><Item>Catalog.Second</Item></Content></Properties></Subsystem>
+				</ChildObjects></Subsystem></MetaDataObject>`)
+				want = nil
+			}
+			for _, sel := range selections {
+				got, err := ReadMetadataSummary(t.Context(), root, sel)
+				if err == nil || want != nil && !errors.Is(err, want) || want == nil && !strings.Contains(err.Error(), "duplicate metadata property") {
+					t.Fatalf("expected identity refusal, got %+v, error %v", got, err)
+				}
+				if len(got.Sources) != 0 || len(got.Properties) != 0 || len(got.Content) != 0 {
+					t.Fatalf("identity refusal exposed partial data: %+v", got)
+				}
+			}
+		})
+	}
+	t.Run("directory case alias", func(t *testing.T) {
+		root := t.TempDir()
+		const actual = "Subsystems/west/Subsystems/Orders.xml"
+		writeSummarySelectionXML(t, root, "Configuration.xml", configuration)
+		writeSummarySelectionXML(t, root, "Subsystems/West.xml", summarySelectionObjectXML("Subsystem", "West"))
+		writeSummarySelectionXML(t, root, actual, westBody)
+		if _, err := os.Stat(filepath.Join(root, westFile)); errors.Is(err, os.ErrNotExist) {
+			t.Skip("filesystem is case-sensitive")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadMetadataSummary(t.Context(), root, selections[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSummarySelectionSource(t, got, "Orders", actual, westBody)
+	})
 }
