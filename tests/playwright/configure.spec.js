@@ -8411,7 +8411,7 @@ test("server installation checks separate target, credentials and expert actions
   const home = await mkdtemp(join(tmpdir(), "mcp-1c-server-install-ui-"));
   const passwordMarker = " учебный пароль ! ";
   const operations = [];
-  let editor, version = "0.4.10";
+  let editor, version = "0.4.12";
   try {
     editor = await startEditor(home);
     await openEditor(page, editor.launcher, editor.app);
@@ -8486,16 +8486,16 @@ test("server installation checks separate target, credentials and expert actions
       expect(fields).not.toHaveProperty("folder");
       expect(fields["platform-version"]).toBe("8.3.14");
       expect(fields.platform).toBe(detected);
-      const common = {Address: `${fields.server}/${fields.ref}`, PlatformVersion: "8.3.27.2130", BundledVersion: "0.4.11",
+      const common = {Address: `${fields.server}/${fields.ref}`, PlatformVersion: "8.3.27.2130", BundledVersion: "0.4.13",
         InstalledVersion: version, InstalledRole: "Объявлена"};
       const ExtensionPreview = fields.intent === "update"
-        ? {...common, Summary: "Обновление с 0.4.10 до 0.4.11", Confirmation: "update-token", ConfirmLabel: "Обновить в этой базе", TargetRole: "Объявлена"}
+        ? {...common, Summary: "Расширение будет обновлено с 0.4.12 до 0.4.13. Настройка основной роли не изменится.", Confirmation: "update-token", ConfirmLabel: "Обновить в этой базе", TargetRole: "Объявлена"}
         : fields.intent === "role"
           ? {...common, Summary: "Будет снято объявление основной роли", Confirmation: "role-token", ConfirmLabel: "Снять объявление основной роли",
             TargetRole: "Не объявлена", RoleImpact: "Обычные пользователи потеряют доступ, если получали его только через основную роль."}
-          : version === "0.4.10"
-            ? {...common, Summary: "Установлена версия 0.4.10", NextIntent: "update", NextLabel: "Проверить обновление до 0.4.11"}
-            : {...common, Summary: "Установлена версия 0.4.11", NextIntent: "role", NextLabel: "Проверить снятие объявления основной роли", NextStripRole: true};
+          : version === "0.4.12"
+            ? {...common, Summary: "Установлена версия 0.4.12", NextIntent: "update", NextLabel: "Проверить обновление до 0.4.13"}
+            : {...common, Summary: "Установлена версия 0.4.13", NextIntent: "role", NextLabel: "Проверить снятие объявления основной роли", NextStripRole: true};
       if (fields.intent === "update" || fields.intent === "role") {
         await expect(card.locator("#extension-preview")).toContainText("Проверяем выбранную базу");
         await card.evaluate(node => Promise.allSettled(node.getAnimations({subtree: true}).map(a => a.finished)));
@@ -8507,7 +8507,7 @@ test("server installation checks separate target, credentials and expert actions
       expect(fields["db-user"] === "FixtureAdmin" && fields["db-password"] === passwordMarker).toBe(true);
       expect(fields).not.toHaveProperty("folder");
       operations.push([fields.intent, fields.confirmation, fields["strip-default-roles"]]);
-      version = "0.4.11";
+      version = "0.4.13";
       await route.fulfill({status: 202, json: {ExtensionOperation: {
         Revision: operations.length, Address: `${fields.server}/${fields.ref}`, Applied: true,
         Action: fields.intent === "update" ? "Обновление расширения" : "Снятие объявления основной роли",
@@ -8518,13 +8518,17 @@ test("server installation checks separate target, credentials and expert actions
     await user.fill("FixtureAdmin");
     await password.fill(passwordMarker);
     await check.click();
-    await expect(card.locator("#extension-installed-version")).toHaveText("0.4.10");
+    await expect(card.locator("#extension-installed-version")).toHaveText("0.4.12");
     await expect(confirmation).toBeHidden();
-    const checkUpdate = card.getByRole("button", {name: "Проверить обновление до 0.4.11"});
+    const checkUpdate = card.getByRole("button", {name: "Проверить обновление до 0.4.13"});
     const updateClip = await observeFocusClip(card.locator("#extension-confirm"));
     await checkUpdate.click();
     const update = card.getByRole("button", {name: "Обновить в этой базе"});
     await expect(update).toBeFocused();
+    await expect(card.locator("#extension-version")).toHaveText("0.4.13");
+    await expect(card.locator("#extension-summary")).toContainText("Настройка основной роли не изменится.");
+    await expect(card.locator("#extension-installed-role-value")).toHaveText("Объявлена");
+    await expect(card.locator("#extension-target-role-value")).toHaveText("Объявлена");
     expect.soft(await updateClip()).toBe(0);
     await expect(update).toBeInViewport({ratio: 1});
     await expect(update).toBeVisible();
@@ -8633,6 +8637,72 @@ test("native first installation gives both tabs one owner receipt", async ({page
       await writeFile(join(home, "fixture-receipt.json"), JSON.stringify({baseA, baseB}) + "\n", {mode: 0o600});
       test.info().annotations.push({type: "retained fixture", description: basename(home)});
     }
+    throw failure;
+  } finally {
+    if (editor) await stopEditor(editor.app);
+    if (!keepEvidence) await rm(home, {recursive: true, force: true});
+  }
+});
+
+test("native update from 0.4.12 preserves an undeclared default role after reader refusal", async ({page}) => {
+  const fixture = process.env.MCP_1C_TEST_UPDATE_FIXTURE;
+  test.skip(process.platform !== "darwin" || process.arch !== "arm64" || !fixture,
+    "Needs a closed disposable macOS 1C 8.3.27.2130 FILE with 0.4.12, no default role and the two synthetic users.");
+  test.setTimeout(13 * 60_000);
+  const home = await mkdtemp(join(tmpdir(), "mcp-1c-update-native-"));
+  const base = join(home, "ib");
+  let editor, keepEvidence = false;
+  try {
+    await mkdir(base);
+    await copyFile(join(fixture, "1Cv8.1CD"), join(base, "1Cv8.1CD"));
+    const selected = await realpath(base);
+    editor = await startEditor(home);
+    await openEditor(page, editor.launcher, editor.app);
+    const card = page.getByRole("region", {name: "Установка расширения 1С", exact: true});
+    const user = card.getByLabel("Пользователь 1С для установки");
+    const check = card.getByRole("button", {name: "Проверить базу перед установкой"});
+    const checkUpdate = card.getByRole("button", {name: "Проверить обновление до 0.4.13"});
+    const preview = {timeout: 115_000};
+    let writes = 0;
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/extension-install")) writes++;
+    });
+
+    await card.getByRole("textbox", {name: "Папка базы 1С", exact: true}).fill(selected);
+    await user.fill("FixtureReader");
+    await check.click();
+    await expect(card.locator("#extension-summary")).toContainText("недостаточно прав", preview);
+    await expect(card.locator("#extension-confirm")).toBeHidden();
+    await expect(card.locator("#extension-next-check")).toBeHidden();
+
+    await user.fill("FixtureAdmin");
+    await check.click();
+    await expect(checkUpdate).toBeVisible(preview);
+    await expect(card.locator("#extension-installed-version")).toHaveText("0.4.12");
+    await expect(card.locator("#extension-confirm")).toBeHidden();
+    await checkUpdate.click();
+    const update = card.getByRole("button", {name: "Обновить в этой базе", exact: true});
+    await expect(update).toBeVisible(preview);
+    expect(await card.locator("#extension-target-address").textContent() === selected).toBe(true);
+    await expect(card.locator("#extension-summary")).toHaveText("Расширение будет обновлено с 0.4.12 до 0.4.13. Настройка основной роли не изменится.");
+    await expect(card.locator("#extension-installed-role-value")).toHaveText("Не объявлена");
+    await expect(card.locator("#extension-target-role-value")).toHaveText("Не объявлена");
+    expect(writes).toBe(0);
+    await update.click();
+    await expect(card.locator("#extension-receipt-summary")).toContainText("Расширение обновлено.", {timeout: 300_000});
+    expect(await card.locator("#extension-receipt-address").textContent() === selected).toBe(true);
+
+    await user.fill("FixtureAdmin");
+    await check.click();
+    await expect(card.getByRole("button", {name: "Проверить восстановление объявления основной роли"})).toBeVisible(preview);
+    await expect(card.locator("#extension-installed-version")).toHaveText("0.4.13");
+    await expect(card.locator("#extension-installed-role-value")).toHaveText("Не объявлена");
+    await expect(checkUpdate).toBeHidden();
+    await expect(card.locator("#extension-confirm")).toBeHidden();
+    expect(writes).toBe(1);
+  } catch (failure) {
+    keepEvidence = Boolean(editor);
+    if (keepEvidence) test.info().annotations.push({type: "retained fixture", description: basename(home)});
     throw failure;
   } finally {
     if (editor) await stopEditor(editor.app);
