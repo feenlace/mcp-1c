@@ -9,6 +9,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
@@ -122,7 +124,7 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 		// seven characters, so leading whitespace eats the keyword and the
 		// extension answers 400 for a query that visibly starts with it.
 		// Sending the trimmed text removes the divergence at the source.
-		queryText := strings.TrimSpace(input.Query)
+		queryText := commentsAfterKeyword(input.Query)
 		prefix := queryText
 		if len(prefix) > 30 {
 			prefix = prefix[:30]
@@ -195,6 +197,28 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 		}
 		return textResult(text), nil
 	})
+}
+
+// commentsAfterKeyword trims the query and moves the comment lines above it behind its
+// first word, where the language allows them too: the extension looks for the keyword in
+// the first ten characters. Spaces stand in for the moved word, so an error of 1C names
+// the line and the column the caller sees.
+func commentsAfterKeyword(query string) string {
+	query = strings.TrimRightFunc(query, unicode.IsSpace)
+	text := strings.TrimSpace(query)
+	for strings.HasPrefix(text, "//") {
+		_, text, _ = strings.Cut(text, "\n")
+		text = strings.TrimSpace(text)
+	}
+	above := strings.TrimSuffix(query, text)
+	if !strings.Contains(above, "//") {
+		return text
+	}
+	word := text
+	if end := strings.IndexFunc(text, func(r rune) bool { return !unicode.IsLetter(r) }); end >= 0 {
+		word = text[:end]
+	}
+	return word + " " + above + strings.Repeat(" ", utf8.RuneCountInString(word)) + text[len(word):]
 }
 
 // queryParameterNameAdvice is given before the call: the extension reads the body into
