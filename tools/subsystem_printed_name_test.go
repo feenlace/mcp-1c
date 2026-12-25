@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,6 +244,31 @@ func subsystemServer(t *testing.T, answer func(name string) (status int, body st
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL
+}
+
+// TestSubsystemNameRetryNeedsWholeBody: a 404 whose body was lost on the way does not
+// prove that the object is missing, so no other reading of the name is asked for.
+func TestSubsystemNameRetryNeedsWholeBody(t *testing.T) {
+	const body = `{"error":"Object not found"}`
+	for connection, opts := range map[string][]onec.Option{"base": nil, "profile": {onec.WithPublicationScope()}} {
+		t.Run(connection, func(t *testing.T) {
+			var asked atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				asked.Add(1)
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			got, err := runHandlerText(t, NewObjectStructureHandler(onec.NewClient(srv.URL, "", "", opts...)), "get_object_structure", map[string]any{"object_type": "Subsystem", "object_name": "Подсистема.Розница"})
+			if err != nil {
+				got = err.Error()
+			}
+			if asked.Load() != 1 || !strings.Contains(got, "HTTP 404") {
+				t.Errorf("%d requests, want 1 and HTTP 404 in the answer:\n%s", asked.Load(), got)
+			}
+		})
+	}
 }
 
 // subsystemEPF is subsystemServer for a client connected through EPF.
