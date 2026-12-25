@@ -50,16 +50,29 @@ func indexWords(text string) analysis.TokenStream {
 	return lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(text)))
 }
 
-// spellings returns the forms of a lowercase word of the index: own are the word as the
-// query spells it and, when that takes two runes for short I or IO, its composed (NFC)
-// spelling. all adds the synonyms: the one the index knows and, for the pairs it lacks,
-// those searchSmart adds to the query itself.
-func spellings(term string) (own, all []string) {
-	own = []string{term}
-	composed := NFC(term)
-	if composed != term {
-		own = append(own, composed)
+// writtenForms holds the spellings a query has for each of its lowercase words, by the
+// composed (NFC) spelling of the word, which is always one of them. A name written twice,
+// each time with another letter in two runes, is one word with three spellings.
+type writtenForms map[string][]string
+
+func (w writtenForms) add(words analysis.TokenStream) {
+	for _, word := range words {
+		term := string(word.Term)
+		composed := NFC(term)
+		for _, form := range []string{term, composed} {
+			if !slices.Contains(w[composed], form) {
+				w[composed] = append(w[composed], form)
+			}
+		}
 	}
+}
+
+// spellings returns the forms of a lowercase word of the index: own are those the query
+// has for it, see writtenForms. all adds the synonyms: the one the index knows and, for
+// the pairs it lacks, those searchSmart adds to the query itself.
+func spellings(term string, forms writtenForms) (own, all []string) {
+	composed := NFC(term)
+	own = forms[composed]
 	all = slices.Clone(own)
 	if indexed, ok := cachedSynonymMap[composed]; ok {
 		all = append(all, indexed)
@@ -73,36 +86,46 @@ func spellings(term string) (own, all []string) {
 	return own, all
 }
 
-// spelled is a lowercase text looked for as a substring. A word of it that has two runes
-// for short I or IO stands for its composed (NFC) spelling as well. The reverse does not
-// hold: the index is not asked for a spelling the query does not have.
-type spelled struct {
-	text string
-	both *regexp.Regexp // nil when the text has a single spelling
+// tokens splits a text into words and leaves their case alone.
+func tokens(text string) analysis.TokenStream {
+	return unicode.NewUnicodeTokenizer().Tokenize([]byte(text))
 }
 
-func newSpelled(lower string) spelled {
-	if NFC(lower) == lower {
-		return spelled{text: lower}
-	}
+// spelled is a lowercase text looked for as a substring. A word of it stands for every
+// spelling the query has for the word, see writtenForms. The index is not asked for a
+// spelling the query does not have.
+type spelled struct {
+	text string
+	any  *regexp.Regexp // nil when the text has a single spelling
+}
+
+func newSpelled(lower string, forms writtenForms) spelled {
 	var b strings.Builder
 	at := 0
-	for _, word := range unicode.NewUnicodeTokenizer().Tokenize([]byte(lower)) {
-		term := string(word.Term)
-		if composed := NFC(term); composed != term {
-			b.WriteString(regexp.QuoteMeta(lower[at:word.Start]) + "(?:" + regexp.QuoteMeta(term) + "|" + regexp.QuoteMeta(composed) + ")")
-			at = word.End
+	for _, word := range tokens(lower) {
+		written := forms[NFC(string(word.Term))]
+		if len(written) < 2 {
+			continue
 		}
+		quoted := make([]string, len(written))
+		for i, form := range written {
+			quoted[i] = regexp.QuoteMeta(form)
+		}
+		b.WriteString(regexp.QuoteMeta(lower[at:word.Start]) + "(?:" + strings.Join(quoted, "|") + ")")
+		at = word.End
+	}
+	if at == 0 {
+		return spelled{text: lower}
 	}
 	// A text the package regexp does not take is looked for as it is written.
-	both, _ := regexp.Compile(b.String() + regexp.QuoteMeta(lower[at:]))
-	return spelled{text: lower, both: both}
+	every, _ := regexp.Compile(b.String() + regexp.QuoteMeta(lower[at:]))
+	return spelled{text: lower, any: every}
 }
 
 // find returns the bounds of the first place of the text in a line, or -1.
 func (s spelled) find(line string) (start, end int) {
-	if s.both != nil {
-		if at := s.both.FindStringIndex(line); at != nil {
+	if s.any != nil {
+		if at := s.any.FindStringIndex(line); at != nil {
 			return at[0], at[1]
 		}
 		return -1, -1
@@ -126,7 +149,7 @@ type queryPart struct {
 	synonym spelled // of the part itself; empty when it has none
 	words   analysis.TokenStream
 	numbers []int      // for each word, its number among the different words of the query
-	own     [][]string // for each word, the forms that count as the word itself
+	own     [][]string // for each word, the forms that count as the word itself, see spellings
 	all     [][]string // for each word, own and the synonyms
 }
 
@@ -141,11 +164,17 @@ type smartQuery struct {
 // way searchSmart ranks a query it has expanded. A part that repeats another one adds
 // nothing.
 func newSmartQuery(query string, equal bool) smartQuery {
+	forms := make(writtenForms)
+	for _, text := range strings.Fields(query) {
+		// The two differ in the last sigma of a word, see indexWords.
+		forms.add(indexWords(text))
+		forms.add(tokens(strings.ToLower(text)))
+	}
 	var parts []queryPart
 	numbers := make(map[string]int)
 	for _, text := range strings.Fields(query) {
 		lower := strings.ToLower(text)
-		p := queryPart{text: text, lower: newSpelled(lower), synonym: spelled{text: cachedSynonymMap[NFC(lower)]}, words: indexWords(text)}
+		p := queryPart{text: text, lower: newSpelled(lower, forms), synonym: spelled{text: cachedSynonymMap[NFC(lower)]}, words: indexWords(text)}
 		for _, word := range p.words {
 			term := string(word.Term)
 			number, ok := numbers[NFC(term)]
@@ -154,23 +183,23 @@ func newSmartQuery(query string, equal bool) smartQuery {
 				numbers[NFC(term)] = number
 			}
 			p.numbers = append(p.numbers, number)
-			own, all := spellings(term)
+			own, all := spellings(term, forms)
 			if equal {
 				own = all
 			}
 			p.own, p.all = append(p.own, own), append(p.all, all)
 		}
-		same := slices.IndexFunc(parts, func(q queryPart) bool {
+		if !slices.ContainsFunc(parts, func(q queryPart) bool {
 			return NFC(q.lower.text) == NFC(lower) && slices.Equal(q.numbers, p.numbers)
-		})
-		switch {
-		case same < 0:
+		}) {
 			parts = append(parts, p)
-		case parts[same].lower.both == nil:
-			parts[same] = p // two runes stand for the composed letter too
 		}
 	}
-	return smartQuery{parts: parts, words: len(numbers), whole: newSpelled(spaced(strings.ToLower(query)))}
+	// Without its dots the query may have other words.
+	whole := spaced(strings.ToLower(query))
+	forms = make(writtenForms)
+	forms.add(tokens(whole))
+	return smartQuery{parts: parts, words: len(numbers), whole: newSpelled(whole, forms)}
 }
 
 // spaced writes a text with single spaces in place of its dots and other spaces.

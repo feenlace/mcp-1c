@@ -2,6 +2,7 @@ package dump
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -285,5 +286,42 @@ func TestSearchSmartCountsOnlyAskedSpellings(t *testing.T) {
 				t.Errorf("line %d, matched %d, want line %d, matched %d", got.Line, got.LinesMatched, tt.line, tt.matched)
 			}
 		})
+	}
+}
+
+// TestSearchSmartKeepsEverySpellingOfARepeatedWord: a name the query has twice, each time
+// with another letter in two runes, is one word, and every spelling the query has finds
+// its line. The spelling with both letters in two runes is not in the query.
+func TestSearchSmartKeepsEverySpellingOfARepeatedWord(t *testing.T) {
+	const (
+		first  = "Новы\u0438\u0306Ра\u0439он"
+		second = "Новы\u0439Ра\u0438\u0306он"
+		letter = "Новы\u0439Ра\u0439он"
+		both   = "Новы\u0438\u0306Ра\u0438\u0306он"
+	)
+	for _, tt := range []struct {
+		name, first, second string
+		lines               []string
+		line, matched       int
+	}{
+		{"the first one", first, second, []string{"// шапка\n", first + " = 2;\n"}, 2, 1},
+		{"the second one", first, second, []string{"// шапка\n", second + " = 2;\n"}, 2, 1},
+		{"all in one module", first, second, []string{both + " = 1;\n", second + " = 2;\n", first + " = 3;\n", letter + " = 4;\n"}, 2, 3},
+		{"brackets beside one of them", first, second + "()", []string{first + " = 1;\n", "\t" + first + "();\n"}, 2, 2},
+		{"a word between them", first + " Сообщить", second, []string{first + " = 1;\n", "\tСообщить(" + second + ");\n"}, 2, 2},
+	} {
+		for _, query := range []string{tt.first + " " + tt.second, tt.second + " " + tt.first} {
+			t.Run(tt.name+"/"+strconv.QuoteToASCII(query), func(t *testing.T) {
+				dir := t.TempDir()
+				writeSearchFixture(t, dir, "CommonModules/Отчеты/Ext/Module.bsl", strings.Join(tt.lines, ""))
+				matches, total, err := openBuiltIndex(t, dir).Search(SearchParams{Query: query})
+				if err != nil || total != 1 || len(matches) != 1 {
+					t.Fatalf("total=%d matches=%+v err=%v, want the one module", total, matches, err)
+				}
+				if got := matches[0]; got.Line != tt.line || got.LinesMatched != tt.matched {
+					t.Errorf("line %d, matched %d, want line %d, matched %d", got.Line, got.LinesMatched, tt.line, tt.matched)
+				}
+			})
+		}
 	}
 }
