@@ -188,10 +188,15 @@ type FormElementInfo struct {
 	Events []FormHandlerInfo
 }
 
-// FormCommandInfo represents a parsed form command.
+// FormCommandInfo represents one action of a parsed form command. A command of an
+// extension form may have several and then takes several entries in a row; a command
+// without an action takes one.
 type FormCommandInfo struct {
 	Name   string
 	Action string
+	// CallType is the attribute of an action added by an extension: Before, After or
+	// Override. It is empty for an ordinary command.
+	CallType string
 }
 
 // FormHandlerInfo represents a parsed form event handler.
@@ -1349,7 +1354,7 @@ func xmlnsDeclaration(a xml.Attr) (string, bool) {
 
 // parseCommandsSection reads all commands from the top-level <Commands> block.
 // Each <Command name="X" id="Y"><Action>Z</Action></Command> becomes
-// FormCommandInfo{Name: "X", Action: "Z"}.
+// FormCommandInfo{Name: "X", Action: "Z"}, with one entry for every <Action>.
 func parseCommandsSection(decoder *xml.Decoder, depth *int) []FormCommandInfo {
 	var commands []FormCommandInfo
 	sectionDepth := *depth
@@ -1364,9 +1369,13 @@ func parseCommandsSection(decoder *xml.Decoder, depth *int) []FormCommandInfo {
 		case xml.StartElement:
 			*depth++
 			if t.Name.Local == "Command" {
-				cmd := parseFormCommand(decoder, t, depth)
-				if cmd.Name != "" {
-					commands = append(commands, cmd)
+				name := attr(t, "name")
+				actions := parseCommandActions(decoder, name, depth)
+				if len(actions) == 0 {
+					actions = []FormCommandInfo{{Name: name}}
+				}
+				if name != "" {
+					commands = append(commands, actions...)
 				}
 			} else {
 				skipElement(decoder, depth)
@@ -1381,23 +1390,25 @@ func parseCommandsSection(decoder *xml.Decoder, depth *int) []FormCommandInfo {
 	}
 }
 
-// parseFormCommand reads a single <Command> entry. The command name comes
-// from the "name" attribute; the action comes from the <Action> child text.
-func parseFormCommand(decoder *xml.Decoder, start xml.StartElement, depth *int) FormCommandInfo {
-	cmd := FormCommandInfo{Name: attr(start, "name")}
+// parseCommandActions reads the <Action> children of the <Command> called name, in the
+// order of the file.
+func parseCommandActions(decoder *xml.Decoder, name string, depth *int) []FormCommandInfo {
+	var actions []FormCommandInfo
 	cmdDepth := *depth
 
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
-			return cmd
+			return actions
 		}
 
 		switch t := tok.(type) {
 		case xml.StartElement:
 			*depth++
 			if *depth == cmdDepth+1 && t.Name.Local == "Action" {
-				cmd.Action = readName(decoder, depth)
+				if action := readName(decoder, depth); action != "" {
+					actions = append(actions, FormCommandInfo{Name: name, Action: action, CallType: attr(t, "callType")})
+				}
 			} else {
 				skipElement(decoder, depth)
 			}
@@ -1405,7 +1416,7 @@ func parseFormCommand(decoder *xml.Decoder, start xml.StartElement, depth *int) 
 		case xml.EndElement:
 			*depth--
 			if *depth < cmdDepth {
-				return cmd
+				return actions
 			}
 		}
 	}
