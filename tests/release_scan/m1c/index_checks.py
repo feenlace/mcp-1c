@@ -1,0 +1,347 @@
+"""Индекс кода: все виды модулей, сверка поиска с прямым просмотром файлов, обновление после правок, раскладки папок, кэш."""
+
+from __future__ import annotations
+
+import base64
+import random
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+from . import model as m
+from .effects import hits, total
+from .lab import Answer, Lab
+from .server import Server, write
+
+T = "Индекс кода"
+NAMES = {"ObjectModule": "МодульОбъекта", "ManagerModule": "МодульМенеджера", "RecordSetModule": "МодульНабораЗаписей", "CommandModule": "МодульКоманды", "ValueManagerModule": "МодульМенеджераЗначения"}
+WORD = {"РаботаСЗаказами": "МаркерТекстаЗапроса", "ОбщегоНазначения": "ПриЗаписиСправочника", "Сложный": "marker_english"}
+
+
+def unique(path: str, text: str) -> str:
+    f = re.search(r"Маркер[0-9a-f]{8}", text)
+    return f.group() if f else WORD.get(path.split("/")[1]) or ("СообщитьМаркерФормы" if "/Form/" in path else "ОбработкаПроведения")
+
+
+def files_of(text: str) -> list[str]:
+    return re.findall(r"^Файл в выгрузке `([^`]*)`", text, re.M)
+
+
+def modules(lab: Lab) -> None:
+    """Каждый модуль находится всеми режимами и отбирается по виду, типу модуля и пути."""
+    files = {p: t for p, t in m.dump_files().items() if p.endswith(".bsl")}
+    find = lambda **a: lab.call("dump", "search_code", a)  # noqa: E731
+    for p, text in files.items():
+        q = unique(p, text)
+        k = next((k for k in m.KINDS.values() if k.folder == p.split("/")[0]), None)
+        stem = p.rsplit("/", 1)[1][:-4]
+        kind = NAMES.get(stem) or ("МодульФормы" if "/Form/" in p else "Модуль")
+        lang = k.ru if k else "Конфигурация"
+        has = lambda a: p in files_of(a.text)  # noqa: B023, E731
+        bad = [x for x in ("smart", "exact", "regex") if not has(find(query=q, mode=x))]
+        a = find(query=q, mode="exact")
+        lab.add(f"module.{p}.found", f"{p}: модуль найден", not bad, tool="search_code", area="index", sev="crit", cause="module-lost", call=a, expected=f"{q} находится во всех режимах; не нашли: {', '.join(bad) or 'нет таких'}", table=T, lang=lang)
+        bad = [c for c in ([k.ru, k.en, k.folder, k.many] if k else ["Конфигурация", "Configuration"]) for x in ("smart", "exact") if not has(find(query=q, mode=x, category=c))]
+        lab.add(f"module.{p}.category", f"{p}: фильтр по виду", not bad, tool="search_code", param="category", area="index", cause="module-filter", call=a, expected="модуль отбирается по-русски и по-английски; не отобран: " + (", ".join(bad) or "нет таких"), table=T, lang=lang)
+        other = find(query=q, mode="exact", category="Роль")
+        lab.add(f"module.{p}.category_other", f"{p}: чужой вид его не отбирает", total(other) == 0, tool="search_code", param="category", area="index", cause="module-filter", call=other, expected="0 совпадений", table=T, lang=lang)
+        bad = [v for v in {kind, stem if k else "Module"} if not has(find(query=q, mode="exact", module=v))]
+        lab.add(f"module.{p}.module", f"{p}: фильтр по типу модуля", not bad, tool="search_code", param="module", area="index", cause="module-filter", call=a, expected="модуль отбирается по " + kind + "; не отобран: " + (", ".join(bad) or "нет таких"), table=T, lang=lang)
+        bad = [v for v in (p, p.rsplit("/", 1)[0] + "/") if set(files_of(find(query=q, mode="exact", path=v).text)) != {p}]
+        lab.add(f"module.{p}.path", f"{p}: фильтр по пути", not bad, tool="search_code", param="path", area="index", cause="module-filter", call=a, expected="отбирается файлом и каталогом; не отобран: " + (", ".join(bad) or "нет таких"), table=T, lang=lang)
+
+
+# ─────────────────────────── сверка с прямым просмотром ─────────────────────
+
+WORDS = ["Цена", "цена", "ЦЕНА", "Ёлка", "елка", "й", "Контрагент", "Контрагент1", "_Имя", "x", "X1", "select", "ВЫБРАТЬ", '"текст"', '""', "// комм", "|Поле", "&Параметр", "#Если", "1.5", "%", "\u00a0",
+         "\t", ".", "Справочники.Номенклатура.НайтиПоКоду", "СтрНайти", "StrFind", "Для", "each", "Каждого", "е\u0301", "😀", "(", ")", "[А-Я]", "\\d", "$", "^"]
+
+
+def random_dump(seed: int = 5, count: int = 60) -> dict[str, str]:
+    r = random.Random(seed)
+    files = {"Configuration.xml": m.configuration_xml([m.common_module(f"Случай{i}", "") for i in range(count)], [])}
+    for i in range(count):
+        eol = r.choice(["\n", "\r\n"])
+        rows = [r.choice(["", "\t", "  "]) + " ".join(r.choice(WORDS) for _ in range(r.randint(0, 6))) for _ in range(r.randint(1, 30))]
+        files[f"CommonModules/Случай{i}/Ext/Module.bsl"] = ("\ufeff" if r.random() < 0.4 else "") + eol.join(rows) + r.choice(["", eol, eol * 2])
+    return files
+
+
+def lines(text: str) -> list[str]:
+    return [x[:-1] if x.endswith("\r") else x for x in text.removeprefix("\ufeff").split("\n")]
+
+
+def differential(lab: Lab) -> None:
+    files = random_dump()
+    rows = {p: lines(t) for p, t in files.items() if p.endswith(".bsl")}
+    r = random.Random(9)
+    phrases = sorted({x.strip(" \t") for x in [w for w in WORDS] + [r.choice(r.choice(list(rows.values()))) for _ in range(120)]} - {""})
+    bad, last = [], None
+    for q in phrases:
+        a = lab.call("rnd", "search_code", {"query": q, "mode": "exact", "limit": 500})
+        want = sum(q.lower() in x.lower() for v in rows.values() for x in v)
+        if total(a) != want or len(hits(a)) != min(want, 500):
+            bad.append(f"{q!r}: сервер {total(a)}, в файлах {want}")
+            last = a
+    lab.add("search_code.exact.truth", f"exact совпадает с прямым просмотром файлов: {len(phrases)} запросов", not bad, tool="search_code", param="query", area="index", sev="crit", cause="search-truth", call=last, expected="одинаковое число строк", actual="\n".join(bad[:12]), table=T)
+    bad, last = [], None
+    for q in ("Цена", "(?i)цена", "^\\s*$", "Контрагент\\d", "[А-Я]{5,}", "\\.$", "^\\t", "x|X1", "\\(", "Для.*Каждого", "ё|Ё", "\\p{L}+1", '""'):
+        a = lab.call("rnd", "search_code", {"query": q, "mode": "regex", "limit": 500})
+        rx = re.compile(q.replace("\\p{L}", "[^\\W\\d_]").replace("\\s", "[ \\t\\f\\v]"))  # в Go \\s только ASCII
+        want = sum(bool(rx.search(x)) for v in rows.values() for x in v)
+        if total(a) != want:
+            bad.append(f"{q}: сервер {total(a)}, в файлах {want}")
+            last = a
+    lab.add("search_code.regex.truth", "regex совпадает с прямым просмотром файлов: 13 выражений", not bad, tool="search_code", param="query", area="index", sev="crit", cause="search-truth", call=last, expected="одинаковое число строк", actual="\n".join(bad), table=T)
+    full = hits(lab.call("rnd", "search_code", {"query": "Цена", "mode": "exact", "limit": 500}))
+    got: list = []
+    while len(got) < 1000:
+        a = lab.call("rnd", "search_code", {"query": "Цена", "mode": "exact", "limit": 7, "offset": len(got)})
+        page = hits(a)
+        if not page:
+            break
+        got += page
+    lab.add("search_code.pages", "Страницы по 7 строк складываются в полный список", got == full and len(full) > 50, tool="search_code", param="offset", area="index", sev="crit", cause="search-truth", call=a, expected=f"{len(full)} строк в том же порядке", actual=f"собрано {len(got)}", table=T)
+    # smart: каждое слово запроса, стоящее в модуле отдельно, обязано его находить
+    bad, last = [], None
+    for w in ("Цена", "ВЫБРАТЬ", "StrFind", "Контрагент1", "Ёлка"):
+        a = lab.call("rnd", "search_code", {"query": w, "limit": 500})
+        want = {p for p, v in rows.items() if any(re.search(rf"(?<![\w.]){re.escape(w)}(?![\w.])", x, re.I) for x in v)}
+        lost = want - set(files_of(a.text))
+        if lost:
+            bad.append(f"{w}: не найдено модулей {len(lost)}")
+            last = a
+    lab.add("search_code.smart.truth", "smart находит все модули, где слово стоит отдельно", not bad, tool="search_code", param="query", area="index", sev="crit", cause="search-truth", call=last, expected="все модули со словом", actual="\n".join(bad), table=T)
+
+
+# ─────────────────────────── методы (all_of) ────────────────────────────────
+
+METHODS = {
+    "ВыбратьПоУмолчанию": ["Подождать", "ЛожнаяВСтроке"], "EnglishName": ["marker_english", "If Param"], "БезПробелов": ["ПризнакОдин=А", "ПризнакДва=Б"], "РазныеСтроки": ["ПризнакТри = 1", "ПризнакДва = 2"],
+}
+
+
+def methods(lab: Lab) -> None:
+    if not lab.has("search_code", "terms"):
+        return
+    text = m.M_TRICKY.split("\n")
+    for name, terms in METHODS.items():
+        a = lab.call("dump", "search_code", {"mode": "all_of", "terms": terms})
+        start = next(i for i, x in enumerate(text, 1) if re.search(rf"(Функция|Процедура|Procedure) {name}\(", x))
+        end = next(i for i, x in enumerate(text, 1) if i >= start and re.search(r"КонецПроцедуры|КонецФункции|EndProcedure", x) and "|" not in x)
+        lab.add(f"search_code.all_of.{name}", f"all_of: метод {name}", f"`{name}`, строки {start}–{end}" in a.text, tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected=f"{name}, строки {start}–{end}", table=T)
+    a = lab.call("dump", "search_code", {"mode": "all_of", "terms": ["ЛожнаяВКомментарии", "Подождать"]})
+    lab.add("search_code.all_of.comment", "all_of не ищет в комментариях", "Найдено 2 из 2" not in a.text, tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected="полного совпадения нет: слово стоит в комментарии", table=T)
+
+
+# ─────────────────────────── показ строк ────────────────────────────────────
+
+def display(lab: Lab) -> None:
+    a = lab.call("odd", "search_code", {"query": "Код"})
+    shown = hits(a)
+    lab.add("search_code.smart.line", "smart показывает строку со словом, а не с его частью", shown == [("ОбщийМодуль.Строки.Модуль", 5)], tool="search_code", param="query", area="answer", cause="smart-line", sev="minor", call=a, expected="строка 5: «Код = 1». В строке 2 стоит «Кодировка»", table=T)
+    a = lab.call("odd", "search_code", {"query": "СоседняяСтрока", "mode": "exact"})
+    lab.add("search_code.context.size", "Соседняя длинная строка не раздувает ответ", len(a.text) < 20_000, tool="search_code", area="answer", cause="long-context", sev="minor", call=a, expected="ответ короче 20 тысяч знаков", actual=f"{len(a.text)} знаков на одно совпадение", table=T)
+    a = lab.call("odd", "metadata_summary", {"kind": "subsystem", "name": "Большая"})
+    lab.add("metadata_summary.subsystem.paging", "Состав большой подсистемы отдаётся частями", len(a.text) < 20_000, tool="metadata_summary", area="answer", cause="no-paging", sev="minor", call=a, expected="страница и общее число, как у exchange_content", actual=f"{len(a.text)} знаков на 900 объектов", table="XML подсистем")
+
+
+def odd_files() -> dict[str, str]:
+    """Выгрузка с необычным, но допустимым содержимым."""
+    lone = "// Настройки\nКодировка = \"UTF-8\";\n\n// ниже отдельное слово\nКод = 1;\n"
+    long = "СоседняяСтрока = 1;\nДанные = \"" + "A" * 200_000 + "\";\n"
+    many = [f"Catalog.Справочник{i}" for i in range(900)]
+    objs = [m.common_module("Строки", lone), m.common_module("Длинный", long)]
+    subs = [("Большая", "Большая", many, [])]
+    out = {"Configuration.xml": m.configuration_xml(objs, subs)}
+    for o in objs:
+        out |= m.object_files(o)
+    return out | m.subsystem_files(subs)
+
+
+# ─────────────────────────── правки файлов ──────────────────────────────────
+
+M = "CommonModules/ОбщегоНазначения/Ext/Module.bsl"
+EDITS: list[tuple[str, dict[str, Any], dict[str, int]]] = [
+    ("изменён текст", {M: m.M_COMMON + "\nПроцедура НоваяПроцедура()\nКонецПроцедуры\n"}, {"НоваяПроцедура": 1}),
+    ("удалена строка", {M: m.M_COMMON}, {"НоваяПроцедура": 0, "ОкруглитьСумму": 2}),
+    ("новый модуль", {"CommonModules/Новый/Ext/Module.bsl": "Процедура ИзНового()\nКонецПроцедуры\n"}, {"ИзНового": 1}),
+    ("удалён модуль", {"CommonModules/Новый/Ext/Module.bsl": None}, {"ИзНового": 0}),
+    ("переименован каталог", {"Reports/АнализПродаж/Ext/ObjectModule.bsl": None, "Reports/АнализПродаж2/Ext/ObjectModule.bsl": "Процедура ПослеПереноса()\nКонецПроцедуры\n"}, {"ПослеПереноса": 1, "Reports/АнализПродаж/Ext": 0}),
+    ("CRLF и BOM", {M: "\ufeffПроцедура СМеткой()\r\n\tА = 1;\r\nКонецПроцедуры\r\n"}, {"СМеткой": 1, "А = 1;": 1}),
+    ("пустой файл", {M: ""}, {"СМеткой": 0}),
+    ("вернули как было", {M: m.M_COMMON}, {"ОкруглитьСумму": 2}),
+]
+
+
+def ready(sv: Server, seconds: float = 20) -> bool:
+    t = time.monotonic()
+    while time.monotonic() - t < seconds:
+        if sv.call("search_code", {"query": "готов", "mode": "exact"})["kind"] == "ok":
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def snapshot(sv: Server) -> str:
+    out = []
+    for args in ({"query": ".", "mode": "regex", "limit": 500}, {"query": "Процедура", "limit": 500}, {"query": "Сообщить", "limit": 500}, {"query": "ОкруглитьСумму", "mode": "exact"}):
+        out.append(sv.call("search_code", args)["text"].split("Состав выгрузки")[0])
+    return "\n".join(out)
+
+
+def incremental(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
+    """Правка + reload_dump обязаны дать то же, что индекс, построенный с нуля."""
+    root = write(ws / "inc" / "dump", m.dump_files())
+    with lab.server(binary, args(dump=root), ws / "inc" / "cache") as sv:
+        if not ready(sv):
+            lab.add("incremental.start", "Индекс строится", False, tool="reload_dump", area="index", sev="crit", cause="index-start", expected="поиск отвечает за 20 с", actual=sv.tail(), table=T)
+            return
+        for n, (title, files, want) in enumerate(EDITS):
+            for rel, text in files.items():
+                p = root / rel
+                if text is None:
+                    shutil.rmtree(p.parent)
+                else:
+                    write(root, {rel: text})
+            r = sv.call("reload_dump", {})
+            got = {q: int((re.search(r"с совпадениями: (\d+)", sv.call("search_code", {"query": q, "mode": "exact"})["text"]) or [0, -1])[1]) for q in want}
+            lab.add(f"incremental.{n + 1}", f"После правки: {title}", r["kind"] == "ok" and got == want, tool="reload_dump", area="index", sev="crit", cause="index-stale", call={"tool": "reload_dump", "args": {}},
+                    expected=f"число строк {want}", actual=f"{got}\n{r['text'][:500]}", table=T)
+        after = snapshot(sv)
+    with lab.server(binary, args(dump=root), ws / "inc" / "cache_clean") as sv:
+        ready(sv)
+        clean = snapshot(sv)
+    lab.add("incremental.same", "Обновлённый индекс совпадает с построенным с нуля", after == clean, tool="reload_dump", area="index", sev="crit", cause="index-stale", expected="одинаковые ответы на четыре запроса", actual=first_diff(after, clean), table=T)
+    # повторный запуск берёт готовый кэш и видит правку, сделанную пока сервер был выключен
+    write(root, {M: m.M_COMMON + "\nПроцедура ПокаСерверВыключен()\nКонецПроцедуры\n"})
+    with lab.server(binary, args(dump=root), ws / "inc" / "cache") as sv:
+        ready(sv)
+        a = sv.call("search_code", {"query": "ПокаСерверВыключен", "mode": "exact"})
+    lab.add("incremental.offline_edit", "Правка при выключенном сервере видна после запуска", "(строка" in a["text"], tool="search_code", area="index", sev="crit", cause="index-stale", call={"tool": "search_code", "args": {"query": "ПокаСерверВыключен", "mode": "exact"}},
+            expected="одна строка", actual=a["text"][:600], table=T)
+    damaged_cache(lab, binary, args, ws, root)
+
+
+def damaged_cache(lab: Lab, binary: Path, args: Any, ws: Path, root: Path) -> None:
+    """Файлы кэша обрезаются, как после сбоя питания. От раскладки страниц зависит, что именно случится, поэтому попыток несколько."""
+    good = ws / "inc" / "cache_good"
+    with lab.server(binary, args(dump=root), good) as sv:
+        ready(sv)
+    crashed, silent = "", ""
+    cuts = [("root.bolt", n) for n in (32768, 36864, 40960, 20000)] * 2 + [(".zap", 0.5), (".zap", 0.9), ("manifest.json", 0.5)]
+    for n, (name, size) in enumerate(cuts):
+        if name == "root.bolt" and crashed and silent:
+            continue
+        cache = ws / "inc" / f"cache_cut{n}"
+        shutil.copytree(good, cache)
+        for p in cache.rglob("*"):
+            if p.is_file() and p.name.endswith(name):
+                data = p.read_bytes()
+                p.write_bytes(data[: size if isinstance(size, int) else int(len(data) * size)])
+        with Server(binary, args(dump=root), cache) as sv:
+            ready(sv, 2)
+            a = sv.call("search_code", {"query": "ОкруглитьСумму", "mode": "exact"})
+            r = sv.call("metadata_summary", {"kind": "configuration"})
+            what = f"{name} обрезан до {size if isinstance(size, int) else f'{size:.0%}'}"
+            if not sv.alive or r["kind"] == "dead":
+                crashed = crashed or f"{what}: сервер завершился, код {sv.proc.poll()}\n" + (cache / "stderr.txt").read_text(encoding="utf-8", errors="replace")[:500]
+            elif a["kind"] != "ok" and "--reindex" not in a["text"]:
+                silent = silent or f"{what}:\n{a['text'][:500]}"
+        shutil.rmtree(cache, ignore_errors=True)
+    lab.add("cache.crash", "Обрезанный root.bolt не роняет сервер", not crashed, crash=bool(crashed), tool="search_code", area="index", sev="crit", cause="cache-crash", call={"tool": "metadata_summary", "args": {"kind": "configuration"}},
+            expected="сервер жив, инструменты без индекса отвечают", actual=crashed, table=T, at="dump/generation.go:761")
+    lab.add("cache.broken", "Повреждённый кэш: сказано, что делать", not silent, tool="search_code", area="index", sev="major", cause="cache-broken", call={"tool": "search_code", "args": {"query": "ОкруглитьСумму", "mode": "exact"}},
+            expected="поиск работает либо отказ советует запустить сервер с --reindex", actual=silent, table=T, at="dump/generation.go:762")
+
+
+def first_diff(a: str, b: str) -> str:
+    x, y = a.split("\n"), b.split("\n")
+    out = [f"только после правок: {i}" for i in x if i not in set(y)][:6] + [f"только с нуля: {i}" for i in y if i not in set(x)][:6]
+    return "\n".join(out) or "отличается порядок"
+
+
+def startup_edit(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
+    """Файл меняют, пока индекс строится впервые: поиск должен стать доступен через несколько секунд."""
+    body = m.M_ORDERS * 6
+    root = write(ws / "edit" / "dump", {**m.dump_files(), **{f"CommonModules/Мод{i}/Ext/Module.bsl": body for i in range(400)}})
+    with lab.server(binary, args(dump=root), ws / "edit" / "cache") as sv:
+        t = time.monotonic()
+        while time.monotonic() - t < 1.2:  # правки идут, пока строится индекс
+            write(root, {M: m.M_COMMON + f"\n// правка во время запуска {time.monotonic()}\n"})
+            time.sleep(0.02)
+        up, r = False, {}
+        while time.monotonic() - t < 11:
+            r = sv.call("search_code", {"query": "ОкруглитьСумму", "mode": "exact"})
+            if r["kind"] == "ok":
+                up = True
+                break
+            time.sleep(0.3)
+        spent = time.monotonic() - t
+        re_dump = sv.call("reload_dump", {})
+    lab.add("startup.edit", "Правка файла во время первой сборки не отключает поиск", up, tool="search_code", area="index", sev="crit", cause="startup-stall", call={"tool": "search_code", "args": {"query": "ОкруглитьСумму", "mode": "exact"}},
+            expected="поиск отвечает через несколько секунд, как обещает сообщение", actual=f"через {spent:.0f} с после запуска: {r.get('text', '')[:400]}\nreload_dump: {re_dump['text'][:300]}", table=T, at="dump/open_index.go:150")
+
+
+# ─────────────────────────── раскладки папок ────────────────────────────────
+
+def layouts(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
+    plain, ext = m.dump_files(), m.extension_files()
+    sets = {
+        "ext": ("расширение в подпапке extensions", {**plain, **{f"extensions/Доработки/{k}": v for k, v in ext.items()}}, True),  # не ext: в Windows и macOS это та же папка, что Ext выгрузки
+        "side": ("рядом cf и cfe", {**{f"cf/{k}": v for k, v in plain.items()}, **{f"cfe/Доработки/{k}": v for k, v in ext.items()}}, False),
+        "wrap": ("папка выше выгрузки", {f"src/cf/{k}": v for k, v in plain.items()}, False),
+        "empty": ("пустая папка", {"readme.txt": "пусто"}, False),
+    }
+    for key, (title, files, root_ok) in sets.items():
+        root = write(ws / "lay" / key, files)
+        with lab.server(binary, args(dump=root), ws / "lay" / f"cache_{key}") as sv:
+            ready(sv, 8)
+            say = lambda tool, a: {"tool": tool, "args": a}  # noqa: E731
+            if key in ("ext", "side"):
+                r = sv.call("search_code", {"query": "МаркерРасширения", "mode": "exact", "namespace": "ext"})
+                lab.add(f"layout.{key}.extension", f"{title}: модуль расширения найден под именем расширения", "ext.Доработки." in r["text"], tool="search_code", param="namespace", area="index", cause="layout-extension", call=say("search_code", {"query": "МаркерРасширения", "mode": "exact", "namespace": "ext"}),
+                        expected="модуль ext.Доработки.…", actual=r["text"][:500], table=T)
+                r = sv.call("search_code", {"query": "ОкруглитьСумму(Значение)", "mode": "exact", "category": "ОбщийМодуль"})
+                lab.add(f"layout.{key}.both", f"{title}: одноимённые модули конфигурации и расширения не слились", len(files_of(r["text"])) == 2, tool="search_code", area="index", cause="layout-extension", call=say("search_code", {"query": "ОкруглитьСумму(Значение)", "mode": "exact"}),
+                        expected="два файла: в конфигурации и в расширении", actual=r["text"][:700], table=T)
+            for tool, a in (("analyze_subsystems", {"action": "orphans"}), ("metadata_summary", {"kind": "configuration"}), ("get_form_structure", {"object_type": "Document", "object_name": "ЗаказПокупателя", "form_name": "ФормаДокумента"})):
+                r = sv.call(tool, a)
+                if root_ok:
+                    good, exp = r["kind"] == "ok" and "Доработки" in r["text"] or tool == "get_form_structure" and r["kind"] == "ok", "ответ по основной конфигурации" + (" и пометка о расширении" if tool != "get_form_structure" else "")
+                elif tool == "get_form_structure" and key == "side":
+                    continue
+                else:
+                    good = "пуст или недоступен" in r["text"] or r["kind"] == "refusal" and bool(re.search(r"--dump|Configuration\.xml|каталог|папк|directory", r["text"]))
+                    exp = "сказано, что объектов не видно, или отказ с советом указать папку с Configuration.xml"
+                lab.add(f"layout.{key}.{tool}", f"{title}: {tool}", good, tool=tool, area="answer", cause="wrong-root", sev="major" if r["kind"] == "ok" else "minor", call=say(tool, a), expected=exp, actual=r["text"][:700], table="Configuration.xml")
+            if key == "side":
+                r = sv.call("get_form_structure", {"object_type": "Document", "object_name": "ЗаказПокупателя"})
+                lab.add("layout.side.form_owner", "Форма расширения не выдаётся за форму конфигурации", r["kind"] != "ok" or "Доработки" in r["text"] or "расширени" in r["text"], tool="get_form_structure", area="answer", cause="form-owner", sev="minor", call=say("get_form_structure", {"object_type": "Document", "object_name": "ЗаказПокупателя"}),
+                        expected="сказано, что форма взята из расширения Доработки, а формы самой конфигурации не прочитаны", actual=r["text"][:500], table="XML форм")
+
+
+# ─────────────────────────── протокол ───────────────────────────────────────
+
+def protocol(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
+    root = ws / "dump"
+    sv = Server(binary, args(dump=root), ws / "proto")
+    ready(sv)
+    lab.check(sv)
+    t = time.monotonic()
+    code = sv.close()
+    spent = time.monotonic() - t
+    lab.add("server.exit", "Клиент закрыл ввод: сервер завершается с кодом 0", code == 0 and spent < 6, crash=code not in (0, 1) and spent < 8, area="tool", sev="major", cause="server-exit", expected="код 0 не позже чем через 6 с", actual=f"код {code}, {spent:.1f} с")
+    lab.add("server.stderr", "В stderr ничего лишнего", not (ws / "proto" / "stderr.txt").read_text(encoding="utf-8", errors="replace").strip(), area="tool", sev="minor", cause="server-noise", expected="пустой stderr при работе через клиента", actual=(ws / "proto" / "stderr.txt").read_text(encoding="utf-8", errors="replace")[:600])
+    start = len(lab.fake.log)
+    with lab.server(binary, [*args(base=lab.fake.url("ok")), "--user", "Иван", "--password", "п:а"], ws / "auth") as sv:
+        sv.call("get_configuration_info", {})
+    want = "Basic " + base64.b64encode("Иван:п:а".encode()).decode()
+    got = {r["auth"] for r in lab.fake.log[start:]}
+    lab.add("contract.auth", "Логин и пароль уходят в 1С", got == {want}, area="contract", sev="crit", cause="auth", expected="заголовок Authorization: Basic с логином и паролем в UTF-8", actual=str(got), table="1С: configuration")
+    dead = [n for n, s in lab.stands.items() if not s.alive]
+    lab.add("server.alive", "Все серверы пережили проверки", not dead and not lab.fallen, area="tool", sev="crit", cause="server-down", expected="все процессы живы", actual="завершились: " + "\n".join([*(f"{d}: {lab.stands[d].tail(600)}" for d in dead), *lab.fallen]))
+    noise = [x for s in lab.stands.values() for x in s.noise]
+    lab.add("server.stdout", "В stdout только сообщения протокола", not noise, area="tool", sev="crit", cause="server-noise", expected="строки JSON-RPC", actual="\n".join(noise[:5]))
