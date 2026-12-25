@@ -422,9 +422,11 @@ type Match struct {
 	//
 	// It is counted by the scan that already runs to choose Line, so it costs
 	// nothing extra, and it counts by the SAME rule that scan uses: a line carries
-	// the query when it holds at least one token of it, or, on the synonym
-	// fallback path, at least one expanded token. Queries expanded for a synonym
-	// collision count both forms together, using the index tokenizer.
+	// the query when it holds a word of it as a word of the index, or several words of
+	// it as written inside a dotted name, and, if the line shown holds a part of the
+	// query as it is written, holds one that way too. When no line does, a synonym and
+	// a substring are tried in turn, see chooseLine.
+	// Queries expanded for a synonym collision count both forms together.
 	LinesMatched int
 }
 
@@ -3417,8 +3419,10 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 	// (NFC) beside the query as written, so a module holding two runes is still found.
 	switch params.Mode {
 	case SearchModeSmart:
-		params.Query = addComposedWords(params.Query)
-		return idx.searchSmart(params, selection)
+		// The line is chosen by the query as written, where both spellings are one word.
+		written := params.Query
+		params.Query = addComposedWords(written)
+		return idx.searchSmart(params, written, selection)
 	case SearchModeRegex:
 		re, err := compileSearchRegex(params.Query)
 		if err != nil {
@@ -3555,7 +3559,7 @@ func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query
 // but it makes the answer smaller than result.Total, and a count that outruns the
 // answer silently is what turns a moved dump into "N совпадений" over an empty
 // body.
-func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) ([]Match, SearchStats, error) {
+func (idx *Index) searchSmart(params SearchParams, written string, selection *SearchSelection) ([]Match, SearchStats, error) {
 	synonymMapOnce.Do(func() {
 		cachedSynonymMap = buildSynonymMap()
 		missingSynonyms = searchSynonyms(cachedSynonymMap)
@@ -3569,7 +3573,6 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		}
 	}
 	queryText := params.Query
-	var lineTerms [][]string
 	if expanded {
 		// One ordered query gives both spellings the same BM25 scoring on old indexes.
 		var queryTerms []string
@@ -3578,17 +3581,6 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 			choices := append([]string{term}, missingSynonyms[term]...)
 			slices.Sort(choices)
 			queryTerms = append(queryTerms, choices...)
-			group := []string{term}
-			if indexed, ok := cachedSynonymMap[term]; ok {
-				group = append(group, indexed)
-			}
-			for _, synonym := range missingSynonyms[term] {
-				group = append(group, synonym)
-				if indexed, ok := cachedSynonymMap[synonym]; ok {
-					group = append(group, indexed)
-				}
-			}
-			lineTerms = append(lineTerms, group)
 		}
 		queryText = strings.Join(queryTerms, " ")
 	}
@@ -3664,19 +3656,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
 	}
 
-	lower := strings.ToLower(params.Query)
-	tokens := strings.Fields(lower)
-
-	// Pre-build synonym-expanded token set for fallback when Bleve matched
-	// via synonym expansion but original tokens do not appear in the source.
-	synMap := cachedSynonymMap
-	expandedTokens := make([]string, 0, len(tokens)*2)
-	for _, tok := range tokens {
-		expandedTokens = append(expandedTokens, tok)
-		if syn, ok := synMap[tok]; ok {
-			expandedTokens = append(expandedTokens, syn)
-		}
-	}
+	query := newSmartQuery(written, expanded)
 	var matches []Match
 	unreadable := 0
 	for _, hit := range result.Hits {
@@ -3690,69 +3670,16 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		}
 		lines := splitLines(content)
 
-		// Score each line by counting how many distinct query tokens it contains.
-		// Pick the line with the highest score; on ties, prefer the first occurrence.
+		// Rank each line by how much of the query it holds and in what way. Pick the
+		// line with the highest rank; on ties, prefer the first occurrence.
 		//
 		// The same pass counts how many lines carry the query at all. That number
 		// is what turns "here is a line from this module" into "here is one of N",
 		// and it is free here: the loop already visits every line and already knows
 		// whether this one matched. Computing it anywhere else would mean reading
 		// the module a second time.
-		lineNum := 0
-		bestScore := 0
-		linesMatched := 0
-		for i, line := range lines {
-			score := 0
-			if expanded {
-				// Use the index tokenizer for both forms, including punctuation and dotted names.
-				lineTokens := lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(line)))
-				for _, group := range lineTerms {
-					for _, token := range lineTokens {
-						if slices.Contains(group, string(token.Term)) {
-							score++
-							break
-						}
-					}
-				}
-			} else {
-				ll := strings.ToLower(line)
-				for _, tok := range tokens {
-					if strings.Contains(ll, tok) {
-						score++
-					}
-				}
-			}
-			if score > 0 {
-				linesMatched++
-			}
-			if score > bestScore {
-				bestScore = score
-				lineNum = i + 1
-			}
-		}
-
-		// Synonym fallback: if no original token matched any line, try expanded tokens.
-		// The count follows the same fallback, because a count taken under one rule
-		// beside a line chosen under another would describe two different searches.
-		if !expanded && lineNum == 0 && len(expandedTokens) > len(tokens) {
-			for i, line := range lines {
-				ll := strings.ToLower(line)
-				hit := false
-				for _, tok := range expandedTokens {
-					if strings.Contains(ll, tok) {
-						hit = true
-						break
-					}
-				}
-				if !hit {
-					continue
-				}
-				linesMatched++
-				if lineNum == 0 {
-					lineNum = i + 1
-				}
-			}
-		}
+		best := chooseLine(lines, query, expanded)
+		lineNum, linesMatched := best.line, best.matched
 
 		if lineNum == 0 {
 			// No line of the current file carries a query token or a synonym of
