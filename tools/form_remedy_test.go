@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -546,6 +547,19 @@ func TestFormRemedy_PairedEPFWithLocalXML(t *testing.T) {
 		if !strings.Contains(note, tc.detail) || !strings.Contains(note, tc.want) ||
 			strings.Contains(note, remedyEPF) != (tc.want == remedyEPF) || strings.Count(note, "\n") != 1 {
 			t.Errorf("unexpected advice for %d: %s", tc.code, note)
+		}
+		if tc.code == 503 {
+			const advice = "Метаданные недоступны. Проверьте права текущего пользователя и поддержку этой операции платформой."
+			if strings.Contains(note, advice) {
+				t.Errorf("short EPF message repeats the advice: %s", note)
+			}
+			status.Endpoint = "/form/Document/" + url.PathEscape("ЗаявкаНаОформлениеВозвратаТоваровПоставщику")
+			status.Base = "epf://local"
+			note = formServiceCallFailedNote(onec.BaseEPF, status)
+			if strings.Contains(note, tc.detail) || !strings.Contains(note, "503") || !strings.Contains(note, advice) ||
+				strings.Contains(note, remedyEPF) || strings.Count(note, "\n") != 1 {
+				t.Errorf("shortened EPF message lost its explanation: %s", note)
+			}
 		}
 	}
 }
