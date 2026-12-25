@@ -98,15 +98,18 @@ func TestLookupFormFiles_SourceAndBinaryDiagnostics(t *testing.T) {
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			got, err := LookupFormFiles(tc.dir, "DataProcessor", tc.object, tc.query)
-			if err != nil || got.ExtensionName != tc.extension || got.HasBinaryForm != tc.binary {
+			if err != nil || got.HasBinaryForm != tc.binary {
 				t.Fatalf("LookupFormFiles: %+v, %v", got, err)
 			}
 			if tc.xmlPath == "" {
 				if len(got.XML) != 0 {
 					t.Fatalf("unexpected XML: %v", got.XML)
 				}
-			} else if len(got.XML) != 1 || got.XML[filepath.Base(filepath.Dir(filepath.Dir(tc.xmlPath)))] != tc.xmlPath {
-				t.Fatalf("XML lookup changed: %v, want %s", got.XML, tc.xmlPath)
+			} else {
+				name := filepath.Base(filepath.Dir(filepath.Dir(tc.xmlPath)))
+				if len(got.XML) != 1 || got.XML[name] != tc.xmlPath || got.ExtensionFor(name) != tc.extension {
+					t.Fatalf("XML lookup changed: %+v, want %s with extension %q", got, tc.xmlPath, tc.extension)
+				}
 			}
 		})
 	}
@@ -115,7 +118,7 @@ func TestLookupFormFiles_SourceAndBinaryDiagnostics(t *testing.T) {
 	mkExtensionDump(t, other, "Configuration.xml", "SecondExtension")
 	seedExtensionForm(t, other, "Fallback", "Alternative", "<Form/>")
 	got, err := LookupFormFiles(root, "DataProcessor", "Fallback", "BaseOrdinary")
-	if !errors.Is(err, ErrFormExtensionUnresolved) || len(got.XML) != 0 || got.ExtensionName != "" || got.HasBinaryForm {
+	if !errors.Is(err, ErrFormExtensionUnresolved) || len(got.XML) != 0 || got.ExtensionFor("Fallback") != "" || got.HasBinaryForm {
 		t.Fatalf("ambiguous sources: %+v, %v", got, err)
 	}
 }
@@ -160,6 +163,26 @@ func TestLookupFormFiles_CommonBinaryAndLinks(t *testing.T) {
 	got, err := LookupFormFiles(root, "DataProcessor", "WithLink", "Linked")
 	if err != nil || len(got.XML) != 1 || got.HasBinaryForm {
 		t.Fatalf("symlinked bin changed the lookup: %+v, %v", got, err)
+	}
+}
+
+func TestLookupFormFiles_BinaryFormDoesNotFollowKindLink(t *testing.T) {
+	root := t.TempDir()
+	ext := filepath.Join(root, "Addon")
+	mkExtensionDump(t, ext, "Configuration.xml", "ExtensionName")
+	seedBinaryForm(t, ext, "Goods", "Ordinary")
+	if err := os.Symlink(filepath.Join("Addon", "DataProcessors"), filepath.Join(root, "DataProcessors")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, query := range []string{"", "Ordinary"} {
+		got, err := LookupFormFiles(root, "DataProcessor", "Goods", query)
+		if err != nil || len(got.XML) != 0 || got.HasBinaryForm {
+			t.Errorf("query %q: unselected binary source: %+v, %v", query, got, err)
+		}
+	}
+	got, err := LookupFormFiles(ext, "DataProcessor", "Goods", "Ordinary")
+	if err != nil || len(got.XML) != 0 || !got.HasBinaryForm {
+		t.Errorf("ordinary form in its own root: %+v, %v", got, err)
 	}
 }
 

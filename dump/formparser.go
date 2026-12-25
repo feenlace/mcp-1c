@@ -406,15 +406,55 @@ func FindFormFiles(dumpDir, objectType, objectName string) (map[string]string, e
 // FormFiles describes the XML selection and the cause of an absent XML form.
 type FormFiles struct {
 	XML           map[string]string
-	ExtensionName string
 	HasBinaryForm bool
+	dumpDir       string
+	extensionName string
+}
+
+// ExtensionFor returns the extension name only when the selected XML comes
+// through ordinary directories of the known source.
+func (f FormFiles) ExtensionFor(formName string) string {
+	path, exists := f.XML[formName]
+	if f.extensionName == "" || !exists || dumpDirIsNonDir(f.dumpDir) {
+		return ""
+	}
+	rel, err := filepath.Rel(f.dumpDir, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	root, err := os.OpenRoot(f.dumpDir)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	if !ordinaryFormDir(root, filepath.Dir(rel)) {
+		return ""
+	}
+	info, err := root.Lstat(rel)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return f.extensionName
+}
+
+// Check each directory before looking through it. Legacy XML lookup may cross
+// an internal link, which supplies a form but cannot establish its provenance.
+func ordinaryFormDir(root *os.Root, dir string) bool {
+	if dir == "." {
+		return true
+	}
+	if !filepath.IsLocal(dir) || !ordinaryFormDir(root, filepath.Dir(dir)) {
+		return false
+	}
+	info, err := root.Lstat(dir)
+	return err == nil && info.IsDir()
 }
 
 // LookupFormFiles selects XML like FindFormFiles. If no XML matches formName,
 // it checks for a binary form in the same source, or the dump root if XML
 // selected no source. With no formName this check is only for objects with no XML.
 func LookupFormFiles(dumpDir, objectType, objectName, formName string) (FormFiles, error) {
-	var result FormFiles
+	result := FormFiles{dumpDir: dumpDir}
 	files, err := findFormFiles(dumpDir, objectType, objectName, formName, &result)
 	result.XML = files
 	return result, err
@@ -496,7 +536,7 @@ func findFormFiles(dumpDir, objectType, objectName, formName string, details *Fo
 		if err == nil && details != nil {
 			verdict, name, _ := manifestVerdictInRoot(root, ".", &extensionScanCost{})
 			if verdict == manifestExtension {
-				details.ExtensionName = name
+				details.extensionName = name
 			}
 			if formName != "" {
 				if _, found := FormNamed(forms, formName); !found {
@@ -544,13 +584,14 @@ func findFormFiles(dumpDir, objectType, objectName, formName string, details *Fo
 		details.HasBinaryForm = hasBinaryForm(root, dirName, objectName, formName, commonForm)
 		return selected, nil
 	}
-	details.ExtensionName = layout.byDir[selectedPrefix]
-	if details.ExtensionName == "" {
-		details.ExtensionName = layout.byPrefix[selectedPrefix]
+	details.extensionName = layout.byDir[selectedPrefix]
+	if details.extensionName == "" {
+		details.extensionName = layout.byPrefix[selectedPrefix]
 	}
 	if formName != "" {
-		if _, found := FormNamed(selected, formName); !found {
-			source, err := root.OpenRoot(filepath.FromSlash(selectedPrefix))
+		prefix := filepath.FromSlash(selectedPrefix)
+		if _, found := FormNamed(selected, formName); !found && ordinaryFormDir(root, prefix) {
+			source, err := root.OpenRoot(prefix)
 			if err == nil {
 				defer source.Close()
 				details.HasBinaryForm = hasBinaryForm(source, dirName, objectName, formName, commonForm)
@@ -569,6 +610,9 @@ func hasBinaryForm(root *os.Root, dirName, objectName, formName string, commonFo
 		}
 		dirName = commonFormsDumpDir
 	}
+	if !ordinaryFormDir(root, dirName) {
+		return false
+	}
 	objectDir := objectDirInRoot(root, dirName, objectName, &extensionScanCost{})
 	info, err := root.Lstat(objectDir)
 	if err != nil || !info.IsDir() {
@@ -583,6 +627,9 @@ func hasBinaryForm(root *os.Root, dirName, objectName, formName string, commonFo
 	defer object.Close()
 
 	binaryOnly := func(dir string) bool {
+		if !ordinaryFormDir(object, dir) {
+			return false
+		}
 		if _, err := object.Lstat(filepath.Join(dir, "Form.xml")); !errors.Is(err, os.ErrNotExist) {
 			return false
 		}
@@ -591,6 +638,9 @@ func hasBinaryForm(root *os.Root, dirName, objectName, formName string, commonFo
 	}
 	if commonForm {
 		return binaryOnly("Ext")
+	}
+	if !ordinaryFormDir(object, "Forms") {
+		return false
 	}
 	entries, err := readDirInRoot(object, "Forms")
 	if err != nil {

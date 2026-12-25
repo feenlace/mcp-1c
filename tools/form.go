@@ -1187,7 +1187,7 @@ func formFromDump(ctx context.Context, dumpDir, objectType, objectName, formName
 		// Parser errors carry the reason without exposing the selected path.
 		return nil, read, nil, fmt.Errorf("parsing form XML: %w", err)
 	}
-	read.extensionName = files.ExtensionName
+	read.extensionName = files.ExtensionFor(selected.Name)
 	read.attributes = parsed.Attributes
 	read.partial = parsed.ParseIncomplete
 	read.noFormRoot = parsed.NoFormRoot

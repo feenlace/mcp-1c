@@ -1,11 +1,42 @@
 package tools
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestFormFromDump_ExtensionCreditRequiresSelectedLocalXML(t *testing.T) {
+	root := t.TempDir()
+	writeExtensionFormFixture(t, root, "FirstAddon", "Orders", "FirstField")
+	writeExtensionFormFixture(t, root, "SecondAddon", "Other", "SecondField")
+	extensions := filepath.Join(root, "Расширения")
+	forms := filepath.Join(extensions, "FirstAddon", "DataProcessors", "Orders", "Forms")
+	linked := filepath.Join(forms, "ALinked")
+	if err := os.MkdirAll(linked, 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(extensions, "SecondAddon", "DataProcessors", "Other", "Forms", "Форма", "Ext")
+	rel, err := filepath.Rel(linked, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(rel, filepath.Join(linked, "Ext")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, tc := range []struct{ query, form, field, credit string }{
+		{"", "ALinked", "SecondField", ""},
+		{"ALinked", "ALinked", "SecondField", ""},
+		{"Форма", "Форма", "FirstField", "FirstAddon"},
+	} {
+		got, read, _, err := formFromDump(context.Background(), root, "DataProcessor", "Orders", tc.query)
+		if err != nil || got.Name != tc.form || len(got.Elements) != 1 || got.Elements[0].Name != tc.field || read.extensionName != tc.credit {
+			t.Errorf("query %q: form %+v, credit %q, err %v", tc.query, got, read.extensionName, err)
+		}
+	}
+}
 
 func TestFormXMLRelationshipsAndCalls(t *testing.T) {
 	root := t.TempDir()
