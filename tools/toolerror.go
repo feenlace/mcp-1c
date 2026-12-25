@@ -981,7 +981,7 @@ func renderFailure(heading string, err error) string {
 				break
 			}
 		}
-		p.add(fmt.Sprintf(lineFormDumpOnlyReason, dumpOnly.reason.code(), dumpLegReasonText[dumpOnly.reason]))
+		p.add(fmt.Sprintf(lineFormDumpOnlyReason, dumpOnly.reason.code(), dumpOnly.reason.explanation(dumpOnly.requested)))
 	case errors.As(err, &we):
 		if we.EarlierDeadline {
 			p.add(fmt.Sprintf("Истёк более ранний срок ожидания вызывающей стороны или сервера (%s). Проверьте срок вызова и `--request-timeout` / `MCP_1C_REQUEST_TIMEOUT`.", we.Budget))
@@ -1063,7 +1063,7 @@ func renderFailure(heading string, err error) string {
 	case errors.As(err, &dlf) && notChosen && dlf.reason == dumpReasonNotFound:
 		p.add(fmt.Sprintf(lineNoFormFileInDump, dlf.reason.code()))
 	case dlf != nil:
-		p.add(fmt.Sprintf(lineDumpLegReason, dlf.reason.code(), dumpLegReasonText[dlf.reason]))
+		p.add(fmt.Sprintf(lineDumpLegReason, dlf.reason.code(), dlf.reason.explanation(dlf.requested)))
 	case notChosen:
 		p.add(remedyFormOnlyInDump)
 	}

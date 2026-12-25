@@ -215,7 +215,6 @@ func NewObservedEnvironmentPassportHandler(client *onec.Client, pc PassportConte
 		if observe != nil {
 			observe(ctx, req, client, p)
 		}
-		data, _ := json.MarshalIndent(p, "", "  ")
-		return textResult("# Паспорт среды\n\nНезаполненные значения недоступны. Статус относится к указанному источнику.\n\n```json\n" + string(data) + "\n```"), nil
+		return textResult("# Паспорт среды\n\nНезаполненные значения недоступны. Статус относится к указанному источнику.\n\n```json\n" + readableJSON(p) + "\n```"), nil
 	})
 }

@@ -103,12 +103,22 @@ func TestMetadataSummaryChildKinds(t *testing.T) {
 // that were read.
 func TestMetadataSummaryChildKindsEdges(t *testing.T) {
 	root := summaryFixture(t)
+	const addressingDetails = `<AddressingAttribute><Properties>
+		<Name>Executor</Name><Synonym><item><lang>ru</lang><content>Исполнитель</content></item></Synonym>
+		<AddressingDimension>InformationRegister.Crews.Dimension.Worker</AddressingDimension>
+		<ChoiceParameters><item>One</item></ChoiceParameters>
+	</Properties></AddressingAttribute><Attribute><Properties>
+		<Name>Other</Name><ChoiceParameters><item>Two</item></ChoiceParameters>
+	</Properties></Attribute>`
 	for _, tc := range []struct {
 		label, kind, xml string
 		want             map[string]string
 		warnings         []string
 	}{
 		{"no children", "Task", "", nil, nil},
+		{"addressing details", "Task", addressingDetails,
+			map[string]string{"addressing_attributes": `[{"name":"Executor","types":[],"synonym":"Исполнитель","addressing_dimension":"InformationRegister.Crews.Dimension.Worker"}]`},
+			[]string{"unsupported complex property: ChoiceParameters"}},
 		{"untyped flag", "ChartOfAccounts", `<AccountingFlag><Properties><Name>Plain</Name></Properties></AccountingFlag>`,
 			map[string]string{"accounting_flags": `[{"name":"Plain","types":[]}]`}, nil},
 		{"nameless nodes", "Task", `<AddressingAttribute/><AccountingFlag>X</AccountingFlag><ExtDimensionAccountingFlag><Properties><Name/></Properties></ExtDimensionAccountingFlag><Column><Properties/></Column><Recalculation/>`,

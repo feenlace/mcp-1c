@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,7 +158,7 @@ func TestNewFormStructureHandler_FormNotChosenAnywhere(t *testing.T) {
 			if se == missing && reason == dumpReasonNotFound {
 				continue
 			}
-			body := renderFailure(headingForm, withDumpLegReason(se, reason))
+			body := renderFailure(headingForm, withDumpLegReason(se, reason, ""))
 			if !strings.Contains(body, fmt.Sprintf(lineDumpLegReason, reason.code(), reasonText)) {
 				t.Errorf("%q with %s lost the text of the reason:\n%s", se.Detail, reason.code(), body)
 			}
@@ -284,6 +285,7 @@ func TestDumpLegReasonsAreAClosedSet(t *testing.T) {
 		dumpReasonTraversalRefused:    "traversal_refused",
 		dumpReasonTooLarge:            "too_large",
 		dumpReasonExtensionUnresolved: "extension_unresolved",
+		dumpReasonBinaryForm:          "binary_form",
 	}
 	if len(dumpLegReasonText) != len(want) {
 		t.Fatalf("the reason set holds %d values, want %d. It is closed by design: "+
@@ -355,7 +357,7 @@ func TestFormFailure_CarriesTheReasonCodeAndNotTheLowerText(t *testing.T) {
 	}
 
 	err := fmt.Errorf("fetching form structure from 1C: %w", formStatusError(404))
-	body := renderFailure(headingForm, withDumpLegReason(err, classifyDumpLegFailure(lower)))
+	body := renderFailure(headingForm, withDumpLegReason(err, classifyDumpLegFailure(lower), ""))
 
 	if strings.Contains(body, secret) {
 		t.Errorf("the absolute path from the dump leg reached the answer:\n%s", body)
@@ -527,4 +529,37 @@ func remedyFormNotFoundMarker() string {
 		panic("remedyFormNotFound has no first line to match on")
 	}
 	return first
+}
+
+func TestFormRemedy_PairedEPFWithLocalXML(t *testing.T) {
+	for _, tc := range []struct {
+		code         int
+		detail, want string
+	}{
+		{404, "Form not found; configure --dump for forms available only in the source export", "1С не смогла выбрать форму объекта."},
+		{404, "Object not found", "object_name"},
+		{503, "metadata source unavailable; check current user rights and platform support", "check current user rights"},
+		{408, "execution deadline expired; nothing dispatched", remedyEPF},
+	} {
+		status := formStatusError(tc.code)
+		status.Source, status.Detail = onec.BaseEPF, tc.detail
+		note := formServiceCallFailedNote(onec.BaseEPF, status)
+		if !strings.Contains(note, tc.detail) || !strings.Contains(note, tc.want) ||
+			strings.Contains(note, remedyEPF) != (tc.want == remedyEPF) || strings.Count(note, "\n") != 1 {
+			t.Errorf("unexpected advice for %d: %s", tc.code, note)
+		}
+		if tc.code == 503 {
+			const advice = "Метаданные недоступны. Проверьте права текущего пользователя и поддержку этой операции платформой."
+			if strings.Contains(note, advice) {
+				t.Errorf("short EPF message repeats the advice: %s", note)
+			}
+			status.Endpoint = "/form/Document/" + url.PathEscape("ЗаявкаНаОформлениеВозвратаТоваровПоставщику")
+			status.Base = "epf://local"
+			note = formServiceCallFailedNote(onec.BaseEPF, status)
+			if strings.Contains(note, tc.detail) || !strings.Contains(note, "503") || !strings.Contains(note, advice) ||
+				strings.Contains(note, remedyEPF) || strings.Count(note, "\n") != 1 {
+				t.Errorf("shortened EPF message lost its explanation: %s", note)
+			}
+		}
+	}
 }

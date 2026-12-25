@@ -85,8 +85,7 @@ func NewHelpAddHandler(root string, config *HelpCheckConfig) mcp.ToolHandler {
 }
 
 func helpAddResult(result HelpAddResult, failed bool) *mcp.CallToolResult {
-	data, _ := json.MarshalIndent(result, "", "  ")
-	text := string(data)
+	text := readableJSON(result)
 	if failed {
 		var heading string
 		switch result.Patch.Status {
