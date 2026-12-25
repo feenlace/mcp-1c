@@ -1006,14 +1006,7 @@ func (idx *Index) attachReadOnlyShards(genDir string, held *readerRegistration) 
 	return nil
 }
 
-func openGenerationShards(genDir string) (shards []bleve.Index, err error) {
-	// Bleve can panic on a damaged segment. The remedy is the same as for any
-	// other generation that does not open, and a reload has no recover of its own.
-	defer func() {
-		if recover() != nil {
-			shards, err = nil, generationAttachmentError(genDir, errors.New("internal error while opening the index"))
-		}
-	}()
+func openGenerationShards(genDir string) ([]bleve.Index, error) {
 	shardDirs, err := canonicalCacheShardDirs(genDir)
 	if err != nil {
 		return nil, generationAttachmentError(genDir, fmt.Errorf("listing generation shards: %w", err))
@@ -1023,21 +1016,24 @@ func openGenerationShards(genDir string) (shards []bleve.Index, err error) {
 	if len(shardDirs) == 0 && !generationReadyDir(genDir) {
 		return nil, generationAttachmentError(genDir, fmt.Errorf("no shards and no %s sentinel", readySentinelName))
 	}
-	// A read past the end of a memory-mapped file ends the process, so look at
-	// the sizes before anything maps the files.
 	if err := checkGenerationFileSizes(genDir); err != nil {
 		return nil, generationAttachmentError(genDir, err)
 	}
-	shards, err = openCachedShards(shardDirs, true, defaultBoltTimeout)
+	shards, err := openCachedShards(shardDirs, true, defaultBoltTimeout)
 	if err != nil {
 		return nil, generationAttachmentError(genDir, fmt.Errorf("opening read-only generation shards: %w", err))
 	}
 	return shards, nil
 }
 
+const cacheDamageAdvice = "Stop processes using this cache, then restart with --reindex, or use a separate writable --cache-dir"
+
 func generationAttachmentError(genDir string, err error) error {
-	return fmt.Errorf("cannot open index generation %s: %w. Stop processes using this cache, then restart with --reindex, or use a separate writable --cache-dir",
-		filepath.Base(genDir), err)
+	return fmt.Errorf("cannot open index generation %s: %w. %s", filepath.Base(genDir), err, cacheDamageAdvice)
+}
+
+func flatAttachmentError(err error) error {
+	return fmt.Errorf("cannot open the flat index cache: %w. %s", err, cacheDamageAdvice)
 }
 
 // GCGenerations removes old immutable generations that are safe to delete: any
@@ -2582,8 +2578,11 @@ func generationFileSizes(genDir string) (string, error) {
 // nothing to compare and opens as it always did.
 func checkGenerationFileSizes(genDir string) error {
 	body, err := os.ReadFile(readySentinelPath(genDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // a private build has no READY yet
+	}
 	if err != nil {
-		return nil // whether a generation needs READY is decided by the callers
+		return fmt.Errorf("reading %s: %w", readySentinelName, err)
 	}
 	for line := range strings.SplitSeq(string(body), "\n") {
 		recorded, ok := strings.CutPrefix(line, "file=")
@@ -2764,7 +2763,11 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 		return nil, flatGenerationIneligible, err
 	}
 	if manifest != nil {
-		if err := verifyFlatShards(shardDirs, manifest); err != nil {
+		err := verifyFlatShards(shardDirs, manifest)
+		if errors.Is(err, errDamagedShard) {
+			return nil, flatGenerationIneligible, flatAttachmentError(err)
+		}
+		if err != nil {
 			manifest, reason = nil, fmt.Sprintf("flat shards do not match the manifest: %v", err)
 		}
 	}

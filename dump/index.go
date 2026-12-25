@@ -25,6 +25,7 @@ import (
 	"github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
 	"github.com/blevesearch/bleve/v2/search"
 	"github.com/blevesearch/bleve/v2/search/query"
+	bolt "go.etcd.io/bbolt"
 	bolterrors "go.etcd.io/bbolt/errors"
 )
 
@@ -1814,7 +1815,7 @@ func (idx *Index) openFlatCache(cpath string, shardDirs []string, shardErr error
 		shards, openErr = openCachedShards(shardDirs, false, "")
 	}
 	if openErr != nil && !confirmedFlatShardDamage(openErr) {
-		return openErr
+		return flatAttachmentError(openErr)
 	}
 	if openErr == nil {
 		validationErr := checkFlatShards(shards, manifest)
@@ -2440,9 +2441,9 @@ func openCachedShards(dirs []string, readOnly bool, boltTimeout string) ([]bleve
 			if boltTimeout != "" {
 				cfg["bolt_timeout"] = boltTimeout // MUST be a duration STRING — see doc above
 			}
-			blevIdx, err = bleve.OpenUsing(dir, cfg)
+			blevIdx, err = openShard(dir, boltTimeout, cfg)
 		} else {
-			blevIdx, err = bleve.OpenUsing(dir, map[string]any{
+			blevIdx, err = openShard(dir, boltTimeout, map[string]any{
 				"scorchPersisterOptions": scorchPersisterCfg(),
 			})
 		}
@@ -2459,6 +2460,53 @@ func openCachedShards(dirs []string, readOnly bool, boltTimeout string) ([]bleve
 		shards[i] = blevIdx
 	}
 	return shards, nil
+}
+
+var (
+	errDamagedShard   = errors.New("damaged index shard")
+	errTruncatedStore = fmt.Errorf("%w: truncated store", errDamagedShard)
+)
+
+// openShard reports as an error the damage on which Bleve panics. After a panic
+// the files of the shard stay open until the process exits.
+func openShard(dir, boltTimeout string, cfg map[string]any) (shard bleve.Index, err error) {
+	if err := checkBoltSize(dir, boltTimeout); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if recover() != nil {
+			shard, err = nil, fmt.Errorf("%w: internal error while opening the index", errDamagedShard)
+		}
+	}()
+	return bleve.OpenUsing(dir, cfg)
+}
+
+// checkBoltSize compares root.bolt with the number of pages it says it has.
+// Reading a missing page through the memory mapping ends the process, and
+// recover does not catch it. Here Bolt reads only the first two pages, after
+// checking that the file has them. Any other failure is left for Bleve to report.
+func checkBoltSize(dir, boltTimeout string) error {
+	path := filepath.Join(dir, "store", "root.bolt")
+	timeout, _ := time.ParseDuration(boltTimeout) // empty waits for the lock, as in Bleve
+	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: timeout})
+	if errors.Is(err, bolterrors.ErrTimeout) {
+		return err // Bleve would wait for the same lock again
+	}
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	return db.View(func(tx *bolt.Tx) error {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if info.Size() < tx.Size() {
+			return fmt.Errorf("%w: %s/store/root.bolt has %d bytes instead of at least %d",
+				errTruncatedStore, filepath.Base(dir), info.Size(), tx.Size())
+		}
+		return nil
+	})
 }
 
 // A writable Bolt open creates a missing store and initializes an empty one.
@@ -2503,6 +2551,7 @@ func confirmedFlatShardDamage(err error) bool {
 		return false
 	}
 	return errors.Is(err, errShardSetMismatch) ||
+		errors.Is(err, errTruncatedStore) ||
 		errors.Is(err, os.ErrNotExist) ||
 		errors.Is(err, bleve.ErrorIndexPathDoesNotExist) ||
 		errors.Is(err, bleve.ErrorIndexMetaCorrupt) ||

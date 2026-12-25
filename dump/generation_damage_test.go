@@ -14,6 +14,7 @@ const (
 	damagedDumpEnv   = "MCP1C_TEST_DAMAGED_DUMP"
 	damagedCacheEnv  = "MCP1C_TEST_DAMAGED_CACHE"
 	damagedActiveEnv = "MCP1C_TEST_DAMAGED_ACTIVE"
+	damagedFlatEnv   = "MCP1C_TEST_DAMAGED_FLAT"
 )
 
 // damagedGenerationFixture returns a dump whose current generation has every
@@ -163,6 +164,23 @@ func TestMissingShardFileAdvisesReindex(t *testing.T) {
 	}
 }
 
+// dropRecordedSizes makes READY look like one written before it listed files.
+func dropRecordedSizes(t *testing.T, genDir string) string {
+	t.Helper()
+	data, err := os.ReadFile(readySentinelPath(genDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _, found := strings.Cut(string(data), "file=")
+	if !found {
+		t.Fatalf("READY records no file sizes:\n%s", data)
+	}
+	if err := os.WriteFile(readySentinelPath(genDir), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return old
+}
+
 func TestGenerationWithoutRecordedSizesStillOpens(t *testing.T) {
 	dir, cache := t.TempDir(), t.TempDir()
 	writeGenerationDeltaFixture(t, dir, 1)
@@ -174,18 +192,8 @@ func TestGenerationWithoutRecordedSizesStillOpens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ready := readySentinelPath(generationDir(cpath, sig))
-	data, err := os.ReadFile(ready)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old, _, found := strings.Cut(string(data), "file=")
-	if !found {
-		t.Fatalf("READY records no file sizes:\n%s", data)
-	}
-	if err := os.WriteFile(ready, []byte(old), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	genDir := generationDir(cpath, sig)
+	old := dropRecordedSizes(t, genDir)
 	gen := mustPrepareServeGeneration(t, dir, cache)
 	idx := NewServePlaceholder(dir)
 	idx.FinishServeOpen(cache, gen, nil)
@@ -193,9 +201,102 @@ func TestGenerationWithoutRecordedSizesStillOpens(t *testing.T) {
 	if !idx.Ready() || gen.cacheUse == CacheBuilt {
 		t.Errorf("an older generation was not reused: %s, %v", gen.cacheUse, idx.BuildError())
 	}
-	if after, err := os.ReadFile(ready); err != nil || string(after) != old {
+	if after, err := os.ReadFile(readySentinelPath(genDir)); err != nil || string(after) != old {
 		t.Errorf("READY was rewritten: %v\n%s", err, after)
 	}
+}
+
+func TestTruncatedGenerationWithoutRecordedSizesRefused(t *testing.T) {
+	dir, cache, active, genDir := damagedGenerationFixture(t, "root.bolt", truncateFile)
+	dropRecordedSizes(t, genDir)
+	requireDamageRefused(t, dir, cache, active)
+}
+
+// TestUnreadableReadyRefusesGeneration: the sizes are unknown, so even intact shards must stay closed.
+func TestUnreadableReadyRefusesGeneration(t *testing.T) {
+	for name, damage := range map[string]func([]byte) []byte{
+		"intact":    func(data []byte) []byte { return data },
+		"truncated": truncateFile,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, cache, active, genDir := damagedGenerationFixture(t, "root.bolt", damage)
+			denyFileRead(t, readySentinelPath(genDir))
+			if !generationReadyDir(genDir) {
+				t.Fatal("the generation is no longer published")
+			}
+			requireDamageRefused(t, dir, cache, active)
+		})
+	}
+}
+
+// TestTruncatedFlatCache covers the cache of --build-index, which has no READY.
+// "serve" starts the server and "build" repeats --build-index, both expecting the
+// advice. "rebuild" repeats --build-index and expects a new cache.
+func TestTruncatedFlatCache(t *testing.T) {
+	for _, tc := range []struct{ suffix, open string }{
+		{"root.bolt", "serve"}, {".zap", "serve"}, {"root.bolt", "rebuild"}, {".zap", "build"},
+	} {
+		t.Run(tc.open+"/"+tc.suffix, func(t *testing.T) {
+			dir, cache := t.TempDir(), t.TempDir()
+			writeGenerationDeltaFixture(t, dir, 20)
+			if err := BuildCache(dir, cache, false); err != nil {
+				t.Fatal(err)
+			}
+			cpath, err := CacheDir(dir, cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			damageShardFiles(t, cpath, tc.suffix, func(data []byte) []byte {
+				if tc.suffix == ".zap" {
+					// Bleve reads the last bytes left as a footer. Segments differ
+					// from build to build, so make the outcome the same every time.
+					return breakSegmentFooter(truncateFile(data))
+				}
+				return truncateFile(data)
+			})
+			cmd := exec.Command(os.Args[0], "-test.run=^TestTruncatedFlatCacheHelperProcess$", "-test.timeout=60s")
+			cmd.Env = append(os.Environ(), damagedDumpEnv+"="+dir, damagedCacheEnv+"="+cache, damagedFlatEnv+"="+tc.open)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("opening a truncated flat cache: %v\n%s", err, out)
+			}
+			gen, err := PrepareServeGeneration(context.Background(), dir, cache, tc.open != "rebuild")
+			if err != nil {
+				t.Fatal(err)
+			}
+			idx := NewServePlaceholder(dir)
+			idx.FinishServeOpen(cache, gen, nil)
+			defer idx.Close()
+			if !idx.Ready() || idx.ModuleCount() != 20 {
+				t.Errorf("search did not recover: %d modules, %v", idx.ModuleCount(), idx.BuildError())
+			}
+		})
+	}
+}
+
+func TestTruncatedFlatCacheHelperProcess(t *testing.T) {
+	dir, cache, open := os.Getenv(damagedDumpEnv), os.Getenv(damagedCacheEnv), os.Getenv(damagedFlatEnv)
+	if open == "" {
+		t.Skip("runs as a child of TestTruncatedFlatCache")
+	}
+	if open != "serve" {
+		err := BuildCache(dir, cache, false)
+		if open == "build" {
+			requireReindexAdvice(t, err)
+		} else if err != nil {
+			t.Errorf("--build-index did not replace the damaged cache: %v", err)
+		}
+		return
+	}
+	idx, err := (IndexOptions{}).OpenServeIndex(context.Background(), dir, cache, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+	<-idx.Done()
+	if idx.Ready() {
+		t.Error("started serving a damaged flat cache")
+	}
+	requireReindexAdvice(t, idx.BuildError())
 }
 
 func TestAdoptedGenerationRecordsSizes(t *testing.T) {
