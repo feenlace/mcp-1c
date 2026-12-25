@@ -74,7 +74,9 @@ const metadataErrorsKey = "errors"
 // thing and the next one must be added in one place.
 var metadataDiagnosticKeys = []string{metadataWarningsKey, metadataErrorsKey}
 
-const metadataSourceHint = "Нужно подключение к базе 1С. По XML-выгрузке metadata_summary с kind=configuration показывает количество объектов по видам (object_counts) без списка имён."
+const metadataSourceHint = "Нужно подключение к базе 1С. " + metadataDumpHint
+
+const metadataDumpHint = "По XML-выгрузке metadata_summary с kind=configuration показывает количество объектов по видам (object_counts) без списка имён."
 
 // MetadataTool returns the MCP tool definition for get_metadata_tree.
 func MetadataTool() *mcp.Tool {

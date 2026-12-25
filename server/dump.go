@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/tools"
@@ -11,6 +12,15 @@ import (
 
 var ErrOffline = errors.New("Используется режим «Только выгрузка». Для этого инструмента выберите подключение к базе 1С")
 var errDumpUnavailable = errors.New("Откройте настройки, выберите папку на странице «Выгрузка» и дождитесь завершения индексации")
+
+// offlineError is ErrOffline with the named tool's own note on what the dump offers
+// instead, so the refusal does not end at the advice to connect a base.
+func offlineError(tool string) error {
+	if hint := tools.DumpHint(tool); hint != "" {
+		return fmt.Errorf("%w. %s", ErrOffline, hint)
+	}
+	return ErrOffline
+}
 
 // DumpSource is a consistent snapshot of the active source for one tool call.
 type DumpSource struct {

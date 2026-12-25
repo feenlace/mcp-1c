@@ -893,6 +893,22 @@ func unreachableAdvice(heading string) string {
 	return remedyUnreachable
 }
 
+// DumpHint returns the note on what the XML dump offers instead of the named tool
+// when no 1C connection is selected, or "" for a tool without such a note. It is
+// the note the tool's description opens with, less the need for a base: the refusal
+// it is added to has already advised to connect one.
+func DumpHint(tool string) string {
+	switch tool {
+	case ObjectStructureTool().Name:
+		return "Если указан --dump и object_type=Subsystem, подсистема читается из XML. " + objectDumpHint
+	case MetadataTool().Name:
+		return metadataDumpHint
+	case ValidateQueryTool().Name:
+		return validateQueryDumpHint
+	}
+	return ""
+}
+
 func eventLogAccount(source onec.BaseSource) string {
 	if source == onec.BaseEPF {
 		return " При EPF это текущий пользователь открытого сеанса 1С."
