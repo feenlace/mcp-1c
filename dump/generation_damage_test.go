@@ -232,3 +232,49 @@ func TestTruncatedSeedFallsBackToFullBuild(t *testing.T) {
 	gen.Release()
 	checkDeltaDepth(t, dir, cache, gen.Gensig(), 0)
 }
+
+// breakIDDictionary damages the _id dictionary: the shard opens, the panic comes when edits are written to its copy.
+func breakIDDictionary(data []byte) []byte {
+	from, n := len(data)*5/16, len(data)/16
+	copy(data[from:from+n], bytes.Repeat([]byte{0xff}, n))
+	return data
+}
+
+// TestDamagedSeedFallsBackToFullBuild: the seed keeps its sizes, so only Bleve notices the damage.
+func TestDamagedSeedFallsBackToFullBuild(t *testing.T) {
+	for name, damage := range map[string]func([]byte) []byte{"copy": breakSegmentFooter, "update": breakIDDictionary} {
+		t.Run(name, func(t *testing.T) {
+			dir, cache := t.TempDir(), t.TempDir()
+			writeGenerationDeltaFixture(t, dir, 20)
+			seed := mustGenSig(t, dir)
+			if err := BuildGeneration(dir, cache, seed); err != nil {
+				t.Fatal(err)
+			}
+			cpath, err := CacheDir(dir, cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			damageShardFiles(t, generationDir(cpath, seed), ".zap", damage)
+			mkBSLFile(t, dir, "CommonModules/Added/Ext/Module.bsl", "// AddedTerm\n")
+			// A process of its own: after the panic the files of the seed stay open.
+			cmd := exec.Command(os.Args[0], "-test.run=^TestDamagedSeedHelperProcess$", "-test.timeout=60s")
+			cmd.Env = append(os.Environ(), damagedDumpEnv+"="+dir, damagedCacheEnv+"="+cache)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("building from a damaged seed: %v\n%s", err, out)
+			}
+			checkDeltaDepth(t, dir, cache, mustGenSig(t, dir), 0)
+		})
+	}
+}
+
+func TestDamagedSeedHelperProcess(t *testing.T) {
+	dir, cache := os.Getenv(damagedDumpEnv), os.Getenv(damagedCacheEnv)
+	if dir == "" || cache == "" {
+		t.Skip("runs as a child of TestDamagedSeedFallsBackToFullBuild")
+	}
+	gen, err := (IndexOptions{}).prepareOpen(context.Background(), dir, cache, false, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen.Release()
+}
