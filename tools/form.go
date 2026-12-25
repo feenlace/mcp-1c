@@ -1173,8 +1173,9 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 
 	for _, c := range info.Commands {
 		form.Commands = append(form.Commands, onec.FormCommand{
-			Name:   c.Name,
-			Action: c.Action,
+			Name:     c.Name,
+			Action:   c.Action,
+			CallType: c.CallType,
 		})
 	}
 
@@ -1323,7 +1324,11 @@ func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList, at
 	if len(f.Commands) > 0 {
 		b.WriteString("## Команды формы\n\n")
 		for _, c := range f.Commands {
-			fmt.Fprintf(&b, "- **%s** → %s\n", c.Name, c.Action)
+			fmt.Fprintf(&b, "- **%s** → %s", c.Name, c.Action)
+			if c.CallType != "" {
+				fmt.Fprintf(&b, " (callType: %s)", inlineCode(c.CallType))
+			}
+			b.WriteByte('\n')
 		}
 		b.WriteByte('\n')
 	}

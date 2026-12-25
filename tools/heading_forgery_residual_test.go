@@ -273,7 +273,7 @@ func residualSinks() []residualSite {
 						Title: forgeryPayload, DataPath: forgeryPayload,
 						Events: []onec.FormHandler{{Event: forgeryPayload, Handler: forgeryPayload}},
 					}},
-					Commands: []onec.FormCommand{{Name: forgeryPayload, Action: forgeryPayload}},
+					Commands: []onec.FormCommand{{Name: forgeryPayload, Action: forgeryPayload, CallType: forgeryPayload}},
 					Handlers: []onec.FormHandler{{Event: forgeryPayload, Handler: forgeryPayload}},
 				}, []dump.FormDynamicList{{
 					Name: forgeryPayload, MainTable: forgeryPayload, QueryText: forgeryPayload,
