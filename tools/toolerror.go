@@ -557,7 +557,7 @@ const remedyFormDumpOnlyNoDump = "Сервер запущен без флага 
 const lineFormDumpOnlyReason = "Причина `%s`: %s"
 
 // formNotFoundStatus is the status the extension answers when it cannot resolve
-// the object a form was asked for.
+// the object a form was asked for, and when it cannot choose a form of that object.
 //
 // It is 404 for a whole CLASS of metadata and not only for a misspelt name, and
 // that class is what remedyFormNotFound exists to name.
@@ -598,6 +598,35 @@ const remedyFormNotFound = "Так отвечает расширение, ког
 	"файла, минуя расширение: укажите вид объекта как ОбщаяФорма или CommonForm, а именем " +
 	"объекта имя самой формы. Состав элементов, команды, обработчики и сводка динамических " +
 	"списков берутся оттуда же.\n"
+
+// formMissingDetail opens the refusal both handlers build when they chose no form; the
+// external data processor continues it with a sentence of its own.
+const formMissingDetail = "Form not found"
+
+// remedyFormNotChosen is what formMissingDetail gets instead of
+// remedyFormNotFound. The handler hides why it chose nothing: the object may have no
+// forms, reading them may have failed, and a short name of a subsystem may be ambiguous.
+// So the text states neither that the object is missing nor that it has no forms.
+// IT NAMES NO TOOL, for the reason given on remedyFormNotFound.
+//
+// Customer-facing RU: no тире.
+const remedyFormNotChosen = "1С не смогла выбрать форму объекта. Такое бывает, если у объекта " +
+	"нет собственных форм.\n\n" +
+	"Если форма у объекта должна быть, проверьте, что подключена нужная база и что изменения " +
+	"конфигурации в ней применены."
+
+// remedyFormOnlyInDump follows remedyFormNotChosen when no dump was read.
+//
+// Customer-facing RU: no тире.
+const remedyFormOnlyInDump = "Форму, которая есть только в выгрузке конфигурации, сервер " +
+	"читает при запуске с флагом `--dump`."
+
+// lineNoFormFileInDump replaces lineDumpLegReason when the dump gave no form either:
+// the text of dumpReasonNotFound advises to check the name, and the name may be right.
+//
+// Customer-facing RU: no тире.
+const lineNoFormFileInDump = "В выгрузке не найден файл Form.xml для формы этого объекта, причина `%s`. " +
+	"Если форма у объекта должна быть, проверьте полноту выгрузки конфигурации, указанной в `--dump`."
 
 // remedyDenialEnvelope ASSERTS NO CAUSE, and that is the whole of its design.
 //
@@ -1034,8 +1063,14 @@ func renderFailure(heading string, err error) string {
 	// because the 1C side is what the heading is about and the dump is the
 	// fallback that also failed; a reader needs the first answer first.
 	var dlf *dumpLegFailure
-	if errors.As(err, &dlf) {
+	notChosen := isFormNotChosen(heading, se)
+	switch {
+	case errors.As(err, &dlf) && notChosen && dlf.reason == dumpReasonNotFound:
+		p.add(fmt.Sprintf(lineNoFormFileInDump, dlf.reason.code()))
+	case dlf != nil:
 		p.add(fmt.Sprintf(lineDumpLegReason, dlf.reason.code(), dumpLegReasonText[dlf.reason]))
+	case notChosen:
+		p.add(remedyFormOnlyInDump)
 	}
 	return p.String()
 }
@@ -1169,15 +1204,24 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
 			p.add(remedyQueryRejected)
 		}
 	}
-	// Keyed on the heading AND the status, like the event-log branch above and
-	// unlike it in one respect: this endpoint answers 404 for exactly one cause,
-	// an object it could not resolve, so the status alone identifies it and no
-	// second test on the detail is needed. Extension envelope only: a foreign 404
-	// has no established author, and asserting a cause for it is the defect
-	// remedyForeignBody was rewritten to stop committing.
+	// Keyed on the heading AND the status, like the event-log branch above. This
+	// endpoint answers 404 for two causes, an object it could not resolve and a
+	// form it could not choose, and the detail tells them apart. Extension envelope
+	// only: a foreign 404 has no established author, and asserting a cause for it is
+	// the defect remedyForeignBody was rewritten to stop committing.
 	if heading == headingForm && se.StatusCode == formNotFoundStatus {
-		p.add(remedyFormNotFound)
+		if isFormNotChosen(heading, se) {
+			p.add(remedyFormNotChosen)
+		} else {
+			p.add(remedyFormNotFound)
+		}
 	}
+}
+
+// isFormNotChosen reports that the extension answered that it chose no form.
+func isFormNotChosen(heading string, se *onec.StatusError) bool {
+	return se != nil && heading == headingForm && se.StatusCode == formNotFoundStatus &&
+		se.BodyKind == onec.BodyKindExtension && strings.HasPrefix(se.Detail, formMissingDetail)
 }
 
 // isRedirectStatus forwards to onec.IsRedirectStatus.
