@@ -9,16 +9,20 @@ import http.client
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+from email.message import Message
 from pathlib import Path
+from typing import Callable
 from unittest import mock
 
 import scan
-from m1c import checks, release, report, stands, static_go
+from m1c import checks, release, report, stands, static_go, truth, whole
 from m1c.fake1c import Fake1C
 from m1c.lab import Answer, Lab, fields
 from m1c.server import Server
@@ -69,6 +73,16 @@ class Stops(unittest.TestCase):
     def test_vanished(self) -> None:
         self.drop("b")
         self.assertEqual(set(self.why()), {"b"})
+
+    def test_answer_is_not_asked_any_more(self) -> None:
+        """Вызов был собран из имени в прошлом ответе. Сама порча в таком ответе выпуск останавливает."""
+        cid = "get_object_structure.every.live.Subsystem.Касса"
+        self.old["checks"].append(check(cid))
+        self.assertEqual(self.why(), {})
+        self.new["refused"] = [cid]
+        self.assertEqual(set(self.why()), {cid}, "вызов остался, но теперь отклонён")
+        self.new["checks"].append(check(cid, "fail"))
+        self.assertEqual(set(self.why()), {cid})
 
     def test_skipped_now(self) -> None:
         self.new["checks"][2]["status"] = "skip"
@@ -315,13 +329,14 @@ class PreviousRelease(unittest.TestCase):
 class Codes(unittest.TestCase):
     """Код возврата целиком: что разрешает выпуск, что нет."""
 
-    def run_scan(self, new: dict, *old: dict | Exception) -> tuple[int, str]:
-        """Новая версия 1.1.0 против 1.0.0. old - отчёт прошлой версии или то, чем закончилась попытка его получить."""
+    def run_scan(self, new: dict | list[dict], *old: dict | Exception) -> tuple[int, str]:
+        """Новая версия 1.1.0 против 1.0.0. new - отчёт или список отчётов по прогонам, old - отчёт прошлой версии или то, чем закончилась попытка его получить."""
+        runs = new if isinstance(new, list) else [new] * 2
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             (binary := Path(tmp, "mcp-1c")).write_bytes(b"")
             for p in (mock.patch.object(sys, "argv", ["scan.py", "--binary", str(binary), "--out", tmp]), mock.patch.object(release, "binary_version", return_value="1.1.0"),
-                      mock.patch.object(release, "published", return_value="1.0.0"), mock.patch.object(scan, "scan", return_value=new), mock.patch.object(scan, "save", return_value=[]),
+                      mock.patch.object(release, "published", return_value="1.0.0"), mock.patch.object(scan, "scan", side_effect=runs), mock.patch.object(scan, "save", return_value=[]),
                       mock.patch.object(scan, "by_version", side_effect=old), mock.patch.object(scan.signal, "signal"), contextlib.redirect_stdout(out)):
                 stack.enter_context(p)
             code = scan.main()
@@ -340,6 +355,22 @@ class Codes(unittest.TestCase):
             with self.subTest(name):
                 code, text = self.run_scan(new, old)
                 self.assertEqual((code, report.summary(new, None).count("\nПроверено не всё: "), text.count("\nПроверено не всё: ")), (3, 1, 1))
+
+    def test_failed_self_check_is_not_a_regression(self) -> None:
+        """Самопроверка не прошла только у новой версии: сравнение неполное, но в программе ничего не отвалилось."""
+        for cid in SELF:
+            old, bad, good = rep("1.0.0", blind(cid, "pass")), rep("1.1.0-local", blind(cid)), rep("1.1.0-local", blind(cid, "pass"))
+            for r in (old, bad, good):
+                r.update(version_line="", platform="", date="", static={})
+            with self.subTest(cid):
+                code, text = self.run_scan([copy.deepcopy(bad), bad], old)
+                self.assertEqual(code, 3)
+                self.assertIn("\nПроверено не всё: Не прошла самопроверка сканера: ", text)
+                self.assertIn("отвалилось 0, новые сбои 0", text)
+                self.assertNotIn("выпуск не останавливает", text)
+                self.assertNotIn("  отвалилось  ", text)
+                self.assertEqual(report.compare(bad, old)["regressed"], [], "заголовок карты строится по этому списку")
+                self.assertEqual(self.run_scan([copy.deepcopy(bad), good], old)[0], 0, "повтор прошёл")
 
     def test_source_findings_are_notes(self) -> None:
         for bad in (check("contract.x.used", "fail", area="source"), check("scanner.crash.run.1", **CRASH, area="source")):
@@ -444,22 +475,127 @@ class Subsystems(unittest.TestCase):
 
         lab = Fake(mock.Mock(), [])
         checks.portable(lab)
-        return {c["id"].split(".", 2)[2] for c in lab.checks if c["status"] == "fail" and c["id"].startswith("names.subsystem.") and c["id"].count(".") == 3}
+        return {c["id"].split(".", 2)[2] for c in lab.checks if c["status"] == "fail" and c["id"].startswith(("names.subsystem.get_", "names.subsystem.metadata_"))}
+
+    EVERY = {"get_object_structure.dump", "metadata_summary.dump", "metadata_summary.object.dump", "get_object_structure.live"}
 
     def test_every_shown_name_is_checked(self) -> None:
-        every = {"get_object_structure.dump", "metadata_summary.dump", "get_object_structure.live"}
+        every = self.EVERY
         self.assertEqual(self.failed({}), set())
         self.assertEqual(self.failed({"Продажи.Розница": "Продажи.Неверная.Розница", "Продажи.Розница.Касса": "Продажи.Касса"}), every, "верные Продажи и Склад рядом не выручают")
         self.assertEqual(self.failed({"Продажи.Розница.Касса": "Продажи.Касса"}), every)
         for o in ("Склады", "Контрагенты"):  # второй ответ называет верный корень
-            self.assertEqual(self.failed({}, root={(o, "Продажи.Розница"): "Закупки"}), every)
+            for root in ("Закупки", "Нет такой", ""):
+                self.assertEqual(self.failed({}, root={(o, "Продажи.Розница"): root}), every, (o, root))
+
+    def test_containing_checks_the_root(self) -> None:
+        """Состав подсистем у объекта: верное имя с чужим или пустым корнем не проходит, даже если рядом верные строки."""
+        target = "Report.АнализПродаж"
+        paths = [p for p, objects in checks.members() if target in objects]
+        self.assertIn("Закупки.Подсистема.Заявки", paths)
+
+        def passed(lines: list[str], total: int | None = None, head: str = "## Отчет.АнализПродаж") -> bool:
+            text = "\n".join([f"# Подсистемы, содержащие `{target}` ({len(paths) if total is None else total})", "", head, *lines, ""])
+
+            class Fake(Lab):
+                def call(self, stand: str, tool: str, args: dict, *_: object, **__: object) -> Answer:
+                    mine = tool == "analyze_subsystems" and args["object"] == target
+                    return Answer(stand, tool, args, {"kind": "ok" if mine else "refusal", "text": text if mine else "", "ms": 0}, [])
+
+            lab = Fake(mock.Mock(), [])
+            checks.objects(lab)
+            return next(c for c in lab.checks if c["id"] == "kind.Report.подсистемы")["status"] == "pass"
+
+        fine = {p: f"- {p} (корень: {p.split('.')[0]})" for p in paths}
+        self.assertTrue(passed(list(fine.values())))
+        for p in paths:
+            for line in (f"- {p} (корень: Склад)", f"- {p} (корень: )", f"- {p}"):
+                self.assertFalse(passed(list({**fine, p: line}.values())), line)
+            short = p.split(".")[-1]
+            self.assertTrue(passed(list({**fine, p: f"- {short} (корень: {p.split('.')[0]})"}.values())), "короткое имя версий до 1.30.1")
+        for line in ("- Склад (корень: )", "- (корень: Склад)", "- Склад", "  - Нет (корень: Нет)", "* Нет (корень: Нет)", "-Нет (корень: Нет)", "Нет (корень: Нет)", next(iter(fine.values()))):
+            self.assertFalse(passed([*fine.values(), line]), "лишняя строка: " + line)
+        self.assertFalse(passed(list(fine.values()), total=99), "число в заголовке")
+        self.assertFalse(passed(list(fine.values()), head="## Отчет.Нет"), "чужой объект")
+
+    def test_whole_lists_are_checked(self) -> None:
+        """Состав подсистем во всех действиях: выгрузка и база ошибаются одинаково, поэтому сверять их друг с другом мало."""
+        places: dict[str, list[str]] = {}
+        for path, objects in checks.members():
+            for o in objects:
+                places.setdefault(checks.m.ru_name(o), []).append(path)
+        outside = [o.ru for o in checks.m.OBJECTS if o.kind in checks.UNIVERSE and o.ru not in places]
+
+        def real(args: dict) -> str:
+            if args["action"] == "orphans":
+                return "\n".join([f"# Объекты вне подсистем ({len(outside)})", "", *(f"- {o}" for o in outside)])
+            if args["action"] == "containing":
+                rows = {o: p for o, p in places.items() if args["object"] in (o, o.split(".")[1])}
+                title, total = f"Подсистемы, содержащие `{args['object']}`", sum(map(len, rows.values()))
+            else:
+                rows = {o: p for o, p in places.items() if len({x.split(".")[0] for x in p} if args.get("cross_branch_only") else p) > 1}
+                title, total = "Объекты в нескольких подсистемах", len(rows)
+            return "\n".join([f"# {title} ({total})", "", *(line for o, p in rows.items() for line in (f"## {o}", *(f"- {x} (корень: {x.split('.')[0]})" for x in p), ""))])
+
+        def failed(spoil: Callable[[str], str]) -> set[str]:
+            class Fake(Lab):
+                def call(self, stand: str, tool: str, args: dict, *_: object, **__: object) -> Answer:
+                    return Answer(stand, tool, args, {"kind": "ok", "text": spoil(real(args)) if tool == "analyze_subsystems" else "", "ms": 0}, [])
+
+            lab = Fake(mock.Mock(), [])
+            checks.subsystems(lab)
+            return {c["id"].removeprefix("analyze_subsystems.") for c in lab.checks if c["status"] == "fail" and c["id"].startswith(("analyze_subsystems.", "parity."))}
+
+        self.assertEqual(failed(lambda t: t), set())
+        every = {"orphans", "intersections", "intersections.cross_branch", "containing.Контрагенты", "containing.Документ.Оплата", "containing.Хозрасчетный"}
+        for line in ("- Склад (корень: )", "- Нет (корень: Нет)", "* Справочник.Нет", "Справочник.Нет", "## Справочник.Нет"):
+            self.assertEqual(failed(lambda t: t.rstrip() + "\n" + line), every, "лишняя строка: " + line)
+        self.assertEqual(failed(lambda t: re.sub(r"^(# .*)\(\d+\)$", r"\1(99)", t, flags=re.M)), every, "число в заголовке")
+        self.assertEqual(failed(lambda t: re.sub(r"^(- .*)$", r"\1\n\1", t, flags=re.M)), every, "каждая строка дважды")
+        self.assertEqual(failed(lambda t: "\n".join(t.rstrip().split("\n")[:-1])), every, "последняя строка пропала")
+        for root in ("", "Нет такой", "Закупки"):
+            self.assertEqual(failed(lambda t: re.sub(r"\(корень: .*\)", f"(корень: {root})", t)), every - {"orphans"}, "корень: " + root)
+        self.assertEqual(failed(lambda t: re.sub(r"^## .*$", "## Справочник.Нет", t, flags=re.M)), every - {"orphans"}, "чужой объект")
+
+    def test_whole_forms_are_checked(self) -> None:
+        """Каждая форма, основная и названная по имени, сверяется со своим Form.xml строка за строкой."""
+        table = lambda head, rows: [f"| {' | '.join(head)} |", "|" + "---|" * len(head), *(f"| {' | '.join(x.replace('|', chr(92) + '|') for x in r)} |" for r in rows), ""]  # noqa: E731
+
+        def real(xml: str, name: str, last_action: bool, kinds: bool = False) -> str:
+            f = truth.form(xml)
+            rows = [r if len(r) == 4 else (*r, "") for r in f["элементы"]]
+            return "\n".join([f"# Форма: {name}", f"**Заголовок:** {f['заголовок']}", "", *table(("Имя", "Тип", "Заголовок", "Путь к данным"), rows), *(f"- {x}" for x in f["события"]),
+                              *(f"- {x}" + f" (callType: `{kind}`)" * bool(kinds and kind) for v in f["команды"].values() for x, kind in (v[-1:] if last_action else v)), "", *table(("Имя", "Типы", "Основной", "Колонки"), f["реквизиты"]),
+                              *([f"Списков: {len(f['списки'])}. Текст", "", *table(("Имя реквизита", "Произвольный запрос", "Основная таблица"), f["списки"])] if f["списки"] else [])])
+
+        forms = [(name or o.name, xml) for o in checks.m.OBJECTS for name, xml in o.forms.items()] + [("др_Форма", checks.m.FORM_EXT)]
+        self.assertGreater(len(forms), 9)
+        for name, xml in forms:
+            def gaps(spoil: Callable[[str], str] = str, last: bool = False, kinds: bool = False) -> list[str]:
+                a = Answer("dump", "get_form_structure", {}, {"kind": "ok", "text": spoil(real(xml, name, last, kinds)), "ms": 0}, [])
+                return truth.gaps(whole.form(a, xml), {"форма": name, **whole.expected(xml)})
+
+            self.assertEqual(gaps(), [], name)
+            self.assertEqual(gaps(last=True), [], "один обработчик команды ждёт отдельная проверка")
+            self.assertEqual(gaps(kinds=True), [], "вид обработчика назван")
+            row, mark = r"^(\| (?!Имя)\S.*\|)$", r"^(- .*)$"
+            for what, rx, new in (("каждая строка таблицы дважды", row, r"\1\n\1"), ("строки пропали", row + r"\n", ""), ("чужая строка", row, "| Нет | Нет | Нет | Нет |"), ("лишняя строка", row, r"\1\n| Нет | Нет | Нет | Нет |"),
+                                  ("каждый обработчик дважды", mark, r"\1\n\1"), ("обработчики пропали", mark + r"\n", ""), ("чужой обработчик", mark, "- **OnOpen** → Нет()"), ("другая форма", r"^# Форма: .*$", "# Форма: Нет"),
+                                  ("другой заголовок", r"^(\*\*Заголовок:\*\*) .*$", r"\1 Нет")):
+                self.assertTrue(gaps(lambda t: re.sub(rx, new, t, flags=re.M)), f"{name}: {what}")
+            if "Списков: 1" in real(xml, name, False):
+                self.assertTrue(gaps(lambda t: t.replace("Списков: 1", "Списков: 2")), name)
+        for old, new in (("`Before`", "`After`"), ("`After`", "``"), ("- **др_Печать** → др_ПечатьПосле (callType: `After`)", "- **др_Печать** → др_ПечатьПеред"),
+                         ("- **др_Печать** → др_ПечатьПеред", "- **др_Нет** → др_ПечатьПеред"), ("др_ПечатьПеред (", "др_Печать (")):
+            self.assertIn(old, real(xml, name, False, True))
+            self.assertTrue(gaps(lambda t: t.replace(old, new), kinds=True), f"{old} - {new}")
 
     def test_short_names_of_old_versions(self) -> None:
         self.assertEqual(self.failed({}, short=True), set())
-        self.assertEqual(self.failed({"Продажи.Розница.Касса": "Кассы"}, short=True), {"get_object_structure.dump", "metadata_summary.dump", "get_object_structure.live"})
+        self.assertEqual(self.failed({"Продажи.Розница.Касса": "Кассы"}, short=True), self.EVERY)
         self.assertEqual(checks.located("Администрирование", "Продажи"), "Продажи.Администрирование")
         self.assertEqual(checks.located("Администрирование", "Администрирование"), "Администрирование")
-        for name, root in (("Касса", "Склад"), ("Продажи.Касса", "Продажи"), ("Продажи.Розница", "Склад")):
+        for name, root in (("Касса", "Склад"), ("Продажи.Касса", "Продажи"), ("Продажи.Розница", "Склад"), ("Склад", ""), ("", "Склад"), ("", "")):
             self.assertIsNone(checks.located(name, root), (name, root))
 
 
@@ -551,10 +687,37 @@ class Network(unittest.TestCase):
             with self.subTest(exc), mock.patch("urllib.request.urlopen", side_effect=exc), mock.patch("time.sleep"):
                 self.assertRaises(release.Unavailable, release.fetch, "https://example.invalid/")
 
+    def test_list_of_checksums(self) -> None:
+        """Сборка без программ - это только ответ 404. Пришло что-то другое - сравнивать с более старым выпуском нельзя."""
+        name, sha = release.asset(), hashlib.sha256(b"program").hexdigest()
+        missing = urllib.error.HTTPError("", 404, "Not Found", Message(), io.BytesIO())
+        with mock.patch.object(release, "fetch", side_effect=missing):
+            self.assertEqual(release.checksums("1.0.0"), {})
+        missing.close()
+        for body in (f"{sha}  {name}\n", f"{sha} *{name}\r\n", f"{sha.upper()}  {name}", f"\ufeff{sha}  {name}\n", f"# суммы\n{sha}\t{name} \n"):
+            with self.subTest(body), mock.patch.object(release, "fetch", return_value=body.encode()):
+                self.assertEqual(release.checksums("1.0.0"), {name: sha})
+        for data in (b"", b"<!DOCTYPE html><title>Sign in</title>", b"\xff\xfe\x00", sha[:40].encode() + b"  " + name.encode()):
+            with self.subTest(data), mock.patch.object(release, "fetch", return_value=data):
+                self.assertRaisesRegex(release.Unavailable, "checksums.txt", release.checksums, "1.0.0")
+
     def test_wrong_checksum_is_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(release, "checksums", return_value={release.asset(): "0"}), mock.patch.object(release, "fetch", return_value=b"x"), mock.patch("builtins.print"):
             self.assertRaisesRegex(release.Unavailable, "SHA-256", release.get, "1.0.0", Path(tmp))
             self.assertEqual(list(Path(tmp).rglob("*")), [])
+
+    def test_cached_program_is_checked(self) -> None:
+        """Подменённая в кэше программа и программа без отметки о сверке скачиваются заново."""
+        name = release.asset()
+        good = {name: hashlib.sha256(b"program").hexdigest()}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(release, "checksums", return_value=good), mock.patch.object(release, "fetch", return_value=b"program") as fetch, \
+                mock.patch.object(release, "sources", return_value=None), mock.patch("builtins.print"):
+            binary, mark = Path(tmp) / "v1.0.0" / name, Path(tmp) / "v1.0.0" / f"{name}.sha256"
+            for downloads, spoil in ((1, lambda: None), (1, lambda: None), (2, lambda: binary.write_bytes(b"bad")), (3, mark.unlink), (4, lambda: mark.write_bytes(b"\xff\xfe")), (5, binary.unlink)):
+                if downloads > 1:
+                    spoil()
+                self.assertEqual(release.get("1.0.0", Path(tmp))[0].read_bytes(), b"program")
+                self.assertEqual(fetch.call_count, downloads)
 
     def test_cut_download_then_good_one(self) -> None:
         """Обрезанный файл не остаётся в кэше, и следующая попытка скачивает его заново."""

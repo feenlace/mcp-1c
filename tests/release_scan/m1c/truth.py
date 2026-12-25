@@ -1,0 +1,214 @@
+"""Эталонные ответы целиком. Они посчитаны по файлам выгрузки и данным поддельной 1С отдельным разбором,
+поэтому лишняя, повторная, потерянная или подменённая запись видна, даже когда число записей верное."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import xml.etree.ElementTree as ET
+from collections import Counter
+from typing import Any
+
+from . import model as m
+
+FILES = m.dump_files()
+EVENT_ROLES = ("Object", "RecordSet", "Manager")  # объекты, чьи события ловит подписка: cfg:CatalogObject.Имя
+
+
+# ─────────────────────────── разбор XML ──────────────────────────────────────
+
+def tag(e: ET.Element) -> str:
+    return e.tag.rsplit("}", 1)[-1]
+
+
+def node(path: str) -> ET.Element:
+    """Описание объекта из файла: <MetaDataObject><Catalog>…"""
+    return ET.fromstring(FILES[path].encode())[0]
+
+
+def part(e: ET.Element) -> tuple[str, dict[str, ET.Element], list[ET.Element]]:
+    """Имя, свойства и дочерние узлы объекта, реквизита или метода."""
+    inside = {tag(x): x for x in e}
+    props = {tag(p): p for p in inside["Properties"]}
+    return props["Name"].text or "", props, list(inside.get("ChildObjects", []))
+
+
+def types(e: ET.Element) -> list[str]:
+    return [t.text or "" for t in e if tag(t) in ("Type", "TypeSet")]
+
+
+def field(e: ET.Element) -> dict[str, Any]:
+    name, props, _ = part(e)
+    return {"name": name, "types": types(props["Type"])}
+
+
+def source(path: str) -> dict[str, str]:
+    return {"kind": "dump_xml", "path": path, "sha256": hashlib.sha256(FILES[path].encode()).hexdigest()}
+
+
+def page(rows: list[dict]) -> dict[str, Any]:
+    return {"status": "ok", "offset": 0, "limit": 50, "total": len(rows), "items": rows}
+
+
+# ─────────────────────────── metadata_summary ────────────────────────────────
+
+def summary(o: m.Obj) -> dict[str, Any]:
+    name, props, kids = part(node(o.path + ".xml"))
+    of = lambda t: [k for k in kids if tag(k) == t]  # noqa: E731
+    lists = {n: p for n, p in props.items() if len(p) and n not in ("Synonym", "Type")}
+    out = {
+        "selection": {"kind": "object", "object_type": o.kind, "name": o.name}, "name": name, "sources": [source(o.path + ".xml")],
+        "properties": [{"name": "Synonym.ru", "value": o.syn}] + [{"name": n, "value": p.text or ""} for n, p in props.items() if n != "Name" and not len(p)],
+        "attributes": [field(k) for k in of("Attribute")], "dimensions": [field(k) for k in of("Dimension")], "resources": [field(k) for k in of("Resource")],
+        "table_parts": [{"name": part(k)[0], "attributes": [field(x) for x in part(k)[2]]} for k in of("TabularSection")],
+        "values": [{"name": part(k)[0], "synonym": s} for k, (_, s) in zip(of("EnumValue"), o.values)],
+        "forms": [k.text for k in of("Form")], "templates": [k.text for k in of("Template")], "commands": [part(k)[0] for k in of("Command")],
+        "types": types(props["Type"]) if o.types else [],
+        "type_properties": {n: types(p) for n, p in lists.items() if types(p)},
+        "reference_lists": {n: [x.text for x in p] for n, p in lists.items() if not types(p) and not any(len(x) for x in p)},
+        "operations": [{"name": n, "procedure": p["ProcedureName"].text} for n, p, _ in map(part, of("Operation"))],
+        "url_templates": [{"name": n, "template": p["Template"].text, "methods": [{"name": x, "http_method": y["HTTPMethod"].text, "handler": y["Handler"].text} for x, y, _ in map(part, ks)]}
+                          for n, p, ks in map(part, of("URLTemplate"))],
+    }
+    if o.kind == "CommonAttribute":
+        out["common_content"] = page([{"metadata": n, "use": u} for n, u in m.COMMON_USE])
+    for rel, key, rows in (("Ext/Predefined.xml", "predefined", predefined), ("Ext/Content.xml", "exchange_content", exchange)):
+        if rel in o.extra:
+            out["sources"].append(source(f"{o.path}/{rel}"))
+            out[key] = page(rows(ET.fromstring(o.extra[rel].encode())))
+    out.setdefault("predefined", {"status": "missing"} if o.kind in ("ChartOfAccounts", "ChartOfCalculationTypes") else {})
+    return out
+
+
+def unshown(o: m.Obj, d: dict[str, Any]) -> list[str]:
+    """Части объекта, которых нет в разделах сводки, должны быть названы в предупреждениях: каждая один раз и ни одной лишней."""
+    kids = part(node(o.path + ".xml"))[2]
+    inner = [x for k in kids if tag(k) == "Operation" for x in part(k)[2]]
+    shown = {"Attribute", "Dimension", "Resource", "TabularSection", "EnumValue", "Form", "Template", "Command", "Operation", "URLTemplate"}
+    # Имя части в самой сводке заменяет предупреждение
+    hidden = {tag(k) for k in kids + inner if tag(k) not in shown and f'"{k.text or part(k)[0]}"' not in json.dumps(d, ensure_ascii=False)}
+    named = [w.split()[-1] for w in d.get("warnings") or []]
+    return [] if sorted(named) == sorted(hidden) else [f"предупреждения: {named} вместо {sorted(hidden)}"]
+
+
+def predefined(e: ET.Element, parent: str = "") -> list[dict]:
+    out = []
+    for x in e:
+        p = {tag(y): y for y in x}
+        row = {"name": p["Name"].text, "code": p["Code"].text, "description": p["Description"].text, "is_folder": p["IsFolder"].text == "true", "parent": parent or None,
+               "types": types(p["Type"]) if "Type" in p else []}
+        out += [row, *predefined(p.get("ChildItems", []), row["name"])]
+    return out
+
+
+def exchange(e: ET.Element) -> list[dict]:
+    return [{"metadata": x[0].text, "auto_record": x[1].text} for x in e]
+
+
+def configuration() -> dict[str, Any]:
+    counts = Counter(tag(k) for k in part(node("Configuration.xml"))[2])
+    return {"selection": {"kind": "configuration"}, "name": m.CONFIG["name"], "version": m.CONFIG["version"], "vendor": m.CONFIG["vendor"], "object_counts": dict(counts),
+            "sources": [source("Configuration.xml")]}
+
+
+def subsystem(path: list[str]) -> dict[str, Any]:
+    file = "Subsystems/" + "/Subsystems/".join(path) + ".xml"
+    name, props, kids = part(node(file))
+    ru = "Подсистема." + ".".join(path)
+    return {"name": name, "content": sorted(m.ru_name(x.text or "") for x in props["Content"]),
+                 "children": sorted(f"{ru}.{k.text}" for k in kids), "sources": [source(file)]}
+
+
+# ─────────────────────────── подписки ─────────────────────────────────────────
+
+def subscriptions(o: m.Obj) -> dict[str, Any]:
+    mine = {f"cfg:{o.kind}{r}.{o.name}" for r in EVENT_ROLES}
+    whole = {f"cfg:{o.kind}{r}" for r in EVENT_ROLES}
+    rows, defined = [], {}
+    for s in (x for x in m.OBJECTS if x.kind == "EventSubscription"):
+        name, props, _ = part(node(s.path + ".xml"))
+        found = []
+        for t in types(props["Source"]):
+            through = [x for x in m.BY_NAME["DefinedType", t.split(".")[1]].types if x in mine | whole] if t.startswith("cfg:DefinedType.") else []
+            if through:
+                defined[t] = through
+            found += [([t, x], x in whole) for x in through] or [([t], t in whole)] * (t in mine | whole)
+        if found:
+            handler = props["Handler"].text or ""
+            rows.append({"name": name, "event": props["Event"].text, "handler": handler, "common_module": handler.split(".")[1], "procedure": handler.split(".")[2],
+                         "source": source(s.path + ".xml"), "matches": [{"kind": "type_set" if w else "direct", "path": p} for p, w in found]})
+    out = {"selection": {"name": o.name, "object_type": o.kind}, "sources": [source("Configuration.xml"), source(o.path + ".xml")], "complete": True, "count": len(rows),
+           "subscriptions": sorted(rows, key=lambda r: r["name"])}
+    return out | ({"defined_type_sources": defined} if defined else {})
+
+
+# ─────────────────────────── формы ───────────────────────────────────────
+
+ELEMENTS = {"UsualGroup": "ОбычнаяГруппа", "Pages": "Страницы", "Page": "Страница", "Table": "ТаблицаФормы", "InputField": "ПолеВвода", "CheckBoxField": "ПолеФлажка",
+            "LabelField": "ПолеНадписи", "Button": "Кнопка", "LabelDecoration": "Надпись"}
+
+
+def form(xml: str) -> dict[str, Any]:
+    """Состав формы по её Form.xml: таблицы и списки ответа в порядке файла."""
+    root = {tag(x): x for x in ET.fromstring(xml.encode())}
+    title = lambda e: next((c.text or "" for t in e if tag(t) == "Title" for c in t.iter() if tag(c) == "content"), "")  # noqa: E731
+    one = lambda e, name: next((x.text or "" for x in e.iter() if tag(x) == name), "")  # noqa: E731
+    out: dict[str, Any] = {"заголовок": title(root.values()), "элементы": [], "реквизиты": [], "списки": []}
+    events, commands = [], {}
+
+    def walk(e: ET.Element) -> None:
+        for x in e:
+            if tag(x) not in ELEMENTS:
+                continue
+            inside = {tag(y): y for y in x}
+            row = (x.get("name"), ELEMENTS[tag(x)], title(x), inside["DataPath"].text if "DataPath" in inside else "")
+            out["элементы"].append(row[:3] if tag(x) == "Button" else row)  # путь кнопки ждёт отдельная проверка
+            events.extend(f"**{x.get('name')}** (`{y.get('name')}`) → {y.text}()" for y in inside.get("Events", []))
+            walk(inside.get("ChildItems", []))
+    walk(root["ChildItems"])
+    for x in root.get("Commands", []):
+        commands[x.get("name")] = [(f"**{x.get('name')}** → {y.text}", y.get("callType", "")) for y in x if tag(y) == "Action"]
+    for x in root["Attributes"]:
+        kinds = next(types(y) for y in x if tag(y) == "Type")
+        out["реквизиты"].append((x.get("name"), ", ".join(kinds), "да" if one(x, "MainAttribute") == "true" else "нет", ", ".join(y.get("name") for y in x.iter() if tag(y) == "Column")))
+        if "cfg:DynamicList" in kinds:
+            out["списки"].append((f"`{x.get('name')}`", "да" if one(x, "ManualQuery") == "true" else "нет", f"`{one(x, 'MainTable')}`"))
+    return {**out, "события": events + [f"**{y.get('name')}** → {y.text}()" for y in root.get("Events", [])], "команды": commands}
+
+
+def main_form(o: m.Obj) -> str:
+    """Форма, которую сервер выбирает сам: основная из свойств объекта, иначе единственная."""
+    named = re.search(r"<Default(?:Object)?Form>[\w.]+\.(\w+)</", o.props)
+    return named[1] if named else next(iter(o.forms)) or o.name
+
+
+# ─────────────────────────── сравнение ────────────────────────────────────────
+
+def gaps(got: Any, want: Any, at: str = "") -> list[str]:
+    """Чем ответ отличается от эталона. Пустой раздел сервер не показывает. Новое поле записи расхождением
+    не считается: ответ могли дополнить, и это видно в сравнении версий."""
+    if want in ([], {}, None) and got in ([], {}, None):
+        return []
+    if isinstance(got, dict) and isinstance(want, dict):
+        return [x for k, v in want.items() for x in gaps(got.get(k), v, f"{at}.{k}".strip("."))]
+    if isinstance(got, list) and isinstance(want, list) and len(got) == len(want):
+        return [x for i, (a, b) in enumerate(zip(got, want)) for x in gaps(a, b, f"{at}[{i}]")]
+    return [] if type(got) is type(want) and got == want else [f"{at}: {got!r} вместо {want!r}"]
+
+
+def tables(text: str) -> list[list[tuple[str, ...]]]:
+    """Все таблицы ответа без строки разделителя. Черта внутри ячейки экранирована и столбцы не сдвигает."""
+    out: list[list[tuple[str, ...]]] = []
+    for block in re.findall(r"(?:^\|.*\|[ ]*(?:\n|\Z))+", text, re.M):
+        rows = [tuple(c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", r.strip()[1:-1])) for r in block.splitlines()]
+        out.append([r for r in rows if not all(re.fullmatch(r":?-+:?", c) for c in r)])
+    return out
+
+
+def columns(table: list[tuple[str, ...]], *names: str) -> list[tuple[str, ...]]:
+    """Строки таблицы без заголовка, только названные столбцы: новый столбец расхождением не считается."""
+    if lost := [n for n in names if n not in table[0]]:
+        return [("нет столбцов", *lost)]
+    at = [table[0].index(n) for n in names]
+    return [tuple(r[i] for i in at) for r in table[1:]]

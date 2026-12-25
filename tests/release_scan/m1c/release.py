@@ -51,12 +51,17 @@ def versions() -> list[str]:
 
 
 def checksums(version: str) -> dict[str, str]:
-    """{имя файла: SHA-256}. Пусто, если к метке не приложены программы."""
+    """{имя файла: SHA-256}. Пусто, если к метке не приложены программы: GitHub отвечает 404. Файл без сумм значит,
+    что пришло не то, и более старый выпуск вместо этого брать нельзя."""
+    url = f"{REPO}/releases/download/v{version}/checksums.txt"
     try:
-        text = fetch(f"{REPO}/releases/download/v{version}/checksums.txt").decode()
+        text = fetch(url).decode("utf-8", "replace")
     except urllib.error.HTTPError:  # 404
         return {}
-    return {n: h for h, n in re.findall(r"^([0-9a-f]{64})\s+\*?(\S+)$", text, re.M)}
+    sums = {n: h.lower() for h, n in re.findall(r"^\ufeff?([0-9a-fA-F]{64})[ \t]+\*?(\S+)[ \t\r]*$", text, re.M)}
+    if not sums:
+        raise Unavailable(f"В {url} нет ни одной суммы SHA-256.")
+    return sums
 
 
 def published(below: str | None = None) -> str:
@@ -89,11 +94,11 @@ def unpack(blob: bytes, dest: Path) -> None:
 
 
 def get(version: str, cache: Path) -> tuple[Path, Path | None]:
-    """(программа, папка исходников) версии; второй раз берётся из cache."""
+    """(программа, папка исходников) версии; второй раз берётся из cache, если это та же сверенная программа."""
     base = cache / f"v{version}"
     name = asset()
-    binary = base / name
-    if not binary.is_file():
+    binary, mark = base / name, base / f"{name}.sha256"
+    if not (binary.is_file() and mark.is_file() and mark.read_bytes() == hashlib.sha256(binary.read_bytes()).hexdigest().encode()):
         want = checksums(version).get(name)
         if not want:
             raise Unavailable(f"К выпуску v{version} не приложен {name}. Выберите другую версию или соберите программу сами (--binary, --source).")
@@ -108,6 +113,7 @@ def get(version: str, cache: Path) -> tuple[Path, Path | None]:
         if os.name != "nt":
             part.chmod(part.stat().st_mode | stat.S_IXUSR)
         part.replace(binary)  # недописанный файл из прерванного прогона не должен попасть в кэш
+        mark.write_text(want, encoding="utf-8")
     try:
         return binary, sources(version, base / "src")
     except Unavailable as exc:  # исходники нужны только карте, ответы сравнить можно и без них

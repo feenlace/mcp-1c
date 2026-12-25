@@ -204,6 +204,12 @@ def ready(sv: Server, seconds: float = 20) -> bool:
     return False
 
 
+def found(r: dict[str, Any]) -> int:
+    """Сколько строк нашёл поиск; -1, если не ответил. Удачный ответ, в котором ничего нет, исправным поиском не считается."""
+    n = re.search(r"с совпадениями: (\d+)", r["text"]) if r["kind"] == "ok" else None
+    return int(n[1]) if n else -1
+
+
 def snapshot(sv: Server) -> str:
     out = []
     for args in ({"query": ".", "mode": "regex", "limit": 500}, {"query": "Процедура", "limit": 500}, {"query": "Сообщить", "limit": 500}, {"query": "ОкруглитьСумму", "mode": "exact"}):
@@ -226,7 +232,7 @@ def incremental(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
                 else:
                     write(root, {rel: text})
             r = sv.call("reload_dump", {})
-            got = {q: int((re.search(r"с совпадениями: (\d+)", sv.call("search_code", {"query": q, "mode": "exact"})["text"]) or [0, -1])[1]) for q in want}
+            got = {q: found(sv.call("search_code", {"query": q, "mode": "exact"})) for q in want}
             lab.add(f"incremental.{n + 1}", f"После правки: {title}", r["kind"] == "ok" and got == want, tool="reload_dump", area="index", sev="crit", cause="index-stale", call={"tool": "reload_dump", "args": {}},
                     expected=f"число строк {want}", actual=f"{got}\n{r['text'][:500]}", table=T)
         after = snapshot(sv)
@@ -247,8 +253,10 @@ def incremental(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
 def damaged_cache(lab: Lab, binary: Path, args: Any, ws: Path, root: Path) -> None:
     """Файлы кэша обрезаются, как после сбоя питания. От раскладки страниц зависит, что именно случится, поэтому попыток несколько."""
     good = ws / "inc" / "cache_good"
+    query = {"query": "ОкруглитьСумму", "mode": "exact"}
     with lab.server(binary, args(dump=root), good) as sv:
         ready(sv)
+        want = found(sv.call("search_code", query))
     crashed, silent = "", ""
     cuts = [("root.bolt", n) for n in (32768, 36864, 40960, 20000)] * 2 + [(".zap", 0.5), (".zap", 0.9), ("manifest.json", 0.5)]
     for n, (name, size) in enumerate(cuts):
@@ -262,18 +270,18 @@ def damaged_cache(lab: Lab, binary: Path, args: Any, ws: Path, root: Path) -> No
                 p.write_bytes(data[: size if isinstance(size, int) else int(len(data) * size)])
         with Server(binary, args(dump=root), cache) as sv:
             ready(sv, 2)
-            a = sv.call("search_code", {"query": "ОкруглитьСумму", "mode": "exact"})
+            a = sv.call("search_code", query)
             r = sv.call("metadata_summary", {"kind": "configuration"})
             what = f"{name} обрезан до {size if isinstance(size, int) else f'{size:.0%}'}"
             if not sv.alive or r["kind"] == "dead":
                 crashed = crashed or f"{what}: сервер завершился, код {sv.proc.poll()}\n" + (cache / "stderr.txt").read_text(encoding="utf-8", errors="replace")[:500]
-            elif a["kind"] != "ok" and "--reindex" not in a["text"]:
-                silent = silent or f"{what}:\n{a['text'][:500]}"
+            elif found(a) != want if a["kind"] == "ok" else "--reindex" not in a["text"]:
+                silent = silent or f"{what}, целый кэш даёт строк: {want}\n{a['text'][:500]}"
         shutil.rmtree(cache, ignore_errors=True)
     lab.add("cache.crash", "Обрезанный root.bolt не роняет сервер", not crashed, crash=bool(crashed), tool="search_code", area="index", sev="crit", cause="cache-crash", call={"tool": "metadata_summary", "args": {"kind": "configuration"}},
             expected="сервер жив, инструменты без индекса отвечают", actual=crashed, table=T, at="dump/generation.go:761")
     lab.add("cache.broken", "Повреждённый кэш: сказано, что делать", not silent, tool="search_code", area="index", sev="major", cause="cache-broken", call={"tool": "search_code", "args": {"query": "ОкруглитьСумму", "mode": "exact"}},
-            expected="поиск работает либо отказ советует запустить сервер с --reindex", actual=silent, table=T, at="dump/generation.go:762")
+            expected="поиск находит то же, что с целым кэшем, либо отказ советует запустить сервер с --reindex", actual=silent, table=T, at="dump/generation.go:762")
 
 
 def first_diff(a: str, b: str) -> str:
@@ -285,23 +293,26 @@ def first_diff(a: str, b: str) -> str:
 def startup_edit(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
     """Файл меняют, пока индекс строится впервые: поиск должен стать доступен через несколько секунд."""
     body = m.M_ORDERS * 6
-    root = write(ws / "edit" / "dump", {**m.dump_files(), **{f"CommonModules/Мод{i}/Ext/Module.bsl": body for i in range(400)}})
+    root = write(ws / "edit" / "dump", {**m.dump_files(), **{f"CommonModules/Мод{i}/Ext/Module.bsl": body for i in range(100)}})
+    query = {"query": "ОкруглитьСумму", "mode": "exact"}
+
+    def wait(sv: Any, limit: float, want: int = 0) -> tuple[bool, float, dict]:
+        """Ждёт, пока поиск найдёт столько же строк, сколько без правок."""
+        t = time.monotonic()
+        while (n := found(r := sv.call("search_code", query))) < max(want, 1) and time.monotonic() - t < limit:
+            time.sleep(0.2)
+        return n == want, time.monotonic() - t, r
+    with lab.server(binary, args(dump=root), ws / "edit" / "calm") as sv:
+        _, calm, r = wait(sv, 30)  # сколько первая сборка длится на этой машине без правок
     with lab.server(binary, args(dump=root), ws / "edit" / "cache") as sv:
         t = time.monotonic()
-        while time.monotonic() - t < 1.2:  # правки идут, пока строится индекс
+        while time.monotonic() - t < calm:  # столько длится сборка: хотя бы одна правка в неё попадёт, а вторая сборка пройдёт спокойно
             write(root, {M: m.M_COMMON + f"\n// правка во время запуска {time.monotonic()}\n"})
             time.sleep(0.02)
-        up, r = False, {}
-        while time.monotonic() - t < 11:
-            r = sv.call("search_code", {"query": "ОкруглитьСумму", "mode": "exact"})
-            if r["kind"] == "ok":
-                up = True
-                break
-            time.sleep(0.3)
-        spent = time.monotonic() - t
+        up, spent, r = wait(sv, 40, found(r))  # с последним вызовом, а он ждёт до 10 с, меньше минуты: через минуту поиск включился бы и при ошибке
         re_dump = sv.call("reload_dump", {})
     lab.add("startup.edit", "Правка файла во время первой сборки не отключает поиск", up, tool="search_code", area="index", sev="crit", cause="startup-stall", call={"tool": "search_code", "args": {"query": "ОкруглитьСумму", "mode": "exact"}},
-            expected="поиск отвечает через несколько секунд, как обещает сообщение", actual=f"через {spent:.0f} с после запуска: {r.get('text', '')[:400]}\nreload_dump: {re_dump['text'][:300]}", table=T, at="dump/open_index.go:150")
+            expected="поиск через несколько секунд, как обещает сообщение, находит столько же строк, сколько без правок", actual=f"через {spent:.0f} с после последней правки: {r.get('text', '')[:400]}\nreload_dump: {re_dump['text'][:300]}", table=T, at="dump/open_index.go:150")
 
 
 # ─────────────────────────── раскладки папок ────────────────────────────────

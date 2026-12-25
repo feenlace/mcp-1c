@@ -109,6 +109,7 @@ class Lab:
         self.locks: dict[str, threading.Lock] = {}
         self.lock = threading.Lock()
         self.fallen: list[str] = []
+        self.refused: list[str] = []  # сверки ответа, на месте которого пришёл отказ
 
     @contextmanager
     def server(self, binary: Path, args: list[str], cache: Path) -> Iterator[Server]:

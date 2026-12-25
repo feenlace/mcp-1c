@@ -7,7 +7,7 @@
   {"url": "https://github.com/feenlace/mcp-1c/issues/141", "title": "Подсказки ведут к инструментам, которые без базы отказывают", "checks": ["prompts.*.offline"]},
   {"url": "https://github.com/feenlace/mcp-1c/issues/142", "title": "Состав большой подсистемы отдаётся целиком", "checks": ["*.subsystem.paging.*"]},
   {"url": "https://github.com/feenlace/mcp-1c/issues/143", "title": "metadata_summary не подсказывает объект по синониму", "checks": ["metadata_summary.name.synonym"]},
-  {"url": "https://github.com/feenlace/mcp-1c/issues/150", "title": "Имя подсистемы из analyze_subsystems не принимают другие инструменты", "checks": ["names.subsystem.get_object_structure.*", "names.subsystem.metadata_summary.*", "names.subsystem.full.*", "names.subsystem.like_kind.*"]},
+  {"url": "https://github.com/feenlace/mcp-1c/issues/150", "title": "Имя подсистемы из analyze_subsystems не принимают другие инструменты", "checks": ["names.subsystem.get_object_structure.*", "names.subsystem.metadata_summary.*", "names.subsystem.full.*", "names.subsystem.like_kind.*", "metadata_summary.whole.subsystem.*"]},
   {"url": "https://github.com/feenlace/mcp-1c/issues/151", "title": "Правка файла во время первой сборки индекса отключает поиск на минуту", "causes": ["startup-stall"]},
   {"url": "https://github.com/feenlace/mcp-1c/issues/152", "title": "Обрезанный файл индекса завершает весь сервер", "causes": ["cache-crash", "cache-broken"]},
   {"url": "https://github.com/feenlace/mcp-1c/issues/154", "title": "Имена параметров и объектов: опечатка или другая запись", "causes": ["extra-param-silent", "arguments-missing", "url-escape", "kind-name", "name-with-kind"]},

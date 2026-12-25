@@ -28,7 +28,7 @@ from pathlib import Path
 if sys.version_info < (3, 9):
     sys.exit("Нужен Python 3.9 или новее.")
 
-from m1c import checks, index_checks, release, report, selftest, stands, static_go
+from m1c import checks, index_checks, release, report, selftest, stands, static_go, sweep
 from m1c.fake1c import Fake1C
 from m1c.lab import Lab
 from m1c.server import Server
@@ -73,6 +73,7 @@ def scan(binary: Path, source: Path | None, version: str, keep: bool) -> dict:
             checks.run(lab)
             for step in (index_checks.modules, index_checks.differential, index_checks.methods, index_checks.display):
                 checks.guard(lab, step)
+            checks.guard(lab, sweep.run)
             checks.guard(lab, selftest.run, binary, args, ws)
             if source:
                 checks.guard(lab, lambda _: static.update(static_go.run(lab, source)), area="source")
@@ -188,8 +189,8 @@ def main() -> int:
             gaps.append(f"Сравнить не с чем, новые сбои не отличить от прежних. Всего не прошло проверок: {failed}. {exc}")
     diff = report.compare(rep, base) if base else None
     down, broken = stops(rep, base, diff, accept)
-    if down or broken:
-        print(f"Не прошло то, что проходило раньше: {len(down) + len(broken)}. Проверяю ещё раз, чтобы отсеять случайность.", flush=True)
+    if down or broken or report.cut(rep):
+        print(f"Не прошло то, что проходило раньше: {len(down) + len(broken)}." if down or broken else f"Сравнение неполное: {'; '.join(report.cut(rep))}.", "Проверяю ещё раз, чтобы отсеять случайность.", flush=True)
         again = scan(binary, source, version, args.keep)
         down_again = stops(again, base, None, accept)[0]
         if down and not down_again:
@@ -202,10 +203,11 @@ def main() -> int:
         down, broken = stops(rep, base, diff, accept)
     # Разбор исходников нужен карте, на ответы сервера он не влияет: о его сбоях и находках только сообщаем.
     broken_map = [c for c in rep["checks"] if c["cause"] == "scanner-crash" and c["area"] == "source" and c["status"] == "fail"]
-    gaps += [f"{c['title']}. {c['actual']}" for c in rep["checks"] if c["cause"] in ("scanner", "scanner-crash") and c["status"] == "fail" and c not in broken_map]
+    gaps += [("Не прошла самопроверка сканера: " if report.blind(c) else "") + f"{c['title']}. {c['actual']}"
+             for c in rep["checks"] if (report.blind(c) or c["cause"] == "scanner-crash") and c["status"] == "fail" and c not in broken_map]
     notes = [f"карта неполная, разбор исходников сломался. {c['actual']}" for c in broken_map]
     by = {c["id"]: c for c in rep["checks"]}
-    notes += [f"исходный код: {by[i]['title']}. {by[i].get('actual', '')}"[:300] for i in (diff["regressed"] if diff else []) if by[i]["area"] == "source" and by[i] not in broken_map and by[i]["cause"] != "scanner"]
+    notes += [f"исходный код: {by[i]['title']}. {by[i].get('actual', '')}"[:300] for i in (diff["regressed"] if diff else []) if by[i]["area"] == "source" and by[i] not in broken_map]
     if base and report.cut(base):
         gaps.append(f"Отчёт прошлой версии {base['version']} неполный, сравнению с ним верить нельзя. Не прошло: {'; '.join(report.cut(base))}")
     rep.update(gaps=gaps, notes=notes)

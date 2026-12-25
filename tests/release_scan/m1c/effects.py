@@ -129,7 +129,7 @@ EFFECTS: list[P] = [
 
     P("execute_query", "query", "live", {}, "  ВЫБРАТЬ 1 КАК Поле СТРОК_3 ", lambda a, b: a.body["query"] == "ВЫБРАТЬ 1 КАК Поле СТРОК_3" and "показано строк: 3" in a.text, "текст дошёл до 1С, показаны 3 строки", "crit"),
     P("execute_query", "limit", "live", {"query": Q + " СТРОК_150"}, 7, lambda a, b: a.body["limit"] == 7 and "показано строк: 7" in a.text and "усечён" in a.text and "показано строк: 100" in b.text, "7 строк и пометка об усечении; без limit — 100", "crit"),
-    P("execute_query", "parameters", "live", {"query": Q}, {"Дата": "2026-01-01", "Число": 9007199254740993, "Склад": REF}, lambda a, b: a.body["parameters"] == {"Дата": "2026-01-01", "Число": 9007199254740993, "Склад": REF}, "параметры дошли до 1С без изменений", "crit"),
+    P("execute_query", "parameters", "live", {"query": Q}, {"Дата": "2026-01-01", "Число": 9007199254740993, "Склад": REF}, lambda a, b: a.ok and a.body["parameters"] == {"Дата": "2026-01-01", "Число": 9007199254740993, "Склад": REF}, "параметры дошли до 1С без изменений", "crit"),
     P("execute_query", "include_references", "live", {"query": Q}, True, lambda a, b: a.body.get("include_references") is True and a.data[0]["reference"] == REF and "```json" not in b.text, "к таблице добавлен список ссылок"),
 
     P("find_event_subscriptions", "name", "dump", {}, "ЦеныНоменклатуры", lambda a, b: names(a.data["subscriptions"]) == ["ПередЗаписьюЦен"] and a.data["complete"] is True, "одна подписка: ПередЗаписьюЦен", "crit"),

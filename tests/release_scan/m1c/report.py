@@ -22,7 +22,12 @@ SERVER = ("server.start", "server.alive")
 
 def cut(rep: dict[str, Any]) -> list[str]:
     """Почему отчёт неполный: упал сервер, сломалась проверка или не прошла самопроверка сканера. Такому отчёту верить нельзя."""
-    return [c["title"] for c in rep["checks"] if c["status"] == "fail" and (c["id"] in SERVER or c["cause"] == "scanner" or c["cause"] == "scanner-crash" and c["area"] != "source")]
+    return [c["title"] for c in rep["checks"] if c["status"] == "fail" and (c["id"] in SERVER or blind(c) or c["cause"] == "scanner-crash" and c["area"] != "source")]
+
+
+def blind(c: dict[str, Any]) -> bool:
+    """Самопроверка сканера. Её сбой значит, что проверено не всё, а в самой программе ничего не отвалилось."""
+    return c["cause"] == "scanner"
 
 
 def build(lab: Lab, static: dict[str, Any], ws: Path, version: str, version_line: str, seconds: float) -> dict[str, Any]:
@@ -38,7 +43,7 @@ def build(lab: Lab, static: dict[str, Any], ws: Path, version: str, version_line
             "date": datetime.datetime.now().astimezone().isoformat(timespec="minutes"), "seconds": round(seconds, 1), "calls": len(lab.calls),
             "schema": {n: {"description": t.get("description") or "", "params": {p: {"type": kind(s), "description": s.get("description") or "", "enum": enum(s)} for p, s in lab.params(n).items()},
                            "required": lab.required(n)} for n, t in sorted(lab.schema.items())},
-            "static": static, "checks": sorted(lab.checks, key=lambda c: c["id"]), "answers": lab.snap}
+            "static": static, "checks": sorted(lab.checks, key=lambda c: c["id"]), "answers": lab.snap, "refused": lab.refused}
 
 
 def default_at(c: dict[str, Any], static: dict[str, Any]) -> str | None:
@@ -178,9 +183,9 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     a, b = {c["id"]: c for c in old["checks"]}, {c["id"]: c for c in new["checks"]}
     failed = lambda c: c and c["status"] == "fail"  # noqa: E731
     out: dict[str, Any] = {"old": old["version"], "new": new["version"],
-                           "regressed": [i for i, c in b.items() if failed(c) and i in a and a[i]["status"] == "pass"],
-                           "appeared": [i for i, c in b.items() if failed(c) and i not in a],
-                           "fixed": [i for i, c in a.items() if failed(c) and i in b and b[i]["status"] == "pass" and not b[i].get("flaky")]}
+                           "regressed": [i for i, c in b.items() if failed(c) and not blind(c) and i in a and a[i]["status"] == "pass"],
+                           "appeared": [i for i, c in b.items() if failed(c) and not blind(c) and i not in a],
+                           "fixed": [i for i, c in a.items() if failed(c) and not blind(c) and i in b and b[i]["status"] == "pass" and not b[i].get("flaky")]}
     schema = changes(old["schema"], new["schema"])
 
     # Без инструмента или параметра, а также с новым обязательным параметром часть проверок не выполнить.
@@ -189,8 +194,10 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     changed = {(s["tool"], s["param"]) for s in schema if s["bad"] and "param" in s}
     eased = {f"{t}.{p}.required" for t, x in old["schema"].items() if t in new["schema"] for p in x["required"] if p not in new["schema"][t]["required"]}
     eased |= {f"{s['tool']}.{s['param']}.enum" for s in schema if s["what"] == "изменилось: список значений" and not s["new"]}
+    # Часть вызовов собрана из имён в прошлых ответах, поэтому сверка «every» может исчезнуть вместе с вызовом. Другое дело,
+    # когда вызов остался, а вместо ответа пришёл отказ.
     vanished = [{k: c.get(k) for k in ("id", "title", "tool", "table")} for i, c in a.items()
-                if c["status"] == "pass" and c["area"] != "source" and (i not in b or b[i]["status"] == "skip") and i not in eased and c.get("tool") not in whole and (c.get("tool"), c.get("param")) not in changed]
+                if c["status"] == "pass" and c["area"] != "source" and (b[i]["status"] == "skip" if i in b else ".every." not in i or i in new.get("refused", ())) and i not in eased and c.get("tool") not in whole and (c.get("tool"), c.get("param")) not in changed]
     answers = []
     for key in sorted(set(old["answers"]) & set(new["answers"])):
         x, y = old["answers"][key], new["answers"][key]

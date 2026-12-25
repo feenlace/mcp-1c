@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import model as m
+from . import model as m, truth, whole
 from .effects import BASE, DOC, EFFECTS, HELP, HELP2, Q, form_name, hits, names, sha, total
-from .fake1c import FAULTS, OBJECT_KINDS, REF, UNIVERSE, forest
+from .fake1c import FAULTS, OBJECT_KINDS, REF, UNIVERSE, forest, storage
 from .lab import Answer, Lab
 
 BOGUS = "НетТакогоИмени"
@@ -29,7 +29,7 @@ def run(lab: Lab) -> None:
     for tool in sorted(lab.schema):
         if tool in BASE:
             guard(lab, negative, tool)
-    for step in (effects, objects, offline, subsystems, portable, forms, queries, details, faults, local_files, help_pages, promises, escapes, language):
+    for step in (effects, objects, offline, subsystems, portable, forms, queries, details, faults, local_files, help_pages, promises, escapes, language, whole.run):
         guard(lab, step)
 
 
@@ -59,6 +59,12 @@ def same(a: Answer, b: Answer) -> bool:
     return a.kind == b.kind and a.norm() == b.norm()
 
 
+def english(a: Answer) -> bool:
+    """В причине отказа нет русских слов. Имена в кавычках не считаются."""
+    r = re.sub(r"[\"`'«].*?[\"`'»]", "", re.sub(r"^-?\d+: ", "", a.reason))
+    return bool(r.strip()) and not re.search(r"[а-яё]{3}", r.replace("аргументы разобрать не удалось", ""), re.I)
+
+
 def negative(lab: Lab, tool: str) -> None:
     stand, args = BASE[tool]
     b = lab.call(stand, tool, args)
@@ -71,6 +77,8 @@ def negative(lab: Lab, tool: str) -> None:
         a = lab.call(stand, tool, {**args, **fresh, "проба_параметр": 1})
         lab.add(f"{tool}.unknown_param", "О лишнем параметре сказано", "проба_параметр" in a.text, tool=tool, area="param", cause="extra-param-silent", call=a,
                 expected="ошибка или предупреждение, где назван проба_параметр", actual="Ответ такой же, как без лишнего параметра:\n" + a.short(500) if same(a, b) else "")
+        lab.add(f"{tool}.unknown_param.language", "Отказ из-за лишнего параметра написан по-русски", "проба_параметр" in a.text and not english(a), tool=tool, area="param", cause="error-language", sev="minor", call=a,
+                expected="русский текст, где назван проба_параметр")
     required = lab.required(tool)
     if not required and tool != "search_code":  # у search_code обязательность зависит от mode
         a = lab.call(stand, tool, None)
@@ -127,8 +135,8 @@ def objects(lab: Lab) -> None:
         o = next((x for x in m.OBJECTS if x.kind == k.en), None)
         if o is None:
             continue
-        add = lambda what, tool, ok, a, exp, cause="answer-wrong", sev="major", param=None: lab.add(  # noqa: E731
-            f"kind.{k.en}.{what}", f"{k.ru}: {what}", ok, tool=tool, param=param, sev=sev, cause=cause, call=a, expected=exp, lang=k.ru)
+        add = lambda what, tool, ok, a, exp, cause="answer-wrong", sev="major", param=None, actual="": lab.add(  # noqa: E731
+            f"kind.{k.en}.{what}", f"{k.ru}: {what}", ok, tool=tool, param=param, sev=sev, cause=cause, call=a, expected=exp, actual=actual, lang=k.ru)
         # сводка из выгрузки
         a = lab.call("dump", "metadata_summary", {"kind": "object", "object_type": k.en, "name": o.name}, keep=True)
         d = a.data or {}
@@ -136,13 +144,19 @@ def objects(lab: Lab) -> None:
                 "values": [x[0] for x in o.values], "table_parts": [x[0] for x in o.tabs]}
         ok = a.ok and all(names(d.get(key) or []) == v for key, v in want.items()) and (d.get("forms") or []) == [f for f in o.forms if f] and (d.get("types") or []) == o.types
         add("сводка", "metadata_summary", ok, a, f"состав {o.ru}: " + ", ".join(f"{key} {v}" for key, v in want.items() if v))
+        diff = truth.gaps(d, truth.summary(o)) + truth.unshown(o, d) if a.ok else [a.short()]
+        add("сводка целиком", "metadata_summary", not diff, a, "каждый раздел совпадает с файлом объекта: имена, типы, значения свойств, порядок и число записей", actual="; ".join(diff[:4]))
         # части, которые сервер не показал: имя обязано быть хотя бы в предупреждении
         hidden = [n for t, n in re.findall(r"<(AccountingFlag|ExtDimensionAccountingFlag|AddressingAttribute|Column|IntegrationServiceChannel) [^>]*><Properties><Name>(\w+)", o.kids)] + re.findall(r"<Recalculation>(\w+)", o.kids)
         if hidden:
             add("особые части", "metadata_summary", all(n in a.text for n in hidden), a, "названы " + ", ".join(hidden), "child-hidden", "minor")
-        # пять написаний вида
-        bad = [n for n in (k.folder, k.ru, k.many, k.ru.lower()) if not lab.call("dump", "metadata_summary", {"kind": "object", "object_type": n, "name": o.name}).ok]
-        add("названия вида", "metadata_summary", not bad, a, "вид принимается по-русски и по-английски, в единственном и множественном числе; отклонено: " + (", ".join(bad) or "ничего"), "kind-name", param="object_type")
+        # пять написаний вида: ответ тот же, что на основное
+        bad = []
+        for n in (k.folder, k.ru, k.many, k.ru.lower()):
+            b = lab.call("dump", "metadata_summary", {"kind": "object", "object_type": n, "name": o.name})
+            if not b.ok or {**(b.data or {}), "selection": None} != {**d, "selection": None} or truth.gaps((b.data or {}).get("selection"), b.args):
+                bad.append(n)
+        add("названия вида", "metadata_summary", not bad, a, "вид принимается по-русски и по-английски, в единственном и множественном числе, и ответ тот же; отклонено или ответ другой: " + (", ".join(bad) or "ничего"), "kind-name", param="object_type")
         # структура из базы
         a = lab.call("live", "get_object_structure", {"object_type": k.en, "object_name": o.name}, keep=True)
         if k.en in OBJECT_KINDS:
@@ -158,12 +172,21 @@ def objects(lab: Lab) -> None:
         # таблицы хранения
         if k.en in OBJECT_KINDS and k.en not in ("Report", "DataProcessor", "DefinedType", "Subsystem"):
             a = lab.call("live", "get_storage_structure", {"object_type": k.en, "object_name": o.name})
-            add("хранение", "get_storage_structure", a.ok and "_IDRRef" in a.text, a, "таблица и колонки")
+            t = storage(k.en, o.name)[1]["tables"][0]
+            want = [(f["name"], f["storage_name"], f["metadata"]) for f in t["fields"]]
+            lines = [f"# Хранение `{o.ru}` в СУБД", f"## `{t['storage_name']}` ({t['purpose']})", f"- Имя в языке запросов: `{o.ru}`", f"- Метаданные: `{o.ru}`",
+                     *(f"- `{x['storage_name']}` ({x['name']}): " + ", ".join(f["storage_name"] for f in x["fields"]) for x in t["indexes"])]
+            add("хранение", "get_storage_structure", a.ok and [truth.columns(x, "Поле", "Колонка СУБД", "Метаданные") for x in truth.tables(a.text)] == [want] and "Таблиц: 1." in a.text and re.findall(r"^(?:#+|-) .*$", a.text, re.M) == lines, a,
+                f"одна таблица {t['storage_name']}, её колонки и индексы: " + ", ".join(w[1] for w in want))
         # подсистемы
         a = lab.call("dump", "analyze_subsystems", {"action": "containing", "object": f"{k.en}.{o.name}"})
-        inside = [located(*x) or x[0] for x in SHOWN.findall(a.text)]
         want_sub = sorted(p for p, c in members() if f"{k.en}.{o.name}" in c)
-        ok = a.ok and sorted(inside) == want_sub and (bool(want_sub) or "Объект найден" in a.text or k.en in ("Language", "Bot", "IntegrationService"))
+        total, rows = listed(a.text)
+        named = any(f"`{x}`" in a.text.split("\n")[0] for x in (f"{k.en}.{o.name}", o.ru))
+        if want_sub:
+            ok = a.ok and named and (total, rows) == (len(want_sub), {o.ru: want_sub})
+        else:  # вместо списка одна фраза
+            ok = a.ok and named and total == 0 and [len(v) for v in rows.values()] == [1] and "\n- " not in a.text and ("Объект найден" in a.text or k.en in ("Language", "Bot", "IntegrationService"))
         add("подсистемы", "analyze_subsystems", ok, a, "подсистемы: " + (", ".join(want_sub) or "нет, и сказано, что объект есть в конфигурации"))
 
 
@@ -175,7 +198,8 @@ def members(tree=None, path: str = "") -> list[tuple[str, list[str]]]:
     return out
 
 
-SHOWN = re.compile(r"^- (\S+) \(корень: ([^)]+)\)", re.M)  # подсистема в ответе analyze_subsystems
+# Подсистема в ответе analyze_subsystems. Строка без имени или без корня тоже попадает сюда: такой ответ неверный.
+SHOWN = re.compile(r"^-(?: (.*?))??(?: \(корень: *(.*?)\))?$", re.M)
 
 
 def located(name: str, root: str) -> str | None:
@@ -185,6 +209,24 @@ def located(name: str, root: str) -> str | None:
     exact = [p for p in under if name in (p, "Подсистема." + p, full_name(p))]
     short = [p for p in under if p.split(".")[-1] == name]
     return exact[0] if exact else short[0] if len(short) == 1 else None
+
+
+def listed(text: str) -> tuple[int | None, dict[str, list[str]]]:
+    """Весь ответ analyze_subsystems: число из заголовка и подсистемы каждого объекта. Неузнанная строка остаётся как есть и с эталоном не совпадёт."""
+    total, out, key = None, {}, ""
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("> Диагностика"):
+            continue
+        if line.startswith("# "):
+            count = re.search(r"\((\d+)\)$", line)
+            total = int(count[1]) if count else None
+        elif line.startswith("## "):
+            key = line[3:].replace("Bot.", "Бот.", 1)  # вид не переведён: об этом говорит своя проверка, metadata_summary.content.kinds
+            out[key] = [*out[key], "раздел повторяется"] if key in out else []
+        else:
+            row = SHOWN.fullmatch(line)
+            out.setdefault(key, []).append(row and located(row[1] or "", row[2] or "") or line)
+    return total, {k: sorted(v) for k, v in out.items()}
 
 
 def full_name(path: str) -> str:
@@ -223,11 +265,30 @@ def subsystems(lab: Lab) -> None:
         lab.add("parity.analyze_subsystems." + "_".join(str(v) for v in args.values()), "Выгрузка и база дают один ответ: " + ", ".join(str(v) for v in args.values()), a.ok and cut(a) == cut(b), tool="analyze_subsystems", cause="source-parity",
                 call=b, expected="тот же ответ, что по выгрузке:\n" + a.short(600), table="XML подсистем")
     a = lab.call("dump", "analyze_subsystems", {"action": "orphans"})
-    listed = re.findall(r"^- (\S+)", a.text, re.M)
+    total, rows = listed(a.text)
+    shown = [x.removeprefix("- ") for x in rows.get("", [])]
     inside = {c for _, content in members() for c in content}
     want = sorted(o.ru for o in m.OBJECTS if o.kind in UNIVERSE and f"{o.kind}.{o.name}" not in inside)
-    lab.add("analyze_subsystems.orphans", "Объекты вне подсистем", sorted(listed) == want, tool="analyze_subsystems", cause="answer-wrong", sev="crit", call=a, expected=f"{len(want)}: " + ", ".join(want), table="XML подсистем",
-            actual="лишние: " + ", ".join(sorted(set(listed) - set(want))) + "; не хватает: " + ", ".join(sorted(set(want) - set(listed))))
+    lab.add("analyze_subsystems.orphans", "Объекты вне подсистем", (total, set(rows), sorted(shown)) == (len(want), {""}, want), tool="analyze_subsystems", cause="answer-wrong", sev="crit", call=a, expected=f"{len(want)}: " + ", ".join(want), table="XML подсистем",
+            actual=f"в заголовке {total}, строк {len(shown)}; лишние: " + ", ".join(sorted(set(shown) - set(want))) + "; не хватает: " + ", ".join(sorted(set(want) - set(shown))))
+    # ответ целиком, а не только совпадение выгрузки с базой: ошибка у них может быть общей
+    places: dict[str, list[str]] = {}
+    for path, content in members():
+        for c in content:
+            places.setdefault(m.ru_name(c), []).append(path)
+
+    def whole(cid: str, title: str, a: Answer, total: int, want: dict[str, list[str]], param: str | None) -> None:
+        lab.add(f"analyze_subsystems.{cid}", title, a.ok and listed(a.text) == (total, want), tool="analyze_subsystems", param=param, cause="answer-wrong", sev="crit", call=a, table="XML подсистем",
+                expected=f"{total}: " + "; ".join(f"{o} - {', '.join(p)}" for o, p in sorted(want.items())))
+
+    for cross, cid, title in ((False, "intersections", "Объекты в нескольких подсистемах"), (True, "intersections.cross_branch", "Объекты в подсистемах из разных веток")):
+        a = lab.call("dump", "analyze_subsystems", {"action": "intersections", **({"cross_branch_only": True} if cross else {})})
+        want_in = {o: sorted(p) for o, p in places.items() if len({x.split(".")[0] for x in p} if cross else p) > 1}
+        whole(cid, title, a, len(want_in), want_in, "cross_branch_only" if cross else None)
+    for name in ("Контрагенты", "Документ.Оплата", "Хозрасчетный"):  # короткое имя, полное имя, одно имя у двух видов
+        a = lab.call("dump", "analyze_subsystems", {"action": "containing", "object": name})
+        want_in = {o: sorted(p) for o, p in places.items() if name in (o, o.split(".")[1])}
+        whole(f"containing.{name}", f"Подсистемы, где есть {name}", a, sum(map(len, want_in.values())), want_in, "object")
     # счётчики справочников: служебные скрыты, об этом должно быть сказано
     a = lab.call("live", "get_metadata_tree", {"filter": "Справочники"})
     shown = re.findall(r"^- (\S+)", a.text, re.M)
@@ -420,6 +481,7 @@ def local_files(lab: Lab) -> None:
     base = BASE["help_add"]
     html = project / "ext/Продажи/Ext/Help/ru.html"
     lab.add("help_add.content.effect", "content действует: справка записана", html.is_file() and "Справка по отчёту" in html.read_text(encoding="utf-8-sig"), tool="help_add", cause="answer-wrong", sev="crit", call=lab.call(*("proj", "help_add", base[1])), expected="ext/Продажи/Ext/Help/ru.html с текстом справки", **kw)
+    whole.help_patch(lab, lab.call(*base[:1], "help_add", base[1]), project)
     files = sorted(p for p in [project / "ext/Продажи.xml", *(project / "ext/Продажи").rglob("*")] if p.is_file())
     tree = sha("".join(f"{p.relative_to(project).as_posix()}\0{sha(p.read_bytes())}\n" for p in sorted(files, key=lambda p: p.relative_to(project).as_posix())))
     a = lab.call("proj", "help_add", {**HELP, "content": "Новый текст", "expected_source_sha256": tree})
@@ -484,9 +546,9 @@ def language(lab: Lab) -> None:
     for a in list(lab.calls.values()):
         if a.kind not in ("refusal", "protocol") or a.seen and a.kind == "refusal" and "1С ответила" in a.text or a.tool not in lab.schema:
             continue
-        r = re.sub(r"^-?\d+: ", "", a.reason)
-        r = re.sub(r"[\"`'«].*?[\"`'»]", "", r)
-        if r.strip() and not re.search(r"[а-яё]{3}", r.replace("аргументы разобрать не удалось", ""), re.I) and "ответ 1С" not in a.text:
+        if isinstance(a.args, dict) and "проба_параметр" in a.args:    # такой отказ мог появиться впервые, у него своя проверка
+            continue
+        if english(a) and "ответ 1С" not in a.text:
             by.setdefault(a.tool, {})[a.reason.strip()[:160]] = a
     for tool in lab.schema:
         bad = by.get(tool, {})
