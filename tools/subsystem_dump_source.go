@@ -132,7 +132,8 @@ func convertDumpNodes(subs []dump.Subsystem) []onec.SubsystemNode {
 // resolveDumpSubsystemStruct resolves an object_structure(Subsystem) request against
 // the converted tree, mirroring the live /object/Subsystem contract:
 //
-//   - objectName contains "." -> exact FullName match.
+//   - objectName contains "." -> exact FullName match, then the same path spelled
+//     another way (dump.SubsystemPathIs).
 //   - otherwise               -> every node whose short Name equals objectName,
 //     searched recursively.
 //
@@ -146,21 +147,27 @@ func resolveDumpSubsystemStruct(nodes []onec.SubsystemNode, objectName string, w
 	objectName = dump.NFC(objectName)
 	byPath := strings.Contains(objectName, ".")
 
+	same := func(n onec.SubsystemNode) bool {
+		if byPath {
+			return dump.NFC(n.FullName) == objectName
+		}
+		return dump.NFC(n.Name) == objectName
+	}
 	var matches []onec.SubsystemNode
 	var walk func([]onec.SubsystemNode)
 	walk = func(ns []onec.SubsystemNode) {
 		for _, n := range ns {
-			if byPath {
-				if dump.NFC(n.FullName) == objectName {
-					matches = append(matches, n)
-				}
-			} else if dump.NFC(n.Name) == objectName {
+			if same(n) {
 				matches = append(matches, n)
 			}
 			walk(n.Subsystems)
 		}
 	}
 	walk(nodes)
+	if len(matches) == 0 && byPath {
+		same = func(n onec.SubsystemNode) bool { return dump.SubsystemPathIs(n.FullName, objectName) }
+		walk(nodes)
+	}
 
 	switch len(matches) {
 	case 0:

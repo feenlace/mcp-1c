@@ -344,10 +344,16 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		if c.publicationRoot != nil {
-			return &StatusError{StatusCode: resp.StatusCode, Endpoint: endpoint, Base: c.displayBase}
+		if c.publicationRoot == nil {
+			return c.statusError(resp, endpoint)
 		}
-		return c.statusError(resp, endpoint)
+		refusal := &StatusError{StatusCode: resp.StatusCode, Endpoint: endpoint, Base: c.displayBase}
+		// The mark decides whether another reading of a subsystem name is worth asking for.
+		// Every other refusal is told by its code and does not wait for the body.
+		if resp.StatusCode == http.StatusNotFound && strings.HasPrefix(endpoint, subsystemEndpoint) {
+			refusal.ObjectNotFound = c.statusError(resp, endpoint).ObjectNotFound
+		}
+		return refusal
 	}
 
 	// Лимит размера ответа защищает от OOM на неожиданно больших ответах.
@@ -384,7 +390,7 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 // Класс тела решается разбором, а не заголовком Content-Type: заголовок ставит
 // та сторона, а конверт расширения либо разбирается, либо нет.
 func (c *Client) statusError(resp *http.Response, endpoint string) *StatusError {
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
 	truncated := len(raw) > maxErrorBodyBytes
 	if truncated {
 		raw = raw[:maxErrorBodyBytes]
@@ -404,6 +410,9 @@ func (c *Client) statusError(resp *http.Response, endpoint string) *StatusError 
 	}
 	if detail, kind, ok := extensionEnvelopeDetail(raw); ok {
 		e.BodyKind, e.Detail = kind, detail
+		// A body that was cut, by the connection or by the limit, may have said something else.
+		e.ObjectNotFound = readErr == nil && !truncated &&
+			resp.StatusCode == http.StatusNotFound && kind == BodyKindExtension && detail == objectNotFoundDetail
 	}
 	return e
 }

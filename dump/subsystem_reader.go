@@ -92,6 +92,50 @@ type Subsystem struct {
 	declaredChildren []string
 }
 
+const subsystemKind = "Подсистема"
+
+// subsystemFullName joins names the way ПолноеИмя() of 1C does, with the kind before
+// each of them: "Подсистема.<Root>.Подсистема.<Child>".
+func subsystemFullName(names []string) string {
+	return subsystemKind + "." + strings.Join(names, "."+subsystemKind+".")
+}
+
+// SubsystemPathIs reports whether name is another spelling of path, which has the form
+// of Subsystem.Path: without the kind, as analyze_subsystems prints it, or the full
+// name of 1C. What is a name in such a path is known, so a subsystem may be named
+// Подсистема itself. name is composed (NFC).
+func SubsystemPathIs(path, name string) bool {
+	names := strings.TrimPrefix(NFC(path), subsystemKind+".")
+	return name == names || name == subsystemFullName(strings.Split(names, "."))
+}
+
+// SubsystemFullNames returns the full names of 1C that a subsystem path can stand for,
+// the likeliest first. A path that starts with the kind is read in more than one way,
+// because the word can also be the name of a subsystem. A short name is returned as it is.
+func SubsystemFullNames(path string) []string {
+	path = NFC(path)
+	names := strings.Split(path, ".")
+	if len(names) == 1 {
+		return []string{path}
+	}
+	bare := subsystemFullName(names)
+	switch names[0] {
+	case subsystemKind:
+		full := len(names)%2 == 0
+		for i := 0; full && i < len(names); i += 2 {
+			full = names[i] == subsystemKind
+		}
+		once := subsystemFullName(names[1:])
+		if full && once != path {
+			return []string{path, once, bare}
+		}
+		return []string{once, bare}
+	case "Subsystem": // the full name in a configuration with the English script
+		return []string{path, bare}
+	}
+	return []string{bare}
+}
+
 // ---------------------------------------------------------------------------
 // On-disk XML shapes (only the fields the reader uses are deserialized).
 // ---------------------------------------------------------------------------

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"slices"
 	"sort"
@@ -164,13 +163,33 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		if err != nil {
 			return nil, err
 		}
-		endpoint := fmt.Sprintf("/object/%s/%s", objectType, url.PathEscape(objectName))
+		names := []string{objectName}
+		if objectType == "Subsystem" {
+			// The service compares a path with ПолноеИмя().
+			names = dump.SubsystemFullNames(objectName)
+		}
 		var obj onec.ObjectStructure
-		if err := client.Get(ctx, endpoint, &obj); err != nil {
+		var refused error
+		for _, name := range names {
+			endpoint := fmt.Sprintf("/object/%s/%s", objectType, url.PathEscape(name))
+			err = client.Get(ctx, endpoint, &obj)
+			if refused != nil && errors.Is(err, epf.ErrCapabilityUnavailable) {
+				// The EPF route does not accept this longer name, 1C was not asked.
+				err = refused
+				continue
+			}
 			var status *onec.StatusError
-			if errors.As(err, &status) && status.StatusCode == http.StatusNotFound &&
-				status.BodyKind == onec.BodyKindExtension && !status.Truncated && status.Detail == "Object not found" &&
-				!isObjectStructureKind(objectType) {
+			if !errors.As(err, &status) || !status.ObjectNotFound {
+				break
+			}
+			if refused == nil {
+				refused = err
+			}
+			err = refused // the refusal of the likeliest reading
+		}
+		if err != nil {
+			var status *onec.StatusError
+			if errors.As(err, &status) && status.ObjectNotFound && !isObjectStructureKind(objectType) {
 				err = objectKindFailure{error: err, xmlKind: dump.IsMetadataObjectKind(objectType)}
 			} else {
 				err = withEPFMetadataRemedy(err, client.BaseSource(), objectType, remedyEPFObjectKind, true)
