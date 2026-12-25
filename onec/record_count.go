@@ -43,7 +43,8 @@ type RecordCountResult struct {
 
 var countUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-func countIdentifier(s string) bool {
+// ValidIdentifier checks the form shared by names of metadata, fields and query parameters.
+func ValidIdentifier(s string) bool {
 	if s == "" {
 		return false
 	}
@@ -57,18 +58,18 @@ func countIdentifier(s string) bool {
 
 // ValidReferenceIdentity checks the name and nonempty UUID shared by typed query and count references.
 func ValidReferenceIdentity(name, uuid string) bool {
-	return countIdentifier(name) && countUUID.MatchString(uuid) && !strings.EqualFold(uuid, "00000000-0000-0000-0000-000000000000")
+	return ValidIdentifier(name) && countUUID.MatchString(uuid) && !strings.EqualFold(uuid, "00000000-0000-0000-0000-000000000000")
 }
 
 func validateCountRequest(r RecordCountRequest) error {
 	if r.ObjectType != "Catalog" && r.ObjectType != "Document" {
 		return fmt.Errorf("count supports Catalog and Document only")
 	}
-	if !countIdentifier(r.ObjectName) {
+	if !ValidIdentifier(r.ObjectName) {
 		return fmt.Errorf("object_name must be a metadata identifier")
 	}
 	if p := r.Period; p != nil {
-		if !countIdentifier(p.Field) {
+		if !ValidIdentifier(p.Field) {
 			return fmt.Errorf("period field must be a metadata identifier")
 		}
 		for _, v := range []string{p.Start, p.End} {
@@ -82,7 +83,7 @@ func validateCountRequest(r RecordCountRequest) error {
 		}
 	}
 	if o := r.Organization; o != nil {
-		if !countIdentifier(o.Field) || !ValidReferenceIdentity(o.Reference.CatalogName, o.Reference.UUID) {
+		if !ValidIdentifier(o.Field) || !ValidReferenceIdentity(o.Reference.CatalogName, o.Reference.UUID) {
 			return fmt.Errorf("organization requires an admitted Catalog name and nonempty UUID")
 		}
 	}

@@ -60,10 +60,10 @@ const (
 
 	// wantSites counts every (nil, err) return in a handler. Search pagination
 	// adds three protocol and two operational refusals.
-	wantSites = 76
+	wantSites = 78
 
 	// Only protocol failures carry a JSON-RPC code. Operational failures are tool results.
-	wantProtocolSites    = 25
+	wantProtocolSites    = 27
 	wantOperationalSites = 51
 
 	// wantToolHandlerFuncs is every top-level func in the package returning
@@ -102,7 +102,7 @@ var wantPerConstructor = map[string]siteClasses{
 	"newFormStructureHandler":                 {protocol: 1, operational: 6},
 	"NewMetadataHandler":                      {protocol: 1, operational: 1},
 	"NewObjectStructureHandlerWithConnection": {protocol: 2, operational: 5},
-	"NewQueryHandler":                         {protocol: 5, operational: 5},
+	"NewQueryHandler":                         {protocol: 7, operational: 5},
 	"NewObservedReloadDumpHandler":            {protocol: 0, operational: 2},
 	"NewSearchCodeHandler":                    {protocol: 4, operational: 7},
 	"NewStorageStructureHandler":              {protocol: 1, operational: 2},

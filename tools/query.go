@@ -146,13 +146,23 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 		}
 
 		hasReferences := false
-		for name, value := range input.Parameters {
+		parameters := make(map[string]any, len(input.Parameters))
+		for given, value := range input.Parameters {
+			// 1C has no structure key with a decomposed «й», so the name goes composed.
+			name := dump.NFC(given)
+			if !onec.ValidIdentifier(name) {
+				return nil, InvalidParams(fmt.Errorf("параметр %q: "+queryParameterNameAdvice, given))
+			}
+			if _, twice := parameters[name]; twice {
+				return nil, InvalidParams(fmt.Errorf("параметр %q передан дважды", name))
+			}
+			parameters[name] = value
 			if object, ok := value.(map[string]any); ok {
 				reference, valid := parseQueryReference(object)
 				if !valid {
 					return nil, InvalidParams(errors.New(queryReferenceShapeAdvice))
 				}
-				input.Parameters[name] = reference
+				parameters[name] = reference
 				hasReferences = true
 			} else if queryArrayContainsObject(value) {
 				return nil, InvalidParams(errors.New(queryReferenceShapeAdvice))
@@ -160,7 +170,7 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 		}
 		needsReferences := includeReferences || hasReferences
 		body := queryRequest{
-			QueryRequest:      onec.QueryRequest{Query: queryText, Limit: limit, Parameters: input.Parameters},
+			QueryRequest:      onec.QueryRequest{Query: queryText, Limit: limit, Parameters: parameters},
 			IncludeReferences: includeReferences,
 		}
 		var result queryResponse
@@ -186,6 +196,10 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 		return textResult(text), nil
 	})
 }
+
+// queryParameterNameAdvice is given before the call: the extension reads the body into
+// a structure, which has no such key, and would call the whole body invalid JSON.
+const queryParameterNameAdvice = "имя передаётся без амперсанда, он нужен только в тексте запроса. Допустимы буквы, цифры и подчёркивание, первой не может быть цифра"
 
 const queryReferenceShapeAdvice = "ссылка должна иметь ровно catalog_name или document_name и ненулевой UUID. Передавайте её отдельным параметром, массив ссылок не поддерживается"
 
