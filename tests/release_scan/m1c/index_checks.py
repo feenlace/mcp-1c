@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import model as m
-from .effects import hits, total
+from .effects import hits, page, refs, total
 from .lab import Answer, Lab
 from .server import Server, write
 
@@ -144,15 +144,34 @@ def display(lab: Lab) -> None:
     lab.add("search_code.smart.line", "smart показывает строку со словом, а не с его частью", shown == [("ОбщийМодуль.Строки.Модуль", 5)], tool="search_code", param="query", area="answer", cause="smart-line", sev="minor", call=a, expected="строка 5: «Код = 1». В строке 2 стоит «Кодировка»", table=T)
     a = lab.call("odd", "search_code", {"query": "СоседняяСтрока", "mode": "exact"})
     lab.add("search_code.context.size", "Соседняя длинная строка не раздувает ответ", len(a.text) < 20_000, tool="search_code", area="answer", cause="long-context", sev="minor", call=a, expected="ответ короче 20 тысяч знаков", actual=f"{len(a.text)} знаков на одно совпадение", table=T)
+    big_subsystem(lab)
+
+
+BIG = 900  # ссылок в большой подсистеме: страница бывает не больше 500
+
+
+def big_subsystem(lab: Lab) -> None:
+    """Состав из 900 ссылок читается страницами целиком: первая, следующая и сумма."""
+    want = [f"Справочник.Справочник{i}" for i in range(BIG)]
+    for tool, args in (("metadata_summary", {"kind": "subsystem", "name": "Большая"}), ("metadata_summary", {"kind": "object", "object_type": "Subsystem", "name": "Большая"}), ("get_object_structure", {"object_type": "Subsystem", "object_name": "Большая"})):
+        way, paged = args.get("kind", "tree"), lab.has(tool, "subsystem_content_limit")
+        got, seen, a = [], [], None
+        for start in (0, 500) if paged else ():
+            a = lab.call("odd", tool, {**args, "subsystem_content_offset": start, "subsystem_content_limit": 500})
+            rows, total = (a.data["content"], a.data["subsystem_content_total"]) if tool == "metadata_summary" else (refs(a), page(a)[1])
+            got, seen = got + rows, [*seen, (len(rows), total)]
+        lab.add(f"{tool}.subsystem.paging.{way}", "Состав большой подсистемы читается по страницам" + ("" if way == "tree" else f", kind={way}"), paged and seen == [(500, BIG), (400, BIG)] and sorted(got) == sorted(want), tool=tool, area="answer",
+                cause="answer-wrong" if paged else "no-paging", sev="major" if paged else "minor", call=a, expected="страницы по 500 и 400 ссылок, всего 900, вместе весь состав", actual=f"страницы (ссылок, всего): {seen}" if paged else "параметров страницы нет", table="XML подсистем")
     a = lab.call("odd", "metadata_summary", {"kind": "subsystem", "name": "Большая"})
-    lab.add("metadata_summary.subsystem.paging", "Состав большой подсистемы отдаётся частями", len(a.text) < 20_000, tool="metadata_summary", area="answer", cause="no-paging", sev="minor", call=a, expected="страница и общее число, как у exchange_content", actual=f"{len(a.text)} знаков на 900 объектов", table="XML подсистем")
+    lab.add("metadata_summary.subsystem.whole", "Без параметров страницы состав большой подсистемы полный", bool(a.data) and sorted(a.data["content"]) == sorted(want), tool="metadata_summary", area="answer", cause="answer-wrong", call=a,
+            expected=f"{BIG} ссылок", actual=f"{len((a.data or {}).get('content', []))} ссылок", table="XML подсистем")
 
 
 def odd_files() -> dict[str, str]:
     """Выгрузка с необычным, но допустимым содержимым."""
     lone = "// Настройки\nКодировка = \"UTF-8\";\n\n// ниже отдельное слово\nКод = 1;\n"
     long = "СоседняяСтрока = 1;\nДанные = \"" + "A" * 200_000 + "\";\n"
-    many = [f"Catalog.Справочник{i}" for i in range(900)]
+    many = [f"Catalog.Справочник{i}" for i in range(BIG)]
     objs = [m.common_module("Строки", lone), m.common_module("Длинный", long)]
     subs = [("Большая", "Большая", many, [])]
     out = {"Configuration.xml": m.configuration_xml(objs, subs)}

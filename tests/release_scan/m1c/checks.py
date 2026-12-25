@@ -225,25 +225,50 @@ def subsystems(lab: Lab) -> None:
 
 # ─────────────────────────── имена из ответа годятся для следующего вызова ──
 
+def direct(a: Answer) -> list[str]:
+    """Прямой состав подсистемы из ответа любого инструмента."""
+    if a.tool == "metadata_summary":
+        return sorted((a.data or {}).get("content", []))
+    return sorted(re.findall(r"^- (\S+)$", a.text.split("## Состав")[-1].split("\n## ")[0], re.M))
+
+
+# Чем спросить о подсистеме: (инструмент, как назвать в имени проверки, имя параметра, остальные аргументы)
+ASK = [("get_object_structure", "get_object_structure", "object_name", {"object_type": "Subsystem"}), ("metadata_summary", "metadata_summary", "name", {"kind": "subsystem"}),
+       ("metadata_summary", "metadata_summary.object", "name", {"kind": "object", "object_type": "Subsystem"})]
+
+
 def portable(lab: Lab) -> None:
+    content = {path: sorted(m.ru_name(c) for c in objects) for path, objects in members()}
+    full = {path: "Подсистема." + path.replace(".", ".Подсистема.") for path in content}
+    # Как имя могут написать в ответе: путь, путь с видом впереди и полное имя 1С.
+    node = {**{full[p]: p for p in content}, **{"Подсистема." + p: p for p in content}, **{p: p for p in content}}
     for stand, title in (("dump", "по выгрузке"), ("live", "по базе")):
         shown = sorted({s for o in ("Склады", "Документ.Оплата", "Контрагенты") for s in re.findall(r"^- (\S+) \(корень", lab.call(stand, "analyze_subsystems", {"action": "containing", "object": o}).text, re.M)})
-        for tool in ("get_object_structure", "metadata_summary"):
+        for tool, cid, param, more in ASK:
             if tool == "metadata_summary" and stand == "live":
                 continue
-            bad, last = [], None
-            for s in shown:
-                a = lab.call(stand, tool, {"object_type": "Subsystem", "object_name": s} if tool == "get_object_structure" else {"kind": "subsystem", "name": s})
-                if not a.ok:
-                    bad, last = [*bad, s], a
-            lab.add(f"names.subsystem.{tool}.{stand}", f"Имена подсистем из analyze_subsystems принимает {tool} ({title})", bool(shown) and not bad, tool=tool, param="object_name" if tool == "get_object_structure" else "name", cause="name-not-portable", call=last,
-                    expected="сводка по каждому имени из ответа: " + ", ".join(shown), actual="отклонены: " + ", ".join(bad) + "\n" + (last.short(400) if last else ""), table="XML подсистем" if stand == "dump" else "1С: object")
-    tree = lab.call("live", "get_object_structure", {"object_type": "Subsystem", "object_name": "Продажи"})
-    full = next(iter(re.findall(r"\[(\S+Розница)\]", tree.text)), "")
-    for stand in ("live", "dump"):
-        a = lab.call(stand, "get_object_structure", {"object_type": "Subsystem", "object_name": full})
-        lab.add(f"names.subsystem.full.{stand}", "Полное имя подсистемы из ответа базы: " + ("та же база" if stand == "live" else "выгрузка"), a.ok and "Розничная торговля" in a.text, tool="get_object_structure", param="object_name", cause="name-not-portable", call=a,
-                expected=f"подсистема Розница по имени {full}", table="XML подсистем" if stand == "dump" else "1С: object")
+            kw = dict(tool=tool, param=param, table="XML подсистем" if stand == "dump" else "1С: object")
+
+            def ask(names: list[str]) -> tuple[list[str], Answer | None]:
+                """Имена, по которым пришёл не тот состав или отказ, и последний такой ответ."""
+                wrong, last = [], None
+                for s in names:
+                    a = lab.call(stand, tool, {**more, param: s})
+                    if not a.ok or direct(a) != content[node[s]]:
+                        wrong, last = [*wrong, s], a
+                return wrong, last
+
+            def add(what: str, text: str, names: list[str], **kw2: Any) -> None:
+                wrong, last = ask(names)
+                lab.add(f"names.subsystem.{what}{cid}.{stand}", f"{text} ({title})", bool(names) and not wrong, call=last, expected="состав каждой подсистемы: " + ", ".join(names),
+                        actual="отказ или чужой состав: " + ", ".join(wrong) + "\n" + (last.short(400) if last else ""), **{**kw, "cause": "name-not-portable", **kw2})
+
+            add("", f"Имена подсистем из analyze_subsystems принимает {cid}", [s for s in shown if s in node])
+            add("full.", f"Полное имя 1С принимает {cid}", [full["Продажи.Розница"], full["Продажи.Розница.Касса"]])
+            add("like_kind.", f"Подсистему с именем «Подсистема» по пути и по полному имени находит {cid}", ["Закупки.Подсистема.Заявки", full["Закупки.Подсистема.Заявки"]])
+            for s, why in (("Закупки.Заявки", "такого пути нет, есть только Закупки.Подсистема.Заявки"), ("Продажи.Касса", "Касса лежит глубже, в Продажи.Розница")):
+                a = lab.call(stand, tool, {**more, param: s})
+                lab.add(f"names.subsystem.missing.{s}.{cid}.{stand}", f"Неверный путь {s} отклоняет {cid} ({title})", a.kind == "refusal", sev="crit", cause="wrong-subsystem", call=a, expected=f"отказ: {why}", **kw)
     a = lab.call("dump", "get_object_structure", {"object_type": "Subsystem", "object_name": "продажи"})
     lab.add("names.subsystem.case", "Регистр в имени подсистемы", a.ok, tool="get_object_structure", param="object_name", cause="name-case", sev="minor", call=a, expected="подсистема Продажи: для остальных объектов регистр не важен", table="XML подсистем")
     for tool, stand in (("get_object_structure", "live"), ("get_form_structure", "dump"), ("metadata_summary", "dump"), ("find_event_subscriptions", "dump")):

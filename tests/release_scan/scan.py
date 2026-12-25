@@ -5,8 +5,8 @@
   python scan.py --release 1.30.1 --baseline 1.25.1
   python scan.py --binary ./mcp-1c --source . --baseline 1.30.1
 
-Код возврата: 0 - ничего не отвалилось, 1 - отвалилось, 2 - сервер упал,
-3 - ничего не отвалилось, но проверено не всё (прошлый выпуск не скачался), 4 - сбой сканера.
+Код возврата: 0 - ничего не отвалилось, 1 - отвалилось, 2 - сервер упал, 3 - сравнение неполное
+(прошлый выпуск не скачался, сканер не заметил порчу эталона), 4 - сбой сканера. Выпуск разрешает только 0.
 """
 
 from __future__ import annotations
@@ -197,20 +197,24 @@ def main() -> int:
         if down or down_again:
             report.crashed(rep, again)  # по оборванному прогону остальное не перепроверить
         else:
-            report.confirm(rep, again)
+            report.confirm(rep, again, base)
         diff = report.compare(rep, base) if base else None
         down, broken = stops(rep, base, diff, accept)
+    # Разбор исходников нужен карте, на ответы сервера он не влияет: о его сбоях и находках только сообщаем.
+    broken_map = [c for c in rep["checks"] if c["cause"] == "scanner-crash" and c["area"] == "source" and c["status"] == "fail"]
+    gaps += [f"{c['title']}. {c['actual']}" for c in rep["checks"] if c["cause"] in ("scanner", "scanner-crash") and c["status"] == "fail" and c not in broken_map]
+    notes = [f"карта неполная, разбор исходников сломался. {c['actual']}" for c in broken_map]
+    by = {c["id"]: c for c in rep["checks"]}
+    notes += [f"исходный код: {by[i]['title']}. {by[i].get('actual', '')}"[:300] for i in (diff["regressed"] if diff else []) if by[i]["area"] == "source" and by[i] not in broken_map and by[i]["cause"] != "scanner"]
+    if base and report.cut(base):
+        gaps.append(f"Отчёт прошлой версии {base['version']} неполный, часть проверок сравнить не с чем: {'; '.join(report.cut(base))}")
+    rep.update(gaps=gaps, notes=notes)
     new = save(rep, diff, args.out / version)
     print()
     print(report.summary(rep, diff))
     print(f"\nКарта: {args.out / version / 'map.html'}")
     if new:
         print(f"Черновики issue по новым причинам ({len(new)}): {args.out / version / 'new_issues'}")
-    gaps += [f"{c['title']}. {c['actual']}" for c in rep["checks"] if c["cause"] in ("scanner", "scanner-crash") and c["status"] == "fail"]
-    if base and report.cut(base):
-        gaps.append(f"Отчёт прошлой версии {base['version']} неполный, часть проверок сравнить не с чем: {'; '.join(report.cut(base))}")
-    for text in gaps:
-        print(f"Проверено не всё: {text}")
     return 2 if down else 1 if broken else 3 if gaps else 0
 
 

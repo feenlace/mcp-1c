@@ -134,6 +134,8 @@ if(good.length&&state.show.has('ok')){const d=h('details',{},h('summary',{},glyp
 // ── карта ──
 const connectedTables=n=>Object.keys((T[n]||{}).tables||{});
 function mapView(){
+  if(!names.length){const cs=D.checks.filter(c=>c.status==='fail');return[h('section',{id:'detail'},h('h2',{},'Сервер не запустился'),h('p',{cls:'desc'},'Ни одного инструмента он не назвал, поэтому карты нет. Причина ниже.'),h('div',{},cs.map((c,i)=>card(c,i===0))))]}
+  const down=D.checks.filter(c=>c.status==='fail'&&['server.start','server.alive'].includes(c.id));
   if(!state.sel||(!toolChecks[state.sel]&&!tableChecks[state.sel])){const rank=n=>{const w=worst(toolChecks[n]);return ORDER.indexOf(w)*10+Math.min(9,...toolChecks[n].filter(c=>c.st===w).map(c=>SEV.indexOf(c.sev)))};state.sel=[...names].sort((a,b)=>rank(a)-rank(b)||fails(toolChecks[b])-fails(toolChecks[a]))[0]}
   const isTool=!!toolChecks[state.sel],sel=state.sel,q=state.q.toLowerCase();
   const reads=isTool?new Set(connectedTables(sel)):new Set([sel]);
@@ -186,7 +188,7 @@ function mapView(){
   if(isTool&&T[sel]&&!state.param)detail.append(h('p',{cls:'meta'},'Упоминаний в тестах: '+(T[sel].tests)+'. Документы: '+(T[sel].docs.join(', ')||'нет')+'. Обработчик: ',src(T[sel].handler.file+':'+T[sel].handler.line)));
   detail.append(h('div',{},listing(mine,true)));
   requestAnimationFrame(()=>{const cur=c1.querySelector('[aria-current]')||c4.querySelector('[aria-current]');if(cur){const c=cur.closest('.col');c.scrollTop=Math.max(0,cur.offsetTop-c.offsetTop-c.clientHeight/3)}later()});
-  return[map,detail];
+  return[...(down.length?[h('section',{},h('h2',{},'Сервер упал или не запустился'),h('p',{cls:'desc'},'Часть проверок из-за этого не выполнилась, поэтому карта неполная.'),h('div',{},down.map((c,i)=>card(c,i===0))))]:[]),map,detail];
 }
 const scrollDetail=()=>{const d=$('detail');if(d&&d.getBoundingClientRect().top>innerHeight-120)d.scrollIntoView({block:'nearest'})};
 
@@ -205,7 +207,7 @@ function diffView(){
     for(const[k,cs]of Object.entries(by).sort((a,b)=>b[1].length-a[1].length)){const d=h('details',{},h('summary',{},glyph(worst(cs)),h('span',{},k),h('small',{},plural(cs.length,'проверка','проверки','проверок'))));d.addEventListener('toggle',()=>{if(d.open&&!d.dataset.done){d.dataset.done=1;d.append(h('div',{cls:'body'},cs.map(c=>card(c))))}});out.push(d)}};
   sec(`Отвалилось с версии ${diff.old}`,diff.regressed,'Ничего не отвалилось.');if(diff.appeared.length)sec('Сбои новых проверок',diff.appeared,'');
   const gone=(t,note,list,text)=>{if(list.length)out.push(h('h2',{},t+': '+list.length),h('p',{cls:'desc'},note),...list.map(x=>h('details',{},h('summary',{},glyph('bad'),h('span',{},x.tool||x.table||'прочее'),h('small',{},text(x))),h('div',{cls:'body'},h('code',{},x.id)))))};
-  gone('Проверки пропали','В прошлой версии они проходили, а теперь не выполнились.',diff.vanished,x=>x.title);gone('Части ответа пропали','Этих полей, разделов или столбцов больше нет ни в одном ответе инструмента.',diff.fields,x=>x.field);
+  gone('Схема менялась от прогона к прогону','Так ответил один прогон из двух. Выпуск это не останавливает.',diff.unstable||[],x=>(x.param?x.param+': ':'')+x.what);gone('Проверки пропали','В прошлой версии они проходили, а теперь не выполнились.',diff.vanished,x=>x.title);gone('Части ответа пропали','Этих полей, разделов или столбцов больше нет ни в одном ответе инструмента.',diff.fields,x=>x.field);
   sec('Исправлено',diff.fixed,'Исправлений проверки не заметили.');
   out.push(h('h2',{},'Схема инструментов: '+diff.schema.length));if(!diff.schema.length)out.push(h('p',{cls:'empty'},'Инструменты и параметры не менялись.'));
   for(const s of diff.schema)out.push(h('details',{},h('summary',{},glyph(s.bad?'bad':'ok'),h('span',{},s.tool+(s.param?', '+s.param:'')),h('small',{},s.what)),s.old!=null&&h('div',{cls:'body'},h('dl',{},h('dt',{},'Было'),h('dd',{},h('pre',{},String(s.old)||'пусто')),h('dt',{},'Стало'),h('dd',{},h('pre',{},String(s.new)||'пусто'))))));

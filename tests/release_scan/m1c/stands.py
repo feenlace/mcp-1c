@@ -25,13 +25,15 @@ def flags(binary: Path, cache: Path) -> set[str]:
 class Args:
     """Ключи запуска для этой версии."""
 
-    def __init__(self, binary: Path, ws: Path):
-        self.known = flags(binary, ws / "cache_help")
+    def __init__(self, binary: Path, ws: Path, nowhere: str):
+        self.known, self.nowhere = flags(binary, ws / "cache_help"), nowhere
 
     def __call__(self, base: str = "", dump: Path | None = None, project: Path | None = None, *more: str) -> list[str]:
         out = []
         if "stdio" in self.known:
             out += ["--stdio", "--no-mcp-env"]
+        else:  # такая версия без --base идёт на localhost:8080, а там может быть чужая служба
+            base = base or self.nowhere
         if base:
             out += ["--base", base]
         if dump:
@@ -42,7 +44,7 @@ class Args:
 
 
 def build(lab: Lab, binary: Path, ws: Path, fake: Fake1C) -> Args:
-    args = Args(binary, ws)
+    args = Args(binary, ws, fake.nowhere)
     dump = write(ws / "dump", m.dump_files())
     project = write(ws / "project", project_files())
     lab.start("dump", binary, args(dump=dump), ws)

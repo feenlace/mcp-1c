@@ -85,10 +85,33 @@ def names(rows: list[dict]) -> list[str]:
     return [r["name"] for r in rows]
 
 
+def refs(a) -> list[str]:
+    """Ссылки на объекты в ветке подсистемы, сверху вниз."""
+    return re.findall(r"^\s*- (?!\*\*)(\S+)$", a.text, re.M)
+
+
+def page(a) -> tuple[int, ...]:
+    """Страница ветки подсистемы: (показано, всего, смещение, предел)."""
+    f = re.search(r"Показано вхождений ссылок: (\d+) из (\d+)\. Смещение: (\d+)\. Лимит: (\d+)", a.text)
+    return tuple(map(int, f.groups())) if f else ()
+
+
+def used(a) -> tuple[list, int]:
+    """Состав общего реквизита: (записи, всего)."""
+    c = a.data["common_content"]
+    return [(i["metadata"], i["use"]) for i in c["items"]], c["total"]
+
+
+def part(a) -> tuple[Any, ...]:
+    """Страница прямых ссылок в сводке: (ссылки, всего, смещение, предел)."""
+    return (a.data["content"], *(a.data.get(f"subsystem_content_{k}") for k in ("total", "offset", "limit")))
+
+
 PERIOD = {"field": "Дата", "start": "2026-01-01T00:00:00", "end": "2026-02-01T00:00:00"}
 ORG = {"field": "Контрагент", "reference": REF}
 CAT = {"kind": "object", "object_type": "Catalog", "name": "Контрагенты"}
 PLAN = {"kind": "object", "object_type": "ExchangePlan", "name": "Филиалы"}
+COMMON = {"kind": "object", "object_type": "CommonAttribute", "name": "Филиал"}
 EXACT = {"query": "ОбработатьЗаказ", "mode": "exact"}
 
 EFFECTS: list[P] = [
@@ -129,6 +152,9 @@ EFFECTS: list[P] = [
 
     P("get_object_structure", "object_type", "live", {"object_name": "ВидыЦен"}, "Enum", lambda a, b: a.seen[-1]["path"] == "/object/Enum/ВидыЦен" and "**Оптовая** (Оптовая цена)" in a.text, "значения перечисления", "crit"),
     P("get_object_structure", "object_name", "live", {"object_type": "InformationRegister"}, "ЦеныНоменклатуры", lambda a, b: re.findall(r"^## (.*)", a.text, re.M) == ["Измерения", "Ресурсы", "Реквизиты"], "измерения, ресурсы и реквизиты", "crit"),
+    # Структура подсистемы показывает всю ветку: 4 ссылки в самой Продажи и 4 во вложенных. Сводка - только прямые.
+    P("get_object_structure", "subsystem_content_offset", "dump", {"object_type": "Subsystem", "object_name": "Продажи"}, 3, lambda a, b: len(refs(b)) == 8 and refs(a) == refs(b)[3:] and page(a) == (5, 8, 3, 50), "последние 5 ссылок ветки из 8"),
+    P("get_object_structure", "subsystem_content_limit", "dump", {"object_type": "Subsystem", "object_name": "Продажи"}, 3, lambda a, b: refs(a) == refs(b)[:3] and page(a) == (3, 8, 0, 3) and "subsystem_content_offset=3" in a.text, "первые 3 ссылки ветки из 8 и совет продолжить"),
 
     P("get_storage_structure", "object_type", "live", {"object_name": "Хозрасчетный"}, "ПланСчетов", lambda a, b: a.seen[-1]["path"] == "/storage/ChartOfAccounts/Хозрасчетный" and a.ok, "в 1С ушёл ChartOfAccounts"),
     P("get_storage_structure", "object_name", "live", {"object_type": "Catalog"}, "Договоры", lambda a, b: "`Справочник.Договоры`" in a.text and "| Сумма | _Fld101RRef |" in a.text, "колонка реквизита Сумма", "crit"),
@@ -140,6 +166,10 @@ EFFECTS: list[P] = [
     P("metadata_summary", "predefined_limit", "dump", CAT, 1, lambda a, b: names(a.data["predefined"]["items"]) == ["Розница"] and a.data["predefined"]["total"] == 3 and len(b.data["predefined"]["items"]) == 3, "один элемент, total=3"),
     P("metadata_summary", "exchange_content_offset", "dump", PLAN, 2, lambda a, b: len(a.data["exchange_content"]["items"]) == 1 and len(b.data["exchange_content"]["items"]) == 3, "одна запись из трёх"),
     P("metadata_summary", "exchange_content_limit", "dump", PLAN, 1, lambda a, b: len(a.data["exchange_content"]["items"]) == 1 and a.data["exchange_content"]["total"] == 3, "одна запись, total=3"),
+    P("metadata_summary", "subsystem_content_offset", "dump", {"kind": "subsystem", "name": "Продажи"}, 1, lambda a, b: len(b.data["content"]) == 4 and part(a) == (b.data["content"][1:], 4, 1, 50), "три прямые ссылки из четырёх, total=4"),
+    P("metadata_summary", "subsystem_content_limit", "dump", {"kind": "subsystem", "name": "Продажи"}, 1, lambda a, b: part(a) == (b.data["content"][:1], 4, 0, 1), "одна прямая ссылка, total=4"),
+    P("metadata_summary", "common_content_offset", "dump", COMMON, 1, lambda a, b: used(a) == (m.COMMON_USE[1:], 3) and used(b) == (m.COMMON_USE, 3), "две записи состава из трёх, total=3"),
+    P("metadata_summary", "common_content_limit", "dump", COMMON, 1, lambda a, b: used(a) == (m.COMMON_USE[:1], 3), "первая запись состава, total=3"),
 
     P("search_code", "query", "dump", {}, "ОкруглитьСумму", lambda a, b: total(a) == 1 and hits(a) == [("ОбщийМодуль.ОбщегоНазначения.Модуль", 2)], "строка 2 модуля ОбщегоНазначения", "crit"),
     P("search_code", "mode", "dump", {"query": "РассчитатьСумму"}, "exact", lambda a, b: hits(a) == [("ОбщийМодуль.РаботаСЗаказами.Модуль", 2), ("ОбщийМодуль.РаботаСЗаказами.Модуль", 12)] and total(b) == 1, "две строки; без mode — один модуль", "crit"),

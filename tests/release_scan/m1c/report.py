@@ -67,8 +67,13 @@ def enum(s: dict[str, Any]) -> list[Any]:
 
 # ─────────────────────────── сравнение версий ───────────────────────────────
 
-def confirm(rep: dict[str, Any], again: dict[str, Any]) -> None:
+def confirm(rep: dict[str, Any], again: dict[str, Any], old: dict[str, Any] | None = None) -> None:
     """Сбоем считается то, что не прошло оба раза, и падение отдельного сервера в любом из них. Остальное помечается как нестабильное."""
+    was = old["schema"] if old else {}
+    lost = {(s["id"], s["what"]): s for r in (rep, again) for s in changes(was, r["schema"]) if s["bad"]}
+    rep["schema"] = agreed(was, rep["schema"], again["schema"])
+    twice = {(s["id"], s["what"]) for s in changes(was, rep["schema"])}
+    rep["unstable"] = [s for k, s in lost.items() if k not in twice]
     mine, other = {c["id"] for c in rep["checks"]}, {c["id"]: c for c in again["checks"]}
     place = lambda c: c["id"].rsplit(".", 1)[0]  # noqa: E731 - последняя часть - номер строки, а сломаться проверка могла в разных
     broken = {place(c) for c in again["checks"] if c["cause"] == "scanner-crash"}
@@ -82,13 +87,39 @@ def confirm(rep: dict[str, Any], again: dict[str, Any]) -> None:
             c.update(status="pass", flaky=True, note="Из двух прогонов прошла в одном.")
         elif twin and twin["status"] == "fail" and c["status"] == "skip":  # не прошла ни разу
             c.update(twin)
+        elif twin and {c["status"], twin["status"]} == {"pass", "skip"}:
+            c.update(twin if c["status"] == "skip" else {}, flaky=True, note="Из двух прогонов выполнилась в одном.")
         elif twin and twin["status"] == "fail" and c["status"] == "pass":
             c.update(flaky=True, note="Из двух прогонов прошла в одном.")
     # Если проверка сломалась один раз, следующие за ней в первом прогоне не выполнились: берём их из второго.
     rep["checks"] = sorted(rep["checks"] + [c for i, c in other.items() if i not in mine and c["cause"] != "scanner-crash"], key=lambda c: c["id"])
+    gone = {f["id"]: f for r in (rep, again) for f in lost_fields(old, r)} if old else {}
+    rep["answers"] = {**again["answers"], **rep["answers"]}
     for key, a in rep["answers"].items():
         both = [f for f in (a.get("fields"), again["answers"].get(key, {}).get("fields")) if f is not None]
         a["fields"] = sorted(set().union(*both)) if both else None
+    still = {f["id"] for f in lost_fields(old, rep)} if old else set()
+    rep["unstable"] += [{**f, "what": "нет ни в одном ответе"} for i, f in gone.items() if i not in still]
+
+
+def agreed(old: dict[str, Any], one: dict[str, Any], two: dict[str, Any]) -> dict[str, Any]:
+    """Схема инструментов по двум прогонам: несовместимость с прошлой версией остаётся, только если она есть в обоих."""
+    out = {}
+    for tool in sorted({**one, **two}):
+        a, b = one.get(tool), two.get(tool)
+        if not a or not b:
+            out[tool] = a or b
+            continue
+        params = {}
+        for p in {**a["params"], **b["params"]}:
+            x, y = a["params"].get(p), b["params"].get(p)
+            params[p] = x or y
+            if x and y:
+                was = old.get(tool, {}).get("params", {}).get(p, {}).get("type")
+                every = [*x["enum"], *(v for v in y["enum"] if v not in x["enum"])] if x["enum"] and y["enum"] else []  # пусто - любое значение
+                params[p] = {**x, "type": was if was in (x["type"], y["type"]) else x["type"], "enum": every}
+        out[tool] = {**a, "params": params, "required": [p for p in a["required"] if p in b["required"]]}
+    return out
 
 
 def crashed(rep: dict[str, Any], again: dict[str, Any]) -> None:
@@ -103,7 +134,7 @@ def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]
     have: dict[str, tuple[set[str], set[str]]] = {}
     for key in set(old["answers"]) & set(new["answers"]):
         x, y = old["answers"][key].get("fields"), new["answers"][key].get("fields")
-        if x and y is not None:  # None - ответа не было или он с ошибкой
+        if x is not None and y is not None:  # None - ответа не было или он с ошибкой, [] - ответ есть, но полей в нём нет
             was, now = have.setdefault(new["answers"][key]["tool"], (set(), set()))
             was.update(x)
             now.update(y)
@@ -115,16 +146,11 @@ def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]
     return out
 
 
-def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
-    a, b = {c["id"]: c for c in old["checks"]}, {c["id"]: c for c in new["checks"]}
-    failed = lambda c: c and c["status"] == "fail"  # noqa: E731
-    out: dict[str, Any] = {"old": old["version"], "new": new["version"],
-                           "regressed": [i for i, c in b.items() if failed(c) and i in a and a[i]["status"] == "pass"],
-                           "appeared": [i for i, c in b.items() if failed(c) and i not in a],
-                           "fixed": [i for i, c in a.items() if failed(c) and i in b and b[i]["status"] == "pass" and not b[i].get("flaky")]}
+def changes(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
+    """Чем отличаются схемы инструментов. bad - прежний вызов больше не пройдёт."""
     schema = []
-    for t in sorted(set(old["schema"]) | set(new["schema"])):
-        x, y = old["schema"].get(t), new["schema"].get(t)
+    for t in sorted(set(old) | set(new)):
+        x, y = old.get(t), new.get(t)
         if not x or not y:
             schema.append({"tool": t, "what": "новый инструмент" if y else "инструмент убран", "bad": not y})
             continue
@@ -145,6 +171,17 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
             schema.append({"tool": t, "what": "изменилось описание инструмента", "bad": False, "old": x["description"], "new": y["description"]})
     for s in schema:
         s["id"] = ".".join(["schema", s["tool"], *([s["param"]] if s.get("param") else [])])
+    return schema
+
+
+def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
+    a, b = {c["id"]: c for c in old["checks"]}, {c["id"]: c for c in new["checks"]}
+    failed = lambda c: c and c["status"] == "fail"  # noqa: E731
+    out: dict[str, Any] = {"old": old["version"], "new": new["version"],
+                           "regressed": [i for i, c in b.items() if failed(c) and i in a and a[i]["status"] == "pass"],
+                           "appeared": [i for i, c in b.items() if failed(c) and i not in a],
+                           "fixed": [i for i, c in a.items() if failed(c) and i in b and b[i]["status"] == "pass" and not b[i].get("flaky")]}
+    schema = changes(old["schema"], new["schema"])
 
     # Без инструмента или параметра, а также с новым обязательным параметром часть проверок не выполнить.
     # Причина уже названа в schema, поэтому сами проверки отдельно не перечисляем.
@@ -153,14 +190,14 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     eased = {f"{t}.{p}.required" for t, x in old["schema"].items() if t in new["schema"] for p in x["required"] if p not in new["schema"][t]["required"]}
     eased |= {f"{s['tool']}.{s['param']}.enum" for s in schema if s["what"] == "изменилось: список значений" and not s["new"]}
     vanished = [{k: c.get(k) for k in ("id", "title", "tool", "table")} for i, c in a.items()
-                if c["status"] == "pass" and c["area"] != "source" and i not in b and i not in eased and c.get("tool") not in whole and (c.get("tool"), c.get("param")) not in changed]
+                if c["status"] == "pass" and c["area"] != "source" and (i not in b or b[i]["status"] == "skip") and i not in eased and c.get("tool") not in whole and (c.get("tool"), c.get("param")) not in changed]
     answers = []
     for key in sorted(set(old["answers"]) & set(new["answers"])):
         x, y = old["answers"][key], new["answers"][key]
         if x["answer"] == y["answer"]:
             continue
         answers.append({"tool": y["tool"], "args": y["args"], "old": x["answer"][:2500], "new": y["answer"][:2500], "stand": y["stand"], "delta": delta(x["answer"], y["answer"])})
-    out.update(schema=schema, vanished=vanished, fields=lost_fields(old, new), answers=answers)
+    out.update(schema=schema, unstable=new.get("unstable", []), vanished=vanished, fields=lost_fields(old, new), answers=answers)
     return out
 
 
@@ -192,6 +229,8 @@ def summary(rep: dict[str, Any], diff: dict[str, Any] | None) -> str:
     lines = [f"Версия {rep['version']}: проверок {len(rep['checks'])}, порядок {n['pass']}, сбои {n['fail']}, без проверки {n['skip']}. Вызовов {rep['calls']}, {rep['seconds']} с."]
     by = {c["id"]: c for c in rep["checks"]}
     verdict = rep.get("verdict") or {"down": [], "stops": {}, "accepted": {}}
+    lines += [f"Проверено не всё: {' '.join(text.split())}" for text in rep.get("gaps", [])]
+    lines += [f"Замечание: {' '.join(text.split())}" for text in rep.get("notes", [])]
     if diff:
         lines.append(f"По сравнению с {diff['old']}: отвалилось {len(diff['regressed'])}, новые сбои {len(diff['appeared'])}, исправлено {len(diff['fixed'])}, "
                      f"изменений в схеме {len(diff['schema'])}, изменившихся ответов {len(diff['answers'])}.")
@@ -213,6 +252,7 @@ def summary(rep: dict[str, Any], diff: dict[str, Any] | None) -> str:
     flaky = [c["id"] for c in rep["checks"] if c.get("flaky")]
     if flaky:
         lines.append(f"Нестабильно, прошли только в одном прогоне из двух: {len(flaky)}. {', '.join(flaky[:10])}" + (" …" if len(flaky) > 10 else ""))
+    lines += [f"Нестабильно, только в одном прогоне из двух  {s['id']}: {s['what']}" for s in rep.get("unstable", [])]
     lines.append("")
     for g in groups(rep, diff):
         mark = "отвалилось" if g["regressed"] else {"crit": "ошибка!", "major": "ошибка", "minor": "мелочь"}[g["sev"]] if g["kind"] == "bug" else "улучшение"

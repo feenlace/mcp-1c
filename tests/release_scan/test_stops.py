@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import hashlib
 import http.client
+import io
+import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -13,7 +18,8 @@ from pathlib import Path
 from unittest import mock
 
 import scan
-from m1c import release, report
+from m1c import release, report, stands, static_go
+from m1c.fake1c import Fake1C
 from m1c.lab import Answer, Lab, fields
 from m1c.server import Server
 
@@ -58,6 +64,24 @@ class Stops(unittest.TestCase):
     def test_vanished(self) -> None:
         self.drop("b")
         self.assertEqual(set(self.why()), {"b"})
+
+    def test_skipped_now(self) -> None:
+        self.new["checks"][2]["status"] = "skip"
+        self.assertEqual(set(self.why()), {"b"})
+        self.old["checks"][2]["status"] = "skip"
+        self.assertEqual(self.why(), {}, "не выполнялась и раньше")
+
+    def test_new_param_without_check_does_not_stop(self) -> None:
+        self.new["checks"].append(check("t.extra.effect", "skip", tool="t", param="extra"))
+        self.assertEqual(self.why(), {})
+
+    def test_source_checks_do_not_stop(self) -> None:
+        for r in (self.old, self.new):
+            r["checks"] += [check("contract.x.handler", area="source"), check("contract.y.used", area="source")]
+        self.new["checks"][-1]["status"] = "fail"
+        self.assertEqual(self.why(), {})
+        self.drop("contract.x.handler")
+        self.assertEqual(self.why(), {}, "запуск без --source")
 
     def test_param_gone_is_named_once(self) -> None:
         del self.new["schema"]["t"]["params"]["tz"]
@@ -112,6 +136,14 @@ class Stops(unittest.TestCase):
         self.new["answers"]["t {}"]["fields"] = ["items"]
         self.assertEqual(set(self.why()), {"field.t.rows"})
 
+    def test_field_moved_to_another_answer(self) -> None:
+        """Пустой список полей - это тоже ответ: поле могло перейти в него или из него."""
+        for r, first, second in ((self.old, ["a"], []), (self.new, [], ["a"])):
+            r["answers"] = {key: {"tool": "t", "args": {}, "answer": key, "fields": f} for key, f in (("t 1", first), ("t 2", second))}
+        self.assertEqual(self.why(), {})
+        self.new["answers"]["t 2"]["fields"] = []
+        self.assertEqual(set(self.why()), {"field.t.a"})
+
     def test_all_fields_gone(self) -> None:
         self.new["answers"]["t {}"]["fields"] = []
         self.assertEqual(set(self.why()), {"field.t.rows"})
@@ -152,6 +184,46 @@ class TwoRuns(unittest.TestCase):
         one, two = rep("1.1.0", check("a", "fail")), rep("1.1.0", check("a", "skip"))
         report.confirm(one, two)
         self.assertEqual(one["checks"][0]["status"], "fail")
+
+    def test_schema_changed_once(self) -> None:
+        """Параметр, тип или значение, пропавшие в одном прогоне из двух, выпуск не останавливают."""
+        old = rep("1.0.0")
+        old["schema"]["t"]["params"]["tz"]["enum"] = ["a", "b"]
+        broken = {"schema.t": lambda s: s.pop("t"), "schema.t.tz": lambda s: s["t"]["params"].pop("tz"), "type": lambda s: s["t"]["params"]["tz"].update(type="integer"),
+                  "enum": lambda s: s["t"]["params"]["tz"].update(enum=["a"]), "required": lambda s: s["t"]["required"].append("tz")}
+        for name, spoil in broken.items():
+            for runs in ((1, 0), (0, 1), (1, 1)):
+                one, two = (rep("1.1.0") for _ in runs)
+                for r, bad in zip((one, two), runs):
+                    r["schema"] = copy.deepcopy(old["schema"])
+                    if bad:
+                        spoil(r["schema"])
+                report.confirm(one, two, old)
+                diff = report.compare(one, old)
+                with self.subTest(name, runs=runs):
+                    self.assertEqual((len(scan.stops(one, old, diff, [])[1]), len(diff["unstable"])), (1, 0) if all(runs) else (0, 1))
+                    self.assertEqual("Нестабильно, только в одном прогоне" in report.summary(one, diff), not all(runs))
+
+    def test_field_lost_once_or_twice(self) -> None:
+        answer = lambda *fields: {"k": {"tool": "t", "args": {}, "stand": "dump", "answer": "", "fields": list(fields)}}  # noqa: E731
+        old = rep("1.0.0")
+        old["answers"] = answer("a", "b")
+        for runs in ((1, 0), (0, 1), (1, 1)):
+            one, two = (rep("1.1.0") for _ in runs)
+            for r, bad in zip((one, two), runs):
+                r["answers"] = answer(*("a",) if bad else ("a", "b"))
+            report.confirm(one, two, old)
+            diff = report.compare(one, old)
+            with self.subTest(runs=runs):
+                self.assertEqual((list(scan.stops(one, old, diff, [])[1]), [s["id"] for s in diff["unstable"]]), (["field.t.b"], []) if all(runs) else ([], ["field.t.b"]))
+
+    def test_skipped_once_or_twice(self) -> None:
+        old = rep("1.0.0", check("a"))
+        for first, second, stop in (("skip", "skip", {"a"}), ("skip", "pass", set()), ("pass", "skip", set())):
+            one, two = rep("1.1.0", check("a", first)), rep("1.1.0", check("a", second))
+            report.confirm(one, two, old)
+            with self.subTest(first=first, second=second):
+                self.assertEqual((set(scan.stops(one, old, report.compare(one, old), [])[1]), "flaky" in one["checks"][0]), (stop, not stop))
 
     def test_answer_failed_once_takes_fields_from_second_run(self) -> None:
         for first, second, want in ((None, ["a"], ["a"]), (["a"], ["b"], ["a", "b"]), (None, None, None)):
@@ -222,6 +294,63 @@ class PreviousRelease(unittest.TestCase):
                     mock.patch.object(scan, "save"), mock.patch.object(release, "get", return_value=(None, None)), \
                     mock.patch("time.monotonic", side_effect=[0, seconds]):
                 self.assertIs(scan.by_version("1.0.0", mock.Mock(out=Path(tmp), fresh=False)), want)
+
+
+class Codes(unittest.TestCase):
+    """Код возврата целиком: что разрешает выпуск, что нет."""
+
+    def run_scan(self, new: dict, *old: dict | Exception) -> tuple[int, str]:
+        """Новая версия 1.1.0 против 1.0.0. old - отчёт прошлой версии или то, чем закончилась попытка его получить."""
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            (binary := Path(tmp, "mcp-1c")).write_bytes(b"")
+            for p in (mock.patch.object(sys, "argv", ["scan.py", "--binary", str(binary), "--out", tmp]), mock.patch.object(release, "binary_version", return_value="1.1.0"),
+                      mock.patch.object(release, "published", return_value="1.0.0"), mock.patch.object(scan, "scan", return_value=new), mock.patch.object(scan, "save", return_value=[]),
+                      mock.patch.object(scan, "by_version", side_effect=old), mock.patch.object(scan.signal, "signal"), contextlib.redirect_stdout(out)):
+                stack.enter_context(p)
+            code = scan.main()
+        out.flush()
+        return code, out.buffer.getvalue().decode("utf-8")
+
+    def test_full_comparison(self) -> None:
+        self.assertEqual(self.run_scan(rep("1.1.0-local", check("a")), rep("1.0.0", check("a")))[0], 0)
+
+    def test_incomplete_comparison_stops(self) -> None:
+        damage = check("scanner.damage", "fail", cause="scanner", actual="порча не замечена")
+        cases = {"прошлый выпуск не скачался": (rep("1.1.0-local"), release.Unavailable("нет сети")), "отчёт прошлой версии оборван": (rep("1.1.0-local"), rep("1.0.0", check("server.start", "fail"))),
+                 "сканер не заметил порчу": (rep("1.1.0-local", damage), rep("1.0.0", damage))}
+        for name, (new, old) in cases.items():
+            with self.subTest(name):
+                code, text = self.run_scan(new, old)
+                self.assertEqual((code, report.summary(new, None).count("\nПроверено не всё: "), text.count("\nПроверено не всё: ")), (3, 1, 1))
+
+    def test_source_findings_are_notes(self) -> None:
+        for bad in (check("contract.x.used", "fail", area="source"), check("scanner.crash.run.1", **CRASH, area="source")):
+            old = rep("1.0.0", check("contract.x.used", area="source"))
+            with self.subTest(bad["id"]):
+                code, text = self.run_scan(rep("1.1.0-local", bad), old)
+                self.assertEqual((code, "\nЗамечание: " in text), (0, True))
+
+
+class OldVersion(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fake = Fake1C()
+        self.addCleanup(self.fake.close)
+
+    def args(self, known: set[str]) -> stands.Args:
+        with mock.patch.object(stands, "flags", return_value=known):
+            return stands.Args(Path("x"), Path("x"), self.fake.nowhere)
+
+    def test_never_calls_the_default_address(self) -> None:
+        """Версии без --stdio всегда обращаются к базе, без --base - к localhost:8080, где может быть чужая служба."""
+        old, new = self.args({"base", "dump"}), self.args({"base", "dump", "stdio"})
+        self.assertIn(self.fake.nowhere, old(dump=Path("d")))
+        self.assertNotIn(self.fake.nowhere, old(base=self.fake.url()))
+        self.assertNotIn("--base", new(dump=Path("d")))
+
+    def test_address_refuses(self) -> None:
+        host, port = self.fake.nowhere.split("/")[2].split(":")
+        self.assertRaises(OSError, socket.create_connection, (host, int(port)), 5)
 
 
 class Temporary(unittest.TestCase):
@@ -357,6 +486,15 @@ class Network(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(release, "checksums", return_value={release.asset(): "0"}), mock.patch.object(release, "fetch", return_value=b"x"), mock.patch("builtins.print"):
             self.assertRaisesRegex(release.Unavailable, "SHA-256", release.get, "1.0.0", Path(tmp))
             self.assertEqual(list(Path(tmp).rglob("*")), [])
+
+    def test_cut_download_then_good_one(self) -> None:
+        """Обрезанный файл не остаётся в кэше, и следующая попытка скачивает его заново."""
+        good = {release.asset(): hashlib.sha256(b"program").hexdigest()}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(release, "checksums", return_value=good), mock.patch.object(release, "fetch", side_effect=[b"prog", b"program", release.Unavailable("нет сети")]), mock.patch("builtins.print") as said:
+            self.assertRaises(release.Unavailable, release.get, "1.0.0", Path(tmp))
+            binary, source = release.get("1.0.0", Path(tmp))
+            self.assertEqual((binary.read_bytes(), source), (b"program", None), "без исходников сравнить ответы можно")
+            self.assertTrue(said.call_args.args[0].startswith("Замечание: "))
 
 
 if __name__ == "__main__":

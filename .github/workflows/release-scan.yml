@@ -39,6 +39,9 @@ jobs:
           name: ${{ inputs.artifact }}
           path: build
 
+      - name: Test the scanner
+        run: python3 -m unittest discover tests/release_scan
+
       - name: Scan
         shell: bash
         env:
@@ -58,12 +61,9 @@ jobs:
           fi
           code=0
           python3 tests/release_scan/scan.py "${args[@]}" 2>&1 | tee scan.log || code=$?
-          # 3 - сервер не упал, но проверено не всё, чаще всего не с чем сравнить:
-          # например, не скачался прошлый выпуск. Любой другой код останавливает.
-          if [ "$code" = 3 ]; then
-            echo "::warning::Сборка проверена, но не полностью: причина в журнале шага"
-            code=0
-          fi
+          # Замечания касаются только карты и разбора исходников.
+          sed -n 's/^Замечание: /::warning::/p' scan.log
+          # Разрешает выпуск только 0. Код 3, неполное сравнение, тоже останавливает.
           exit "$code"
 
       - name: Show the summary

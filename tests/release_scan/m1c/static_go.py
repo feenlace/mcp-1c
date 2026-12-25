@@ -129,7 +129,7 @@ def keys(fn: dict[str, dict], name: str, seen: set[str] | None = None) -> set[st
 
 
 def contract(go: Go, lab: Lab) -> None:
-    root, add = go.root, lambda cid, title, ok, **kw: lab.add(cid, title, ok, area="contract", **kw)
+    root, add = go.root, lambda cid, title, ok, **kw: lab.add(cid, title, ok, area="source", **kw)
     module = read(root / EXT)
     if not module:
         return

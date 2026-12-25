@@ -88,7 +88,7 @@ def unpack(blob: bytes, dest: Path) -> None:
                 t.extract(m, dest)
 
 
-def get(version: str, cache: Path) -> tuple[Path, Path]:
+def get(version: str, cache: Path) -> tuple[Path, Path | None]:
     """(программа, папка исходников) версии; второй раз берётся из cache."""
     base = cache / f"v{version}"
     name = asset()
@@ -103,10 +103,19 @@ def get(version: str, cache: Path) -> tuple[Path, Path]:
         if hashlib.sha256(data).hexdigest() != want:
             raise Unavailable(f"SHA-256 файла {name} не совпал с checksums.txt выпуска v{version}. Файл не сохранён.")
         base.mkdir(parents=True, exist_ok=True)
-        binary.write_bytes(data)
+        part = base / (name + ".part")
+        part.write_bytes(data)
         if os.name != "nt":
-            binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
-    src = base / "src"
+            part.chmod(part.stat().st_mode | stat.S_IXUSR)
+        part.replace(binary)  # недописанный файл из прерванного прогона не должен попасть в кэш
+    try:
+        return binary, sources(version, base / "src")
+    except Unavailable as exc:  # исходники нужны только карте, ответы сравнить можно и без них
+        print(f"Замечание: карта v{version} без исходного кода. {exc}")
+        return binary, None
+
+
+def sources(version: str, src: Path) -> Path:
     if not (src / ".ok").is_file():
         url = REPO.replace("github.com", "codeload.github.com") + f"/tar.gz/refs/tags/v{version}"
         print(f"  скачиваю {url}")
@@ -119,8 +128,8 @@ def get(version: str, cache: Path) -> tuple[Path, Path]:
         (src / ".ok").write_text("ok", encoding="utf-8")
     source = next((p.parent for p in sorted(src.glob("*/go.mod"))), None)
     if not source:
-        raise Unavailable(f"В исходниках v{version} нет go.mod. Удалите {base} и повторите.")
-    return binary, source
+        raise Unavailable(f"В исходниках v{version} нет go.mod. Удалите {src} и повторите.")
+    return source
 
 
 def binary_version(binary: Path) -> str:

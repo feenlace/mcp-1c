@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -259,10 +260,17 @@ class Fake1C:
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.http.daemon_threads = True
         self.port = self.http.server_address[1]
+        self.closed = socket.socket()  # адрес занят, но его никто не слушает: соединение сразу отклоняется
+        self.closed.bind(("127.0.0.1", 0))
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
     def url(self, mode: str = "ok") -> str:
         return f"http://127.0.0.1:{self.port}/{mode}"
+
+    @property
+    def nowhere(self) -> str:
+        """База, которой нет: соединение с ней всегда отклоняется."""
+        return f"http://127.0.0.1:{self.closed.getsockname()[1]}/hs/mcp-1c"
 
     def seen(self, mode: str, since: int = 0) -> list[dict]:
         with self.lock:
@@ -271,3 +279,4 @@ class Fake1C:
     def close(self) -> None:
         self.http.shutdown()
         self.http.server_close()
+        self.closed.close()

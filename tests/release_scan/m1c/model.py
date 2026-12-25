@@ -290,6 +290,8 @@ def subscription(name: str, sources: list[str], event: str, handler: str) -> Obj
     return Obj("EventSubscription", name, props=typ(sources, "Source") + f"<Event>{event}</Event><Handler>CommonModule.{handler}</Handler>")
 
 
+# Состав общего реквизита Филиал: (объект, использование)
+COMMON_USE = [("Catalog.Контрагенты", "Use"), ("Document.Оплата", "DontUse"), ("Catalog.Склады", "Auto")]
 OBJECTS: list[Obj] = [
     Obj("Catalog", "Контрагенты", "Контрагенты", attrs=[("ИНН", "ИНН", STR), ("ОсновнойДоговор", "Основной договор", ref("Catalog", "Договоры"))],
         tabs=[("КонтактнаяИнформация", [("Вид", "Вид", STR), ("Значение", "Значение", STR)])],
@@ -370,7 +372,7 @@ OBJECTS: list[Obj] = [
         props=items("Content", ["Document.ЗаказПокупателя.Attribute.Контрагент"])),
     Obj("Sequence", "Партии", "Партии", modules={"Ext/RecordSetModule.bsl": ""}, props=items("Documents", ["Document.ЗаказПокупателя"]) + items("RegisterRecords", ["AccumulationRegister.ТоварыНаСкладах"]),
         kids=child("Dimension", "Склад", "seq", typ(ref("Catalog", "Склады")) + "<DocumentMap/><RegisterRecordsMap/>")),
-    Obj("CommonAttribute", "Филиал", "Филиал", types=[STR], props="<Content><xr:Item><xr:Metadata>Catalog.Контрагенты</xr:Metadata><xr:Use>Use</xr:Use><xr:ConditionalSeparation/></xr:Item></Content><AutoUse>DontUse</AutoUse>"),
+    Obj("CommonAttribute", "Филиал", "Филиал", types=[STR], props="<Content>" + "".join(f"<xr:Item><xr:Metadata>{n}</xr:Metadata><xr:Use>{u}</xr:Use><xr:ConditionalSeparation/></xr:Item>" for n, u in COMMON_USE) + "</Content><AutoUse>DontUse</AutoUse>"),
     Obj("DocumentNumerator", "Единый", "Единый", props="<NumberType>String</NumberType><NumberLength>9</NumberLength><NumberPeriodicity>Year</NumberPeriodicity>"),
     Obj("WSReference", "СервисКурсов", "Сервис курсов", props="<LocationURL>http://example.org/rates?wsdl</LocationURL>"),
     Obj("ExternalDataSource", "СтараяБаза", "Старая база", props="<DataLockControlMode>Automatic</DataLockControlMode>"),
@@ -389,6 +391,8 @@ SUBSYSTEMS: list[tuple] = [
     ]),
     ("Склад", "Склад", ["Catalog.Склады", "Catalog.Номенклатура", "AccumulationRegister.ТоварыНаСкладах", "AccountingRegister.Хозрасчетный"], []),
     ("Администрирование", "Администрирование", ["Role.Менеджер", "ScheduledJob.ЗагрузкаКурсов", "Bot.Помощник", "Catalog.НоменклатураПрисоединенныеФайлы", "ChartOfAccounts.Хозрасчетный"], []),
+    # Техническое имя совпадает с названием вида: в полном имени это слово встретится дважды
+    ("Закупки", "Закупки", [], [("Подсистема", "Заявки", [], [("Заявки", "Заявки поставщикам", ["Report.АнализПродаж"], [])])]),
 ]
 CONFIG = {"name": "ПроверочнаяКонфигурация", "syn": "Проверочная конфигурация", "version": "3.1.4.15", "vendor": "Пример & Ко"}
 CONFIG_MODULES = {"Ext/SessionModule.bsl": "", "Ext/ManagedApplicationModule.bsl": "", "Ext/ExternalConnectionModule.bsl": "", "Ext/OrdinaryApplicationModule.bsl": ""}
