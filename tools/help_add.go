@@ -51,10 +51,11 @@ func HelpAddTool() *mcp.Tool {
 }
 
 func NewHelpAddHandler(root string, config *HelpCheckConfig) mcp.ToolHandler {
+	known := schemaArguments(HelpAddTool())
 	return WithToolErrors("Добавление справки не выполнено", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input HelpAddRequest
-		if err := localDecode(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := localArguments(req.Params.Arguments, known, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 		if input.Mode != "patch" && input.Mode != "patch_and_check" {
 			return nil, errors.New("mode must be patch or patch_and_check")

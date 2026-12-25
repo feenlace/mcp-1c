@@ -177,14 +177,15 @@ func ImageGridTool() *mcp.Tool {
 }
 
 func NewImageGridHandler(root string) mcp.ToolHandler {
+	known := schemaArguments(ImageGridTool())
 	return WithToolErrors("Сетка изображения не получена", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input ImageGridRequest
 		decoded := struct {
 			*ImageGridRequest
 			Spacing jsonSpacing `json:"spacing"`
 		}{ImageGridRequest: &input}
-		if err := localDecode(req.Params.Arguments, &decoded); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := localArguments(req.Params.Arguments, known, &decoded); err != nil {
+			return nil, InvalidParams(err)
 		}
 		input.Spacing = int(decoded.Spacing)
 		result, err := CreateImageGrid(ctx, root, input)

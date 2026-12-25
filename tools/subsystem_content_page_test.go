@@ -14,7 +14,7 @@ import (
 func TestSubsystemPageInput(t *testing.T) {
 	for _, args := range []string{`{"kind":"subsystem","name":"S","subsystem_content_offset":0}`, `{"kind":"subsystem","name":"S","subsystem_content_limit":2}`} {
 		var sel dump.MetadataSelection
-		if err := decodeMetadataSummaryInput([]byte(args), &sel); err != nil {
+		if err := decodeMetadataSummaryInput([]byte(args), schemaArguments(MetadataSummaryTool()), &sel); err != nil {
 			t.Fatalf("page rejected: %v", err)
 		}
 	}
