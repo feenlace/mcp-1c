@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -477,6 +479,51 @@ func TestPrepareDumpCacheCancellationAtPublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+// indexBuildHandler runs act at the start of every index build.
+type indexBuildHandler struct {
+	slog.Handler
+	act func()
+}
+
+func (h indexBuildHandler) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == "Building index" {
+		h.act()
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func TestFirstServeBuildRetriesSoonAfterSourceMoves(t *testing.T) {
+	const rel = "CommonModules/Source/Ext/Module.bsl"
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second,
+		16 * time.Second, 32 * time.Second, ServeRefreshInterval, ServeRefreshInterval}
+	dir, cache := t.TempDir(), t.TempDir()
+	mkBSLFile(t, dir, rel, "// маркерПоиска\n")
+	synctest.Test(t, func(t *testing.T) {
+		var starts []time.Time
+		logger := slog.Default()
+		slog.SetDefault(slog.New(indexBuildHandler{Handler: slog.NewTextHandler(io.Discard, nil), act: func() {
+			starts = append(starts, time.Now())
+			if len(starts) <= len(want) {
+				mkBSLFile(t, dir, rel, "// маркерПоиска"+strings.Repeat("\n", len(starts)+1))
+			}
+		}}))
+		defer slog.SetDefault(logger)
+
+		gen, err := (IndexOptions{}).prepareOpen(t.Context(), dir, cache, false, nil, false)
+		defer gen.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pauses []time.Duration
+		for i := range len(starts) - 1 {
+			pauses = append(pauses, starts[i+1].Sub(starts[i]))
+		}
+		if !slices.Equal(pauses, want) {
+			t.Errorf("pauses before the next build = %v, want %v", pauses, want)
+		}
+	})
 }
 
 func TestSelectedEmptyReloadRevalidatesSupportedXML(t *testing.T) {

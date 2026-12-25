@@ -12,6 +12,11 @@ import (
 // ServeRefreshInterval bounds the frequency of Community serving refresh attempts.
 const ServeRefreshInterval = time.Minute
 
+// firstBuildRetryDelay is the pause before a first index build that a changing
+// dump interrupted is started again. Search has no earlier index to answer from
+// meanwhile. The pause doubles up to ServeRefreshInterval while the dump keeps changing.
+const firstBuildRetryDelay = time.Second
+
 // CacheDisposition distinguishes a new publication from existing usable data.
 type CacheDisposition string
 
@@ -142,18 +147,20 @@ func (opts IndexOptions) prepareOpen(ctx context.Context, dir, cacheDir string, 
 		}
 		defer probe.root.Close()
 	}
+	pause := firstBuildRetryDelay
 	for {
 		gen, err := opts.prepareServeGeneration(ctx, dir, cacheDir, reindex, progress, probe)
 		if selected || !errors.Is(err, ErrGenerationSourceMoved) {
 			return gen, err
 		}
-		timer := time.NewTimer(ServeRefreshInterval)
+		timer := time.NewTimer(pause)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
+		pause = min(2*pause, ServeRefreshInterval)
 	}
 }
 
