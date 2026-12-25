@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -165,11 +166,11 @@ func NewMetadataHandler(client *onec.Client) mcp.ToolHandler {
 		// tell the answer to its question from the answer to a different one.
 		//
 		// The nil guard stays: no arguments at all is a legitimate call (the
-		// filter is optional), while json.Unmarshal of a nil slice is an error.
+		// filter is optional), while decoding a nil slice is an error.
 		var input metadataInput
 		if req.Params.Arguments != nil {
-			if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
-				return nil, InvalidParams(argumentDecodeError(err))
+			if err := decodeToolArguments(req.Params.Arguments, &input); err != nil {
+				return nil, InvalidParams(err)
 			}
 		}
 
@@ -193,15 +194,51 @@ func NewMetadataHandler(client *onec.Client) mcp.ToolHandler {
 
 		if input.Filter != "" {
 			filtered := make(map[string][]string)
-			if items, ok := tree[input.Filter]; ok {
-				filtered[input.Filter] = items
+			filter := resolveMetadataFilter(tree, input.Filter)
+			if items, ok := tree[filter]; ok {
+				filtered[filter] = items
 			}
-			return textResult(formatMetadataTree(filtered, warnings, input.Filter, noiseFiltered)), nil
+			return textResult(formatMetadataTree(filtered, warnings, filter, noiseFiltered)), nil
 		}
 
 		// Without filter — return only category names and counts.
 		return textResult(formatMetadataSummary(tree, warnings, noiseFiltered)), nil
 	})
+}
+
+func resolveMetadataFilter(tree map[string][]string, filter string) string {
+	if _, ok := tree[filter]; ok {
+		return filter
+	}
+	want := metadataFilterKind(filter)
+	if want == "" {
+		return filter
+	}
+	match := ""
+	for key := range tree {
+		if metadataFilterKind(key) == want {
+			if match != "" {
+				return filter
+			}
+			match = key
+		}
+	}
+	if match != "" {
+		return match
+	}
+	return filter
+}
+
+func metadataFilterKind(name string) string {
+	for _, category := range metadataCategories {
+		if strings.EqualFold(name, category.title) {
+			return kindKey(category.key)
+		}
+	}
+	if dump.IsMetadataObjectKind(name) {
+		return kindKey(name)
+	}
+	return ""
 }
 
 // writeMetadataWarnings emits a short RU diagnostics line when the 1C extension

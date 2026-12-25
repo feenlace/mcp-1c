@@ -100,13 +100,12 @@ const queryNotSelectMsg = "разрешены только запросы, на�
 func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 	return WithToolErrors(headingQuery, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input queryInput
-		decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
-		decoder.UseNumber()
+		decoder := newToolArgumentDecoder(req.Params.Arguments)
 		if err := decoder.Decode(&input); err != nil {
 			return nil, InvalidParams(argumentDecodeError(err))
 		}
 		if err := decoder.Decode(new(any)); err != io.EOF {
-			return nil, InvalidParams(fmt.Errorf("ожидался один JSON-объект аргументов"))
+			return nil, InvalidParams(errors.New(extraToolArgumentValue))
 		}
 		if input.Query == "" {
 			return nil, fmt.Errorf("query is required")

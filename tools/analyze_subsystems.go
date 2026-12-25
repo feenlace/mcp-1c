@@ -92,8 +92,8 @@ func NewAnalyzeSubsystemsHandlerWithSources(client *onec.Client, src onec.Subsys
 	}
 	return WithToolErrors(headingSubsystems, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input analyzeSubsystemsInput
-		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := decodeToolArguments(req.Params.Arguments, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 
 		action := strings.TrimSpace(input.Action)

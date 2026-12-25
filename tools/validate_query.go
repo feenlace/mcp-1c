@@ -42,8 +42,8 @@ func ValidateQueryTool() *mcp.Tool {
 func NewValidateQueryHandler(client *onec.Client) mcp.ToolHandler {
 	return WithToolErrors(headingValidateQuery, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input validateQueryInput
-		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := decodeToolArguments(req.Params.Arguments, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 		if input.Query == "" {
 			return nil, fmt.Errorf("query is required")

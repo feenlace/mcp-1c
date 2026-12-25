@@ -79,8 +79,8 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 			Offset json.RawMessage `json:"subsystem_content_offset"`
 			Limit  json.RawMessage `json:"subsystem_content_limit"`
 		}
-		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := decodeToolArguments(req.Params.Arguments, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 		if input.ObjectType == "" || input.ObjectName == "" {
 			return nil, fmt.Errorf("object_type and object_name are required")
@@ -120,6 +120,10 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 			}
 		}
 
+		objectName, err = dump.QualifiedMetadataName(objectType, objectName, "object_name")
+		if err != nil {
+			return nil, err
+		}
 		var client *onec.Client
 		if hasObjectNameURLControl(objectName) {
 			err = errObjectNameURLControl

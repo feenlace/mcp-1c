@@ -377,6 +377,30 @@ func summaryKindOf(objectType string) (summaryKind, bool) {
 	return kind, ok
 }
 
+// IsMetadataObjectKind reports whether the dump's kind dictionary names an object.
+func IsMetadataObjectKind(name string) bool {
+	_, ok := summaryKindOf(name)
+	return ok
+}
+
+// QualifiedMetadataName strips one known kind from a technical name.
+// Subsystem paths and names without a single identifier after the dot are left intact.
+func QualifiedMetadataName(objectType, name, argument string) (string, error) {
+	prefix, short, qualified := strings.Cut(NFC(name), ".")
+	if !qualified || prefix != strings.TrimSpace(prefix) || !summaryIdentifier(short) {
+		return name, nil
+	}
+	kind, known := summaryKindOf(objectType)
+	prefixKind, prefixKnown := summaryKindOf(prefix)
+	if !known || !prefixKnown || kind.element == "Subsystem" {
+		return name, nil
+	}
+	if kind != prefixKind {
+		return name, fmt.Errorf("Вид объекта в %s не совпадает с object_type. Проверьте вид или укажите техническое имя без префикса", argument)
+	}
+	return short, nil
+}
+
 // ReadMetadataSummary reads only declared XML through a confined root; no index or live client is used.
 func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection) (result MetadataSummary, err error) {
 	// The dump spells names composed; a name typed with a decomposed «й» is not an
@@ -485,10 +509,14 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if folder == "" {
 		return result, errors.New("select a supported metadata kind and identifier")
 	}
-	if !summaryIdentifier(sel.Name) {
-		return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), errors.New("select a supported metadata kind and identifier"), "")
+	name, nameErr := QualifiedMetadataName(sel.ObjectType, sel.Name, "name")
+	if nameErr != nil || !summaryIdentifier(name) {
+		if nameErr == nil {
+			nameErr = errors.New("select a supported metadata kind and identifier")
+		}
+		return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), nameErr, "")
 	}
-	obj, source, err := readSummarySelectedObject(ctx, root, prefix, folder, kind, sel.Name)
+	obj, source, err := readSummarySelectedObject(ctx, root, prefix, folder, kind, name)
 	if err != nil {
 		if errors.Is(err, errMetadataNotFound) {
 			return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), err, extensionWarning)

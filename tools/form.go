@@ -124,7 +124,7 @@ func NewOfflineFormStructureHandler(dumpDir string) mcp.ToolHandler {
 func NewFormStructureHandlerWithConnection(dumpDir string, connect func(context.Context) (context.Context, *onec.Client, error)) mcp.ToolHandler {
 	return WithToolErrors(headingForm, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input formInput
-		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil ||
+		if err := decodeToolArguments(req.Params.Arguments, &input); err != nil ||
 			input.ObjectType == "" || input.ObjectName == "" || dump.IsDumpOnlyFormKind(input.ObjectType) {
 			return NewFormStructureHandler(nil, dumpDir)(ctx, req)
 		}
@@ -145,8 +145,8 @@ func NewFormStructureHandlerWithConnection(dumpDir string, connect func(context.
 func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) mcp.ToolHandler {
 	return WithToolErrors(headingForm, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input formInput
-		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := decodeToolArguments(req.Params.Arguments, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 		if input.ObjectType == "" || input.ObjectName == "" {
 			return nil, fmt.Errorf("object_type and object_name are required")
@@ -156,6 +156,23 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		dumpOnlyKind := dump.IsDumpOnlyFormKind(input.ObjectType)
 		if (offline || dumpOnlyKind) && dumpDir == "" {
 			return nil, &formDumpOnlyRefusal{noDump: true, offline: offline}
+		}
+
+		name, nameErr := dump.QualifiedMetadataName(input.ObjectType, input.ObjectName, "object_name")
+		if nameErr != nil || name != input.ObjectName {
+			// A literal dotted directory can already supply a form. Keep it
+			// when present or when its lookup could not establish absence.
+			var exactFiles map[string]string
+			var exactErr error
+			if dumpDir != "" {
+				exactFiles, exactErr = dump.FindFormFiles(dumpDir, input.ObjectType, input.ObjectName)
+			}
+			if exactErr == nil && len(exactFiles) == 0 {
+				if nameErr != nil {
+					return nil, nameErr
+				}
+				input.ObjectName = name
+			}
 		}
 
 		// Hit the 1C HTTP endpoint for the form's Name and Title (Synonym).

@@ -56,6 +56,17 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 		&mcp.ServerOptions{Instructions: instructions.Text, InitializedHandler: opts.Initialized, Logger: opts.Logger},
 	)
 	register := func(tool *mcp.Tool, handler mcp.ToolHandler) {
+		if opts.AcquireDump != nil || opts.Offline || opts.LiveConnection != nil || opts.LiveClient != nil {
+			if check := tools.ArgumentCheckBeforeConnection(tool.Name); check != nil {
+				route := handler
+				handler = tools.WithToolErrors("", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					if err := check(req.Params.Arguments); err != nil {
+						return nil, tools.InvalidParams(err)
+					}
+					return route(ctx, req)
+				})
+			}
+		}
 		s.AddTool(tool, handler)
 		if opts.RegisteredTool != nil {
 			opts.RegisteredTool(tool.Name)

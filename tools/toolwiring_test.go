@@ -218,6 +218,12 @@ func operationalSites() []operationalSite {
 			heading: headingForm, wants: []string{"object_type and object_name are required"},
 		},
 		{
+			name: "form qualified object kind mismatch", site: "form.go return nil, nameErr",
+			build:   func(t *testing.T) mcp.ToolHandler { return NewFormStructureHandler(nil, "") },
+			args:    `{"object_type":"Document","object_name":"Справочник.Заказ"}`,
+			heading: headingForm, wants: []string{"object_name", "не совпадает с object_type"},
+		},
+		{
 			name: "form name not in dump", site: `form.go "return nil, dumpErr"`,
 			build: func(t *testing.T) mcp.ToolHandler {
 				srv := formHTTPServer(t, "ФормаДокумента", "Реализация")
@@ -307,6 +313,12 @@ func operationalSites() []operationalSite {
 			build:   func(t *testing.T) mcp.ToolHandler { return NewObjectStructureHandler(nil) },
 			args:    `{"object_type":"Subsystem","object_name":"S","subsystem_content_limit":0}`,
 			heading: headingObject, wants: []string{"subsystem_content_limit"},
+		},
+		{
+			name: "object structure qualified kind mismatch", site: "object_structure.go return nil, err",
+			build:   func(t *testing.T) mcp.ToolHandler { return NewObjectStructureHandler(nil) },
+			args:    `{"object_type":"Document","object_name":"Справочник.Заказ"}`,
+			heading: headingObject, wants: []string{"object_name", "не совпадает с object_type"},
 		},
 		{
 			name: "object_structure live fetch", site: `object_structure.go "fetching object structure from 1C"`,
