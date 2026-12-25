@@ -22,9 +22,9 @@ def values(a: Answer, *labels: str) -> list[str]:
     return [v for _, v in re.findall(rf"^(?:- )?({'|'.join(map(re.escape, labels))}): ?(.*?)\.?$", a.text, re.M)]
 
 
-def expected(xml: str) -> dict[str, Any]:
+def expected(xml: str, owner: list[tuple[str, str]] | None = None) -> dict[str, Any]:
     want = truth.form(xml)
-    return {**want, "связи": [], "повтор раздела": [], "выбрана другая": [], "события": [x for x, _ in want["события"]], "команды": sorted(want["команды"]), "списков": [str(len(want["списки"]))] if want["списки"] else []}
+    return {**want, "расширение": truth.Maybe(owner or []), "связи": [], "повтор раздела": [], "выбрана другая": [], "события": [x for x, _ in want["события"]], "команды": sorted(want["команды"]), "списков": [str(len(want["списки"]))] if want["списки"] else []}
 
 
 def form(a: Answer, xml: str) -> dict[str, Any]:
@@ -36,7 +36,7 @@ def form(a: Answer, xml: str) -> dict[str, Any]:
     full = {name: spelled(actions) for name, actions in want["команды"].items()}
     lines = [next((known[x] for known in (*full.values(), spelled(want["события"])) if x in known), x) for x in lines]
     shown = {name: [x for x in lines if x in known] for name, known in full.items()}
-    return {"форма": form_name(a), "заголовок": "".join(re.findall(r"^\*\*Заголовок:\*\* (.*)$", a.text, re.M)),
+    return {"форма": form_name(a), "расширение": re.findall(r"^> XML формы `(.*?)` прочитан из расширения `(.*?)`", a.text, re.M) or None, "заголовок": "".join(re.findall(r"^\*\*Заголовок:\*\* (.*)$", a.text, re.M)),
             "элементы": [r[:3] if r[1] == "Кнопка" else r for r in truth.columns(tables[0], "Имя", "Тип", "Заголовок", "Путь к данным")],
             "реквизиты": truth.columns(tables[1], "Имя", "Типы", "Основной", "Колонки"), "списки": [r for t in tables[2:] if "Имя реквизита" in t[0] for r in truth.columns(t, "Имя реквизита", "Произвольный запрос", "Основная таблица")],
             "связи": [(n, r[0], w) for n, rows in want["связи"].items() if n in tables[0][0] for r, w in zip(truth.columns(tables[0], n), rows) if r[0] != w],
@@ -56,11 +56,16 @@ def run(lab: Lab) -> None:
     # ─── выгрузка
     a = lab.call("dump", "metadata_summary", {"kind": "configuration"}, keep=True)
     check("configuration", "Сводка конфигурации целиком", a, lambda: a.data, truth.configuration(), "Configuration.xml", "kind")
+    plain: list[str] = []
     for file in (f for f in truth.FILES if re.fullmatch(r"(Subsystems/\w+/?)+\.xml", f)):
         path = re.findall(r"Subsystems/(\w+)", file)
         name = "Подсистема." * (path == ["Администрирование"]) + ".".join(path)  # короткое имя есть и у вложенной
         a = lab.call("dump", "metadata_summary", {"kind": "subsystem", "name": name})
-        check("subsystem." + ".".join(path), f"Сводка подсистемы {'.'.join(path)} целиком", a, lambda: {**a.data, "content": [c.replace("Bot.", "Бот.") for c in a.data["content"]] if "content" in a.data else []}, {**truth.subsystem(path), "selection": {"kind": "subsystem", "name": name}}, "XML подсистем", "name")
+        check("subsystem." + ".".join(path), f"Сводка подсистемы {'.'.join(path)} целиком", a, lambda: {**a.data, "content": [c.replace("Bot.", "Бот.") for c in a.data["content"]] if "content" in a.data else []},
+              lambda: {**truth.subsystem(path, a.data.get("properties")), "selection": {"kind": "subsystem", "name": name}}, "XML подсистем", "name")
+        plain += [] if a.ok and isinstance(a.data, dict) and not truth.silent(a.data, truth.subsystem(path)) else [name]
+    lab.add("metadata_summary.subsystem.properties", "У подсистемы видны её свойства", not plain, tool="metadata_summary", cause="subsystem-properties", sev="minor", call=a, table="XML подсистем",
+            expected="синоним, комментарий, пояснение и включение в командный интерфейс", actual="не названы: " + ", ".join(plain))
     a = lab.call("dump", "metadata_summary", {"kind": "subsystem", "name": "Подсистема.Администрирование"})
     lab.add("metadata_summary.content.kinds", "Виды в составе подсистемы названы по-русски", "Помощник" in a.text and "Bot." not in a.text, tool="metadata_summary", cause="content-kind", sev="minor", call=a, table="XML подсистем",
             expected="«Бот.Помощник» рядом с «Роль.Менеджер»: остальные виды переведены")
@@ -68,11 +73,17 @@ def run(lab: Lab) -> None:
         a = lab.call("dump", "find_event_subscriptions", {"name": name, "object_type": kind})
         check(f"{kind}.{name}", f"Подписки объекта {m.KINDS[kind].ru}.{name} целиком", a, lambda: a.data, truth.subscriptions(m.BY_NAME[kind, name]), "XML подписок", "name")
     doc = m.BY_NAME["Document", "ЗаказПокупателя"]
+    nested: list[Answer] = []
     for stand, o, forms in [("dump", o, {name or o.name: xml for name, xml in o.forms.items()}) for o in m.OBJECTS if o.forms] + [("cfe", doc, {"др_Форма": m.FORM_EXT})]:
         for name in (None, *forms) if stand in lab.stands else ():
             a = lab.call(stand, "get_form_structure", {"object_type": o.kind, "object_name": o.name, **({"form_name": name} if name else {})}, keep=True)
             shown = name or (truth.main_form(o) if stand == "dump" else "др_Форма")
-            check(f"{stand}.{o.kind}.{o.name}.{name or 'основная'}", f"Форма {shown} объекта {o.ru} целиком", a, lambda: form(a, forms[shown]), {"форма": shown, **expected(forms[shown])}, "XML форм")
+            check(f"{stand}.{o.kind}.{o.name}.{name or 'основная'}", f"Форма {shown} объекта {o.ru} целиком", a, lambda: form(a, forms[shown]), {"форма": shown, **expected(forms[shown], [(shown, m.EXT_CONF["name"])] if stand == "cfe" else None)}, "XML форм")
+            if any(truth.form(forms[shown])["связи"]["Родитель"]):
+                nested.append(a)
+    flat = [str(a.args) for a in nested if not a.ok or "Родитель" not in truth.tables(a.text)[0][0]]
+    lab.add("get_form_structure.parents", "Видно, в какой группе лежит элемент", bool(nested) and not flat, tool="get_form_structure", cause="form-details", sev="minor", call=nested[0] if nested else None, table="XML форм",
+            expected="столбец «Родитель» у каждой формы с вложенными элементами", actual="нет столбца: " + "; ".join(flat))
     for cid, args, count in (("exact", EXACT, 3), ("smart", {"query": "РассчитатьСумму"}, 1)):
         a = lab.call("dump", "search_code", args, keep=True)
         found = re.findall(r"^Файл в выгрузке `([^`]+)`\n```bsl\n(.*?)\n```$", a.text, re.M | re.S)

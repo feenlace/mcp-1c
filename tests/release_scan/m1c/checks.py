@@ -131,6 +131,7 @@ SUBSCRIBED = {"Document": "DocumentObject", "Catalog": "CatalogObject", "Informa
 
 
 def objects(lab: Lab) -> None:
+    nameless: list[str] = []
     for k in m.KINDS.values():
         o = next((x for x in m.OBJECTS if x.kind == k.en), None)
         if o is None:
@@ -140,6 +141,7 @@ def objects(lab: Lab) -> None:
         # сводка из выгрузки
         a = lab.call("dump", "metadata_summary", {"kind": "object", "object_type": k.en, "name": o.name}, keep=True)
         d = a.data or {}
+        nameless += [f"{o.ru}: {x}" for x in truth.silent(d, truth.summary(o)) if x.endswith("synonym") and not x.startswith("columns")]
         want = {"attributes": [x[0] for x in o.attrs], "dimensions": [x[0] for x in o.dims] or re.findall(r"<Dimension [^>]*><Properties><Name>(\w+)", o.kids), "resources": [x[0] for x in o.res],
                 "values": [x[0] for x in o.values], "table_parts": [x[0] for x in o.tabs]}
         ok = a.ok and all(names(d.get(key) or []) == v for key, v in want.items()) and (d.get("forms") or []) == [f for f in o.forms if f] and (d.get("types") or []) == o.types
@@ -188,6 +190,9 @@ def objects(lab: Lab) -> None:
         else:  # вместо списка одна фраза
             ok = a.ok and named and total == 0 and [len(v) for v in rows.values()] == [1] and "\n- " not in a.text and ("Объект найден" in a.text or k.en in ("Language", "Bot", "IntegrationService"))
         add("подсистемы", "analyze_subsystems", ok, a, "подсистемы: " + (", ".join(want_sub) or "нет, и сказано, что объект есть в конфигурации"))
+    a = lab.call("dump", "metadata_summary", {"kind": "object", "object_type": "Document", "name": "ЗаказПокупателя"}, keep=True)
+    lab.add("metadata_summary.parts.synonym", "Синоним назван у каждой части объекта", not nameless, tool="metadata_summary", cause="synonym-lost", sev="minor", call=a, expected="синоним у реквизитов, измерений, ресурсов, табличных частей и их реквизитов",
+            actual="нет синонима: " + "; ".join(nameless[:6]))
 
 
 def members(tree=None, path: str = "") -> list[tuple[str, list[str]]]:
@@ -290,6 +295,9 @@ def subsystems(lab: Lab) -> None:
         want_in = {o: sorted(p) for o, p in places.items() if name in (o, o.split(".")[1])}
         whole(f"containing.{name}", f"Подсистемы, где есть {name}", a, sum(map(len, want_in.values())), want_in, "object")
     # счётчики справочников: служебные скрыты, об этом должно быть сказано
+    a = lab.call("live", "get_metadata_tree", {})
+    lab.add("get_metadata_tree.hidden.summary", "О скрытых справочниках сказано и в сводке дерева", "(5)" in "".join(re.findall(r"^- .*Справочники.*$", a.text, re.M)) or bool(re.search(r"исключ|скрыт|присоедин|не показ", a.text, re.I)),
+            tool="get_metadata_tree", cause="hidden-silent", call=a, expected="5 справочников либо 4 и пометка, что НоменклатураПрисоединенныеФайлы скрыт", table="1С: metadata")
     a = lab.call("live", "get_metadata_tree", {"filter": "Справочники"})
     shown = re.findall(r"^- (\S+)", a.text, re.M)
     lab.add("get_metadata_tree.hidden", "О скрытых справочниках сказано", len(shown) == 5 or bool(re.search(r"исключ|скрыт|присоедин|не показ", a.text, re.I)), tool="get_metadata_tree", param="filter", cause="hidden-silent", call=a,
@@ -379,6 +387,11 @@ def forms(lab: Lab) -> None:
     a = lab.call("cfe", "get_form_structure", {**DOC}, keep=True)
     lab.add("get_form_structure.extension.action", "Команда расширения с двумя обработчиками", "др_ПечатьПеред" in a.text and "др_ПечатьПосле" in a.text, cause="form-two-handlers", call=a, expected="др_ПечатьПеред и др_ПечатьПосле", **kw)
     lab.add("get_form_structure.extension.event", "Событие расширения с двумя обработчиками", "др_ПриОткрытииПеред" in a.text and "др_ПриОткрытииПосле" in a.text, cause="form-two-handlers", call=a, expected="др_ПриОткрытииПеред и др_ПриОткрытииПосле", **kw)
+    lab.add("get_form_structure.extension.owner", "Сказано, что форма прочитана из расширения", m.EXT_CONF["name"] in a.text, cause="form-owner", sev="minor", call=a, expected=f"названо расширение {m.EXT_CONF['name']}", **kw)
+    want = truth.form(m.FORM_EXT)
+    kinds = [(x, kind) for x, kind in [*want["события"], *(y for v in want["команды"].values() for y in v)] if kind]
+    lost = [f"{x} {kind}" for x, kind in kinds if not any(x in row and kind in row for row in a.text.split("\n"))]
+    lab.add("get_form_structure.extension.call_type", "Видно, какой обработчик расширения выполняется до, а какой после", bool(kinds) and not lost, cause="form-two-handlers", sev="minor", call=a, expected="вид вызова из XML: " + "; ".join(f"{x} {k}" for x, k in kinds), actual="не названы: " + "; ".join(lost), **kw)
     a = lab.call("live", "get_form_structure", {"object_type": "Catalog", "object_name": "Склады"})
     lab.add("get_form_structure.no_forms.live", "У объекта нет форм: причина названа верно", a.kind == "refusal" and "не нашло" not in a.text, cause="form-not-found-text", sev="minor", call=a,
             expected="сказано, что у объекта нет своих форм: 1С ответила «Form not found», а не «Object not found»", tool="get_form_structure", table="1С: form")

@@ -176,6 +176,19 @@ def category(name: str) -> str | None:
     return next((c for c in tree() if ways.get(plain(name), plain(name)) in (c, plain(c))), None)
 
 
+HIDDEN = [x for v in tree().values() for x in v if x.endswith("ПрисоединенныеФайлы")]
+
+
+def hidden(a: Answer) -> Any:
+    """Состав дерева и число скрытых справочников: его можно не называть, но названное должно быть верным и стоять только там, где эти справочники показаны."""
+    return {"состав": categories(a), "скрыто": re.findall(r"^Скрыто справочников присоединённых файлов: (\d+)", a.text, re.M) or None}
+
+
+def hidden_by(a: Answer) -> Any:
+    name = (a.args or {}).get("filter")
+    return {"состав": categories_by(a), "скрыто": truth.Maybe([str(len(HIDDEN))] if not name or category(name) == "Справочники" else [])}
+
+
 def categories(a: Answer) -> Any:
     items = re.findall(r"^- (.*)$", a.text, re.M)
     if (a.args or {}).get("filter"):
@@ -247,7 +260,7 @@ def strange(a: Answer, files: dict[str, str]) -> list[str]:
 
 KINDS = {"get_object_structure": (BASE_STANDS + ("dump",), lambda a: rows(a.text), described_by, "1С: object"), "get_event_log": (BASE_STANDS, journal, journal_by, "1С: eventlog"),
          "execute_query": (BASE_STANDS, table, table_by, "1С: query"), "validate_query": (BASE_STANDS, verdict, verdict_by, "1С: validate-query"),
-         "get_metadata_tree": (BASE_STANDS, categories, categories_by, "1С: metadata"),
+         "get_metadata_tree": (BASE_STANDS, hidden, hidden_by, "1С: metadata"),
          "find_event_subscriptions": (("dump",), lambda a: a.data, lambda a: truth.subscriptions(owner(a.args)), "XML подписок")}
 
 
@@ -278,6 +291,9 @@ def run(lab: Lab) -> None:
             diff = [f"ответ не разобран: {type(exc).__name__} {exc}"]
         lab.add(cid(a), "Каждая запись ответа верна", not diff, tool=a.tool, cause="answer-wrong", sev="crit", call=a, table=source, expected="записи совпадают с эталоном: ничего лишнего, повторного, пропущенного и чужого",
                 actual="; ".join(diff[:4]))
+    masked = [a for a in lab.calls.values() if a.ok and re.search(r"\\u00(?:26|3c|3e)", a.text, re.I)]
+    lab.add("answers.escape", "Знаки & < > не превращаются в \\u0026 ни в одном ответе", bool(lab.calls) and not masked, tool=masked[0].tool if masked else "metadata_summary", cause="json-escape", sev="minor",
+            call=masked[0] if masked else None, expected="знаки записаны как есть", actual="; ".join(sorted({cid(a) for a in masked})[:4]))
     files = {"dump": truth.FILES, "rnd": random_dump()}
     for stand, mode in ((s, x) for s in files for x in ("smart", "exact", "regex")):
         found = [a for a in lab.calls.values() if a.tool == "search_code" and a.ok and a.stand == stand and isinstance(a.args, dict) and (a.args.get("mode") or "smart") == mode]

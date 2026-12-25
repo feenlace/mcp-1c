@@ -557,6 +557,10 @@ class Subsystems(unittest.TestCase):
             self.assertEqual(failed(lambda t: re.sub(r"\(корень: .*\)", f"(корень: {root})", t)), every - {"orphans"}, "корень: " + root)
         self.assertEqual(failed(lambda t: re.sub(r"^## .*$", "## Справочник.Нет", t, flags=re.M)), every - {"orphans"}, "чужой объект")
 
+    def test_dates_in_lists(self) -> None:
+        for convert, module, server, right in (('Если ТипЗнч(З) = Тип("Массив")', "", "", True), ("", "date_array", "date_array", True), ("", "date_array", "", False), ("", "", "date_array", False), ("", "", "", False)):
+            self.assertEqual(static_go.dates_in_lists(convert, module, server), right, (convert, module, server))
+
     def test_whole_forms_are_checked(self) -> None:
         """Каждая форма, основная и названная по имени, сверяется со своим Form.xml строка за строкой."""
         table = lambda head, rows: [f"| {' | '.join(head)} |", "|" + "---|" * len(head), *(f"| {' | '.join(x.replace('|', chr(92) + '|') for x in r)} |" for r in rows), ""]  # noqa: E731
@@ -594,6 +598,11 @@ class Subsystems(unittest.TestCase):
                          ("- **др_Печать** → др_ПечатьПеред", "- **др_Нет** → др_ПечатьПеред"), ("др_ПечатьПеред (", "др_Печать (")):
             self.assertIn(old, real(xml, name, False, True))
             self.assertTrue(gaps(lambda t: t.replace(old, new), kinds=True), f"{old} - {new}")
+        mine = [("др_Форма", "Доработки")]
+        for owner, said, right in ((mine, None, True), (mine, mine[0], True), (mine, ("др_Форма", "Чужое"), False), (mine, ("Чужая", "Доработки"), False), (None, mine[0], False)):
+            text = real(xml, name, False, True) + ("\n> XML формы `{}` прочитан из расширения `{}`.".format(*said) if said else "")
+            a = Answer("cfe", "get_form_structure", {}, {"kind": "ok", "text": text, "ms": 0}, [])
+            self.assertEqual(not truth.gaps(whole.form(a, xml), {"форма": name, **whole.expected(xml, owner)}), right, (owner, said))
 
     def test_short_names_of_old_versions(self) -> None:
         self.assertEqual(self.failed({}, short=True), set())

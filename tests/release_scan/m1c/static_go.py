@@ -128,6 +128,11 @@ def keys(fn: dict[str, dict], name: str, seen: set[str] | None = None) -> set[st
     return {k for k in out if re.fullmatch(r"[a-z][A-Za-z_]*", k)}
 
 
+def dates_in_lists(convert: str, module: str, server: str) -> bool:
+    """Даты внутри списка доходят до запроса: либо массив разбирает само расширение, либо сервер помечает его, а расширение знает эту пометку."""
+    return 'Тип("Массив")' in convert or "date_array" in module and "date_array" in server
+
+
 def contract(go: Go, lab: Lab) -> None:
     root, add = go.root, lambda cid, title, ok, **kw: lab.add(cid, title, ok, area="source", **kw)
     module = read(root / EXT)
@@ -160,7 +165,7 @@ def contract(go: Go, lab: Lab) -> None:
     ours, theirs = set(re.findall(r'"/([a-z-]+)[/"]', "\n".join(re.findall(r'(?:Get|Post)\(ctx, "[^"]+"|Sprintf\("/[^"]+"|endpoint := "[^"]+"', server)))), {t.strip("/").split("/")[0] for t, _, _ in routes}
     add("contract.routes", "У каждого запроса сервера есть обработчик в расширении", ours <= theirs, sev="crit", cause="contract", at="extension/src/HTTPServices/MCPService.xml:1", expected=", ".join(sorted(theirs)), actual="нет обработчика: " + ", ".join(sorted(ours - theirs)))
     conv = fn.get("ПреобразоватьЗначениеПараметра", {"body": "", "line": 1})
-    add("contract.query.date_array", "Даты внутри массива параметров становятся датами", 'Тип("Массив")' in conv["body"] or "date_array" in module and "date_array" in server, tool="execute_query", param="parameters", table="1С: query", sev="major", cause="query-date-array", at=f"{EXT}:{conv['line']}",
+    add("contract.query.date_array", "Даты внутри массива параметров становятся датами", dates_in_lists(conv["body"], module, server), tool="execute_query", param="parameters", table="1С: query", sev="major", cause="query-date-array", at=f"{EXT}:{conv['line']}",
         expected="ПреобразоватьЗначениеПараметра обходит массив или сервер и модуль знают date_array: описание параметра предлагает передавать списки для В (&Список)", actual="массив возвращается как есть, даты в нём остаются строками, и условие В (&Даты) не находит ничего")
     m = re.search(r"Версия расширения: ([\d.]+)", module)
     want = re.search(r'ExpectedExtensionVersion\s*=\s*"([\d.]+)"', read(root / "internal/config/config.go") + "".join(read(p) for p in (root / "internal/config").glob("*.go")))

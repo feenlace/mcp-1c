@@ -31,11 +31,30 @@ def spoiled(value: Any) -> Iterator[Any]:
         yield not value if isinstance(value, bool) else value + 1 if isinstance(value, int) else f"{value}Чужой"
 
 
+def told(want: Any) -> Any:
+    """Ответ, который назвал всё, что мог."""
+    if isinstance(want, truth.Maybe):
+        return told(want.value)
+    if isinstance(want, dict):
+        return {k: told(v) for k, v in want.items()}
+    return [told(v) for v in want] if isinstance(want, list) else want
+
+
+def untold(want: Any) -> Any:
+    """Ответ без необязательных сведений."""
+    if isinstance(want, dict):
+        return {k: untold(v) for k, v in want.items() if not isinstance(v, truth.Maybe)}
+    return [untold(v) for v in want] if isinstance(want, list) else want
+
+
 class Whole(unittest.TestCase):
     def every(self, want: dict) -> None:
-        self.assertEqual(truth.gaps(json.loads(json.dumps(want)), want), [])
+        full = json.loads(json.dumps(told(want)))
+        for good in (full, untold(want)):
+            self.assertEqual(truth.gaps(good, want), [])
+        self.assertEqual(truth.silent(full, want), [])
         count = 0
-        for got in spoiled(want):
+        for got in spoiled(full):
             count += 1
             self.assertTrue(truth.gaps(got, want), got)
         self.assertGreater(count, 5)
@@ -62,18 +81,60 @@ class Whole(unittest.TestCase):
         self.assertEqual(truth.columns([("Имя", "Команда", "Тип"), ("А", "Б", "В")], "Имя", "Тип"), [("А", "В")])
         self.assertEqual(truth.columns([("Имя", "Тип"), ("А", "В")], "Имя", "Заголовок"), [("нет столбцов", "Заголовок")])
         self.assertTrue(truth.gaps({"name": "А", "forms": ["Б"]}, {"name": "А", "forms": []}))
+        want = {"name": "А", "columns": [], "attributes": [{"name": "Б", "synonym": truth.Maybe("В")}, {"name": "Г", "synonym": truth.Maybe("")}]}
+        self.assertTrue(truth.gaps({"name": "А", "columns": [{"name": "Д"}], "attributes": untold(want["attributes"])}, want))
+        self.assertEqual(truth.silent(untold(want), want), ["attributes[0].synonym"])
         self.assertTrue(truth.gaps({"n": True}, {"n": 1}))
 
     def test_unshown_parts(self) -> None:
         o = m.BY_NAME["ChartOfAccounts", "Хозрасчетный"]
+        rest = {"attributes": [{"name": "Комментарий", "types": [], "synonym": "Комментарий"}]}
+        unshown = lambda **d: truth.unshown(o, {**rest, **d})  # noqa: E731
         both = ["unsupported child node: AccountingFlag", "unsupported child node: ExtDimensionAccountingFlag"]
-        self.assertEqual(truth.unshown(o, {"warnings": both}), [])
-        self.assertEqual(truth.unshown(o, {"accounting_flags": ["Количественный"], "warnings": both[1:]}), [])
+        self.assertEqual(unshown(warnings=both), [])
+        self.assertEqual(unshown(accounting_flags=[{"name": "Количественный"}], warnings=both[1:]), [])
         named = [both[0] + ": Количественный", both[1] + ": Суммовой"]
         for good in (named, [named[0], both[1]], [*both, "unsupported complex property: Synonym"]):
-            self.assertEqual(truth.unshown(o, {"warnings": good}), [], good)
+            self.assertEqual(unshown(warnings=good), [], good)
         for bad in ([], both[:1], both + both[:1], named + both[:1], named + named[:1], [both[0] + ": Суммовой", both[1]], [*both, "unsupported child node: Attribute"], [*both, "unsupported complex property: Code"]):
-            self.assertTrue(truth.unshown(o, {"warnings": bad}), bad)
+            self.assertTrue(unshown(warnings=bad), bad)
+        for count, right in ((3, True), (4, False)):    # синоним объекта и двух признаков не показан, у реквизита показан
+            self.assertEqual(not unshown(warnings=[*both, *["unsupported complex property: Synonym"] * count]), right, count)
+
+    def test_property_is_shown_or_warned_about(self) -> None:
+        """Предупреждение о свойстве, которое ответ показал, ложное: и у объекта, и у его части."""
+        for kind, name, key in (("DocumentJournal", "ЖурналПродаж", "References"), ("Document", "ЗаказПокупателя", "BasedOn"), ("CommonAttribute", "Филиал", "Content"), ("Catalog", "Контрагенты", "Type"), ("DocumentJournal", "ЖурналПродаж", "Synonym")):
+            o = m.BY_NAME[kind, name]
+            d = told(truth.summary(o))
+            with self.subTest(f"{o.ru}: {key}"):
+                self.assertEqual(truth.unshown(o, d), [])
+                self.assertTrue(truth.unshown(o, {**d, "warnings": [f"unsupported complex property: {key}"]}))
+        o, note = m.BY_NAME["Sequence", "Партии"], "unsupported complex property: Documents"
+        d = told(truth.summary(o))
+        del d["reference_lists"]["Documents"]
+        self.assertEqual(truth.unshown(o, {**d, "warnings": [note]}), [])
+        self.assertTrue(truth.unshown(o, {**d, "warnings": [note, note]}))
+
+    def test_new_sections(self) -> None:
+        """Чужое имя рядом с верным синонимом, чужие ссылки и лишняя запись видны, как только раздел появился в ответе."""
+        for kind, name, key in (("ChartOfAccounts", "Хозрасчетный", "accounting_flags"), ("Task", "ЗадачаИсполнителя", "addressing_attributes"), ("DocumentJournal", "ЖурналПродаж", "columns"), ("CalculationRegister", "Начисления", "recalculations")):
+            o = m.BY_NAME[kind, name]
+            want = truth.summary(o)
+            self.assertTrue(told(want)[key], o.ru)
+            self.assertIn(key, truth.silent(untold(want), want))
+            self.assertTrue(truth.unshown(o, untold(want)), "части нет ни в разделе, ни в предупреждениях")
+
+    def test_subsystem_properties(self) -> None:
+        path = ["Продажи", "Розница"]
+        rows = told(truth.subsystem(path))["properties"]
+        self.assertEqual([x["name"] for x in rows], ["Synonym.ru", "Comment", "IncludeInCommandInterface", "Explanation"])
+        more = [*rows, {"name": "UseOneCommand", "value": "false"}]
+        more = [more[i] for i in (0, 1, 2, 4, 3)]
+        gaps = lambda got: truth.gaps(got, truth.subsystem(path, got)["properties"])  # noqa: E731
+        self.assertEqual((gaps(rows), gaps(more)), ([], []))
+        for bad in (rows[1:], rows + rows[:1], rows[::-1], [*rows, {"name": "Чужое", "value": ""}], [{**rows[0], "value": "Чужой"}, *rows[1:]], [{**x, "value": "true"} if x["name"] == "UseOneCommand" else x for x in more]):
+            self.assertTrue(gaps(bad), bad)
+        self.assertEqual(truth.silent({}, truth.subsystem(path)), ["properties"])
 
     def test_search_during_the_first_build(self) -> None:
         """Правка во время первой сборки: поиск, который не работает и без правок, исправным не считается."""
@@ -164,6 +225,17 @@ class Sweep(unittest.TestCase):
                 self.assertTrue(self.failed({**other, "text": right["text"].replace("\n- ", "\n- Чужое", 1)}))
                 self.assertTrue(self.failed({**other, "args": {"filter": next(k.ru for k in m.KINDS.values() if k.many in sweep.tree() and k != kind)}}))
         self.assertTrue(self.failed({**right, "text": f'Категории "{kind.many}" нет.'}))
+
+    def test_hidden_catalogs(self) -> None:
+        """Число скрытых справочников можно не называть, но названное верно и стоит только там, где справочники показаны."""
+        calls = {c["args"].get("filter"): c for c in self.CALLS if c["tool"] == "get_metadata_tree"}
+        for name, n, right in ((None, 1, True), ("Справочник", 1, True), (None, 7, False), ("Справочник", 0, False), ("Документы", 1, False)):
+            text = calls[name]["text"].replace("\n\n", f"\n\nСкрыто справочников присоединённых файлов: {n}\n\n", 1)
+            self.assertEqual(not self.failed({**calls[name], "text": text}), right, (name, n))
+
+    def test_escaped_signs(self) -> None:
+        c = next(c for c in self.CALLS if c["tool"] == "find_event_subscriptions")
+        self.assertEqual(self.failed({**c, "text": c["text"] + "\n\\u0026"}), {"answers.escape"})
 
     def test_every_line_is_compared(self) -> None:
         """Строка с данными повторена, пропала или изменена: сверка этого ответа не проходит."""

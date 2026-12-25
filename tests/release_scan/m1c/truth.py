@@ -13,6 +13,10 @@ from typing import Any
 from . import model as m
 
 FILES = m.dump_files()
+# Раздел сводки, где названы части объекта этого вида. Части других видов есть только в предупреждениях.
+PARTS = {"Attribute": "attributes", "Dimension": "dimensions", "Resource": "resources", "TabularSection": "table_parts", "EnumValue": "values", "Form": "forms", "Template": "templates",
+         "Command": "commands", "Operation": "operations", "URLTemplate": "url_templates", "Method": "methods", "AccountingFlag": "accounting_flags",
+         "ExtDimensionAccountingFlag": "ext_dimension_accounting_flags", "AddressingAttribute": "addressing_attributes", "Column": "columns", "Recalculation": "recalculations"}
 EVENT_ROLES = ("Object", "RecordSet", "Manager")  # объекты, чьи события ловит подписка: cfg:CatalogObject.Имя
 
 
@@ -38,9 +42,20 @@ def types(e: ET.Element) -> list[str]:
     return [t.text or "" for t in e if tag(t) in ("Type", "TypeSet")]
 
 
+class Maybe:
+    """Сведение, которое ответ может не называть. Названное сверяется целиком, а его пропажу видит silent()."""
+
+    def __init__(self, value: Any):
+        self.value = value
+
+
+def synonym(props: dict[str, ET.Element]) -> str:
+    return next((x.text or "" for x in props["Synonym"].iter() if tag(x) == "content"), "") if "Synonym" in props else ""
+
+
 def field(e: ET.Element) -> dict[str, Any]:
     name, props, _ = part(e)
-    return {"name": name, "types": types(props["Type"])}
+    return {"name": name, "types": types(props["Type"]), "synonym": Maybe(synonym(props))}
 
 
 def source(path: str) -> dict[str, str]:
@@ -61,7 +76,7 @@ def summary(o: m.Obj) -> dict[str, Any]:
         "selection": {"kind": "object", "object_type": o.kind, "name": o.name}, "name": name, "sources": [source(o.path + ".xml")],
         "properties": [{"name": "Synonym.ru", "value": o.syn}] + [{"name": n, "value": p.text or ""} for n, p in props.items() if n != "Name" and not len(p)],
         "attributes": [field(k) for k in of("Attribute")], "dimensions": [field(k) for k in of("Dimension")], "resources": [field(k) for k in of("Resource")],
-        "table_parts": [{"name": part(k)[0], "attributes": [field(x) for x in part(k)[2]]} for k in of("TabularSection")],
+        "table_parts": [{"name": part(k)[0], "synonym": Maybe(synonym(part(k)[1])), "attributes": [field(x) for x in part(k)[2]]} for k in of("TabularSection")],
         "values": [{"name": part(k)[0], "synonym": s} for k, (_, s) in zip(of("EnumValue"), o.values)],
         "forms": [k.text for k in of("Form")], "templates": [k.text for k in of("Template")], "commands": [part(k)[0] for k in of("Command")],
         "types": types(props["Type"]) if o.types else [],
@@ -71,6 +86,12 @@ def summary(o: m.Obj) -> dict[str, Any]:
         "url_templates": [{"name": n, "template": p["Template"].text, "methods": [{"name": x, "http_method": y["HTTPMethod"].text, "handler": y["Handler"].text} for x, y, _ in map(part, ks)]}
                           for n, p, ks in map(part, of("URLTemplate"))],
     }
+    flags = {PARTS[t]: [field(k) for k in of(t)] for t in ("AccountingFlag", "ExtDimensionAccountingFlag", "AddressingAttribute")}
+    for row, k in zip(flags["addressing_attributes"], of("AddressingAttribute")):
+        row["addressing_dimension"] = Maybe(next((p.text or "" for n, p in part(k)[1].items() if n == "AddressingDimension"), ""))
+    flags["columns"] = [{"name": n, "synonym": Maybe(synonym(p)), "references": [x.text for x in p["References"]]} for n, p, _ in map(part, of("Column"))]
+    flags["recalculations"] = [k.text for k in of("Recalculation")]
+    out |= {n: Maybe(rows) if rows else rows for n, rows in flags.items()}
     if o.kind == "CommonAttribute":
         out["common_content"] = page([{"metadata": n, "use": u} for n, u in m.COMMON_USE])
     for rel, key, rows in (("Ext/Predefined.xml", "predefined", predefined), ("Ext/Content.xml", "exchange_content", exchange)):
@@ -84,17 +105,31 @@ def summary(o: m.Obj) -> dict[str, Any]:
 def unshown(o: m.Obj, d: dict[str, Any]) -> list[str]:
     """Части объекта, которых нет в разделах сводки, должны быть названы в предупреждениях: каждая один раз и ни одной лишней.
     Имя части после её вида можно не называть, но названное должно быть верным. Остальные предупреждения говорят о свойстве
-    со вложенными узлами, и такое свойство должно быть в файле."""
+    со вложенными узлами: такое свойство есть в файле, и ответ его не показал."""
     root = node(o.path + ".xml")
-    kids = part(root)[2]
+    _, props, kids = part(root)
     inner = [x for k in kids if tag(k) == "Operation" for x in part(k)[2]]
-    shown = {"Attribute", "Dimension", "Resource", "TabularSection", "EnumValue", "Form", "Template", "Command", "Operation", "URLTemplate"}
-    # Имя части в самой сводке заменяет предупреждение
-    hidden = [(tag(k), n) for k in kids + inner for n in [k.text or part(k)[0]] if tag(k) not in shown and f'"{n}"' not in json.dumps(d, ensure_ascii=False)]
-    kinds, nested = Counter(t for t, _ in hidden), {tag(x) for x in root.iter() if len(x)}
+    text = json.dumps(d, ensure_ascii=False)
+    # Имя части без своего раздела в самой сводке заменяет предупреждение
+    hidden = [(tag(k), n) for k in kids + inner for n in [k.text or part(k)[0]] if not (d.get(PARTS[tag(k)]) if tag(k) in PARTS else f'"{n}"' in text)]
+    kinds = Counter(t for t, _ in hidden)
+    told = {*(d.get("reference_lists") or {}), *(d.get("type_properties") or {}), *("Type" for _ in d.get("types") or []), *("Content" for _ in d.get("common_content") or {}),
+            *(str(p.get("name")).split(".")[0] for p in d.get("properties") or [])}
+    closed = Counter(n for n, p in props.items() if len(p) and n not in told)
+
+    def inside(parts: list[ET.Element], shown: dict[str, Any]) -> None:
+        seen: Counter[str] = Counter()
+        for k in (x for x in parts if len(x)):
+            rows = shown.get(PARTS.get(tag(k), "")) or []
+            row = rows[seen[tag(k)]] if isinstance(rows, list) and seen[tag(k)] < len(rows) and isinstance(rows[seen[tag(k)]], dict) else {}
+            seen[tag(k)] += 1
+            closed.update(n for n, p in part(k)[1].items() if len(p) and {"Type": "types"}.get(n, n.lower()) not in row)
+            inside(part(k)[2], row)
+    inside(kids, d)
     named = [re.fullmatch(r".* child node: (\w+)(?:: (\w+))?", w) or w.split()[-1] for w in d.get("warnings") or []]
     said = Counter((x[1], x[2]) for x in named if isinstance(x, re.Match))
-    wrong = [x for x, n in said.items() if x[1] and n > hidden.count(x) or sum(said[y] for y in said if y[0] == x[0]) > kinds[x[0]]] + [x for x in named if isinstance(x, str) and x not in nested]
+    wrong = [x for x, n in said.items() if x[1] and n > hidden.count(x) or sum(said[y] for y in said if y[0] == x[0]) > kinds[x[0]]]
+    wrong += [x for x, n in Counter(x for x in named if isinstance(x, str)).items() if n > closed[x]]
     lost = [x for x in hidden if x not in said and (x[0], None) not in said]
     return [f"предупреждения: лишние {wrong}, не названы {lost}"] if wrong or lost else []
 
@@ -119,11 +154,14 @@ def configuration() -> dict[str, Any]:
             "sources": [source("Configuration.xml")]}
 
 
-def subsystem(path: list[str]) -> dict[str, Any]:
+def subsystem(path: list[str], got: Any = None) -> dict[str, Any]:
+    """Свойства подсистемы можно не показывать. Показанные идут в порядке файла, и четыре из них обязательны."""
     file = "Subsystems/" + "/Subsystems/".join(path) + ".xml"
     name, props, kids = part(node(file))
     ru = "Подсистема." + ".".join(path)
-    return {"name": name, "content": sorted(m.ru_name(x.text or "") for x in props["Content"]),
+    rows = [{"name": "Synonym.ru", "value": synonym(props)} if n == "Synonym" else {"name": n, "value": p.text or ""} for n, p in props.items() if n not in ("Name", "Content")]
+    named = {x.get("name") for x in got or [] if isinstance(x, dict)} | {"Synonym.ru", "Comment", "IncludeInCommandInterface", "Explanation"}
+    return {"name": name, "properties": Maybe([x for x in rows if x["name"] in named]), "content": sorted(m.ru_name(x.text or "") for x in props["Content"]),
                  "children": sorted(f"{ru}.{k.text}" for k in kids), "sources": [source(file)]}
 
 
@@ -198,6 +236,8 @@ def main_form(o: m.Obj) -> str:
 def gaps(got: Any, want: Any, at: str = "") -> list[str]:
     """Чем ответ отличается от эталона. Пустой раздел сервер не показывает. Новое поле записи расхождением
     не считается: ответ могли дополнить, и это видно в сравнении версий."""
+    if isinstance(want, Maybe):
+        return [] if got is None else gaps(got, want.value, at)
     if want in ([], {}, None) and got in ([], {}, None):
         return []
     if isinstance(got, dict) and isinstance(want, dict):
@@ -205,6 +245,17 @@ def gaps(got: Any, want: Any, at: str = "") -> list[str]:
     if isinstance(got, list) and isinstance(want, list) and len(got) == len(want):
         return [x for i, (a, b) in enumerate(zip(got, want)) for x in gaps(a, b, f"{at}[{i}]")]
     return [] if type(got) is type(want) and got == want else [f"{at}: {got!r} вместо {want!r}"]
+
+
+def silent(got: Any, want: Any, at: str = "") -> list[str]:
+    """Необязательные сведения, которых в ответе нет, хотя в файле они есть."""
+    if isinstance(want, Maybe):
+        return [at] * bool(want.value) if got is None else silent(got, want.value, at)
+    if isinstance(got, dict) and isinstance(want, dict):
+        return [x for k, v in want.items() for x in silent(got.get(k), v, f"{at}.{k}".strip("."))]
+    if isinstance(got, list) and isinstance(want, list):
+        return [x for i, (a, b) in enumerate(zip(got, want)) for x in silent(a, b, f"{at}[{i}]")]
+    return []
 
 
 def tables(text: str) -> list[list[tuple[str, ...]]]:
