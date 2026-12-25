@@ -25,7 +25,7 @@ func ValidateQueryTool() *mcp.Tool {
 		Name:        "validate_query",
 		Title:       "Проверка синтаксиса запроса",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-		Description: validateQuerySourceHint + " Проверяет ВЫБРАТЬ/SELECT без выполнения запроса.",
+		Description: validateQuerySourceHint + " Проверяет ВЫБРАТЬ/SELECT без выполнения запроса. Если в ответе 1С нет значения true или false в поле valid, результат проверки неизвестен.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {

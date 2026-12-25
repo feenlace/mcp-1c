@@ -18,7 +18,7 @@ import (
 
 const objectSourceHint = "Для чтения структуры нужна база 1С, кроме случая, когда указан --dump и object_type=Subsystem. Тогда подсистема читается из XML. " + objectDumpHint
 
-const objectDumpHint = "Для сводки по объекту из XML вызови metadata_summary с kind=object и поддерживаемым object_type. Имя из object_name передай в name."
+const objectDumpHint = "Если доступна XML-выгрузка через --dump или --project-root, для сводки по объекту вызови metadata_summary с kind=object и поддерживаемым object_type, например CommonModule. Имя из object_name передай в name."
 
 const objectStructureKinds = "Catalog, Document, Enum, InformationRegister, AccumulationRegister, AccountingRegister, CalculationRegister, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, DataProcessor, Report, DefinedType, Subsystem"
 
@@ -46,7 +46,7 @@ func ObjectStructureTool() *mcp.Tool {
 			"properties": {
 				"object_type": {
 					"type": "string",
-					"description": "Тип объекта метаданных: ` + objectStructureKinds + `. Для Enum дополнительно возвращается поле values со списком значений перечисления. Для DefinedType возвращается поле types с составом типов. Для Subsystem видны состав выбранной подсистемы и дерево вложенных подсистем. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники."
+					"description": "Стандартный HTTP-обработчик и EPF поддерживают следующие виды объектов: ` + objectStructureKinds + `. Через EPF доступны только перечисленные виды. При прямом подключении по HTTP поддержка других видов зависит от обработчика 1С. Для Enum дополнительно возвращается поле values со списком значений перечисления. Для DefinedType возвращается поле types с составом типов. Для Subsystem видны состав выбранной подсистемы и дерево вложенных подсистем. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники."
 				},
 				"object_name": {
 					"type": "string",

@@ -63,3 +63,32 @@ func TestHelpAddSourceOnlyAndUnavailableCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestHelpAddSourceDigestDescription(t *testing.T) {
+	var schema struct {
+		Properties map[string]struct{ Description string }
+	}
+	if err := json.Unmarshal(HelpAddTool().InputSchema.(json.RawMessage), &schema); err != nil {
+		t.Fatal(err)
+	}
+	description := schema.Properties["expected_source_sha256"].Description
+	for _, part := range []string{"всех исходников", "корня проекта", "UTF8(path) + NUL + fileSHA256 + LF", "по байтам UTF-8", "64 шестнадцатеричных символов в нижнем регистре"} {
+		if !strings.Contains(description, part) {
+			t.Errorf("expected_source_sha256 lacks %q in %q", part, description)
+		}
+	}
+}
+
+func TestHelpAddPartialResult(t *testing.T) {
+	var result HelpAddResult
+	result.Patch.Status = "partial"
+	result.Patch.Warnings = []string{"conflict"}
+	result.Check.NativeCheckStatus = "NOT_RUN"
+	out := helpAddResult(result, true)
+	text := resultText(t, out)
+	if !out.IsError || !strings.HasPrefix(text, "Не удалось завершить запись справки") ||
+		!strings.Contains(text, "резервные копии") || !strings.Contains(text, `"status": "partial"`) ||
+		!strings.Contains(text, "conflict") || !strings.Contains(text, `"native_check_status": "NOT_RUN"`) {
+		t.Fatalf("partial result must preserve the recovery warning and check status: %s", text)
+	}
+}
