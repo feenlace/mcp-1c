@@ -3,6 +3,8 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,6 +92,48 @@ func TestFormRemedy_ObjectWithoutForms(t *testing.T) {
 	}
 }
 
+// TestNewFormStructureHandler_ObjectWithoutFormsAnywhere: with a dump the answer has two
+// parts, and neither may advise to check the name or to start with `--dump`.
+func TestNewFormStructureHandler_ObjectWithoutFormsAnywhere(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"Form not found"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	result, err := callFormHandler(t, srv.URL, t.TempDir(), "Catalog", "Валюты", "")
+	text := failureText(t, result, err)
+	for _, want := range []string{"своих форм у него в базе нет", "В выгрузке форм этого объекта тоже нет", "`not_found`"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the answer does not say %q:\n%s", want, text)
+		}
+	}
+	for _, wrong := range []string{"Проверьте имя объекта", "при запуске с флагом `--dump`"} {
+		if strings.Contains(text, wrong) {
+			t.Errorf("the answer still advises %q:\n%s", wrong, text)
+		}
+	}
+
+	// Every other combination keeps the text of its reason.
+	missing := formStatusError(404)
+	missing.Detail = formMissingDetail
+	for reason, reasonText := range dumpLegReasonText {
+		for _, se := range []*onec.StatusError{missing, formStatusError(404)} {
+			if se == missing && reason == dumpReasonNotFound {
+				continue
+			}
+			body := renderFailure(headingForm, withDumpLegReason(se, reason))
+			if !strings.Contains(body, fmt.Sprintf(lineDumpLegReason, reason.code(), reasonText)) {
+				t.Errorf("%q with %s lost the text of the reason:\n%s", se.Detail, reason.code(), body)
+			}
+			if se == missing && strings.Contains(body, "при запуске с флагом `--dump`") {
+				t.Errorf("%s: the answer advises the dump the server already has:\n%s", reason.code(), body)
+			}
+		}
+	}
+}
+
 // TestFormRemedy_NamesNoToolRegisteredInThisEdition is a guard on the text, and
 // the reason is not style.
 //
@@ -101,7 +145,7 @@ func TestFormRemedy_ObjectWithoutForms(t *testing.T) {
 // all, and this is where that is enforced, in the repository the sentence is
 // written in.
 func TestFormRemedy_NamesNoToolRegisteredInThisEdition(t *testing.T) {
-	remedy := remedyFormNotFound + remedyObjectWithoutForms
+	remedy := remedyFormNotFound + remedyObjectWithoutForms + remedyFormOnlyInDump + lineNoFormsInDumpEither
 
 	names := make([]string, 0, len(shippedToolDefs()))
 	for _, tool := range shippedToolDefs() {
@@ -161,6 +205,8 @@ func TestFormRemedy_CarriesNoDash(t *testing.T) {
 	texts := map[string]string{
 		"remedyFormNotFound":       remedyFormNotFound,
 		"remedyObjectWithoutForms": remedyObjectWithoutForms,
+		"remedyFormOnlyInDump":     remedyFormOnlyInDump,
+		"lineNoFormsInDumpEither":  lineNoFormsInDumpEither,
 		"lineDumpLegReason":        lineDumpLegReason,
 		"tool description":         FormStructureTool().Description,
 		"rendered dynamic list section": formatFormStructure(

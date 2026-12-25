@@ -611,8 +611,20 @@ const formMissingDetail = "Form not found"
 const remedyObjectWithoutForms = "Объект найден, но своих форм у него в базе нет. Имя и вид объекта " +
 	"исправлять не нужно.\n\n" +
 	"Если форма у объекта должна быть, проверьте, что подключена нужная база и что изменения " +
-	"конфигурации в ней применены. Форму, которая есть только в выгрузке конфигурации, сервер " +
-	"читает при запуске с флагом `--dump`.\n"
+	"конфигурации в ней применены."
+
+// remedyFormOnlyInDump follows remedyObjectWithoutForms when no dump was read.
+//
+// Customer-facing RU: no тире.
+const remedyFormOnlyInDump = "Форму, которая есть только в выгрузке конфигурации, сервер " +
+	"читает при запуске с флагом `--dump`."
+
+// lineNoFormsInDumpEither replaces lineDumpLegReason when the dump has no forms either:
+// the text of dumpReasonNotFound advises to check the name, and the name is right.
+//
+// Customer-facing RU: no тире.
+const lineNoFormsInDumpEither = "В выгрузке форм этого объекта тоже нет, причина `%s`. Если форма у " +
+	"объекта должна быть, проверьте полноту выгрузки конфигурации, указанной в `--dump`."
 
 // remedyDenialEnvelope ASSERTS NO CAUSE, and that is the whole of its design.
 //
@@ -1049,8 +1061,14 @@ func renderFailure(heading string, err error) string {
 	// because the 1C side is what the heading is about and the dump is the
 	// fallback that also failed; a reader needs the first answer first.
 	var dlf *dumpLegFailure
-	if errors.As(err, &dlf) {
+	withoutForms := isObjectWithoutForms(heading, se)
+	switch {
+	case errors.As(err, &dlf) && withoutForms && dlf.reason == dumpReasonNotFound:
+		p.add(fmt.Sprintf(lineNoFormsInDumpEither, dlf.reason.code()))
+	case dlf != nil:
 		p.add(fmt.Sprintf(lineDumpLegReason, dlf.reason.code(), dumpLegReasonText[dlf.reason]))
+	case withoutForms:
+		p.add(remedyFormOnlyInDump)
 	}
 	return p.String()
 }
@@ -1190,12 +1208,18 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
 	// only: a foreign 404 has no established author, and asserting a cause for it is
 	// the defect remedyForeignBody was rewritten to stop committing.
 	if heading == headingForm && se.StatusCode == formNotFoundStatus {
-		if strings.HasPrefix(se.Detail, formMissingDetail) {
+		if isObjectWithoutForms(heading, se) {
 			p.add(remedyObjectWithoutForms)
 		} else {
 			p.add(remedyFormNotFound)
 		}
 	}
+}
+
+// isObjectWithoutForms reports that the extension found the object and it has no forms.
+func isObjectWithoutForms(heading string, se *onec.StatusError) bool {
+	return se != nil && heading == headingForm && se.StatusCode == formNotFoundStatus &&
+		se.BodyKind == onec.BodyKindExtension && strings.HasPrefix(se.Detail, formMissingDetail)
 }
 
 // isRedirectStatus forwards to onec.IsRedirectStatus.
