@@ -1050,7 +1050,13 @@ func renderFailure(heading string, err error) string {
 
 	var referenceFailure queryReferenceFailure
 	if errors.As(err, &referenceFailure) && se != nil {
-		p.add(queryReferenceAdvice(se.Source))
+		if paid := paidQueryAdviceFor(se.Source); paid.conditional != "" {
+			if se.BodyKind == onec.BodyKindExtension {
+				p.add(paid.conditional)
+			}
+		} else {
+			p.add(queryReferenceAdvice(se.Source))
+		}
 	}
 
 	// The dump leg's own cause, when there was one, as a CODE from a closed set
