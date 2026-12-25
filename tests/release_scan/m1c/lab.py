@@ -37,6 +37,9 @@ def fields(o: Any, at: str = "") -> set[str]:
     return out
 
 
+TEMP = re.compile(r"(?<![^\s`\"])[^\s`\"]*m1c-[a-z0-9_]+[\\/]+(\w+)")  # путь во временной папке прогона. Начало только с начала слова: иначе на строке в 200 тысяч знаков поиск идёт минуты
+
+
 class Answer:
     def __init__(self, stand: str, tool: str, args: Any, raw: dict[str, Any], seen: list[dict]):
         self.stand, self.tool, self.args, self.kind, self.text, self.ms, self.seen = stand, tool, args, raw["kind"], raw["text"], raw["ms"], seen
@@ -81,7 +84,7 @@ class Answer:
     def norm(self) -> str:
         """Ответ без времени и временных путей."""
         t = re.sub(r"менее секунды назад|\d+ с назад", "N назад", self.text)
-        t = re.sub(r"[^\s`\"]*m1c-[a-z0-9_]+[\\/]+(\w+)", r"<\1>", t)
+        t = TEMP.sub(r"<\1>", t)
         t = re.sub(r"http://127\.0\.0\.1:\d+", "http://127.0.0.1", t)
         t = re.sub(r"(Затрачено[^:]*): [\d.]+ с", r"\1: N с", t)
         t = re.sub(r"\.[0-9a-f]{24}\.(bak|tmp)", r".X.\1", t)
@@ -89,7 +92,7 @@ class Answer:
 
     def short(self, limit: int = 900) -> str:
         t = {"refusal": "[отказ] ", "protocol": "[ошибка протокола] ", "dead": "[сервер упал] ", "timeout": "[нет ответа] "}.get(self.kind, "") + (self.text or "пустой ответ")
-        t = re.sub(r"[^\s`\"]*m1c-[a-z0-9_]+[\\/]+(\w+)", r"<\1>", t)
+        t = TEMP.sub(r"<\1>", t)
         return t if len(t) <= limit else t[:limit] + f" … (всего {len(t)} знаков)"
 
     def refuses(self, *words: str) -> bool:

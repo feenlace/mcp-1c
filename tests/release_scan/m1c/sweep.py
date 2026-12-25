@@ -193,15 +193,15 @@ def form_of(a: Answer) -> tuple[str, str, list[tuple[str, str]] | None]:
 
 
 def formed(a: Answer) -> Any:
-    if a.stand in BASE_STANDS:    # из базы приходят имя и заголовок, элементов у поддельной 1С нет
-        return {"форма": whole.form_name(a), "заголовок": re.findall(r"^\*\*Заголовок:\*\* (.*)$", a.text, re.M)}
+    if a.stand in BASE_STANDS:    # из базы приходят имя и заголовок, элементов, команд и обработчиков у поддельной 1С нет
+        return {"форма": whole.form_name(a), "заголовок": re.findall(r"^\*\*Заголовок:\*\* (.*)$", a.text, re.M), "записи": re.findall(r"^\s*- .*$", a.text, re.M)}
     return whole.form(a, form_of(a)[1])
 
 
 def form_by(a: Answer) -> Any:
     if a.stand in BASE_STANDS:
         d = fake_form(a.args["object_type"], short(a.args["object_type"], a.args["object_name"]))[1]
-        return {"форма": d["name"], "заголовок": [d["title"]]}
+        return {"форма": d["name"], "заголовок": [d["title"]], "записи": []}
     name, xml, ext = form_of(a)
     return {"форма": name, **whole.expected(xml, ext)}
 

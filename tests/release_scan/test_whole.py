@@ -7,6 +7,7 @@ import copy
 import json
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -405,6 +406,10 @@ class Sweep(unittest.TestCase):
             c = {"stand": "ext", "tool": "find_event_subscriptions", "args": {"name": "ЗаказПокупателя"}, "text": f"```json\n{json.dumps(data, ensure_ascii=False)}\n```"}
             self.assertEqual(not self.failed(c), right)
 
+    def test_invented_handler_of_a_live_form(self) -> None:
+        c = next(c for c in self.CALLS if c["tool"] == "get_form_structure" and c["stand"] == "warn")
+        self.assertTrue(self.failed({**c, "text": c["text"].rstrip() + "\n\n## Обработчики\n- **OnClose** → Нет()\n"}))
+
     def test_refused_search(self) -> None:
         """Отказ на заданный поиск - ошибка, если его не ждёт отдельная проверка. Без слов поиска отказ верен."""
         for stand, args, wrong in (("dump", {"query": "Код"}, True), ("ext", {"query": "Код", "mode": "exact"}, True), ("dump", {"mode": "all_of", "terms": ["Код"]}, True), ("dump", {}, False), ("dump", {"mode": "all_of"}, False)):
@@ -415,6 +420,13 @@ class Sweep(unittest.TestCase):
                 sweep.run(lab)
                 bad = [c for c in lab.checks if c["id"] == f"search_code.every.{stand}.{args.get('mode') or 'smart'}" and "отказ" in (c["actual"] or "")]
                 self.assertEqual(bool(bad), wrong and not expected, (args, expected))
+
+    def test_long_answer_is_fast(self) -> None:
+        """Ответ в 200 тысяч знаков без пробелов: запись проверки занимает доли секунды, а путь временной папки убран."""
+        started = time.monotonic()
+        a = Answer("odd", "search_code", {}, {"kind": "ok", "text": "C:\\\\Temp\\\\m1c-ab1\\\\dump/x " + "A" * 200_000, "ms": 0}, [])
+        self.assertTrue(a.short().startswith("<dump>/x AAA"), a.short(60))
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_shortened_line(self) -> None:
         """Середину длинной строки можно заменить пометкой, но начало и конец должны быть из файла."""
