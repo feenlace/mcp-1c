@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import zlib
+from collections import Counter
 from functools import lru_cache
 from typing import Any
 
@@ -336,7 +337,12 @@ def strange(a: Answer, files: dict[str, str]) -> list[str]:
     if total := re.search(r"^## .*совпадениями: (\d+)", a.text):    # в шапке число до деления на страницы
         due = max(0, min(a.args.get("limit") or 50, int(total[1]) - (a.args.get("offset") or 0)))
         out += [f"в шапке {total[1]}, показано {every} вместо {due}"] if every != due else []
+    out += [f"{path}:{n}: показано {k} раза" for (path, n), k in Counter((path, n) for _, n, path, _ in read).items() if k > 1]
     q, mode = a.args.get("query") or "", a.args.get("mode") or "smart"
+    fit = None if mode == "smart" else index_checks.suits(q, mode)
+    if fit and total and not {*a.args} - {"query", "mode", "limit", "offset"}:    # без отбора известно и полное число строк
+        due = sum(fit(row) for path, text in files.items() if path.endswith(".bsl") for row in file_lines(text))
+        out += [f"в шапке {total[1]}, в файлах {due}"] if int(total[1]) != due else []
     words = [x for w in re.findall(r"\w+", q.lower()) for x in (w, *SAME_WORD.get(w, ()))] or [q.lower()]
     for name, n, path, code in read:
         if path not in files:
@@ -344,8 +350,7 @@ def strange(a: Answer, files: dict[str, str]) -> list[str]:
             continue
         text = file_lines(files[path])
         row, part, n = text[int(n) - 1] if int(n) <= len(text) else "", code.split("\n"), int(n)
-        fits = q.lower() in row.lower() if mode == "exact" else any(w in row.lower() for w in words) if mode == "smart" else True
-        if not fits:
+        if not (fit(row) if fit else any(w in row.lower() for w in words)):
             out.append(f"{path}:{n}: в строке нет искомого")
         if not any(len(text[i:i + len(part)]) == len(part) and all(map(same, part, text[i:])) for i in range(max(0, n - len(part)), n)):
             out.append(f"{path}:{n}: фрагмент не совпадает с файлом")
@@ -362,12 +367,20 @@ def strange_methods(a: Answer, files: dict[str, str]) -> list[str]:
     every, read = re.findall(r"^- .*$", a.text, re.M), METHOD.findall(a.text)
     said = re.findall(r"^Показано методов: (\d+)", a.text, re.M)
     out = [f"разобрано методов {len(read)}, строк {len(every)}, сказано {said}"] if len(read) != len(every) or said and said != [str(len(read))] else []
+    full, part = (int(x[1]) if (x := re.search(rf"^{w} совпадений.*: (\d+)\.", a.text, re.M)) else 0 for w in ("Полных", "Частичных"))
+    most, whole = min(a.args.get("limit") or 50, 500), sum(n == of for *_, n, of, _ in read)
+    if said and (len(read), whole) != (min(most, full or part), min(most, full)):    # неполные показывают, только если полных нет
+        out.append(f"полных {full}, частичных {part}, а показано {len(read)}, из них полных {whole}")
+    out += [f"{path}:{start}: показано {k} раза" for (path, start, _), k in Counter((path, start, method) for _, method, start, _, path, *_ in read).items() if k > 1]
     for name, method, start, end, path, n, of, more in read:
         text, lost = file_lines(files.get(path, ""))[int(start) - 1:int(end)], re.findall(r"`([^`]+)`", more)
         if not text or name != module_name(path) or not re.search(rf"\b{method}\(", text[0]):
             out.append(f"{path}:{start}: это не {name}.{method}")
-        if int(of) != len(a.args["terms"]) or not 0 < int(n) <= int(of) or lost and (len(lost) != int(of) - int(n) or not {*lost} <= {*a.args["terms"]}):
+        if int(of) != len(a.args["terms"]) or not 0 < int(n) <= int(of) or len(lost) != int(of) - int(n) or not {*lost} <= {*a.args["terms"]}:
             out.append(f"{path}:{start}: найдено {n} из {of}, не хватает {lost}")
+        body = "\n".join(text).lower()    # вместе с комментариями, а программа их пропускает: слов здесь не меньше
+        if missing := [t for t in a.args["terms"] if t not in lost and t.lower() not in body]:
+            out.append(f"{path}:{start}: в методе нет {missing}")
     return out
 
 

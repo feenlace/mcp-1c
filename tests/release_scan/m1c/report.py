@@ -7,7 +7,7 @@ import json
 import platform
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Container
 
 from . import model
 from .causes import cause
@@ -83,12 +83,18 @@ def enum(s: dict[str, Any]) -> list[Any]:
 
 # ─────────────────────────── сравнение версий ───────────────────────────────
 
+def picky(rep: dict[str, Any] | None) -> set[str]:
+    """Параметры, у которых версия отклоняла неизвестное значение, даже если списка в схеме нет."""
+    return {c["id"][:-5] for c in (rep or {}).get("checks", []) if c["id"].endswith(".enum") and c["status"] == "pass"}
+
+
 def confirm(rep: dict[str, Any], again: dict[str, Any], old: dict[str, Any] | None = None) -> None:
     """Сбоем считается то, что не прошло оба раза, и падение отдельного сервера в любом из них. Остальное помечается как нестабильное."""
     was = old["schema"] if old else {}
-    lost = {(s["id"], s["what"]): s for r in (rep, again) for s in changes(was, r["schema"]) if s["bad"]}
+    known = picky(old)
+    lost = {(s["id"], s["what"]): s for r in (rep, again) for s in changes(was, r["schema"], known) if s["bad"]}
     rep["schema"] = agreed(was, rep["schema"], again["schema"])
-    twice = {(s["id"], s["what"]) for s in changes(was, rep["schema"])}
+    twice = {(s["id"], s["what"]) for s in changes(was, rep["schema"], known)}
     rep["unstable"] = [s for k, s in lost.items() if k not in twice]
     mine, other = {c["id"] for c in rep["checks"]}, {c["id"]: c for c in again["checks"]}
     place = lambda c: c["id"].rsplit(".", 1)[0]  # noqa: E731 - последняя часть - номер строки, а сломаться проверка могла в разных
@@ -163,8 +169,8 @@ def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]
     return out
 
 
-def changes(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
-    """Чем отличаются схемы инструментов. bad - прежний вызов больше не пройдёт."""
+def changes(old: dict[str, Any], new: dict[str, Any], known: Container[str] = ()) -> list[dict[str, Any]]:
+    """Чем отличаются схемы инструментов. bad - прежний вызов больше не пройдёт. known - результат picky() для прошлой версии."""
     schema = []
     for t in sorted(set(old) | set(new)):
         x, y = old.get(t), new.get(t)
@@ -179,8 +185,9 @@ def changes(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
                 for key, title in (("type", "тип"), ("enum", "список значений"), ("description", "описание")):
                     if m[key] != n[key]:
                         lost = [v for v in m["enum"] if v not in n["enum"]] if key == "enum" and n["enum"] else []
-                        what = "больше не принимает: " + ", ".join(map(str, lost)) if lost else f"изменилось: {title}"
-                        schema.append({"tool": t, "param": p, "what": what, "bad": key == "type" or bool(lost), "old": m[key], "new": n[key]})
+                        closed = key == "enum" and not m["enum"] and f"{t}.{p}" not in known    # годилось любое значение, остался список
+                        what = "больше не принимает: " + ", ".join(map(str, lost)) if lost else "принимает только значения из списка" if closed else f"изменилось: {title}"
+                        schema.append({"tool": t, "param": p, "what": what, "bad": key == "type" or closed or bool(lost), "old": m[key], "new": n[key]})
         for p in sorted(set(x["required"]) ^ set(y["required"])):
             if p in x["params"] and p in y["params"]:
                 schema.append({"tool": t, "param": p, "what": "стал обязательным" if p in y["required"] else "больше не обязателен", "bad": p in y["required"]})
@@ -198,7 +205,7 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
                            "regressed": [i for i, c in b.items() if failed(c) and not blind(c) and i in a and a[i]["status"] == "pass"],
                            "appeared": [i for i, c in b.items() if failed(c) and not blind(c) and i not in a],
                            "fixed": [i for i, c in a.items() if failed(c) and not blind(c) and i in b and b[i]["status"] == "pass" and not b[i].get("flaky")]}
-    schema = changes(old["schema"], new["schema"])
+    schema = changes(old["schema"], new["schema"], picky(old))
 
     # Без инструмента или параметра, а также с новым обязательным параметром часть проверок не выполнить.
     # Причина уже названа в schema, поэтому сами проверки отдельно не перечисляем.

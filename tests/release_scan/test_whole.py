@@ -395,9 +395,14 @@ class Sweep(unittest.TestCase):
     def test_wrong_method_in_all_of(self) -> None:
         """all_of называет метод, его строки и файл: каждое должно быть верным."""
         c = next(c for c in self.CALLS if c["args"].get("mode") == "all_of")
-        for old, new in (("ВыбратьПоУмолчанию", "Чужой"), ("ОбщийМодуль.Сложный", "ОбщийМодуль.РаботаСЗаказами"), ("Сложный/Ext", "РаботаСЗаказами/Ext"), ("строки 4", "строки 5"), ("1 из 2", "2 из 3"), ("Показано методов: 1", "Показано методов: 2")):
+        for old, new in (("ВыбратьПоУмолчанию", "Чужой"), ("ОбщийМодуль.Сложный", "ОбщийМодуль.РаботаСЗаказами"), ("Сложный/Ext", "РаботаСЗаказами/Ext"), ("строки 4", "строки 5"), ("1 из 2", "2 из 3"), ("Показано методов: 1", "Показано методов: 2"),
+                         ("`ВыбратьПоУмолчанию`, строки 4–11", "`EnglishName`, строки 15–20"), ("Частичных совпадений: 1", "Частичных совпадений: 2"), ("состава: 0", "состава: 1"), (" Не хватает: `ЛожнаяВКомментарии`.", "")):
             self.assertIn(old, c["text"])
             self.assertTrue(self.failed({**c, "text": c["text"].replace(old, new, 1)}), old)
+        row = next(x for x in c["text"].splitlines(True) if x.startswith("- "))
+        twice = c["text"].replace(row, row * 2).replace("совпадений: 1", "совпадений: 2").replace("методов: 1", "методов: 2")
+        self.assertTrue(self.failed({**c, "text": twice}), "один метод показан дважды")
+        self.assertFalse(self.failed({**c, "args": {**c["args"], "limit": 1}, "text": c["text"].replace("совпадений: 1", "совпадений: 2")}), "показано не больше limit")
 
     def test_subscriptions_of_an_extension(self) -> None:
         """Подписки расширения не читаются: ответ верен, только если он назван неполным."""

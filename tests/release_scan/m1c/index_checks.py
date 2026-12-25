@@ -7,8 +7,9 @@ import random
 import re
 import shutil
 import time
+from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import model as m
 from .effects import hits, page, refs, total
@@ -27,6 +28,19 @@ def unique(path: str, text: str) -> str:
 
 def files_of(text: str) -> list[str]:
     return re.findall(r"^Файл в выгрузке `([^`]*)`", text, re.M)
+
+
+def places(text: str) -> list[tuple[str, int]]:
+    """Найденные строки по порядку: [(путь в выгрузке, номер строки)]."""
+    return [(p, int(n)) for n, p in re.findall(r"^### `[^`\n]*` \(строка (\d+)[^\n]*\nФайл в выгрузке `([^`\n]+)`", text, re.M)]
+
+
+def suits(query: str, mode: str) -> Callable[[str], bool]:
+    """Подходит ли строка файла точному запросу или выражению. \\p{L} и \\s в Go значат не то же, что в Python."""
+    if mode == "exact":
+        return lambda x: query.lower() in x.lower()
+    rx = re.compile(query.replace("\\p{L}", "[^\\W\\d_]").replace("\\s", "[ \\t\\f]"))
+    return lambda x: bool(rx.search(x))
 
 
 def modules(lab: Lab) -> None:
@@ -73,28 +87,44 @@ def lines(text: str) -> list[str]:
     return [x[:-1] if x.endswith("\r") else x for x in text.removeprefix("\ufeff").split("\n")]
 
 
+PAGE = 500    # больше за один вызов сервер не показывает
+
+
+def everywhere(lab: Lab, query: str, mode: str) -> tuple[Answer, list[tuple[str, int]]]:
+    """Первый ответ и найденные строки со всех страниц."""
+    args = {"query": query, "mode": mode, "limit": PAGE}
+    first = lab.call("rnd", "search_code", args)
+    got = places(first.text)
+    while len(got) < total(first):
+        more = places(lab.call("rnd", "search_code", {**args, "offset": len(got)}).text)
+        if not more:
+            break
+        got += more
+    return first, got
+
+
+def astray(got: list[tuple[str, int]], want: list[tuple[str, int]]) -> list[str]:
+    """Какие строки пропали, а какие лишние или повторились: равное число одну за другой не спрячет."""
+    a, b = Counter(got), Counter(want)
+    return [f"нет {p}:{n}" for p, n in b - a] + [f"лишняя {p}:{n}" for p, n in a - b]
+
+
 def differential(lab: Lab) -> None:
     files = random_dump()
     rows = {p: lines(t) for p, t in files.items() if p.endswith(".bsl")}
     r = random.Random(9)
     phrases = sorted({x.strip(" \t") for x in [w for w in WORDS] + [r.choice(r.choice(list(rows.values()))) for _ in range(120)]} - {""})
-    bad, last = [], None
-    for q in phrases:
-        a = lab.call("rnd", "search_code", {"query": q, "mode": "exact", "limit": 500})
-        want = sum(q.lower() in x.lower() for v in rows.values() for x in v)
-        if total(a) != want or len(hits(a)) != min(want, 500):
-            bad.append(f"{q!r}: сервер {total(a)}, в файлах {want}")
-            last = a
-    lab.add("search_code.exact.truth", f"exact совпадает с прямым просмотром файлов: {len(phrases)} запросов", not bad, tool="search_code", param="query", area="index", sev="crit", cause="search-truth", call=last, expected="одинаковое число строк", actual="\n".join(bad[:12]), table=T)
-    bad, last = [], None
-    for q in ("Цена", "(?i)цена", "^\\s*$", "Контрагент\\d", "[А-Я]{5,}", "\\.$", "^\\t", "x|X1", "\\(", "Для.*Каждого", "ё|Ё", "\\p{L}+1", '""'):
-        a = lab.call("rnd", "search_code", {"query": q, "mode": "regex", "limit": 500})
-        rx = re.compile(q.replace("\\p{L}", "[^\\W\\d_]").replace("\\s", "[ \\t\\f\\v]"))  # в Go \\s только ASCII
-        want = sum(bool(rx.search(x)) for v in rows.values() for x in v)
-        if total(a) != want:
-            bad.append(f"{q}: сервер {total(a)}, в файлах {want}")
-            last = a
-    lab.add("search_code.regex.truth", "regex совпадает с прямым просмотром файлов: 13 выражений", not bad, tool="search_code", param="query", area="index", sev="crit", cause="search-truth", call=last, expected="одинаковое число строк", actual="\n".join(bad), table=T)
+    regex = ("Цена", "(?i)цена", "^\\s*$", "Контрагент\\d", "[А-Я]{5,}", "\\.$", "^\\t", "x|X1", "\\(", "Для.*Каждого", "ё|Ё", "\\p{L}+1", '""')
+    for mode, asked, count in (("exact", phrases, f"{len(phrases)} запросов"), ("regex", regex, f"{len(regex)} выражений")):
+        bad, last = [], None
+        for q in asked:
+            fits = suits(q, mode)
+            want = [(p, n) for p, v in rows.items() for n, x in enumerate(v, 1) if fits(x)]
+            a, got = everywhere(lab, q, mode)
+            if total(a) != len(want) or astray(got, want):
+                bad.append(f"{q!r}: сервер {total(a)}, в файлах {len(want)}. {', '.join(astray(got, want)[:3])}")
+                last = a
+        lab.add(f"search_code.{mode}.truth", f"{mode} совпадает с прямым просмотром файлов: {count}", not bad, tool="search_code", param="query", area="index", sev="crit", cause="search-truth", call=last, expected="те же строки тех же файлов, каждая один раз", actual="\n".join(bad[:12]), table=T)
     full = hits(lab.call("rnd", "search_code", {"query": "Цена", "mode": "exact", "limit": 500}))
     got: list = []
     while len(got) < 1000:

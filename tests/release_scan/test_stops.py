@@ -25,7 +25,7 @@ from typing import Callable
 from unittest import mock
 
 import scan
-from m1c import checks, release, report, stands, static_go, truth, whole
+from m1c import checks, index_checks, release, report, stands, static_go, sweep, truth, whole
 from m1c.fake1c import Fake1C
 from m1c.lab import Answer, Lab, fields
 from m1c.server import Server
@@ -126,6 +126,15 @@ class Stops(unittest.TestCase):
         self.assertEqual(self.why(), {}, "новое значение никому не мешает")
         now["enum"] = ["a"]
         self.assertEqual(self.why(), {"schema.t.tz": "больше не принимает: b"})
+        was["enum"] = []
+        self.assertEqual(self.why(), {"schema.t.tz": "принимает только значения из списка"}, "раньше годилось любое")
+        for status, want in (("fail", {"schema.t.tz"}), ("pass", set())):
+            for r in (self.old, self.new):
+                r["checks"] = [c for c in r["checks"] if c["id"] != "t.tz.enum"] + [check("t.tz.enum", status, tool="t", param="tz")]
+            self.assertEqual(set(self.why()), want, "неизвестное значение отклонялось и без списка" if not want else "")
+            twin = copy.deepcopy(self.new)
+            report.confirm(self.new, twin, self.old)
+            self.assertEqual((set(self.why()), self.new["unstable"]), (want, []))
 
     def test_server_did_not_start_is_named_alone(self) -> None:
         self.old["checks"].append(check("server.start"))
@@ -220,7 +229,7 @@ class TwoRuns(unittest.TestCase):
         old = rep("1.0.0")
         old["schema"]["t"]["params"]["tz"]["enum"] = ["a", "b"]
         broken = {"schema.t": lambda s: s.pop("t"), "schema.t.tz": lambda s: s["t"]["params"].pop("tz"), "type": lambda s: s["t"]["params"]["tz"].update(type="integer"),
-                  "enum": lambda s: s["t"]["params"]["tz"].update(enum=["a"]), "required": lambda s: s["t"]["required"].append("tz")}
+                  "enum": lambda s: s["t"]["params"]["tz"].update(enum=["a"]), "closed": lambda s: s["t"]["params"]["q"].update(enum=["a"]), "required": lambda s: s["t"]["required"].append("tz")}
         for name, spoil in broken.items():
             for runs in ((1, 0), (0, 1), (1, 1)):
                 one, two = (rep("1.1.0") for _ in runs)
@@ -649,6 +658,62 @@ class Subsystems(unittest.TestCase):
         self.assertEqual(checks.located("Администрирование", "Администрирование"), "Администрирование")
         for name, root in (("Касса", "Склад"), ("Продажи.Касса", "Продажи"), ("Продажи.Розница", "Склад"), ("Склад", ""), ("", "Склад"), ("", "")):
             self.assertIsNone(checks.located(name, root), (name, root))
+
+
+class Search(unittest.TestCase):
+    """Поиск сверяется построчно: потерянная строка не прячется ни за повтором, ни за чужой строкой."""
+
+    FILES = index_checks.random_dump()
+    AT = "CommonModules/Случай{}/Ext/Module.bsl"
+
+    def failed(self, query: str = "", mode: str = "", spoil: Callable = list, more: int = 0) -> tuple[set[str], list[str]]:
+        """Какие проверки не прошли и что странного в ответах, если испортить находки одного запроса или число в шапке."""
+        rows, lab = {p: index_checks.lines(t) for p, t in self.FILES.items() if p.endswith(".bsl")}, Lab(None, [])
+
+        def call(stand: str, tool: str, args: dict) -> Answer:
+            how, at = args.get("mode") or "smart", args.get("offset") or 0
+            fits = index_checks.suits(args["query"], "exact" if how == "smart" else how)
+            found = [(p, n) for p, v in rows.items() for n, x in enumerate(v, 1) if fits(x)]
+            mine = (args["query"], how) == (query, mode)
+            found = spoil(found) if mine else found
+            shown = "".join(f"\n### `{sweep.module_name(p)}` (строка {n})\nФайл в выгрузке `{p}`\n```bsl\n{rows[p][n - 1]}\n```\n" for p, n in found[at:at + args["limit"]])
+            lab.calls[str(args)] = Answer(stand, tool, args, {"kind": "ok", "text": f"## Результаты (строк с совпадениями: {len(found) + more * mine})\n{shown}", "ms": 1}, [])
+            return lab.calls[str(args)]
+
+        with mock.patch.object(lab, "call", call):
+            index_checks.differential(lab)
+        return {c["id"] for c in lab.checks if c["status"] == "fail"}, [x for a in lab.calls.values() for x in sweep.strange(a, self.FILES)]
+
+    def test_right_answers_pass(self) -> None:
+        for page in (500, 40):
+            with self.subTest(page=page), mock.patch.object(index_checks, "PAGE", page):
+                self.assertEqual(self.failed(), (set(), []))
+
+    def test_row_swapped_for_a_repeat(self) -> None:
+        one, two = (self.AT.format(0), 3), (self.AT.format(0), 18)
+        for page in (500, 40):
+            with self.subTest(page=page), mock.patch.object(index_checks, "PAGE", page):
+                bad, odd = self.failed("Контрагент", "exact", lambda found: [one if x == two else x for x in found])
+                self.assertEqual(bad, {"search_code.exact.truth"})
+                self.assertEqual(odd, [f"{one[0]}:3: показано 2 раза"])
+
+    def test_row_swapped_for_a_foreign_one(self) -> None:
+        one, two = (self.AT.format(1), 1), (self.AT.format(0), 6)
+        bad, odd = self.failed("Цена", "regex", lambda found: [one if x == two else x for x in found])
+        self.assertEqual(bad, {"search_code.regex.truth"})
+        self.assertEqual(odd, [f"{one[0]}:1: в строке нет искомого"])
+
+    def test_row_lost_beyond_the_first_page(self) -> None:
+        with mock.patch.object(index_checks, "PAGE", 40):
+            bad, _ = self.failed("Контрагент", "exact", lambda found: [*found[:-1], found[0]])
+        self.assertEqual(bad, {"search_code.exact.truth"})
+
+    def test_total_is_counted_in_files(self) -> None:
+        _, odd = self.failed("Контрагент", "exact", lambda found: found[1:])
+        self.assertEqual(odd, ["в шапке 157, в файлах 158"])
+        bad, odd = self.failed("Контрагент", "exact", more=1)
+        self.assertEqual(bad, {"search_code.exact.truth"})
+        self.assertIn("в шапке 159, показано 158 вместо 159", odd)
 
 
 class Page(unittest.TestCase):
