@@ -3,6 +3,7 @@ package server
 import (
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,10 +83,25 @@ func TestPromptsNameNoRefusingToolWithoutAWayOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// These tools reject object arguments before checking for a connection.
+	offlineArgs := map[string]map[string]any{
+		"get_metadata_tree": {},
+		"execute_query":     {"query": "ВЫБРАТЬ 1"},
+		"validate_query":    {"query": "ВЫБРАТЬ 1"},
+	}
 	var refusing []string
 	for _, tool := range tools.Tools {
-		if text, answered := answerOf(t, session, tool.Name, map[string]any{"object_type": "Catalog", "object_name": "Товары"}); !answered && strings.Contains(text, ErrOffline.Error()) {
+		args, ok := offlineArgs[tool.Name]
+		if !ok {
+			args = map[string]any{"object_type": "Catalog", "object_name": "Товары"}
+		}
+		if text, answered := answerOf(t, session, tool.Name, args); !answered && strings.Contains(text, ErrOffline.Error()) {
 			refusing = append(refusing, tool.Name)
+		}
+	}
+	for name := range offlineArgs {
+		if !slices.Contains(refusing, name) {
+			t.Errorf("%s did not refuse with the expected offline error", name)
 		}
 	}
 	if len(refusing) < 5 {

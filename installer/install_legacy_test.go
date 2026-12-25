@@ -136,32 +136,36 @@ func TestOpenInstallUpdatesKnownOldInPlaceAndKeepsDesignerArgs(t *testing.T) {
 		}
 	}
 	cfg := loadedConfiguration(t, dir, 1)
-	if extractXMLTag(cfg, "Version") != "0.4.12" || extractXMLTag(cfg, "ConfigurationExtensionCompatibilityMode") != "Version8_3_14" || !strings.Contains(cfg, `version="2.8"`) {
+	if extractXMLTag(cfg, "Version") != bundledExtensionVersion || extractXMLTag(cfg, "ConfigurationExtensionCompatibilityMode") != "Version8_3_14" || !strings.Contains(cfg, `version="2.8"`) {
 		t.Fatal("upgrade did not keep 8.3.14 and the requested XML format")
 	}
 }
 
-func TestOpenInstallUpdatesStripped0410AndRepeatsWithoutWriting(t *testing.T) {
-	dir := newFakeDesigner(t, fakeModeOK)
-	if err := seedFakeTarget(dir, "0.4.10", false, false); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{fakeInfobaseFile, "applied.xml"} {
-		if err := stripDefaultRoles(filepath.Join(dir, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for range 2 {
-		if err := Install(extension.Source, dir, false, fakePlatformExe(t), "", "", shippedPlatform, true); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := writtenOps(fakeCalls(t, dir)); !slices.Equal(got, []string{"/LoadConfigFromFiles", "/UpdateDBCfg"}) {
-		t.Fatalf("unexpected writes: %v", got)
-	}
-	config := loadedConfiguration(t, dir, 1)
-	if extractXMLTag(config, "Version") != "0.4.12" || declaresOurRoleAsDefault(filepath.Join(dir, "applied.xml")) {
-		t.Fatal("explicit strip flag did not preserve the removed default role during update")
+func TestOpenInstallUpdatesStrippedAndRepeatsWithoutWriting(t *testing.T) {
+	for _, version := range []string{"0.4.10", "0.4.12"} {
+		t.Run(version, func(t *testing.T) {
+			dir := newFakeDesigner(t, fakeModeOK)
+			if err := seedFakeTarget(dir, version, false, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{fakeInfobaseFile, "applied.xml"} {
+				if err := stripDefaultRoles(filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := Install(extension.Source, dir, false, fakePlatformExe(t), "", "", shippedPlatform, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := writtenOps(fakeCalls(t, dir)); !slices.Equal(got, []string{"/LoadConfigFromFiles", "/UpdateDBCfg"}) {
+				t.Fatalf("unexpected writes: %v", got)
+			}
+			config := loadedConfiguration(t, dir, 1)
+			if extractXMLTag(config, "Version") != bundledExtensionVersion || declaresOurRoleAsDefault(filepath.Join(dir, "applied.xml")) {
+				t.Fatal("explicit strip flag did not preserve the removed default role during update")
+			}
+		})
 	}
 }
 
@@ -193,7 +197,7 @@ func TestOpenInstallReadsNativeFormatOnFreshAndRepeat(t *testing.T) {
 func TestOpenRoleOnlyCannotRetryWithoutExistingRunMode(t *testing.T) {
 	for _, strip := range []bool{false, true} {
 		dir := newFakeDesigner(t, fakeModeRunModeMismatch)
-		if err := seedFakeTarget(dir, "0.4.12", false, false); err != nil {
+		if err := seedFakeTarget(dir, bundledExtensionVersion, false, false); err != nil {
 			t.Fatal(err)
 		}
 		appliedPath := filepath.Join(dir, "applied.xml")
@@ -206,7 +210,7 @@ func TestOpenRoleOnlyCannotRetryWithoutExistingRunMode(t *testing.T) {
 		}
 		before := readFakeFile(dir, "applied.xml")
 		err := Install(extension.Source, dir, false, fakePlatformExe(t), "", "", shippedPlatform, strip)
-		if err == nil || !strings.Contains(err.Error(), "прежняя применённая версия 0.4.12") {
+		if err == nil || !strings.Contains(err.Error(), "прежняя применённая версия "+bundledExtensionVersion) {
 			t.Fatalf("role-only request failed to report the retained version: %v", err)
 		}
 		if got := strings.Join(writtenOps(fakeCalls(t, dir)), " "); got != "/LoadConfigFromFiles /UpdateDBCfg" {

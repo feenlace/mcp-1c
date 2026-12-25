@@ -28,13 +28,34 @@ type HelpAddResult struct {
 }
 
 func HelpAddTool() *mcp.Tool {
-	return &mcp.Tool{Name: "help_add", Title: "Справка внешнего отчёта или обработки", Description: "Добавить безопасную справку ru к выбранному ExternalReport/ExternalDataProcessor в известном hierarchical2.20 XML-формате. Основной XML не меняется. manifest_path, expected_source_sha256 и language=ru обязательны; ровно одно content (экранируемый текст) или html (корректный XML-фрагмент из форматирующих тегов без атрибутов). До256KiB. overwrite явно разрешает замену существующей справки с backup. mode=patch работает без1С; patch_and_check требует явно настроенных оператором платформы, synthetic file DB и output root. Проверка только собирает доверенный source snapshot; не исполняет BSL/объект и не проверяет GUI. UIOpenStatus всегда NOT_RUN.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"manifest_path":{"type":"string"},"expected_source_sha256":{"type":"string"},"language":{"type":"string","enum":["ru"]},"content":{"type":"string"},"html":{"type":"string"},"overwrite":{"type":"boolean"},"mode":{"type":"string","enum":["patch","patch_and_check"]},"artifact_path":{"type":"string"}},"required":["manifest_path","expected_source_sha256","language","mode"]}`)}
+	return &mcp.Tool{
+		Name:  "help_add",
+		Title: "Справка внешнего отчёта или обработки",
+		Description: "Добавляет русскую справку к ExternalReport или ExternalDataProcessor в иерархической XML-выгрузке 2.20. Основной XML остаётся без изменений. " +
+			"Укажите manifest_path, expected_source_sha256, language=ru и mode. Передайте либо текст в content, либо XML-фрагмент с разрешёнными тегами без атрибутов в html. Лимит составляет 256 КиБ. Текст в content экранируется. Для замены справки укажите overwrite=true. Прежние файлы сохраняются в резервной копии. " +
+			"Режим patch работает без 1С. В режиме patch_and_check после записи Конфигуратор проверяет сборку по копии исходников. Настройте платформу, отдельную файловую базу с тестовыми данными и каталог сборки. Укажите artifact_path. Объект и код BSL не запускаются, интерфейс не открывается (ui_open_status=NOT_RUN). " +
+			"Ошибка проверки не отменяет запись. Сверьте patch.status и check.native_check_status перед повторным вызовом.",
+		InputSchema: json.RawMessage(`{
+			"type":"object","additionalProperties":false,
+			"properties":{
+				"manifest_path":{"type":"string","description":"Путь к основному XML объекта относительно корня проекта."},
+				"expected_source_sha256":{"type":"string","description":"Общий SHA-256 всех исходников объекта до записи. Включите основной XML и все файлы одноимённой папки, в том числе существующую справку. Возьмите пути от корня проекта с разделителем / и отсортируйте их по байтам UTF-8. Для каждого файла составьте запись UTF8(path) + NUL + fileSHA256 + LF. NUL и LF занимают по одному байту. Вычислите SHA-256 всех записей подряд. Хеши файлов и общий хеш запишите в виде 64 шестнадцатеричных символов в нижнем регистре."},
+				"language":{"type":"string","enum":["ru"]},
+				"content":{"type":"string"},"html":{"type":"string"},"overwrite":{"type":"boolean"},
+				"mode":{"type":"string","enum":["patch","patch_and_check"]},
+				"artifact_path":{"type":"string","description":"Для patch_and_check укажите новый путь относительно каталога сборки. Для отчёта нужен файл .erf, для обработки .epf."}
+			},
+			"required":["manifest_path","expected_source_sha256","language","mode"]
+		}`),
+	}
 }
+
 func NewHelpAddHandler(root string, config *HelpCheckConfig) mcp.ToolHandler {
+	known := schemaArguments(HelpAddTool())
 	return WithToolErrors("Добавление справки не выполнено", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input HelpAddRequest
-		if err := localDecode(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := localArguments(req.Params.Arguments, known, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 		if input.Mode != "patch" && input.Mode != "patch_and_check" {
 			return nil, errors.New("mode must be patch or patch_and_check")
@@ -52,20 +73,39 @@ func NewHelpAddHandler(root string, config *HelpCheckConfig) mcp.ToolHandler {
 			if config == nil {
 				result.Check.NativeCheckStatus = "unavailable"
 				result.Check.ReasonCode = "configure_explicit_platform_file_fixture_output_root"
-				result.Check.Warnings = []string{"Set all operator options --native-check-platform, --native-check-file-db and --native-check-output-root, then retry using the current trusted source digest and a new artifact_path."}
+				result.Check.Warnings = []string{"Настройте --native-check-platform, --native-check-file-db и --native-check-output-root. Перед повторным вызовом проверьте исходники, обновите expected_source_sha256 и выберите новый artifact_path. Для замены существующей справки требуется overwrite=true."}
 				failed = true
 			} else {
 				result.Check, err = nativecheck.CheckExternal(ctx, nativecheck.ExternalCheckRequest{PlatformExecutable: config.PlatformExecutable, SourceRoot: root, ManifestPath: input.ManifestPath, SourceTreeSHA256: patch.Source.SourceTreeSHA256, Kind: patch.Source.Kind, TargetFileDatabase: config.TargetFileDatabase, OutputRoot: config.OutputRoot, ArtifactPath: input.ArtifactPath, User: config.User, Password: config.Password})
 				failed = err != nil
 			}
 		}
-		data, _ := json.MarshalIndent(result, "", "  ")
-		text := string(data)
-		if failed {
-			text = "Добавление справки не выполнено\n\nРезультат изменения исходников и отдельной проверки:\n\n" + text
-		}
-		out := textResult(text)
-		out.IsError = failed
-		return out, nil
+		return helpAddResult(result, failed), nil
 	})
+}
+
+func helpAddResult(result HelpAddResult, failed bool) *mcp.CallToolResult {
+	data, _ := json.MarshalIndent(result, "", "  ")
+	text := string(data)
+	if failed {
+		var heading string
+		switch result.Patch.Status {
+		case "partial":
+			heading = "Не удалось завершить запись справки и полностью восстановить исходные файлы. Проверьте файлы и резервные копии."
+		case "patched":
+			heading = "Справка записана."
+		case "unchanged":
+			heading = "Справка уже совпадает с заданной."
+		}
+		switch result.Check.NativeCheckStatus {
+		case "unavailable":
+			heading += " Проверка в Конфигураторе недоступна."
+		case "failed":
+			heading += " Проверка сборки не пройдена."
+		}
+		text = heading + "\n\nРезультат изменения исходников и отдельной проверки:\n\n" + text
+	}
+	out := textResult(text)
+	out.IsError = failed
+	return out
 }

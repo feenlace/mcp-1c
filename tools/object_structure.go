@@ -5,18 +5,49 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/feenlace/mcp-1c/dump"
+	"github.com/feenlace/mcp-1c/epf"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const objectSourceHint = "Для чтения структуры нужна база 1С, кроме случая, когда указан --dump и object_type=Subsystem. Тогда подсистема читается из XML. " + objectDumpHint
 
-const objectDumpHint = "Для сводки по объекту из XML вызови metadata_summary с kind=object и поддерживаемым object_type. Имя из object_name передай в name."
+const objectDumpHint = "Если доступна XML-выгрузка через --dump или --project-root, для сводки по объекту вызови metadata_summary с kind=object и поддерживаемым object_type, например CommonModule. Имя из object_name передай в name."
+
+const objectStructureKinds = "Catalog, Document, Enum, InformationRegister, AccumulationRegister, AccountingRegister, CalculationRegister, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, DataProcessor, Report, DefinedType, Subsystem"
+
+const remedyEPFObjectKind = "Через EPF нельзя получить структуру объекта этого вида. Поддерживаемые виды перечислены в описании object_type."
+
+const remedyEPFObjectName = "Мост EPF отклонил запрос. Проверьте object_name. Укажите техническое имя без префикса вида. Для Subsystem допустимо также полное имя с точками из ответа 1С."
+
+type objectKindFailure struct {
+	error
+	xmlKind   bool
+	epfAdvice string
+}
+
+func (e objectKindFailure) Unwrap() error { return e.error }
+
+func isObjectStructureKind(kind string) bool {
+	return slices.Contains(strings.Split(objectStructureKinds, ", "), kind)
+}
+
+func withEPFMetadataRemedy(err error, source onec.BaseSource, kind, kindAdvice string, suggestXML bool) error {
+	if source != onec.BaseEPF || !errors.Is(err, epf.ErrCapabilityUnavailable) {
+		return err
+	}
+	if isObjectStructureKind(kind) {
+		return objectKindFailure{error: err, epfAdvice: remedyEPFObjectName}
+	}
+	return objectKindFailure{error: err, epfAdvice: kindAdvice, xmlKind: suggestXML && dump.IsMetadataObjectKind(kind)}
+}
 
 // ObjectStructureTool returns the MCP tool definition for get_object_structure.
 func ObjectStructureTool() *mcp.Tool {
@@ -35,11 +66,11 @@ func ObjectStructureTool() *mcp.Tool {
 			"properties": {
 				"object_type": {
 					"type": "string",
-					"description": "Тип объекта метаданных: Catalog, Document, Enum, InformationRegister, AccumulationRegister, AccountingRegister, CalculationRegister, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, DataProcessor, Report, DefinedType, Subsystem. Для Enum дополнительно возвращается поле values со списком значений перечисления. Для DefinedType возвращается поле types с составом типов. Для Subsystem видны состав выбранной подсистемы и дерево вложенных подсистем. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники."
+					"description": "Стандартный HTTP-обработчик и EPF поддерживают следующие виды объектов: ` + objectStructureKinds + `. Через EPF доступны только перечисленные виды. При прямом подключении по HTTP поддержка других видов зависит от обработчика 1С. Для Enum дополнительно возвращается поле values со списком значений перечисления. Для DefinedType возвращается поле types с составом типов. Для Subsystem видны состав выбранной подсистемы и дерево вложенных подсистем. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники."
 				},
 				"object_name": {
 					"type": "string",
-					"description": "Имя объекта метаданных, например РеализацияТоваровУслуг"
+					"description": "Техническое имя объекта, например Заказ или Документ.Заказ. Вид в имени должен соответствовать object_type. Для подсистемы в XML можно указать путь, например Подсистема.Продажи.Заказы. При чтении из базы укажите короткое имя подсистемы, например Заказы. Если найдено несколько подсистем, повторите запрос с полным именем из списка в ответе."
 				},` + subsystemContentPageSchema + `
 			},
 			"required": ["object_type", "object_name"]
@@ -79,8 +110,8 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 			Offset json.RawMessage `json:"subsystem_content_offset"`
 			Limit  json.RawMessage `json:"subsystem_content_limit"`
 		}
-		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := decodeToolArguments(req.Params.Arguments, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 		if input.ObjectType == "" || input.ObjectName == "" {
 			return nil, fmt.Errorf("object_type and object_name are required")
@@ -120,6 +151,10 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 			}
 		}
 
+		objectName, err = dump.QualifiedMetadataName(objectType, objectName, "object_name")
+		if err != nil {
+			return nil, err
+		}
 		var client *onec.Client
 		if hasObjectNameURLControl(objectName) {
 			err = errObjectNameURLControl
@@ -132,7 +167,18 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		endpoint := fmt.Sprintf("/object/%s/%s", objectType, url.PathEscape(objectName))
 		var obj onec.ObjectStructure
 		if err := client.Get(ctx, endpoint, &obj); err != nil {
+			var status *onec.StatusError
+			if errors.As(err, &status) && status.StatusCode == http.StatusNotFound &&
+				status.BodyKind == onec.BodyKindExtension && !status.Truncated && status.Detail == "Object not found" &&
+				!isObjectStructureKind(objectType) {
+				err = objectKindFailure{error: err, xmlKind: dump.IsMetadataObjectKind(objectType)}
+			} else {
+				err = withEPFMetadataRemedy(err, client.BaseSource(), objectType, remedyEPFObjectKind, true)
+			}
 			return nil, fmt.Errorf("fetching object structure from 1C: %w", err)
+		}
+		if obj.Name == "" && len(obj.Ambiguous) == 0 {
+			return nil, errors.New("Ответ 1С неполный. В поле name ожидалось непустое имя объекта.")
 		}
 
 		return textResult(format(&obj)), nil

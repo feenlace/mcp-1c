@@ -359,8 +359,10 @@ func (e *TransportError) Unwrap() error { return e.Err }
 // errors.As по нему продолжают работать, и вызывающий внутри модуля ничего не
 // теряет.
 type DecodeError struct {
-	Endpoint string
-	Err      error
+	Endpoint         string
+	Err              error
+	Source           BaseSource
+	StartsWithMarkup bool
 }
 
 func (e *DecodeError) Error() string {

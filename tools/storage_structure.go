@@ -46,8 +46,8 @@ func StorageStructureTool() *mcp.Tool {
 func NewStorageStructureHandler(client *onec.Client) mcp.ToolHandler {
 	return WithToolErrors(headingStorage, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input objectInput
-		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := decodeToolArguments(req.Params.Arguments, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 		if input.ObjectType == "" || input.ObjectName == "" {
 			return nil, fmt.Errorf("object_type and object_name are required")

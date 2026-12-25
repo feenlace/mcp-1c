@@ -245,7 +245,7 @@ func extensionInstallPreview(prepared installer.FirstInstallPreview, intent inst
 		}
 	case installer.InstallUpdateIntent:
 		view.ConfirmLabel = "Обновить в этой базе"
-		view.Summary = "Расширение будет обновлено с " + prepared.InstalledVersion + " до " + prepared.BundledVersion + " с сохранением объявления основной роли."
+		view.Summary = "Расширение будет обновлено с " + prepared.InstalledVersion + " до " + prepared.BundledVersion + ". Настройка основной роли не изменится."
 	case installer.InstallRoleIntent:
 		view.ConfirmLabel = "Восстановить объявление основной роли"
 		view.Summary = "Будет восстановлено объявление основной роли версии " + prepared.InstalledVersion + "."

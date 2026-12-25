@@ -102,6 +102,9 @@ func TestQueryBodyFaultGetsAdviceThatFitsIt(t *testing.T) {
 			}
 			// The extension's own words still reach the caller: they are how the
 			// caller tells these four apart.
+			if strings.Contains(text, "до расширения доехало не то") || !strings.Contains(text, "Если ошибка связана с чтением JSON") {
+				t.Errorf("body refusal needs conditional diagnostic advice: %s", text)
+			}
 			if !strings.Contains(text, detail) {
 				t.Errorf("the extension's diagnostic was dropped from the answer:\n%s", text)
 			}
@@ -209,6 +212,7 @@ func TestQueryBodyFaultSetMatchesTheShippedModule(t *testing.T) {
 		switch {
 		case isQueryBodyFault(text):
 		case aboutTheQueryItself[text]:
+		case text == queryDateArrayInvalid:
 		case queryReferenceRemedy(text) != "":
 		default:
 			t.Errorf("ЗапросPOST can answer 400 %q, and this repository classifies it as neither "+

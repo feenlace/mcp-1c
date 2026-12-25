@@ -112,7 +112,7 @@ func TestMetadataSummarySubsystemUnicodeSources(t *testing.T) {
 		write(t, root, rel, body)
 		selectSource(t, root, rel, body, childNFD, "Подсистема."+parent+"."+childNFD)
 		_, err := ReadMetadataSummary(context.Background(), root, MetadataSelection{Kind: "subsystem", Name: strings.ToLower(child)})
-		if err == nil || !strings.Contains(err.Error(), "not found") {
+		if err == nil || !errors.Is(err, errSubsystemNotFound) {
 			t.Errorf("selection should retain exact case, got %v", err)
 		}
 	})

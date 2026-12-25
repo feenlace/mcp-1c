@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -70,7 +71,8 @@ func EventLogTool() *mcp.Tool {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Прочитать журнал регистрации 1С — лог ошибок, действий пользователей и системных событий. " +
 			"Фильтрация по дате, уровню важности (Ошибка/Предупреждение/Информация/Примечание), " +
-			"пользователю и событию. В обработчиках этой сборки без начала периода читаются последние 7 дней, " +
+			"пользователю и событию. Укажи start_date не позже end_date. Для событий одной секунды задай одинаковые границы. " +
+			"В обработчиках этой сборки без начала периода читаются последние 7 дней, " +
 			"при ограничении возвращаются последние записи и сообщаются применённый период и усечение.",
 		// The "enum" below and eventLogLevels are pinned to each other by
 		// TestDeclaredEnumsAreEnforced, which reads this schema rather than a
@@ -81,11 +83,11 @@ func EventLogTool() *mcp.Tool {
 			"properties": {
 				"start_date": {
 					"type": "string",
-					"description": "Начало периода в формате ISO 8601 (например 2026-03-01T00:00:00). Без начала периода обработчик этой сборки читает последние 7 дней"
+					"description": "Начало периода в формате ISO 8601, например 2026-03-01 или 2026-03-01T12:30:00. Дата без времени означает полночь в начале суток. Без начала периода обработчик этой сборки читает последние 7 дней."
 				},
 				"end_date": {
 					"type": "string",
-					"description": "Конец периода в формате ISO 8601. Без конца верхняя граница не задана"
+					"description": "Конец периода в формате ISO 8601. Дата без времени означает полночь в начале суток. Чтобы включить весь день, укажи его последнюю секунду, например 2026-03-01T23:59:59. Без end_date верхняя граница не задана."
 				},
 				"level": {
 					"type": "string",
@@ -191,6 +193,10 @@ func NewEventLogHandler(client *onec.Client) mcp.ToolHandler {
 					"поставьте идентификатор, например _$Session$_.Start", i+1)
 			}
 		}
+		start, end := civilSecond(body.StartDate), civilSecond(body.EndDate)
+		if start != "" && end != "" && start > end {
+			return nil, errors.New("start_date позже end_date. Укажите начало периода раньше конца или задайте одинаковые границы для событий одной секунды.")
+		}
 		body.Limit = clampLimit(body.Limit, defaultEventLogLimit, maxEventLogLimit)
 
 		var result eventLogResult
@@ -208,6 +214,16 @@ type eventLogResult struct {
 	StartDateDefaulted *bool   `json:"start_date_defaulted"`
 	EndDate            *string `json:"end_date"`
 	Truncated          *bool   `json:"truncated"`
+}
+
+func civilSecond(value string) string {
+	if len(value) == len("2006-01-02") {
+		value += "T00:00:00"
+	}
+	if !validEventLogDate(value) {
+		return ""
+	}
+	return value
 }
 
 func validEventLogDate(value string) bool {

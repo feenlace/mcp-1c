@@ -81,6 +81,16 @@ func localDecode(data []byte, target any) error {
 	return nil
 }
 
+// localArguments decodes the arguments of a tool within the checks of localDecode
+// and compares their names with the schema exactly, as decodeKnownArguments does.
+func localArguments(data json.RawMessage, known map[string]json.RawMessage, target any) error {
+	var given map[string]json.RawMessage
+	if err := localDecode(data, &given); err != nil {
+		return argumentDecodeError(err)
+	}
+	return decodeKnownArguments(data, known, target)
+}
+
 func localHash(data []byte) string {
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])

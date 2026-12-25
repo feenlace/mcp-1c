@@ -172,14 +172,14 @@ func TestVersionProbe_PublishedHTTPKeepsOrdinaryObjectStructure(t *testing.T) {
 	got := string(logged)
 	if strings.Count(got, "Report schema details require an updated HTTP handler") != 1 ||
 		!strings.Contains(got, "Ordinary object structure remains available") ||
-		!strings.Contains(got, "0.4.12") ||
+		!strings.Contains(got, expectedExtensionVersion) ||
 		strings.Contains(got, "level=ERROR") || strings.Contains(got, "some tools will fail") {
 		t.Fatalf("want one non-blocking HTTP upgrade notice in stderr.log:\n%s", got)
 	}
 }
 
 func TestVersionProbe_HTTPWithReportSchemaNeedsNoNotice(t *testing.T) {
-	for _, version := range []string{"0.4.11", "0.4.12"} {
+	for _, version := range []string{"0.4.11", "0.4.12", expectedExtensionVersion} {
 		t.Run(version, func(t *testing.T) {
 			url, hits := slowVersionServer(t, 0, `{"version":"`+version+`"}`)
 			cacheDir := filepath.Join(t.TempDir(), "cache")

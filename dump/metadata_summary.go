@@ -119,8 +119,16 @@ var (
 	errMetadataLayout    = fmt.Errorf("%w", errMetadataSource)
 	errMetadataMatch     = errors.New("selected metadata XML is missing or ambiguous")
 	errMetadataNotFound  = fmt.Errorf("%w", errMetadataMatch)
-	errSubsystemNotFound = errors.New("selected subsystem was not found")
+	errSubsystemNotFound = errors.New("Подсистема не найдена в XML-выгрузке. Проверьте name или укажите полный путь, например Подсистема.Продажи.Заказы.")
 )
+
+type metadataSummaryMatchError struct{ error }
+
+func (e metadataSummaryMatchError) Error() string {
+	return "В XML-выгрузке не удалось однозначно определить объект. Проверьте object_type и name."
+}
+
+func (e metadataSummaryMatchError) Unwrap() error { return e.error }
 
 const summaryMaxXML = 8 << 20
 
@@ -392,6 +400,30 @@ func summaryKindOf(objectType string) (summaryKind, bool) {
 	return kind, ok
 }
 
+// IsMetadataObjectKind reports whether the dump's kind dictionary names an object.
+func IsMetadataObjectKind(name string) bool {
+	_, ok := summaryKindOf(name)
+	return ok
+}
+
+// QualifiedMetadataName strips one known kind from a technical name.
+// Subsystem paths and names without a single identifier after the dot are left intact.
+func QualifiedMetadataName(objectType, name, argument string) (string, error) {
+	prefix, short, qualified := strings.Cut(NFC(name), ".")
+	if !qualified || prefix != strings.TrimSpace(prefix) || !summaryIdentifier(short) {
+		return name, nil
+	}
+	kind, known := summaryKindOf(objectType)
+	prefixKind, prefixKnown := summaryKindOf(prefix)
+	if !known || !prefixKnown || kind.element == "Subsystem" {
+		return name, nil
+	}
+	if kind != prefixKind {
+		return name, fmt.Errorf("Вид объекта в %s не совпадает с object_type. Проверьте вид или укажите техническое имя без префикса", argument)
+	}
+	return short, nil
+}
+
 // ReadMetadataSummary reads only declared XML through a confined root; no index or live client is used.
 func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection) (result MetadataSummary, err error) {
 	// The dump spells names composed; a name typed with a decomposed «й» is not an
@@ -490,7 +522,7 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if sel.Kind == "subsystem" {
 		kind = "Subsystem"
 	} else if sel.Kind != "object" {
-		return result, errors.New("summary kind must be configuration, object or subsystem")
+		return result, errors.New("В kind укажите configuration, object или subsystem.")
 	} else if found, ok := summaryKindOf(sel.ObjectType); ok {
 		kind, folder = found.element, found.folder
 	}
@@ -498,13 +530,20 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		return readSubsystemSummary(ctx, root, dir, prefix, sel, result, conf.child("ChildObjects"), extensionWarning)
 	}
 	if folder == "" {
-		return result, errors.New("select a supported metadata kind and identifier")
+		return result, errors.New("В object_type укажите поддерживаемый вид объекта, например Catalog, Document или CommonModule. Не для всех видов из object_counts доступна сводка по объекту.")
 	}
-	if !summaryIdentifier(sel.Name) {
-		return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), errors.New("select a supported metadata kind and identifier"), "")
+	name, nameErr := QualifiedMetadataName(sel.ObjectType, sel.Name, "name")
+	if nameErr != nil || !summaryIdentifier(name) {
+		if nameErr == nil {
+			nameErr = errors.New("В name укажите техническое имя объекта, например Товары или Справочник.Товары для object_type=Catalog.")
+		}
+		return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), nameErr, "")
 	}
-	obj, source, err := readSummarySelectedObject(ctx, root, prefix, folder, kind, sel.Name)
+	obj, source, err := readSummarySelectedObject(ctx, root, prefix, folder, kind, name)
 	if err != nil {
+		if errors.Is(err, errMetadataMatch) {
+			err = metadataSummaryMatchError{err}
+		}
 		if errors.Is(err, errMetadataNotFound) {
 			return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), err, extensionWarning)
 		}
@@ -720,6 +759,9 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 
 func summarySelectionFailure(cause error, extensionWarning string) error {
 	if extensionWarning != "" && (errors.Is(cause, errMetadataMatch) || errors.Is(cause, errSubsystemNotFound)) {
+		if strings.HasSuffix(cause.Error(), ".") {
+			return fmt.Errorf("%w %s", cause, extensionWarning)
+		}
 		return fmt.Errorf("%w. %s", cause, extensionWarning)
 	}
 	return cause
@@ -993,7 +1035,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 		return result, summarySubsystemSynonymHint(ctx, root, prefix, subs, warnings, sel.Name, declarations, extensionWarning)
 	}
 	if len(matches) > 1 {
-		message := "selected subsystem is ambiguous"
+		message := "Значению name соответствует несколько подсистем. Сверьте полный путь нужной подсистемы с XML-выгрузкой."
 		if short {
 			counts := make(map[string]int, len(matches))
 			for _, m := range matches {
@@ -1025,7 +1067,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 				}
 				if len(paths) > 0 {
 					sort.Strings(paths)
-					message += ". Choose one of " + strings.Join(paths, ", ")
+					message += " Если подходящий путь есть в списке, передайте его в name.\n" + strings.Join(paths, ", ")
 				}
 			}
 		}

@@ -138,8 +138,9 @@ type FormElement struct {
 
 // FormCommand represents a form command.
 type FormCommand struct {
-	Name   string `json:"name"`
-	Action string `json:"action"`
+	Name     string `json:"name"`
+	Action   string `json:"action"`
+	CallType string `json:"callType,omitempty"`
 }
 
 // FormHandler represents an event handler on a form.

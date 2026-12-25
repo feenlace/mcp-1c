@@ -120,10 +120,7 @@ var bannedAbsolutes = []string{
 	"avoid",
 }
 
-// factualAbsolutes are the clauses where an absolute is a STATEMENT OF FACT about
-// what this server does rather than a steer aimed at the model. Both describe the
-// absence of a mechanism, which is the thing the model has to know in order to
-// size a call at all.
+// factualAbsolutes exempts a fact about the renderer, not a steer aimed at the model.
 //
 // THE EXEMPTION IS A WHOLE CLAUSE, NEVER A BARE TERM, and only the FIRST
 // occurrence of each is stripped. A bare-term exemption would be indistinguishable
@@ -133,7 +130,6 @@ var bannedAbsolutes = []string{
 // second copy of the same clause visible, so the exemption cannot be reused as a
 // licence.
 var factualAbsolutes = []string{
-	"ограничить размер ответа нечем",
 	"ширину строки не ограничивает ничто",
 }
 
@@ -465,9 +461,7 @@ func TestTextCarriesNoBareProhibition(t *testing.T) {
 		}
 		// AND IT IS A CLAUSE. An exemption narrowed towards the bare term is
 		// indistinguishable in effect from deleting the term, and it passes every
-		// check above: «нечем» occurs once in the text and carries a banned absolute.
-		// Measured: replacing the clause with the bare term left the package green
-		// while the absolutes arm stopped seeing «нечем» anywhere at all.
+		// check above: «ничто» occurs once in the text and carries a banned absolute.
 		if fields := strings.Fields(ex); len(fields) < 3 {
 			t.Errorf("the exemption %q is %d words; an exemption is a WHOLE CLAUSE, because one narrowed "+
 				"to the bare term %q excuses every future sentence that uses it", ex, len(fields), carries)
@@ -532,7 +526,9 @@ var textAnchors = []struct{ clause, owner string }{
 		"NO RUNTIME GUARD: the reading rule for the shape above"},
 	{"задаёт он число результатов, а не размер ответа",
 		"tools: TestInstructionsLimitIsDeclaredAsACount"},
-	{"ограничить размер ответа нечем, поэтому сужай вызов аргументами заранее",
+	{"В metadata_summary задай размер страницы раздела",
+		"server: TestInstructionsLimitSentenceMatchesTheSchemas"},
+	{"В get_object_structure subsystem_content_limit охватывает всю ветку подсистемы",
 		"server: TestInstructionsLimitSentenceMatchesTheSchemas"},
 	{"убирает справочники с именами, оканчивающимися на ПрисоединенныеФайлы",
 		"tools: TestInstructionsFilteredCategoryDropsOnlyAttachedFiles"},
@@ -544,7 +540,7 @@ var textAnchors = []struct{ clause, owner string }{
 		"tools: TestInstructionsEventLogRenderer"},
 	{"Перед записями показаны сведения о применённом периоде и усечении по limit",
 		"tools: TestInstructionsEventLogRenderer, TestInstructionsEventLogResultMetadata"},
-	{"При отсутствии этих сведений ответ обозначает их как неизвестные",
+	{"Отсутствующие сведения отмечены как неизвестные",
 		"tools: TestInstructionsEventLogResultMetadata"},
 	{"При усечении показаны последние записи, есть ещё подходящие",
 		"tools: TestInstructionsEventLogResultMetadata"},
@@ -1491,6 +1487,7 @@ func TestTextCannotForgeAServerBlock(t *testing.T) {
 // reads like an improvement: each is more specific and more helpful than what
 // replaced it, and each is false.
 var retiredClaims = []struct{ fragment, why string }{
+	{"ограничить размер ответа нечем", "Several tools support pagination of individual sections."},
 	{"сравнивай число показанных записей",
 		"«Всего» is not a completeness oracle. What the number counts is decided in Module.bsl, which is versioned separately from " +
 			"this binary, so no rewording of the comparison is safe either."},
@@ -1504,7 +1501,7 @@ var retiredClaims = []struct{ fragment, why string }{
 			"is what the three schemas DECLARE, which is Go."},
 }
 
-// TestTextCarriesNoRetiredClaim keeps the three of them out.
+// TestTextCarriesNoRetiredClaim keeps obsolete claims out.
 func TestTextCarriesNoRetiredClaim(t *testing.T) {
 	requireNonEmptyText(t)
 

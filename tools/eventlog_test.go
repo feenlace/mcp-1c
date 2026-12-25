@@ -285,3 +285,54 @@ func TestEventLogHandlerBoundsMetadataAndRecovery(t *testing.T) {
 		t.Fatalf("expected one POST per accepted request, got %d", calls.Load())
 	}
 }
+
+func TestEventLogExplicitDateOrder(t *testing.T) {
+	const periodResponse = `{"events":[{"date":"2026-03-01T00:00:00","event":"fixture","user":"demo"}],"total":1}`
+	tr := &queryReferenceTransport{status: 200, response: periodResponse}
+	client := onec.NewClient("http://example.test", "", "")
+	client.HTTPClient.Transport = tr
+	handler := NewEventLogHandler(client)
+	call := func(fields string) (*mcp.CallToolResult, error) {
+		t.Helper()
+		return handler(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
+			Name: "get_event_log", Arguments: json.RawMessage("{" + fields + "}"),
+		}})
+	}
+	for _, fields := range []string{
+		`"start_date":"2026-03-02","end_date":"2026-03-01"`,
+		`"start_date":"2026-03-01T12:00:00","end_date":"2026-03-01T00:00:00"`,
+		`"start_date":"2026-03-01T00:00:01","end_date":"2026-03-01"`,
+		`"start_date":"2026-03-02","end_date":"2026-03-01T23:59:59"`,
+	} {
+		res, err := call(fields)
+		if got := failureText(t, res, err); err != nil || !strings.Contains(got, "start_date позже end_date") {
+			t.Errorf("wanted a field-order tool error for %s: %s", fields, got)
+		}
+	}
+	if tr.calls != 0 {
+		t.Fatalf("%d reversed date ranges reached transport", tr.calls)
+	}
+
+	for i, fields := range []string{
+		`"start_date":"2026-03-01","end_date":"2026-03-01T00:00:00","event":["fixture"],"user":"demo"`,
+		`"start_date":"2026-03-01T00:00:00","end_date":"2026-03-01T00:00:00"`,
+		`"start_date":"2026-03-01","end_date":"2026-03-01T23:59:59"`,
+		`"start_date":"2026-03-01"`,
+		`"end_date":"2026-03-01"`,
+		`"start_date":"2026-03-02T00:00:00+03:00","end_date":"2026-03-01"`,
+		`"start_date":"2026-03-02T00:00:00.1","end_date":"2026-03-01"`,
+		`"start_date":"2026-02-31","end_date":"2026-02-01"`,
+		`"start_date":"2026-3-2","end_date":"2026-03-01"`,
+	} {
+		res, err := call(fields)
+		if err != nil || res == nil || res.IsError || tr.calls != i+1 {
+			t.Fatalf("unexpected failure for %s: %v, %v, calls=%d", fields, res, err, tr.calls)
+		}
+		if want := "{" + fields + `,"limit":50}`; tr.body != want {
+			t.Errorf("wire period or filters changed: wanted %s, got %s", want, tr.body)
+		}
+		if got := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(got, "fixture") {
+			t.Errorf("legacy event record missing: %s", got)
+		}
+	}
+}

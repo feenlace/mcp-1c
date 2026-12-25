@@ -279,10 +279,11 @@ func SchemaRegistrationTool() *mcp.Tool {
 }
 
 func NewSchemaRegistrationHandler(root string) mcp.ToolHandler {
+	known := schemaArguments(SchemaRegistrationTool())
 	return WithToolErrors("Регистрация схемы не выполнена", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input SchemaRegistrationRequest
-		if err := localDecode(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := localArguments(req.Params.Arguments, known, &input); err != nil {
+			return nil, InvalidParams(err)
 		}
 		result, err := RegisterSchema(ctx, root, input)
 		if err != nil {

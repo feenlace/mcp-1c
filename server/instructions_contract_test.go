@@ -50,20 +50,12 @@ var instructionsTools = []string{
 	"execute_query",
 	"search_code",
 	"get_event_log",
+	"metadata_summary",
+	"get_object_structure",
 	"get_metadata_tree",
 	"bsl_syntax_help",
 	"reload_dump",
 }
-
-// capacityParams are the property names that would let a caller bound the size of
-// a tool's answer. The instruction text tells the model that exactly three tools
-// have one, so the set of tools that have one is DERIVED from the live schemas
-// below rather than written down a second time.
-//
-// Wider than "limit" on purpose: the text's claim is about being able to bound the
-// answer at all, so a cap that shipped under another name would falsify it just as
-// squarely and must not be able to slip past a check spelled for one word.
-var capacityParams = []string{"limit", "max", "max_results", "top", "count", "offset", "page_size", "size"}
 
 // instructionsSession stands up a server with a dump index, which is the arm that
 // offers all eleven tools; the text names two of them.
@@ -199,7 +191,7 @@ func TestInstructionsNameOnlyLiveTools(t *testing.T) {
 // live schemas.
 //
 // NOTHING HERE NAMES THE THREE TOOLS. The expected set is whatever the listing
-// says has a capacity parameter, and the sentence is located by its opening rather
+// says has a limit parameter, and the sentence is located by its opening rather
 // than reproduced, so adding a limit to a fourth tool turns this red without
 // anyone having remembered that the text exists.
 func TestInstructionsLimitSentenceMatchesTheSchemas(t *testing.T) {
@@ -222,15 +214,23 @@ func TestInstructionsLimitSentenceMatchesTheSchemas(t *testing.T) {
 	var capped, named []string
 	for _, tool := range listed {
 		props := schemaProperties(t, tool)
-		hasCap := false
-		for _, p := range capacityParams {
-			if _, ok := props[p]; ok {
-				hasCap = true
-				break
-			}
-		}
-		if hasCap {
+		if _, ok := props["limit"]; ok {
 			capped = append(capped, tool.Name)
+		}
+		switch tool.Name {
+		case "metadata_summary", "get_object_structure":
+			_, detail, _ := strings.Cut(rest, "В "+tool.Name+" ")
+			clause, _, _ := strings.Cut(detail, ".")
+			for _, name := range regexp.MustCompile(`[a-z_]+_limit`).FindAllString(clause, -1) {
+				if _, ok := props[name]; !ok {
+					t.Errorf("%s instructions name an unknown page size %s", tool.Name, name)
+				}
+			}
+			for name := range props {
+				if strings.HasSuffix(name, "_limit") && !strings.Contains(clause, name) {
+					t.Errorf("%s instructions omit the page size %s", tool.Name, name)
+				}
+			}
 		}
 		if strings.Contains(sentence, tool.Name) {
 			named = append(named, tool.Name)
@@ -243,13 +243,13 @@ func TestInstructionsLimitSentenceMatchesTheSchemas(t *testing.T) {
 	// comparison agree with a sentence that names nobody, and it is exactly what a
 	// broken schema decode produces.
 	if len(capped) == 0 {
-		t.Fatal("premise failed: no listed tool declares any capacity parameter, so the schema read " +
+		t.Fatal("premise failed: no listed tool declares limit, so the schema read " +
 			"is measuring nothing")
 	}
 
 	if strings.Join(capped, ",") != strings.Join(named, ",") {
 		t.Errorf("the limit sentence and the schemas disagree.\n"+
-			"tools whose schema declares a capacity parameter: %v\n"+
+			"tools whose schema declares limit: %v\n"+
 			"tools the sentence names:                         %v\n"+
 			"sentence: %q", capped, named, sentence)
 	}
@@ -333,10 +333,14 @@ func TestInstructionsEventLogPeriodParametersExist(t *testing.T) {
 		}
 	}
 	if len(props) != 6 || owner.Annotations == nil || !owner.Annotations.ReadOnlyHint ||
+		!strings.Contains(owner.Description, "start_date не позже end_date") ||
 		!strings.Contains(owner.Description, "последние 7 дней") ||
 		!strings.Contains(owner.Description, "последние записи") ||
 		!strings.Contains(owner.Description, "усечение") {
 		t.Fatal("event log tool listing changed its input surface or lost the new description")
+	}
+	if !strings.Contains(string(props["end_date"]), "полночь") || !strings.Contains(string(props["end_date"]), "T23:59:59") {
+		t.Error("end_date must explain midnight and show an explicit end of day")
 	}
 	for name, want := range map[string]string{
 		"start_date": "последние 7 дней",

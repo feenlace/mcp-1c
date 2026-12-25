@@ -47,7 +47,7 @@ func TestMetadataSummarySourceRemedyAndDistinctErrors(t *testing.T) {
 	if isError, text := call(root, `{"kind":"configuration"}`); isError || !strings.Contains(text, "Fixture") {
 		t.Fatalf("valid source did not recover: %s", text)
 	}
-	if isError, text := call(root, `{"kind":"object","object_type":"Catalog","name":"Missing"}`); !isError || !strings.Contains(text, "missing or ambiguous") || strings.Contains(text, "--dump") {
+	if isError, text := call(root, `{"kind":"object","object_type":"Catalog","name":"Missing"}`); !isError || !strings.Contains(text, "не удалось однозначно определить объект") || strings.Contains(text, "--dump") {
 		t.Fatalf("missing object lost its own error: %s", text)
 	}
 }

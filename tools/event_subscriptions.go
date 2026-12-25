@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 
@@ -20,12 +19,11 @@ func FindEventSubscriptionsTool() *mcp.Tool {
 }
 
 func NewFindEventSubscriptionsHandler(root string) mcp.ToolHandler {
+	known := schemaArguments(FindEventSubscriptionsTool())
 	return WithToolErrors("Подписки на события не получены", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var selection dump.EventSubscriptionSelection
-		decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&selection); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		if err := decodeKnownArguments(req.Params.Arguments, known, &selection); err != nil {
+			return nil, InvalidParams(err)
 		}
 		result, err := dump.ReadEventSubscriptions(ctx, root, selection)
 		if err != nil {

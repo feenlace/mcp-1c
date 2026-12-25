@@ -47,7 +47,7 @@ func PrepareMethodTerms(raw []string) (MethodTerms, error) {
 		}
 	}
 	if terms.Count() < 2 {
-		return MethodTerms{}, errors.New("terms: укажите хотя бы два различных признака без учёта регистра. Для одного признака используйте exact")
+		return MethodTerms{}, errors.New("terms: укажите хотя бы два различных признака. При подсчёте не учитываются регистр и способ записи й и ё. Для одного признака используйте exact")
 	}
 	return terms, nil
 }

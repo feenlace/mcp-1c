@@ -115,7 +115,7 @@ func TestMetadataSummaryOpensEveryKindInEverySpelling(t *testing.T) {
 	// included: it is not an object of its own dump.
 	for _, spelling := range []string{"", "Configuration", configModulePrefix, "Catalogz", "Catalog.Catalog"} {
 		_, err := ReadMetadataSummary(ctx, root, MetadataSelection{Kind: "object", ObjectType: spelling, Name: name})
-		if err == nil || err.Error() != "select a supported metadata kind and identifier" {
+		if err == nil || !strings.Contains(err.Error(), "В object_type укажите поддерживаемый вид") {
 			t.Errorf("object_type %q: got %v, want the refusal of an unsupported kind", spelling, err)
 		}
 	}
