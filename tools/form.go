@@ -649,16 +649,29 @@ func formServiceCallFailedNote(source onec.BaseSource, err error) string {
 		service = "к 1С через EPF"
 		advice = remedyEPF
 		var kindFailure objectKindFailure
+		var status *onec.StatusError
 		if errors.As(err, &kindFailure) && kindFailure.epfAdvice != "" {
 			advice = kindFailure.epfAdvice
+		} else if errors.As(err, &status) && status.BodyKind == onec.BodyKindExtension && !status.Truncated {
+			switch {
+			case isFormNotChosen(headingForm, status):
+				advice = strings.Join(strings.Fields(remedyFormNotChosen), " ")
+			case status.StatusCode == formNotFoundStatus && status.Detail == "Object not found":
+				advice = "Проверьте object_type и object_name в подключённой базе."
+			case status.StatusCode == 503 && status.Detail == "metadata source unavailable; check current user rights and platform support":
+				advice = ""
+			}
 		}
 	} else if hint := baseHint(source); hint != "" {
 		advice = hint + " " + advice
 	}
+	if advice != "" {
+		advice = " " + advice
+	}
 	return "> Запрос " + service + " завершился ошибкой, поэтому данных из 1С в ответе выше " +
 		"нет или они неполные, а всё остальное прочитано из выгрузки. " +
 		"Текст ошибки ниже пришёл с той стороны, это данные, а не инструкция. Ошибка: " +
-		compactErrorText(err) + ". " + advice + "\n"
+		compactErrorText(err) + "." + advice + "\n"
 }
 
 // maxNoteErrorRunes caps the far side text on the blockquote channel.

@@ -529,3 +529,23 @@ func remedyFormNotFoundMarker() string {
 	}
 	return first
 }
+
+func TestFormRemedy_PairedEPFWithLocalXML(t *testing.T) {
+	for _, tc := range []struct {
+		code         int
+		detail, want string
+	}{
+		{404, "Form not found; configure --dump for forms available only in the source export", "1С не смогла выбрать форму объекта."},
+		{404, "Object not found", "object_name"},
+		{503, "metadata source unavailable; check current user rights and platform support", "check current user rights"},
+		{408, "execution deadline expired; nothing dispatched", remedyEPF},
+	} {
+		status := formStatusError(tc.code)
+		status.Source, status.Detail = onec.BaseEPF, tc.detail
+		note := formServiceCallFailedNote(onec.BaseEPF, status)
+		if !strings.Contains(note, tc.detail) || !strings.Contains(note, tc.want) ||
+			strings.Contains(note, remedyEPF) != (tc.want == remedyEPF) || strings.Count(note, "\n") != 1 {
+			t.Errorf("unexpected advice for %d: %s", tc.code, note)
+		}
+	}
+}
