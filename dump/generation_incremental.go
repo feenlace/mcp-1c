@@ -502,6 +502,9 @@ func buildIncrementalGeneration(input generationInput, dumpDir, seedDir, seedSig
 	if err != nil {
 		return nil, err
 	}
+	if err := checkGenerationFileSizes(seedDir); err != nil {
+		return nil, err
+	}
 	target := input.generationManifest()
 	edits, err := planGenerationEdits(input, dumpDir, old, target, count)
 	if err != nil {

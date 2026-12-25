@@ -2,6 +2,7 @@ package dump
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,4 +114,121 @@ func requireReindexAdvice(t *testing.T, err error) {
 func TestDamagedSegmentAdvisesReindex(t *testing.T) {
 	dir, cache, active, _ := damagedGenerationFixture(t, ".zap", breakSegmentFooter)
 	requireDamageRefused(t, dir, cache, active)
+}
+
+// truncateFile keeps the Bolt header, so only the lost pages are missing.
+func truncateFile(data []byte) []byte { return data[:min(len(data)/2, 4*os.Getpagesize())] }
+
+func TestTruncatedGenerationRefusedBeforeOpen(t *testing.T) {
+	for _, suffix := range []string{"root.bolt", ".zap"} {
+		t.Run(suffix, func(t *testing.T) {
+			dir, cache, active, genDir := damagedGenerationFixture(t, suffix, truncateFile)
+			requireDamageRefused(t, dir, cache, active)
+			if t.Failed() {
+				return // the same open would end this process
+			}
+			if _, err := openGenerationShards(genDir); err == nil || !strings.Contains(err.Error(), suffix+" has ") {
+				t.Errorf("the refusal does not name the truncated file: %v", err)
+			}
+
+			gen, err := PrepareServeGeneration(context.Background(), dir, cache, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			idx := NewServePlaceholder(dir)
+			idx.FinishServeOpen(cache, gen, nil)
+			defer idx.Close()
+			if !idx.Ready() || idx.ModuleCount() != 2 {
+				t.Errorf("--reindex did not restore the index: %v", idx.BuildError())
+			}
+		})
+	}
+}
+
+func TestMissingShardFileAdvisesReindex(t *testing.T) {
+	for _, suffix := range []string{"root.bolt", ".zap"} {
+		t.Run(suffix, func(t *testing.T) {
+			dir, cache, active, genDir := damagedGenerationFixture(t, suffix, truncateFile)
+			paths, err := filepath.Glob(filepath.Join(genDir, "shard_*", "store", "*"+suffix))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range paths {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireDamageRefused(t, dir, cache, active)
+		})
+	}
+}
+
+func TestGenerationWithoutRecordedSizesStillOpens(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	writeGenerationDeltaFixture(t, dir, 1)
+	sig := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cache, sig); err != nil {
+		t.Fatal(err)
+	}
+	cpath, err := CacheDir(dir, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := readySentinelPath(generationDir(cpath, sig))
+	data, err := os.ReadFile(ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _, found := strings.Cut(string(data), "file=")
+	if !found {
+		t.Fatalf("READY records no file sizes:\n%s", data)
+	}
+	if err := os.WriteFile(ready, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gen := mustPrepareServeGeneration(t, dir, cache)
+	idx := NewServePlaceholder(dir)
+	idx.FinishServeOpen(cache, gen, nil)
+	defer idx.Close()
+	if !idx.Ready() || gen.cacheUse == CacheBuilt {
+		t.Errorf("an older generation was not reused: %s, %v", gen.cacheUse, idx.BuildError())
+	}
+	if after, err := os.ReadFile(ready); err != nil || string(after) != old {
+		t.Errorf("READY was rewritten: %v\n%s", err, after)
+	}
+}
+
+func TestAdoptedGenerationRecordsSizes(t *testing.T) {
+	dir, cache, cpath, _ := smallFlatShardFixture(t, 2)
+	sig, migrated, err := AdoptFlatGeneration(dir, cache)
+	if err != nil || !migrated {
+		t.Fatalf("adoption: %t, %v", migrated, err)
+	}
+	data, err := os.ReadFile(readySentinelPath(generationDir(cpath, sig)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"shard_0/store/root.bolt", "shard_1/store/root.bolt"} {
+		if !strings.Contains(string(data), " "+name+"\n") {
+			t.Errorf("READY does not record %s:\n%s", name, data)
+		}
+	}
+}
+
+func TestTruncatedSeedFallsBackToFullBuild(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	writeGenerationDeltaFixture(t, dir, 20)
+	seed := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cache, seed); err != nil {
+		t.Fatal(err)
+	}
+	cpath, err := CacheDir(dir, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damageShardFiles(t, generationDir(cpath, seed), "root.bolt", truncateFile)
+	mkBSLFile(t, dir, "CommonModules/Added/Ext/Module.bsl", "// AddedTerm\n")
+	gen := mustPrepareServeGeneration(t, dir, cache)
+	gen.Release()
+	checkDeltaDepth(t, dir, cache, gen.Gensig(), 0)
 }
