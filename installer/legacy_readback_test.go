@@ -75,7 +75,7 @@ func TestProtectedDesignerPreparationFailureSurvivesReadback(t *testing.T) {
 
 func TestNativeXMLFormatChangesOnlyTheExpectedRootVersion(t *testing.T) {
 	for _, format := range []string{"2.8", "2.20"} {
-		for _, version := range []string{"0.4.8", "0.4.10", "0.4.11", "0.4.12"} {
+		for _, version := range []string{"0.4.8", "0.4.10", "0.4.11", "0.4.12", bundledExtensionVersion} {
 			t.Run(format+"-"+version, func(t *testing.T) {
 				config, err := fakeConfiguration(version)
 				if err != nil {
@@ -100,7 +100,7 @@ func TestNativeXMLFormatChangesOnlyTheExpectedRootVersion(t *testing.T) {
 		{"Configuration.xml", ` version="2.8"`, ` app:version="2.8"`},
 		{"Configuration.xml", `<MetaDataObject `, `<Unexpected `},
 		{"Configuration.xml", `uuid="a433a1ba`, `uuid="b433a1ba`},
-		{"Configuration.xml", `<Version>0.4.12</Version>`, `<Version>9.9.9</Version>`},
+		{"Configuration.xml", `<Version>` + bundledExtensionVersion + `</Version>`, `<Version>9.9.9</Version>`},
 		{"Roles/MCP_ОсновнаяРоль/Ext/Rights.xml", "<value>true</value>", "<value>false</value>"},
 		{"HTTPServices/MCPService/Ext/Module.bsl", "", "// version=\"2.8\"\n"},
 	}
@@ -129,8 +129,8 @@ func TestNativeXMLFormatChangesOnlyTheExpectedRootVersion(t *testing.T) {
 	}
 }
 
-func TestKnownExportRecognizesAllCurrentVariants(t *testing.T) {
-	for _, variant := range []struct {
+func TestKnownExportRecognizesAllCurrentAnd0412Variants(t *testing.T) {
+	variants := []struct {
 		name                       string
 		stripRoles, withoutRunMode bool
 	}{
@@ -138,46 +138,80 @@ func TestKnownExportRecognizesAllCurrentVariants(t *testing.T) {
 		{"stripped-managed", true, false},
 		{"declared-omitted", false, true},
 		{"stripped-omitted", true, true},
+	}
+	for _, version := range []string{"0.4.12", bundledExtensionVersion} {
+		for _, variant := range variants {
+			t.Run(version+"/"+variant.name, func(t *testing.T) {
+				config, err := fakeConfiguration(version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if variant.stripRoles {
+					config = defaultRolesRe.ReplaceAll(config, nil)
+				}
+				if variant.withoutRunMode {
+					config = defaultRunModeRe.ReplaceAll(config, nil)
+				}
+				dir := t.TempDir()
+				if !fakeExport(dir, config, "2.20") {
+					t.Fatal("could not read the native fixture")
+				}
+				want := extensionContent{version, variant.stripRoles, variant.withoutRunMode}
+				if got := knownExport(dir, "2.20"); got != want {
+					t.Fatalf("classified native fixture as %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestKnownExportRejectsMixedVersions(t *testing.T) {
+	const format = "2.20"
+	const modulePath = "HTTPServices/MCPService/Ext/Module.bsl"
+	oldConfig, err := fakeConfiguration("0.4.12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name          string
+		base, replace []byte
+		intermediate  bool
+	}{
+		{"old module", []byte(shippedConfiguration(t)), oldConfig, false},
+		{"new module", oldConfig, []byte(shippedConfiguration(t)), false},
+		{"intermediate 0.4.12 module", oldConfig, []byte(shippedConfiguration(t)), true},
 	} {
-		t.Run(variant.name, func(t *testing.T) {
-			config := []byte(shippedConfiguration(t))
-			if variant.stripRoles {
-				config = defaultRolesRe.ReplaceAll(config, nil)
+		t.Run(test.name, func(t *testing.T) {
+			dir, replacement := t.TempDir(), t.TempDir()
+			if !fakeExport(dir, test.base, format) || !fakeExport(replacement, test.replace, format) {
+				t.Fatal("could not read native fixtures of both versions")
 			}
-			if variant.withoutRunMode {
-				config = defaultRunModeRe.ReplaceAll(config, nil)
+			module, err := os.ReadFile(filepath.Join(replacement, modulePath))
+			if err != nil {
+				t.Fatal(err)
 			}
-			dir := t.TempDir()
-			if !fakeExport(dir, config, "2.20") {
-				t.Fatal("could not read the native fixture")
+			if test.intermediate {
+				module = bytes.ReplaceAll(module, []byte("0.4.13"), []byte("0.4.12"))
 			}
-			want := extensionContent{"0.4.12", variant.stripRoles, variant.withoutRunMode}
-			if got := knownExport(dir, "2.20"); got != want {
-				t.Fatalf("classified native fixture as %+v, want %+v", got, want)
+			if err := os.WriteFile(filepath.Join(dir, modulePath), module, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if got := knownExport(dir, format); got.version != "" {
+				t.Fatalf("classified the mixed export as %+v", got)
 			}
 		})
 	}
 }
 
-func TestKnownExportRejectsModuleFromAnOlderVersion(t *testing.T) {
-	const format = "2.20"
-	const modulePath = "HTTPServices/MCPService/Ext/Module.bsl"
-	oldConfig, err := fakeConfiguration("0.4.11")
-	if err != nil {
+func TestKnownExportRejectsMissingDesignerIndex(t *testing.T) {
+	dir := t.TempDir()
+	if !fakeExport(dir, []byte(shippedConfiguration(t)), "2.20") {
+		t.Fatal("could not read the native fixture")
+	}
+	if err := os.Remove(filepath.Join(dir, "ConfigDumpInfo.xml")); err != nil {
 		t.Fatal(err)
 	}
-	oldDir, currentDir := t.TempDir(), t.TempDir()
-	if !fakeExport(oldDir, oldConfig, format) || !fakeExport(currentDir, []byte(shippedConfiguration(t)), format) {
-		t.Fatal("could not read native fixtures of both versions")
-	}
-	oldModule, err := os.ReadFile(filepath.Join(oldDir, modulePath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(currentDir, modulePath), oldModule, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := knownExport(currentDir, format); got.version != "" {
-		t.Fatalf("classified the mixed export as %+v", got)
+	if got := knownExport(dir, "2.20"); got.version != "" {
+		t.Fatalf("classified a six-file export as %+v", got)
 	}
 }
