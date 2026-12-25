@@ -410,7 +410,7 @@ type Match struct {
 	// mode only; regex and exact always report a real line). Context is empty
 	// whenever Line is 0, because there is no line to quote.
 	Line    int
-	Context string  // Surrounding lines for context
+	Context string  // Surrounding lines for context, each cut at MaxContextLineLength
 	Score   float64 // BM25 relevance score (smart mode only)
 	// LinesMatched is how many lines of this module carry the query, of which
 	// Line is the one shown. SMART MODE ONLY, and it is the answer to a customer
@@ -440,11 +440,21 @@ func splitLines(content string) []string {
 	return lines
 }
 
-// extractContext returns lines around the given index with a context window.
-func extractContext(lines []string, idx, window int) string {
+// extractContext returns lines around the given index with a context window, each
+// cut at MaxContextLineLength. The match in the line at idx starts at character first
+// and is length characters long, both are needed only when that line has to be cut.
+func extractContext(lines []string, idx, window, first, length int) string {
 	start := max(idx-window, 0)
 	end := min(idx+window+1, len(lines))
-	return strings.Join(lines[start:end], "\n")
+	shown := slices.Clone(lines[start:end])
+	for i, line := range shown {
+		if start+i == idx {
+			shown[i] = clipLine(line, first, length)
+		} else {
+			shown[i] = clipLine(line, 0, 0)
+		}
+	}
+	return strings.Join(shown, "\n")
 }
 
 // synonymMapOnce ensures buildSynonymMap is called only once.
@@ -3414,15 +3424,19 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 		if err != nil {
 			return nil, SearchStats{}, fmt.Errorf("invalid regex %q: %w", params.Query, err)
 		}
-		return idx.searchLineByLine(params, func(line, _ string) bool {
-			return re.MatchString(line)
-		}, params.Query, false, path, offset, selection)
+		return idx.searchLines(params, findRegex(re), path, offset, selection)
 	case SearchModeExact:
 		lower := strings.ToLower(params.Query)
 		composed := NFC(lower)
-		return idx.searchLineByLine(params, func(line, _ string) bool {
-			return strings.Contains(line, lower) || composed != lower && strings.Contains(line, composed)
-		}, lower, true, path, offset, selection)
+		return idx.searchLineByLine(params, func(line string) (from, to int) {
+			from, to = findText(line, lower)
+			if composed != lower {
+				if at, end := findText(line, composed); at >= 0 && (from < 0 || at < from) {
+					return at, end
+				}
+			}
+			return from, to
+		}, true, path, offset, selection)
 	default:
 		return nil, SearchStats{}, fmt.Errorf("unknown search mode: %q", params.Mode)
 	}
@@ -3761,7 +3775,8 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 			continue
 		}
 
-		ctx := extractContext(lines, lineNum-1, 2)
+		first, length := locateSmart(params.Query, lines[lineNum-1])
+		ctx := extractContext(lines, lineNum-1, 2, first, length)
 		matches = append(matches, Match{
 			Module:       hit.ID,
 			Line:         lineNum,
@@ -3779,10 +3794,31 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 	}, nil
 }
 
-// searchLineByLine performs line-by-line search using a matcher function.
-// Used for regex and exact modes. Optionally pre-filters modules via Bleve.
-// When preLower is true, each line is pre-lowered once and the lowered version
-// is passed to the match function (avoids redundant ToLower per line).
+// searchLineByLine is searchLines for a match that is a plain text, the exact mode.
+// The match function returns the bytes of the line it matched, so a line is cut around
+// the text that was found, or a negative from. When preLower is true, each line is
+// pre-lowered once and the lowered version is passed to the match function (avoids
+// redundant ToLower per line).
+func (idx *Index) searchLineByLine(params SearchParams, match func(line string) (from, to int), preLower bool, path string, offset int, selection *SearchSelection) ([]Match, SearchStats, error) {
+	return idx.searchLines(params, func(line string) (first, length int, ok bool) {
+		long := longLine(line)
+		if preLower {
+			line = strings.ToLower(line)
+		}
+		from, to := match(line)
+		if from < 0 {
+			return 0, 0, false
+		}
+		if long {
+			first, length = runeSpan(line, from, to)
+		}
+		return first, length, true
+	}, path, offset, selection)
+}
+
+// searchLines performs line-by-line search using a function that checks one line
+// and, for a line that has to be cut, tells the first character and the length of
+// the match. Used for regex and exact modes. Optionally pre-filters modules via Bleve.
 //
 // SearchStats.Unreadable stays 0 here, and that is a statement about this scan
 // rather than an omission: a module whose content cannot be read contributes
@@ -3795,7 +3831,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 // a different statement and the one that is true: the count and the body agree
 // with each other, and both are about a corpus this scan could not see all of.
 // See the doc on that field for why the two must not be merged.
-func (idx *Index) searchLineByLine(params SearchParams, match func(line, q string) bool, q string, preLower bool, path string, offset int, selection *SearchSelection) ([]Match, SearchStats, error) {
+func (idx *Index) searchLines(params SearchParams, find func(line string) (first, length int, ok bool), path string, offset int, selection *SearchSelection) ([]Match, SearchStats, error) {
 	var candidates []string
 	var sources map[string]moduleFileSource
 	if path == "" {
@@ -3838,14 +3874,10 @@ func (idx *Index) searchLineByLine(params SearchParams, match func(line, q strin
 		var ms []Match
 		count := 0
 		for li, line := range lines {
-			matchLine := line
-			if preLower {
-				matchLine = strings.ToLower(line)
-			}
-			if match(matchLine, q) {
+			if first, length, ok := find(line); ok {
 				count++
 				if count > drop && len(ms) < take {
-					ms = append(ms, Match{Module: name, Line: li + 1, Context: extractContext(lines, li, 2)})
+					ms = append(ms, Match{Module: name, Line: li + 1, Context: extractContext(lines, li, 2, first, length)})
 					if !countAll && len(ms) == take {
 						break
 					}
