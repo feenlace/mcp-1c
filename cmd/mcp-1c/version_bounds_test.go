@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/feenlace/mcp-1c/internal/config"
 )
@@ -133,8 +136,21 @@ func TestVersionProbe_OversizedAnswerCannotRollTheLog(t *testing.T) {
 	url, hits := slowVersionServer(t, 0, body)
 
 	cacheDir := filepath.Join(t.TempDir(), "cache")
-	run := runChildWithStdin(t, nil, "--base", url, "--cache-dir", cacheDir)
-	logged, err := os.ReadFile(filepath.Join(cacheDir, "stderr.log"))
+	logPath := filepath.Join(cacheDir, "stderr.log")
+	// The session stays open until the probe has its verdict. After stdin closes the
+	// probe is given one second, and reading nine megabytes under -race on a busy
+	// machine takes longer.
+	stdin, closeStdin := io.Pipe()
+	go func() {
+		defer closeStdin.Close()
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if logged, _ := os.ReadFile(logPath); bytes.Contains(logged, []byte("Extension version")) {
+				return
+			}
+		}
+	}()
+	run := runChildWithInput(t, stdin, "--base", url, "--cache-dir", cacheDir)
+	logged, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
