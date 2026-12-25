@@ -19,6 +19,8 @@ import (
 
 // MetadataSelection selects configuration, object, or subsystem XML, never code modules.
 type MetadataSelection struct {
+	CommonContentOffset    *int   `json:"common_content_offset,omitempty"`
+	CommonContentLimit     *int   `json:"common_content_limit,omitempty"`
 	SubsystemContentOffset *int   `json:"subsystem_content_offset,omitempty"`
 	SubsystemContentLimit  *int   `json:"subsystem_content_limit,omitempty"`
 	Kind                   string `json:"kind"`
@@ -65,6 +67,7 @@ type MetadataOperation struct {
 	Procedure string `json:"procedure"`
 }
 type MetadataSummary struct {
+	CommonContent          *MetadataCommonContent   `json:"common_content,omitempty"`
 	SubsystemContentOffset *int                     `json:"subsystem_content_offset,omitempty"`
 	SubsystemContentLimit  *int                     `json:"subsystem_content_limit,omitempty"`
 	SubsystemContentTotal  *int                     `json:"subsystem_content_total,omitempty"`
@@ -406,6 +409,9 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if err := validatePredefinedSelection(sel); err != nil {
 		return result, err
 	}
+	if err := validateCommonContentSelection(sel); err != nil {
+		return result, err
+	}
 	if dir == "" {
 		return result, errMetadataSource
 	}
@@ -504,6 +510,12 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	result.Name = props.value("Name")
 	for _, p := range props.children {
 		if p.name == "Name" {
+			continue
+		}
+		if kind == "CommonAttribute" && p.name == "Content" {
+			if err := readSummaryCommonContent(ctx, p, sel, &result); err != nil {
+				return result, err
+			}
 			continue
 		}
 		if len(p.children) == 0 {
