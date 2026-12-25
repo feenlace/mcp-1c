@@ -30,7 +30,7 @@ func ValidateQueryTool() *mcp.Tool {
 			"properties": {
 				"query": {
 					"type": "string",
-					"description": "Текст запроса на языке запросов 1С для проверки"
+					"description": "Текст запроса на языке 1С. MCP передаёт его для проверки целиком, включая начальные строки комментариев //."
 				}
 			},
 			"required": ["query"]

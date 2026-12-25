@@ -1131,6 +1131,21 @@ func TestIntegration_QueryReferences(t *testing.T) {
 				t.Errorf("missing %s from tool schema", want)
 			}
 		}
+		props := schemaProperties(t, tool)
+		for name, hints := range map[string][]string{
+			"query":      {"//", "номера строк", "validate_query"},
+			"parameters": {"&Склад", "остаются строками", `{"Даты":{"date_array":["2026-01-01","2026-01-02T12:30:00"]}}`, "непустым", "YYYY-MM-DDTHH:MM:SS", "В (&Дата1, &Дата2)"},
+		} {
+			var prop struct{ Description string }
+			if err := json.Unmarshal(props[name], &prop); err != nil {
+				t.Fatal(err)
+			}
+			for _, hint := range hints {
+				if !strings.Contains(prop.Description, hint) {
+					t.Errorf("execute_query.%s missing %q", name, hint)
+				}
+			}
+		}
 		found = true
 	}
 	if !found {
@@ -1143,6 +1158,7 @@ func TestIntegration_QueryReferences(t *testing.T) {
 	text := prompt.Messages[0].Content.(*mcp.TextContent).Text
 	for _, want := range []string{
 		"include_references", "Склад.Наименование", "organization.reference", "ЗНАЧЕНИЕ()",
+		"date_array", "В (&Даты)", "В (&Дата1, &Дата2)", "validate_query",
 		"ВЫБРАТЬ Ссылка, Наименование ИЗ Справочник.Склады",
 		"ВЫБРАТЬ Ссылка, Номер, Дата ИЗ Документ.РеализацияТоваровУслуг",
 		"reference именно из Справочник.Склады",
