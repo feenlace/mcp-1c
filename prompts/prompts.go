@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/feenlace/mcp-1c/dump"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -159,11 +160,14 @@ func requiredObjectArgs(req *mcp.GetPromptRequest) (objectType, objectName strin
 
 // What to do instead when no 1C base is connected: the tools of the base refuse then,
 // while metadata_summary reads the XML dump. The dump may be missing too, a server
-// can serve code alone, so every advice to read it names that condition.
+// can serve code alone, so every advice to read it names that condition. A subsystem
+// is an exception: with --dump get_object_structure reads its whole branch from XML,
+// while metadata_summary gives the direct content and needs Configuration.xml.
 const (
 	readObject   = `metadata_summary с kind=object, object_type и именем объекта в name, если доступна XML-выгрузка`
 	noBaseObject = `Без подключения к базе 1С вызови вместо него ` + readObject + `. ` + noDump
 	noBaseTree   = `Без подключения к базе 1С вызови вместо него metadata_summary с kind=configuration, если доступна XML-выгрузка: он даёт только количество объектов по видам, без имён. ` + noDump
+	noBaseBranch = `Без подключения к базе 1С подсистему читает get_object_structure с object_type=Subsystem, если сервер запущен с --dump: он показывает всю ветку по XML подсистем, Configuration.xml для этого не нужен. С одним --project-root вызови metadata_summary с kind=object, object_type=Subsystem и именем подсистемы в name, если доступна XML-выгрузка: он даёт только прямой состав и имена вложенных подсистем, прочитай каждую отдельно. Без XML-выгрузки запроси состав у пользователя`
 	noBaseSkip   = `Без подключения к базе 1С пропусти этот шаг`
 	noDump       = `Если её нет, пропусти вызов: продолжи с доступным кодом или запроси недостающие данные у пользователя`
 )
@@ -267,7 +271,7 @@ func handleExplainConfig(_ context.Context, _ *mcp.GetPromptRequest) (*mcp.GetPr
 
 Шаги:
 1. Используй инструмент get_metadata_tree без filter чтобы получить сводку: категории метаданных и количество объектов в каждой. `+noBaseTree+`
-2. Для категорий, которые нужно разобрать подробнее, вызови get_metadata_tree с filter (например Справочники, Документы, РегистрыНакопления) чтобы получить имена объектов. Без подключения к базе 1С запроси у пользователя имена объектов для разбора и прочитай каждый через `+readObject+`, а без XML-выгрузки запроси и их состав
+2. Для категорий, которые нужно разобрать подробнее, вызови get_metadata_tree с filter (например Справочники, Документы, РегистрыНакопления) чтобы получить имена объектов. Без подключения к базе 1С запроси у пользователя имена объектов для разбора и прочитай каждый через `+readObject+`, а без XML-выгрузки запроси и их состав. `+noBaseBranch+`
 3. Проанализируй состав конфигурации. Без подключения к базе 1С на шагах 3-5 пиши только то, что есть в ответах инструментов и пользователя, а о чём сведений нет, так и скажи. Разбери:
    - Какие подсистемы есть и за что они отвечают
    - Основные справочники и их назначение
@@ -368,13 +372,17 @@ func handleExplainObject(_ context.Context, req *mcp.GetPromptRequest) (*mcp.Get
 	if err != nil {
 		return nil, err
 	}
+	noBase := noBaseObject
+	if dump.CanonicalKind(objectType) == "Subsystem" {
+		noBase = noBaseBranch
+	}
 
 	return promptResult(
 		fmt.Sprintf("Объяснение объекта %s.%s", objectType, objectName),
 		fmt.Sprintf(`Объясни назначение и устройство объекта %s "%s".
 
 Шаги:
-1. Используй инструмент get_object_structure чтобы получить полную структуру объекта (object_type: %s, object_name: %s) -- реквизиты, табличные части, измерения, ресурсы. `+noBaseObject+`
+1. Используй инструмент get_object_structure чтобы получить полную структуру объекта (object_type: %s, object_name: %s) -- реквизиты, табличные части, измерения, ресурсы. `+noBase+`
 2. Если доступен инструмент search_code (сервер запущен с --dump), используй его чтобы найти код модулей объекта; иначе пропусти этот шаг
 3. Используй инструмент get_metadata_tree чтобы увидеть другие объекты конфигурации и понять связи: без filter он показывает категории и количество объектов, с filter перечисляет объекты категории. `+noBaseTree+`
 4. Объясни:
@@ -484,7 +492,9 @@ func handle1CMetadataNavigation(_ context.Context, _ *mcp.GetPromptRequest) (*mc
 3. get_metadata_tree с filter по нужной категории: список объектов в категории
 4. get_object_structure: структура конкретного объекта (реквизиты, табличные части, типы)
 
-Без подключения к базе 1С эти инструменты отказывают. Если доступна XML-выгрузка, вместо шагов 1 и 2 вызови metadata_summary с kind=configuration, вместо шага 4 metadata_summary с kind=object, object_type и именем объекта в name. Имена объектов для шага 3 запроси у пользователя.
+Без подключения к базе 1С эти инструменты отказывают, кроме get_object_structure для подсистем с --dump. Если доступна XML-выгрузка, вместо шагов 1 и 2 вызови metadata_summary с kind=configuration, вместо шага 4 metadata_summary с kind=object, object_type и именем объекта в name. Имена объектов для шага 3 запроси у пользователя.
+
+`+noBaseBranch+`.
 
 ## Маппинг категорий метаданных на имена таблиц запросов и object_type
 
@@ -534,7 +544,9 @@ func handle1CDevelopmentWorkflow(_ context.Context, req *mcp.GetPromptRequest) (
 
 Имена в коде должны совпадать с этой конфигурацией, поэтому бери их из инструментов, а не по памяти. Список объектов даёт get_metadata_tree, заданные в конфигурации реквизиты и табличные части даёт get_object_structure, а примеры форм встроенных функций содержит статическая подборка bsl_syntax_help. Сверяй сигнатуры и контекст в синтакс-помощнике своей версии платформы. Существующий код модулей находит search_code, если сервер запущен с --dump. validate_query проверяет текст запроса, не выполняя его.
 
-Без подключения к базе 1С get_metadata_tree, get_object_structure и validate_query отказывают. Состав объекта даёт `+readObject+`. Остальное запроси у пользователя.
+Без подключения к базе 1С get_metadata_tree, get_object_structure и validate_query отказывают, кроме get_object_structure для подсистем с --dump. Состав объекта даёт `+readObject+`. Остальное запроси у пользователя.
+
+`+noBaseBranch+`.
 
 ## Зарезервированные слова
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"maps"
 	"regexp"
 	"strings"
 	"testing"
@@ -170,6 +171,57 @@ func TestPromptAdviceWithoutBaseCanBeFollowed(t *testing.T) {
 		for _, prompt := range []string{"review_module", "explain_config"} {
 			if text := promptOf(t, session, prompt); !strings.Contains(text, "Если её нет, пропусти вызов: продолжи с доступным кодом или запроси недостающие данные") {
 				t.Errorf("%s: %s does not say how to go on without an XML dump:\n%s", name, prompt, text)
+			}
+		}
+	}
+}
+
+// TestPromptAdviceOnSubsystemsCanBeFollowed makes the calls the prompts advise for a
+// subsystem with a nested one, in both modes, with Configuration.xml and without it.
+func TestPromptAdviceOnSubsystemsCanBeFollowed(t *testing.T) {
+	const direct, nested, child = "Справочник.Товары", "Документ.Заказ", "Подсистема.Продажи.Опт"
+	full := maps.Clone(xmlDump)
+	full["Subsystems/Продажи.xml"] = `<MetaDataObject xmlns:xr="urn:xr"><Subsystem><Properties><Name>Продажи</Name><Content><xr:Item>Catalog.Товары</xr:Item></Content></Properties><ChildObjects><Subsystem>Опт</Subsystem></ChildObjects></Subsystem></MetaDataObject>`
+	full["Subsystems/Продажи/Subsystems/Опт.xml"] = `<MetaDataObject xmlns:xr="urn:xr"><Subsystem><Properties><Name>Опт</Name><Content><xr:Item>Document.Заказ</xr:Item></Content></Properties><ChildObjects/></Subsystem></MetaDataObject>`
+	maps.Copy(full, codeOnly) // the index of --dump needs a module
+	noConfiguration := maps.Clone(full)
+	delete(noConfiguration, "Configuration.xml")
+
+	withDump := regexp.MustCompile(`подсистему читает (\w+) с object_type=(\w+), если сервер запущен с --dump`)
+	withProjectRoot := regexp.MustCompile(`С одним --project-root вызови (\w+) с kind=(\w+), object_type=(\w+) и именем подсистемы в (\w+)`)
+	for _, tt := range []struct {
+		mode            string
+		files           map[string]string
+		indexed         bool
+		branch, summary bool // which of the two calls answers
+	}{
+		{"--dump", full, true, true, true},
+		{"--dump without Configuration.xml", noConfiguration, true, true, false},
+		{"--project-root", full, false, false, true},
+		{"--project-root without Configuration.xml", noConfiguration, false, false, false},
+	} {
+		session := baselessSession(t, tt.files, tt.indexed)
+		for _, name := range []string{"explain_config", "1c_metadata_navigation", "1c_development_workflow"} {
+			text := promptOf(t, session, name)
+			b, s := withDump.FindStringSubmatch(text), withProjectRoot.FindStringSubmatch(text)
+			if b == nil || s == nil {
+				t.Errorf("%s does not say how to read a subsystem in each mode:\n%s", name, text)
+				continue
+			}
+			got, answered := answerOf(t, session, b[1], map[string]any{"object_type": b[2], "object_name": "Продажи"})
+			if answered != tt.branch || answered && (!strings.Contains(got, direct) || !strings.Contains(got, nested)) {
+				t.Errorf("%s, %s: the whole branch answered = %v, want %v: %s", tt.mode, name, answered, tt.branch, got)
+			}
+			got, answered = answerOf(t, session, s[1], map[string]any{"kind": s[2], "object_type": s[3], s[4]: "Продажи"})
+			if answered != tt.summary || answered && (!strings.Contains(got, direct) || !strings.Contains(got, child) || strings.Contains(got, nested)) {
+				t.Errorf("%s, %s: the direct content answered = %v, want %v: %s", tt.mode, name, answered, tt.summary, got)
+			}
+			if !answered {
+				continue
+			}
+			// The name of the nested subsystem goes into the next call as it is.
+			if got, answered = answerOf(t, session, s[1], map[string]any{"kind": s[2], "object_type": s[3], s[4]: child}); !answered || !strings.Contains(got, nested) {
+				t.Errorf("%s, %s: the nested subsystem is not read by its name: %s", tt.mode, name, got)
 			}
 		}
 	}

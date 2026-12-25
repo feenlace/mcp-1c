@@ -74,6 +74,45 @@ func TestPromptStepsNameWhatWorksWithoutBase(t *testing.T) {
 	}
 }
 
+// TestPromptsReadSubsystemsFromTheDump pins the exception for subsystems: without a base
+// get_object_structure still reads them with --dump, so a prompt that can lead to one must
+// not send it to metadata_summary alone.
+func TestPromptsReadSubsystemsFromTheDump(t *testing.T) {
+	withDump := "подсистему читает get_object_structure с object_type=Subsystem, если сервер запущен с --dump"
+	withProjectRoot := "С одним --project-root вызови metadata_summary с kind=object, object_type=Subsystem и именем подсистемы в name, если доступна XML-выгрузка"
+	check := func(prompt, text string) {
+		t.Helper()
+		for _, want := range []string{withDump, withProjectRoot, "Configuration.xml для этого не нужен", "только прямой состав и имена вложенных подсистем"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s does not say %q:\n%s", prompt, want, text)
+			}
+		}
+	}
+	check("explain_config", promptText(t, "explain_config"))
+	for _, name := range []string{"1c_metadata_navigation", "1c_development_workflow"} {
+		text := promptText(t, name)
+		check(name, text)
+		if !strings.Contains(text, "отказывают, кроме get_object_structure для подсистем с --dump") {
+			t.Errorf("%s says that get_object_structure always refuses without a base:\n%s", name, text)
+		}
+	}
+	for objectType, subsystem := range map[string]bool{"Subsystem": true, "Подсистема": true, "Catalog": false} {
+		result, err := handleExplainObject(t.Context(), &mcp.GetPromptRequest{Params: &mcp.GetPromptParams{
+			Arguments: map[string]string{"object_type": objectType, "object_name": "Продажи"},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := result.Messages[0].Content.(*mcp.TextContent).Text
+		if subsystem {
+			check("explain_object "+objectType, text)
+		}
+		if got := strings.Contains(text, "вызови вместо него metadata_summary с kind=object"); got == subsystem {
+			t.Errorf("explain_object %s: the object is sent to metadata_summary = %v:\n%s", objectType, got, text)
+		}
+	}
+}
+
 // TestPromptsAskMetadataTreeForWhatItGives pins the order get_metadata_tree works
 // in: without filter it counts the objects of each category, with filter it lists
 // the objects of one.
