@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/feenlace/mcp-1c/internal/jsonshape"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -15,6 +17,15 @@ func textResult(text string) *mcp.CallToolResult {
 			&mcp.TextContent{Text: text},
 		},
 	}
+}
+
+func readableJSON(value any) string {
+	var output bytes.Buffer
+	encoder := json.NewEncoder(&output)
+	encoder.SetIndent("", "  ")
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(value)
+	return strings.TrimSuffix(output.String(), "\n")
 }
 
 // objectInput is the common input for tools that operate on a specific metadata object.

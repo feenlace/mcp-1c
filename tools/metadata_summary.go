@@ -63,19 +63,19 @@ func NewMetadataSummaryHandler(root string) mcp.ToolHandler {
 		if err != nil {
 			return nil, err
 		}
-		var data []byte
+		var data string
 		if summary.SubsystemContentTotal != nil {
 			content := summary.Content
 			if content == nil {
 				content = []string{}
 			}
-			data, _ = json.MarshalIndent(struct {
+			data = readableJSON(struct {
 				dump.MetadataSummary
 				Content []string `json:"content"`
-			}{summary, content}, "", "  ")
+			}{summary, content})
 		} else {
-			data, _ = json.MarshalIndent(summary, "", "  ")
+			data = readableJSON(summary)
 		}
-		return textResult("# Сводка XML метаданных\n\nИсточник: XML-выгрузка, без обращения к базе.\n\n```json\n" + string(data) + "\n```"), nil
+		return textResult("# Сводка XML метаданных\n\nИсточник: XML-выгрузка, без обращения к базе.\n\n```json\n" + data + "\n```"), nil
 	})
 }

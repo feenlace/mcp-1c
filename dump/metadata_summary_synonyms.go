@@ -196,10 +196,10 @@ func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix stri
 			incomplete = true
 			continue
 		}
-		key := [2]string{rel, identity}
+		key := [2]string{rel, identity[0]}
 		ok, seen := verified[key]
 		if !seen {
-			_, err := readSummarySubsystemSource(ctx, root, rel, identity)
+			_, _, err := readSummarySubsystemSource(ctx, root, rel, identity[0])
 			ok = err == nil
 			verified[key] = ok
 		}

@@ -41,12 +41,14 @@ type MetadataProperty struct {
 	Value string `json:"value"`
 }
 type MetadataAttribute struct {
-	Name  string   `json:"name"`
-	Types []string `json:"types"`
+	Name    string   `json:"name"`
+	Types   []string `json:"types"`
+	Synonym string   `json:"synonym,omitempty"`
 }
 type MetadataTablePart struct {
 	Name       string              `json:"name"`
 	Attributes []MetadataAttribute `json:"attributes"`
+	Synonym    string              `json:"synonym,omitempty"`
 }
 type MetadataEnumValue struct {
 	Name    string `json:"name"`
@@ -127,6 +129,12 @@ type summaryXML struct {
 	xsiType         *string
 	predefined      *summarySidecarSource
 	exchangeContent *summarySidecarSource
+	styleFont       *summaryFontValue
+}
+
+type summaryFontValue struct {
+	properties  []MetadataProperty
+	unsupported bool
 }
 
 func (n *summaryXML) child(name string) *summaryXML {
@@ -197,6 +205,7 @@ func summaryRead(ctx context.Context, root *os.Root, rel string) (*summaryXML, M
 	dec := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})))
 	base := &summaryXML{}
 	stack := []*summaryXML{base}
+	var styleScopes [4][]xml.Attr
 	nodes := 0
 	outsideText := false
 	for {
@@ -217,6 +226,12 @@ func summaryRead(ctx context.Context, root *os.Root, rel string) (*summaryXML, M
 				return nil, source, errors.New("metadata XML depth or element limit exceeded")
 			}
 			n := &summaryXML{name: t.Name.Local, space: t.Name.Space}
+			if depth := len(stack); depth <= len(styleScopes) {
+				styleScopes[depth-1] = t.Attr
+				if depth >= 3 && n.name == "Value" && stack[depth-1].name == "Properties" && stack[depth-2].name == "StyleItem" {
+					n.styleFont = readSummaryFontValue(styleScopes[:depth])
+				}
+			}
 			if len(stack) == 1 {
 				for _, attr := range t.Attr {
 					if attr.Name.Space == "http://www.w3.org/2001/XMLSchema-instance" && attr.Name.Local == "type" {
@@ -284,6 +299,53 @@ func summaryRead(ctx context.Context, root *os.Root, rel string) (*summaryXML, M
 	base.children[0].outsideText = outsideText
 	return base.children[0], source, nil
 }
+func readSummaryFontValue(scopes [][]xml.Attr) *summaryFontValue {
+	const xsiNamespace = "http://www.w3.org/2001/XMLSchema-instance"
+	const uiNamespace = "http://v8.1c.ru/8.1/data/ui"
+	attributes := scopes[len(scopes)-1]
+	typeIndex := slices.IndexFunc(attributes, func(attr xml.Attr) bool {
+		return attr.Name == (xml.Name{Space: xsiNamespace, Local: "type"})
+	})
+	if typeIndex < 0 {
+		return nil
+	}
+	prefix, local, qualified := strings.Cut(attributes[typeIndex].Value, ":")
+	if !qualified {
+		prefix, local = "", prefix
+	}
+	// The XML decoder resolves attribute names but leaves QName attribute values as text.
+	declaration := xml.Name{Space: "xmlns", Local: prefix}
+	if prefix == "" {
+		declaration = xml.Name{Local: "xmlns"}
+	}
+	if local != "Font" || summaryStyleNamespace(scopes, declaration) != uiNamespace {
+		return nil
+	}
+	font := &summaryFontValue{}
+	for i, attr := range attributes {
+		if i == typeIndex || attr.Name.Space == "xmlns" || attr.Name == (xml.Name{Local: "xmlns"}) {
+			continue
+		}
+		if attr.Name.Space == "" && (attr.Name.Local == "faceName" || attr.Name.Local == "height" || attr.Name.Local == "bold") {
+			font.properties = append(font.properties, MetadataProperty{"Value." + attr.Name.Local, attr.Value})
+		} else {
+			font.unsupported = true
+		}
+	}
+	return font
+}
+
+func summaryStyleNamespace(scopes [][]xml.Attr, declaration xml.Name) string {
+	for i := len(scopes) - 1; i >= 0; i-- {
+		for _, attr := range scopes[i] {
+			if attr.Name == declaration {
+				return attr.Value
+			}
+		}
+	}
+	return ""
+}
+
 func summaryObject(n *summaryXML, kind string) (*summaryXML, error) {
 	if n.name == "MetaDataObject" {
 		if len(n.children) != 1 {
@@ -557,6 +619,16 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			}
 			continue
 		}
+		if font := p.styleFont; font != nil {
+			if value := strings.TrimSpace(p.text); value != "" {
+				result.Properties = append(result.Properties, MetadataProperty{p.name, value})
+			}
+			result.Properties = append(result.Properties, font.properties...)
+			if font.unsupported || len(p.children) != 0 {
+				result.Warnings = append(result.Warnings, "unsupported complex property: "+p.name)
+			}
+			continue
+		}
 		if len(p.children) == 0 {
 			result.Properties = append(result.Properties, MetadataProperty{p.name, strings.TrimSpace(p.text)})
 			continue
@@ -570,11 +642,7 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			continue
 		}
 		if p.name == "Synonym" {
-			for _, item := range p.children {
-				if item.name == "item" {
-					result.Properties = append(result.Properties, MetadataProperty{"Synonym." + item.value("lang"), item.value("content")})
-				}
-			}
+			appendSummarySynonymProperties(&result, p)
 			continue
 		}
 		itemName := ""
@@ -615,24 +683,7 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			continue
 		}
 		if strings.HasSuffix(p.name, "Presentation") || p.name == "Explanation" || p.name == "ToolTip" {
-			found := false
-			unsupported := strings.TrimSpace(p.text) != ""
-			for _, item := range p.children {
-				if item.name != "item" || item.child("lang") == nil || item.child("content") == nil || len(item.child("lang").children) != 0 || len(item.child("content").children) != 0 {
-					unsupported = true
-					continue
-				}
-				for _, field := range item.children {
-					if (field.name != "lang" && field.name != "content") || len(field.children) != 0 {
-						unsupported = true
-					}
-				}
-				result.Properties = append(result.Properties, MetadataProperty{p.name + "." + item.value("lang"), item.value("content")})
-				found = true
-			}
-			if unsupported || !found {
-				result.Warnings = append(result.Warnings, "unsupported complex property: "+p.name)
-			}
+			appendSummaryLocalizedProperty(&result, p)
 			continue
 		}
 		result.Warnings = append(result.Warnings, "unsupported complex property: "+p.name)
@@ -640,7 +691,8 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if children := obj.child("ChildObjects"); children != nil {
 		seen := map[string]bool{}
 		for _, c := range children.children {
-			name := c.child("Properties").value("Name")
+			declaredName := c.child("Properties").value("Name")
+			name := declaredName
 			if name == "" {
 				name = strings.TrimSpace(c.text)
 			}
@@ -652,7 +704,7 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 			switch c.name {
 			case "URLTemplate":
 				if kind != "HTTPService" {
-					result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
+					result.Warnings = append(result.Warnings, summaryUnsupportedChild(c.name, declaredName))
 					continue
 				}
 				template, warnings := summaryURLTemplate(c)
@@ -660,34 +712,26 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 				result.Warnings = append(result.Warnings, warnings...)
 			case "Operation":
 				if kind != "WebService" {
-					result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
+					result.Warnings = append(result.Warnings, summaryUnsupportedChild(c.name, declaredName))
 					continue
 				}
 				operation, warnings := summaryOperation(c)
 				result.Operations = append(result.Operations, operation)
 				result.Warnings = append(result.Warnings, warnings...)
 			case "Attribute":
-				result.Attributes = append(result.Attributes, summaryAttribute(c))
+				result.Attributes = append(result.Attributes, summaryAttribute(c, &result.Warnings))
 			case "Dimension":
-				result.Dimensions = append(result.Dimensions, summaryAttribute(c))
+				result.Dimensions = append(result.Dimensions, summaryAttribute(c, &result.Warnings))
 			case "Resource":
-				result.Resources = append(result.Resources, summaryAttribute(c))
+				result.Resources = append(result.Resources, summaryAttribute(c, &result.Warnings))
 			case "EnumValue":
-				var synonym xmlLocalizedString
-				if s := c.child("Properties").child("Synonym"); s != nil {
-					for _, item := range s.children {
-						if item.name == "item" {
-							synonym.Items = append(synonym.Items, xmlLocalizedItem{Lang: item.value("lang"), Content: item.value("content")})
-						}
-					}
-				}
-				result.Values = append(result.Values, MetadataEnumValue{Name: name, Synonym: synonym.pick()})
+				result.Values = append(result.Values, MetadataEnumValue{Name: name, Synonym: summarySynonym(c.child("Properties"))})
 			case "TabularSection":
-				part := MetadataTablePart{Name: name, Attributes: []MetadataAttribute{}}
+				part := MetadataTablePart{Name: name, Attributes: []MetadataAttribute{}, Synonym: summarySynonym(c.child("Properties"))}
 				if cs := c.child("ChildObjects"); cs != nil {
 					for _, a := range cs.children {
 						if a.name == "Attribute" {
-							part.Attributes = append(part.Attributes, summaryAttribute(a))
+							part.Attributes = append(part.Attributes, summaryAttribute(a, &result.Warnings))
 						}
 					}
 				}
@@ -696,20 +740,23 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 				result.Children = append(result.Children, strings.TrimSpace(c.text))
 			case "Form", "Template":
 				if len(c.children) != 0 || name == "" {
-					result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
+					result.Warnings = append(result.Warnings, summaryUnsupportedChild(c.name, declaredName))
 				} else if c.name == "Form" {
 					result.Forms = append(result.Forms, name)
 				} else {
 					result.Templates = append(result.Templates, name)
 				}
 			case "Command":
-				if c.child("Properties").value("Name") == "" {
+				if declaredName == "" {
 					result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
 				} else {
 					result.Commands = append(result.Commands, name)
 				}
 			default:
-				result.Warnings = append(result.Warnings, "unsupported child node: "+c.name)
+				if c.name == "Recalculation" && len(c.children) == 0 {
+					declaredName = name
+				}
+				result.Warnings = append(result.Warnings, summaryUnsupportedChild(c.name, declaredName))
 			}
 		}
 	}
@@ -767,9 +814,65 @@ func summaryQualifierKnown(n *summaryXML) bool {
 	}
 	return true
 }
-func summaryAttribute(n *summaryXML) MetadataAttribute {
+func summaryUnsupportedChild(kind, name string) string {
+	if name != "" {
+		return "unsupported child node: " + kind + ": " + name
+	}
+	return "unsupported child node: " + kind
+}
+
+func appendSummarySynonymProperties(result *MetadataSummary, property *summaryXML) {
+	for _, item := range property.children {
+		if item.name == "item" {
+			result.Properties = append(result.Properties, MetadataProperty{"Synonym." + item.value("lang"), item.value("content")})
+		}
+	}
+}
+
+func appendSummaryLocalizedProperty(result *MetadataSummary, property *summaryXML) {
+	found := false
+	unsupported := strings.TrimSpace(property.text) != ""
+	for _, item := range property.children {
+		lang, content := item.child("lang"), item.child("content")
+		if item.name != "item" || lang == nil || content == nil || len(lang.children) != 0 || len(content.children) != 0 {
+			unsupported = true
+			continue
+		}
+		for _, field := range item.children {
+			if (field.name != "lang" && field.name != "content") || len(field.children) != 0 {
+				unsupported = true
+			}
+		}
+		result.Properties = append(result.Properties, MetadataProperty{property.name + "." + item.value("lang"), item.value("content")})
+		found = true
+	}
+	if unsupported || !found {
+		result.Warnings = append(result.Warnings, "unsupported complex property: "+property.name)
+	}
+}
+
+func summarySynonym(props *summaryXML) string {
+	var synonym xmlLocalizedString
+	if field := props.child("Synonym"); field != nil {
+		for _, item := range field.children {
+			if item.name == "item" {
+				synonym.Items = append(synonym.Items, xmlLocalizedItem{Lang: item.value("lang"), Content: item.value("content")})
+			}
+		}
+	}
+	return synonym.pick()
+}
+
+func summaryAttribute(n *summaryXML, warnings *[]string) MetadataAttribute {
 	p := n.child("Properties")
-	return MetadataAttribute{Name: p.value("Name"), Types: summaryTypes(p.child("Type"))}
+	if p != nil {
+		for _, property := range p.children {
+			if len(property.children) != 0 && property.name != "Name" && property.name != "Type" && property.name != "Synonym" {
+				*warnings = append(*warnings, "unsupported complex property: "+property.name)
+			}
+		}
+	}
+	return MetadataAttribute{Name: p.value("Name"), Types: summaryTypes(p.child("Type")), Synonym: summarySynonym(p)}
 }
 func summaryTypes(typ *summaryXML) []string {
 	types := []string{}
@@ -1025,11 +1128,32 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	if err != nil {
 		return result, err
 	}
-	source, err := readSummarySubsystemSource(ctx, root, path, identity)
+	node, source, err := readSummarySubsystemSource(ctx, root, path, identity[0])
+	if err != nil {
+		return result, err
+	}
+	node, err = selectSummarySubsystemNode(node, identity[1:])
 	if err != nil {
 		return result, err
 	}
 	result.Name = selected.Name
+	for _, property := range node.child("Properties").children {
+		switch property.name {
+		case "Synonym", "Comment", "Explanation", "IncludeInCommandInterface":
+			if len(property.children) == 0 {
+				result.Properties = append(result.Properties, MetadataProperty{property.name, strings.TrimSpace(property.text)})
+			} else {
+				switch property.name {
+				case "Synonym":
+					appendSummarySynonymProperties(&result, property)
+				case "Explanation":
+					appendSummaryLocalizedProperty(&result, property)
+				default:
+					result.Warnings = append(result.Warnings, "unsupported complex property: "+property.name)
+				}
+			}
+		}
+	}
 	result.Content = selected.Content
 	if sel.SubsystemContentOffset != nil || sel.SubsystemContentLimit != nil {
 		offset, limit := 0, 50
@@ -1052,11 +1176,11 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	return result, nil
 }
 
-func summarySubsystemSourcePath(root *os.Root, prefix string, selected Subsystem, readDir func(string, string) ([]os.DirEntry, error)) (string, string, error) {
+func summarySubsystemSourcePath(root *os.Root, prefix string, selected Subsystem, readDir func(string, string) ([]os.DirEntry, error)) (string, []string, error) {
 	names := strings.Split(strings.TrimPrefix(NFC(selected.Path), "Подсистема."), ".")
 	for _, n := range names {
 		if !summaryIdentifier(n) {
-			return "", "", errors.New("unsupported subsystem identity")
+			return "", nil, errors.New("unsupported subsystem identity")
 		}
 	}
 	hierarchicalParts := []string{"Subsystems"}
@@ -1066,37 +1190,61 @@ func summarySubsystemSourcePath(root *os.Root, prefix string, selected Subsystem
 	hierarchicalParts = append(hierarchicalParts, names[len(names)-1]+".xml")
 	hierarchical, err := summarySubsystemPath(root, prefix, readDir, hierarchicalParts...)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	legacy, err := summarySubsystemPath(root, prefix, readDir, "Subsystems", names[0], "Ext", "Subsystem.xml")
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	if (hierarchical == "") == (legacy == "") {
-		return "", "", errSubsystemSummarySource
+		return "", nil, errSubsystemSummarySource
 	}
 	if hierarchical == "" {
-		return legacy, names[0], nil
+		return legacy, names, nil
 	}
-	return hierarchical, NFC(selected.Name), nil
+	return hierarchical, names[len(names)-1:], nil
 }
 
-func readSummarySubsystemSource(ctx context.Context, root *os.Root, path, expected string) (MetadataSource, error) {
+func readSummarySubsystemSource(ctx context.Context, root *os.Root, path, expected string) (*summaryXML, MetadataSource, error) {
 	obj, source, err := summaryRead(ctx, root, path)
 	if err != nil {
-		return MetadataSource{}, err
+		return nil, MetadataSource{}, err
 	}
 	obj, err = summaryObject(obj, "Subsystem")
 	if err != nil {
-		return MetadataSource{}, err
+		return nil, MetadataSource{}, err
 	}
 	if NFC(obj.child("Properties").value("Name")) != expected {
-		return MetadataSource{}, errors.New("subsystem source identity does not match selection")
+		return nil, MetadataSource{}, errSubsystemSummaryIdentity
 	}
-	return source, nil
+	return obj, source, nil
+}
+
+func selectSummarySubsystemNode(obj *summaryXML, descendants []string) (*summaryXML, error) {
+	for _, name := range descendants {
+		children := obj.child("ChildObjects")
+		if children == nil {
+			return nil, errSubsystemSummaryIdentity
+		}
+		var selected *summaryXML
+		for _, child := range children.children {
+			if child.name == "Subsystem" && NFC(child.child("Properties").value("Name")) == name {
+				if selected != nil {
+					return nil, errSubsystemSummarySource
+				}
+				selected = child
+			}
+		}
+		if selected == nil {
+			return nil, errSubsystemSummaryIdentity
+		}
+		obj = selected
+	}
+	return obj, nil
 }
 
 var errSubsystemSummarySource = errors.New("selected subsystem source is missing or ambiguous")
+var errSubsystemSummaryIdentity = errors.New("subsystem source identity does not match selection")
 
 // Resolve the real spelling of every component, without arbitrarily choosing an NFC alias.
 func summarySubsystemPath(root *os.Root, parent string, readDir func(string, string) ([]os.DirEntry, error), parts ...string) (string, error) {

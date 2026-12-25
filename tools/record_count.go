@@ -41,6 +41,5 @@ func NewRecordCountHandler(client *onec.Client) mcp.ToolHandler {
 	})
 }
 func FormatRecordCount(result *onec.RecordCountResult) string {
-	data, _ := json.MarshalIndent(result, "", "  ")
-	return fmt.Sprintf("# Количество доступных записей\n\nРезультат текущей сессии 1С. Период полуоткрытый; лимит возвращаемых строк не ограничивает сканирование COUNT.\n\n```json\n%s\n```", data)
+	return fmt.Sprintf("# Количество доступных записей\n\nРезультат текущей сессии 1С. Период полуоткрытый; лимит возвращаемых строк не ограничивает сканирование COUNT.\n\n```json\n%s\n```", readableJSON(result))
 }

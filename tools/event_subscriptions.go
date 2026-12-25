@@ -29,11 +29,10 @@ func NewFindEventSubscriptionsHandler(root string) mcp.ToolHandler {
 		if err != nil {
 			return nil, err
 		}
-		data, _ := json.MarshalIndent(result, "", "  ")
 		heading := "# Подписки на события по объекту\n\nИсточник: XML-выгрузка.\n\n"
 		if !result.Complete {
 			heading += "**Внимание: результат неполный.** count учитывает только подтверждённые совпадения. Следуйте рекомендациям из warnings и повторите вызов.\n\n"
 		}
-		return textResult(heading + "```json\n" + string(data) + "\n```"), nil
+		return textResult(heading + "```json\n" + readableJSON(result) + "\n```"), nil
 	})
 }
