@@ -43,6 +43,14 @@ def suits(query: str, mode: str) -> Callable[[str], bool]:
     return lambda x: bool(rx.search(x))
 
 
+SAME_WORD = {"выбрать": ("select",), "процедура": ("procedure",), "функция": ("function",), "возврат": ("return",), "strfind": ("стрнайти",)}  # smart ищет слово языка в обоих написаниях, список в dump/analyzer.go
+
+
+def alone(word: str) -> re.Pattern[str]:
+    """Слово, стоящее в строке отдельно: такое smart обязан найти, в том числе во втором написании."""
+    return re.compile(rf"(?<![\w.])(?:{'|'.join(map(re.escape, (word, *SAME_WORD.get(word.lower(), ()))))})(?![\w.])", re.I)
+
+
 def modules(lab: Lab) -> None:
     """Каждый модуль находится всеми режимами и отбирается по виду, типу модуля и пути."""
     files = {p: t for p, t in m.dump_files().items() if p.endswith(".bsl")}
@@ -109,6 +117,24 @@ def astray(got: list[tuple[str, int]], want: list[tuple[str, int]]) -> list[str]
     return [f"нет {p}:{n}" for p, n in b - a] + [f"лишняя {p}:{n}" for p, n in a - b]
 
 
+COMBINED = [  # отборы вместе со страницами и во всех режимах. Ответы сверяет sweep.py
+    {"mode": "exact", "query": "Процедура", "category": "Документ", "limit": 2, "offset": 1}, {"mode": "exact", "query": "Процедура", "module": "МодульФормы", "category": "Документ"},
+    {"mode": "regex", "query": "^\\s*Функция", "category": "ОбщийМодуль", "limit": 1}, {"mode": "regex", "query": "Процедура", "path": "Documents/", "module": "ObjectModule", "offset": 1},
+    {"mode": "smart", "query": "Процедура", "category": "Документ"}, {"mode": "smart", "query": "Процедура", "module": "МодульМенеджера"}, {"mode": "smart", "query": "Процедура", "limit": 2},
+    {"mode": "all_of", "terms": ["ПризнакОдин", "ПризнакДва"], "category": "ОбщийМодуль"}, {"mode": "all_of", "terms": ["ПризнакОдин", "ПризнакДва"], "category": "Документ"}]
+ROOTED = [("analyze_subsystems", {"action": "orphans"}), ("metadata_summary", {"kind": "configuration"}), ("get_form_structure", {"object_type": "Document", "object_name": "ЗаказПокупателя", "form_name": "ФормаДокумента"})]
+
+
+def combined(lab: Lab) -> None:
+    answers = [lab.call("dump", "search_code", x) for x in COMBINED if all(lab.has("search_code", p) for p in x)] + [lab.call("ext", "search_code", {"mode": x, "query": "Возврат", "namespace": "ext"}) for x in ("smart", "regex")]
+    bad = [a for a in answers if not a.ok]
+    lab.add("search_code.combined", "Отборы работают вместе, со страницами и во всех режимах", not bad, tool="search_code", param="category", area="index", cause="module-filter", call=bad[0] if bad else answers[0], expected="ответ, а не отказ", table=T)
+    for tool, args in ROOTED:    # расширение в подпапке extensions: постоянный стенд, его ответы целиком сверяет sweep.py
+        a = lab.call("ext", tool, args)
+        lab.add(f"layout.ext.{tool}", f"расширение в подпапке extensions: {tool}", a.ok and ("Доработки" in a.text or tool == "get_form_structure"), tool=tool, area="answer", cause="wrong-root", sev="major" if a.ok else "minor", call=a,
+                expected="ответ по основной конфигурации" + (" и пометка о расширении" if tool != "get_form_structure" else ""), table="Configuration.xml")
+
+
 def differential(lab: Lab) -> None:
     files = random_dump()
     rows = {p: lines(t) for p, t in files.items() if p.endswith(".bsl")}
@@ -138,7 +164,7 @@ def differential(lab: Lab) -> None:
     bad, last = [], None
     for w in ("Цена", "ВЫБРАТЬ", "StrFind", "Контрагент1", "Ёлка"):
         a = lab.call("rnd", "search_code", {"query": w, "limit": 500})
-        want = {p for p, v in rows.items() if any(re.search(rf"(?<![\w.]){re.escape(w)}(?![\w.])", x, re.I) for x in v)}
+        want = {p for p, v in rows.items() if any(map(alone(w).search, v))}
         lost = want - set(files_of(a.text))
         if lost:
             bad.append(f"{w}: не найдено модулей {len(lost)}")
@@ -163,7 +189,7 @@ def methods(lab: Lab) -> None:
         end = next(i for i, x in enumerate(text, 1) if i >= start and re.search(r"КонецПроцедуры|КонецФункции|EndProcedure", x) and "|" not in x)
         lab.add(f"search_code.all_of.{name}", f"all_of: метод {name}", f"`{name}`, строки {start}–{end}" in a.text, tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected=f"{name}, строки {start}–{end}", table=T)
     a = lab.call("dump", "search_code", {"mode": "all_of", "terms": ["ЛожнаяВКомментарии", "Подождать"]})
-    lab.add("search_code.all_of.comment", "all_of не ищет в комментариях", a.ok and "Найдено 2 из 2" not in a.text, tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected="полного совпадения нет: слово стоит в комментарии", table=T)
+    lab.add("search_code.all_of.comment", "all_of не ищет в комментариях", a.ok and a.text.count("\n- ") == 1 and bool(re.search(r"\n- [^\n]*`ВыбратьПоУмолчанию`[^\n]* Найдено 1 из 2\. Не хватает: `ЛожнаяВКомментарии`\.", a.text)), tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected="один метод ВыбратьПоУмолчанию, найдено 1 из 2, не хватает ЛожнаяВКомментарии: это слово стоит в комментарии", table=T)
 
 
 # ─────────────────────────── показ строк ────────────────────────────────────
@@ -356,12 +382,12 @@ def startup_edit(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
 def layouts(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
     plain, ext = m.dump_files(), m.extension_files()
     sets = {
-        "ext": ("расширение в подпапке extensions", {**plain, **{f"extensions/Доработки/{k}": v for k, v in ext.items()}}, True),  # не ext: в Windows и macOS это та же папка, что Ext выгрузки
-        "side": ("рядом cf и cfe", {**{f"cf/{k}": v for k, v in plain.items()}, **{f"cfe/Доработки/{k}": v for k, v in ext.items()}}, False),
-        "wrap": ("папка выше выгрузки", {f"src/cf/{k}": v for k, v in plain.items()}, False),
-        "empty": ("пустая папка", {"readme.txt": "пусто"}, False),
+        "ext": ("расширение в подпапке extensions", {**plain, **{f"extensions/Доработки/{k}": v for k, v in ext.items()}}),  # не ext: в Windows и macOS это та же папка, что Ext выгрузки
+        "side": ("рядом cf и cfe", {**{f"cf/{k}": v for k, v in plain.items()}, **{f"cfe/Доработки/{k}": v for k, v in ext.items()}}),
+        "wrap": ("папка выше выгрузки", {f"src/cf/{k}": v for k, v in plain.items()}),
+        "empty": ("пустая папка", {"readme.txt": "пусто"}),
     }
-    for key, (title, files, root_ok) in sets.items():
+    for key, (title, files) in sets.items():
         root = write(ws / "lay" / key, files)
         with lab.server(binary, args(dump=root), ws / "lay" / f"cache_{key}") as sv:
             ready(sv, 8)
@@ -373,15 +399,10 @@ def layouts(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
                 r = sv.call("search_code", {"query": "ОкруглитьСумму(Значение)", "mode": "exact", "category": "ОбщийМодуль"})
                 lab.add(f"layout.{key}.both", f"{title}: одноимённые модули конфигурации и расширения не слились", len(files_of(r["text"])) == 2, tool="search_code", area="index", cause="layout-extension", call=say("search_code", {"query": "ОкруглитьСумму(Значение)", "mode": "exact"}),
                         expected="два файла: в конфигурации и в расширении", actual=r["text"][:700], table=T)
-            for tool, a in (("analyze_subsystems", {"action": "orphans"}), ("metadata_summary", {"kind": "configuration"}), ("get_form_structure", {"object_type": "Document", "object_name": "ЗаказПокупателя", "form_name": "ФормаДокумента"})):
+            for tool, a in ROOTED[:0 if key == "ext" else 2 if key == "side" else 3]:    # ext сверяет combined, а форму у side - проверка ниже
                 r = sv.call(tool, a)
-                if root_ok:
-                    good, exp = r["kind"] == "ok" and "Доработки" in r["text"] or tool == "get_form_structure" and r["kind"] == "ok", "ответ по основной конфигурации" + (" и пометка о расширении" if tool != "get_form_structure" else "")
-                elif tool == "get_form_structure" and key == "side":
-                    continue
-                else:
-                    good = "пуст или недоступен" in r["text"] or r["kind"] == "refusal" and bool(re.search(r"--dump|Configuration\.xml|каталог|папк|directory", r["text"]))
-                    exp = "сказано, что объектов не видно, или отказ с советом указать папку с Configuration.xml"
+                good = "пуст или недоступен" in r["text"] or r["kind"] == "refusal" and bool(re.search(r"--dump|Configuration\.xml|каталог|папк|directory", r["text"]))
+                exp = "сказано, что объектов не видно, или отказ с советом указать папку с Configuration.xml"
                 lab.add(f"layout.{key}.{tool}", f"{title}: {tool}", good, tool=tool, area="answer", cause="wrong-root", sev="major" if r["kind"] == "ok" else "minor", call=say(tool, a), expected=exp, actual=r["text"][:700], table="Configuration.xml")
             if key == "side":
                 r = sv.call("get_form_structure", {"object_type": "Document", "object_name": "ЗаказПокупателя"})

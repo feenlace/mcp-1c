@@ -229,7 +229,7 @@ class Sweep(unittest.TestCase):
     """Общая сверка удачных ответов. В answers.json записаны настоящие верные ответы сервера."""
 
     CALLS = json.loads((Path(__file__).parent / "answers.json").read_text(encoding="utf-8"))
-    SERVICE = re.compile(r"## (Результат|Журнал)|# (Метаданные|Подписки|Подсистемы|Объекты|Форма)|### `|#+ (Элементы|События|Команды|Обработчики|Реквизиты)\b.* (формы|событий|элементов)$")  # заголовки без данных и заголовок находки, у него свой тест
+    SERVICE = re.compile(r"## (Результат|Журнал)|# (Количество|Метаданные|Подписки|Подсистемы|Объекты|Форма)|### `|#+ (Элементы|События|Команды|Обработчики|Реквизиты)\b.* (формы|событий|элементов)$")  # заголовки без данных и заголовок находки, у него свой тест
 
     def failed(self, *calls: dict) -> set[str]:
         lab = Lab(None, [])
@@ -402,7 +402,81 @@ class Sweep(unittest.TestCase):
         row = next(x for x in c["text"].splitlines(True) if x.startswith("- "))
         twice = c["text"].replace(row, row * 2).replace("совпадений: 1", "совпадений: 2").replace("методов: 1", "методов: 2")
         self.assertTrue(self.failed({**c, "text": twice}), "один метод показан дважды")
-        self.assertFalse(self.failed({**c, "args": {**c["args"], "limit": 1}, "text": c["text"].replace("совпадений: 1", "совпадений: 2")}), "показано не больше limit")
+        nothing = "Полных совпадений по проверенным методам выбранного состава: 0.\nЧастичных совпадений: 0.\nНичего не найдено по проверенным методам выбранного состава.\nПоказано методов: 0.\n"
+        self.assertTrue(self.failed({**c, "text": nothing}), "метод потерян, а числа между собой сходятся")
+        self.assertTrue(self.failed({**c, "text": c["text"].replace("Не хватает: `ЛожнаяВКомментарии`", "Не хватает: `Подождать`")}), "этот признак в методе есть")
+        self.assertFalse(self.failed({**c, "args": {**c["args"], "terms": ["НетТакого", "НетИЭтого"]}, "text": nothing}))
+
+    def test_methods_of_all_of(self) -> None:
+        """Полные совпадения вместо неполных, и не больше limit."""
+        rows = [f"- `ОбщийМодуль.Сложный.Модуль`, `{name}`, строки {at} (`CommonModules/Сложный/Ext/Module.bsl`). Найдено 2 из 2.\n" for name, at in (("БезПробелов", "24–24"), ("РазныеСтроки", "26–33"))]
+        for limit, shown, fine in ((None, rows, True), (1, rows[:1], True), (None, rows[:1], False), (None, rows[:1] * 2, False), (1, rows, False)):
+            c = {"stand": "dump", "tool": "search_code", "args": {"mode": "all_of", "terms": ["признакодин", "ПризнакДва"], **({"limit": limit} if limit else {})},
+                 "text": f"Полных совпадений по проверенным методам выбранного состава: 2.\nПоказано методов: {len(shown)}.\n" + "".join(shown)}
+            self.assertEqual(not self.failed(c), fine, (limit, len(shown)))
+        for category in ("ОбщийМодуль", "Документ"):
+            self.assertEqual(not self.failed({**c, "args": {"mode": "all_of", "terms": ["ПризнакОдин", "ПризнакДва"], "category": category}, "text": c["text"].replace("методов: 1", "методов: 2")}), category == "ОбщийМодуль")
+
+    FORM = "Documents/ЗаказПокупателя/Forms/ФормаДокумента/Ext/Form/Module.bsl"
+
+    def search(self, stand: str, args: dict, rows: list[tuple[str, int]], total: int | None = None) -> dict:
+        """Ответ поиска, составленный по файлам: находки rows и число в шапке."""
+        files = sweep.dumps()[stand]
+        hits = "".join(f"### `{sweep.module_name(p)}` (строка {n})\nФайл в выгрузке `{p}`\n```bsl\n{index_checks.lines(files[p])[n - 1]}\n```\n\n" for p, n in rows)
+        return {"stand": stand, "tool": "search_code", "args": args, "text": f"## Результаты поиска с совпадениями: {len(rows) if total is None else total}\n\n{hits}"}
+
+    def test_filtered_search_is_complete(self) -> None:
+        """Потерянная строка видна и при отборе, когда число в шапке уменьшено вместе с ней."""
+        q = "СообщитьМаркерФормы"
+        rows = [(self.FORM, n) for n, x in enumerate(index_checks.lines(truth.FILES[self.FORM]), 1) if q in x]
+        self.assertEqual(len(rows), 2)
+        for more in ({"category": "Документ"}, {"category": "Documents"}, {"category": " документы "}, {"mode": "regex", "category": "Документ"}, {"module": "МодульФормы"}, {"module": " module "}, {"path": self.FORM}, {"path": self.FORM.rsplit("/", 1)[0] + "/"}, {"category": "Документ", "module": "МодульФормы"}):
+            args = {"query": q, "mode": "exact", **more}
+            self.assertFalse(self.failed(self.search("dump", args, rows)), more)
+            self.assertTrue(self.failed(self.search("dump", args, rows[:1])), more)
+            self.assertFalse(self.failed(self.search("dump", {**args, "limit": 1, "offset": 1}, rows[1:], 2)), more)
+        for more in ({"category": "Справочник"}, {"category": "документ"}, {"mode": "regex", "module": "МодульОбъекта"}, {"module": "МодульОбъекта"}, {"path": "Catalogs/"}, {"namespace": "ext"}):
+            self.assertTrue(self.failed(self.search("dump", {"query": q, "mode": "exact", **more}, rows)), more)
+            self.assertFalse(self.failed(self.search("dump", {"query": q, "mode": "exact", **more}, [])), more)
+
+        self.assertFalse(self.failed(self.search("dump", {"query": q, "category": "Документ"}, rows[:1])))
+        self.assertTrue(self.failed(self.search("dump", {"query": q, "category": "Справочник"}, rows[:1])), "smart: модуль не проходит отбор")
+
+    def test_smart_shows_every_module_with_the_word(self) -> None:
+        """Слово языка считается найденным и во втором написании."""
+        for q, second in (("ВЫБРАТЬ", "select"), ("StrFind", "СтрНайти")):
+            files = {p: index_checks.lines(t) for p, t in sweep.dumps()["rnd"].items() if p.endswith(".bsl")}
+            rows = {p: next(n for n, x in enumerate(v, 1) if index_checks.alone(q).search(x)) for p, v in files.items() if any(map(index_checks.alone(q).search, v))}
+            only = [p for p in rows if q.lower() not in "\n".join(files[p]).lower()]
+            self.assertTrue(only, second)
+            self.assertFalse(self.failed(self.search("rnd", {"query": q, "limit": 500}, [*rows.items()])))
+            self.assertTrue(self.failed(self.search("rnd", {"query": q, "limit": 500}, [x for x in rows.items() if x[0] not in only])))
+            self.assertFalse(self.failed(self.search("rnd", {"query": q, "limit": 5}, [*rows.items()][:5], len(rows))))
+            self.assertTrue(self.failed(self.search("rnd", {"query": q, "limit": 5}, [*rows.items()][:5], len(rows) - 1)), "число уменьшено вместе с выдачей")
+        # в части модулей «Контрагент» - только часть другого слова: такой лишний модуль в числе скрывает недостачу, виден лишь список
+        q, code = "Контрагент", {p: index_checks.lines(t) for p, t in sweep.dumps()["rnd"].items() if p.endswith(".bsl")}
+        found = [(p, next(n for n, x in enumerate(v, 1) if q.lower() in x.lower())) for p, v in code.items() if q.lower() in "\n".join(v).lower()]
+        apart = [x for x in found if any(map(index_checks.alone(q).search, code[x[0]]))]
+        self.assertLess(len(apart), len(found))
+        self.assertFalse(self.failed(self.search("rnd", {"query": q, "limit": 500}, found)))
+        self.assertTrue(self.failed(self.search("rnd", {"query": q, "limit": 500}, [x for x in found if x != apart[0]])))
+
+    def test_wrong_number_of_records(self) -> None:
+        for c in (c for c in self.CALLS if c["tool"] == "count_records"):
+            self.assertTrue(self.failed({**c, "text": c["text"].replace('"count": 42', '"count": 0')}))
+
+    def test_extension_inside_the_dump(self) -> None:
+        """Ответ о самом расширении вместо основной конфигурации. Пояснение о расширении ошибкой не считается."""
+        lone = next(c for c in self.CALLS if c["tool"] == "analyze_subsystems" and c["args"]["action"] == "orphans")
+        note = "> Диагностика: Выгрузки расширений не учтены: Доработки.\n"
+        self.assertFalse(self.failed({**lone, "stand": "ext", "text": lone["text"] + "\n" + note}))
+        self.assertTrue(self.failed({**lone, "stand": "ext", "text": "# Объекты вне подсистем (0)\n\nВсе объекты распределены.\n\n" + note}))
+        self.assertTrue(self.failed({"stand": "ext", "tool": "metadata_summary", "args": {"kind": "configuration"}, "text": '```json\n{"name": "Доработки", "object_counts": {}}\n```'}))
+        self.assertTrue(self.failed({"stand": "ext", "tool": "get_form_structure", "args": {"object_type": "Document", "object_name": "ЗаказПокупателя", "form_name": "ФормаДокумента"}, "text": "# Форма: Чужая"}))
+
+    def test_header_without_a_number(self) -> None:
+        c = next(c for c in self.CALLS if c["tool"] == "search_code" and c["args"].get("mode") == "exact")
+        self.assertTrue(self.failed({**c, "text": re.sub(r"с совпадениями: \d+", "с совпадениями", c["text"], count=1)}))
 
     def test_subscriptions_of_an_extension(self) -> None:
         """Подписки расширения не читаются: ответ верен, только если он назван неполным."""
@@ -474,9 +548,9 @@ class Sweep(unittest.TestCase):
         for word, other in (("ВЫБРАТЬ", "select"), ("StrFind", "СтрНайти")):
             path, rows = next((p, sweep.file_lines(t)) for p, t in sweep.dumps()["rnd"].items() if p.endswith(".bsl") and other in t and word not in t)
             n = next(i for i, x in enumerate(rows) if other in x)
-            c = {"stand": "rnd", "tool": "search_code", "args": {"query": word}, "text": f"### `{sweep.module_name(path)}` (строка {n + 1})\nФайл в выгрузке `{path}`\n```bsl\n{rows[n]}\n```"}
+            c = {"stand": "rnd", "tool": "search_code", "args": {"query": word, "limit": 1}, "text": f"## Найдено модулей с совпадениями: 90\n\n### `{sweep.module_name(path)}` (строка {n + 1})\nФайл в выгрузке `{path}`\n```bsl\n{rows[n]}\n```"}
             self.assertEqual(self.failed(c), set())
-            self.assertTrue(self.failed({**c, "args": {"query": "НетТакогоСлова"}}))
+            self.assertTrue(self.failed({**c, "args": {"query": "НетТакогоСлова", "limit": 1}}))
 
     def test_new_section_and_field(self) -> None:
         """Ответ дополнили: сверка его не бракует."""

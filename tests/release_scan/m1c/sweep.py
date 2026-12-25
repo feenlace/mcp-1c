@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 import zlib
 from collections import Counter
 from functools import lru_cache
 from typing import Any
 
 from . import index_checks, model as m, truth, whole
-from .checks import full_name, listed, located, members
+from .checks import full_name, listed, located, members, stored, stored_by
 from .fake1c import UNIVERSE, eventlog, form as fake_form, query, structure, tree
 from .index_checks import NAMES, lines as file_lines
 from .lab import Answer, Lab
@@ -305,7 +306,6 @@ def no_category(a: Answer) -> bool:
 
 HIT = re.compile(r"^### `([^`\n]+)` \(строка (\d+)[^\n]*\nФайл в выгрузке `([^`\n]+)`\n```bsl\n(.*?)\n```$", re.M | re.S)
 
-SAME_WORD = {"выбрать": ("select",), "strfind": ("стрнайти",)}  # smart ищет слово языка в обоих написаниях, список в dump/analyzer.go
 APPLICATION = {"SessionModule": "МодульСеанса", "ManagedApplicationModule": "МодульУправляемогоПриложения", "OrdinaryApplicationModule": "МодульОбычногоПриложения",
                "ExternalConnectionModule": "МодульВнешнегоСоединения"}
 
@@ -324,6 +324,20 @@ def module_name(path: str) -> str:
     return ".".join([kind, at[1], stem])
 
 
+def chosen(path: str, args: dict[str, Any]) -> bool:
+    """Проходит ли модуль отборы вызова: path, category, module и namespace."""
+    name = module_name(path)
+    ext = name.startswith("ext.")
+    own = path.split("/", 2)[2] if ext else path
+    kind = next((k for k in m.KINDS.values() if k.folder == own.split("/")[0]), m.Kind("Configuration", "Configurations", "Конфигурация", "Конфигурации"))
+    stem = "Module" if own.startswith("Ext/") else own.rsplit("/", 1)[1][:-4]
+    at, category, module, space = (args.get(k) or "" for k in ("path", "category", "module", "namespace"))
+    category, module = category.strip(), module.strip()    # у path и namespace программа пробелы по краям не отбрасывает
+    asked = category == kind.ru or category.lower() in (kind.en.lower(), kind.folder.lower(), kind.many.lower())    # русское имя вида сравнивается с учётом регистра
+    return (not at or path == at or at.endswith("/") and path.startswith(at)) and (not space or space == "ext" and ext) and (not category or asked) \
+        and (not module or module.lower() == stem.lower() or module == name.split(".")[-1])
+
+
 def same(shown: str, row: str) -> bool:
     """Строка фрагмента равна строке файла. Середину длинной строки можно заменить пометкой «[... пропущено … ...]»."""
     parts = re.split(r"\[\.\.\. .*? \.\.\.\]", shown)
@@ -340,17 +354,25 @@ def strange(a: Answer, files: dict[str, str]) -> list[str]:
     out += [f"{path}:{n}: показано {k} раза" for (path, n), k in Counter((path, n) for _, n, path, _ in read).items() if k > 1]
     q, mode = a.args.get("query") or "", a.args.get("mode") or "smart"
     fit = None if mode == "smart" else index_checks.suits(q, mode)
-    if fit and total and not {*a.args} - {"query", "mode", "limit", "offset"}:    # без отбора известно и полное число строк
-        due = sum(fit(row) for path, text in files.items() if path.endswith(".bsl") for row in file_lines(text))
-        out += [f"в шапке {total[1]}, в файлах {due}"] if int(total[1]) != due else []
-    words = [x for w in re.findall(r"\w+", q.lower()) for x in (w, *SAME_WORD.get(w, ()))] or [q.lower()]
-    for name, n, path, code in read:
+    code = {path: file_lines(text) for path, text in files.items() if path.endswith(".bsl") and chosen(path, a.args)}    # где искать при таких отборах
+    due = {(path, n) for path, text in code.items() for n, row in enumerate(text, 1) if fit(row)} if fit else set()
+    if fit and (int(total[1]) if total else 0) != len(due):
+        out.append(f"в шапке {total[1] if total else 'числа нет'}, в файлах {len(due)}")
+    if not fit and re.fullmatch(r"\w+", q):    # одно слово: каждый модуль, где оно стоит отдельно, сосчитан и показан
+        want, shown = {path for path, text in code.items() if any(map(index_checks.alone(q).search, text))}, {path for _, _, path, _ in read}
+        if (int(total[1]) if total else 0) < len(want):
+            out.append(f"в шапке {total[1] if total else 'числа нет'}, а слово есть в {len(want)} модулях")
+        out += [f"{path}: модуль не найден" for path in sorted(want - shown)] if len(read) < (a.args.get("limit") or 50) else []
+    words = [x for w in re.findall(r"\w+", q.lower()) for x in (w, *index_checks.SAME_WORD.get(w, ()))] or [q.lower()]
+    for name, n, path, shown_code in read:
         if path not in files:
             out.append(f"{path}: такого файла нет")
             continue
         text = file_lines(files[path])
-        row, part, n = text[int(n) - 1] if int(n) <= len(text) else "", code.split("\n"), int(n)
-        if not (fit(row) if fit else any(w in row.lower() for w in words)):
+        row, part, n = text[int(n) - 1] if int(n) <= len(text) else "", shown_code.split("\n"), int(n)
+        if path not in code:
+            out.append(f"{path}: модуль не проходит отбор")
+        elif not ((path, n) in due if fit else any(w in row.lower() for w in words)):
             out.append(f"{path}:{n}: в строке нет искомого")
         if not any(len(text[i:i + len(part)]) == len(part) and all(map(same, part, text[i:])) for i in range(max(0, n - len(part)), n)):
             out.append(f"{path}:{n}: фрагмент не совпадает с файлом")
@@ -362,26 +384,65 @@ def strange(a: Answer, files: dict[str, str]) -> list[str]:
 METHOD = re.compile(r"^- `([^`]+)`, `(\w+)`, строки (\d+)–(\d+) \(`([^`]+)`\)\. Найдено (\d+) из (\d+)\.(.*)$", re.M)
 
 
+BODY = re.compile(r"\b(?:Процедура|Функция|Procedure|Function)\s+(\w+)\s*\((?:[^()]|\([^()]*\))*\)(?:\s*(?:Экспорт|Export)\b)?(.*?)\b(?:КонецПроцедуры|КонецФункции|EndProcedure|EndFunction)\b", re.I | re.S)
+
+
+@lru_cache(None)
+def bodies(text: str) -> list[tuple[str, int, int, str]]:
+    """Методы модуля: имя, первая и последняя строка, тело. В теле нет ни заголовка, ни комментариев, ни строк препроцессора."""
+    def blank(x: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", x[0])
+
+    code = re.sub(r'"(?:[^"]|"")*"|//[^\n]*|^[ \t]*#[^\n]*', lambda x: x[0] if x[0][0] == '"' else blank(x), "\n".join(file_lines(text)), flags=re.M)
+    return [(x[1], 1 + code.count("\n", 0, x.start()), 1 + code.count("\n", 0, x.end()), code[x.start(2):x.end(2)]) for x in BODY.finditer(re.sub(r'"(?:[^"]|"")*"', blank, code))]
+
+
+def fold(text: str) -> str:
+    """Регистр и запись й и ё одним или двумя знаками при поиске не важны."""
+    return unicodedata.normalize("NFC", text.lower())
+
+
+def methods_by(terms: list[str], files: dict[str, str]) -> dict[tuple[str, str, int, int], list[str]]:
+    """Методы, в теле которых есть хоть одно из слов: (файл, имя, строки) и каких слов там нет."""
+    words = {fold(t): t for t in reversed(terms)}
+    due = {(path, *where): sorted(t for w, t in words.items() if w not in fold(body)) for path, text in files.items() if path.endswith(".bsl") for *where, body in bodies(text)}
+    return {k: lost for k, lost in due.items() if len(lost) < len(words)}
+
+
 def strange_methods(a: Answer, files: dict[str, str]) -> list[str]:
-    """То же для all_of: метод стоит в названных строках названного файла и содержит столько слов, сколько сказано."""
+    """То же для all_of: показаны те методы, в теле которых слова есть, а чего не хватает, названо верно."""
     every, read = re.findall(r"^- .*$", a.text, re.M), METHOD.findall(a.text)
     said = re.findall(r"^Показано методов: (\d+)", a.text, re.M)
     out = [f"разобрано методов {len(read)}, строк {len(every)}, сказано {said}"] if len(read) != len(every) or said and said != [str(len(read))] else []
     full, part = (int(x[1]) if (x := re.search(rf"^{w} совпадений.*: (\d+)\.", a.text, re.M)) else 0 for w in ("Полных", "Частичных"))
-    most, whole = min(a.args.get("limit") or 50, 500), sum(n == of for *_, n, of, _ in read)
-    if said and (len(read), whole) != (min(most, full or part), min(most, full)):    # неполные показывают, только если полных нет
-        out.append(f"полных {full}, частичных {part}, а показано {len(read)}, из них полных {whole}")
+    due = methods_by(a.args["terms"], {path: text for path, text in files.items() if path.endswith(".bsl") and chosen(path, a.args)})
+    whole = [k for k, lost in due.items() if not lost]
+    best = whole or [*due]    # неполные показывают, только если полных нет
+    if (full, part) != (len(whole), 0 if whole else len(due)):
+        out.append(f"полных {full}, частичных {part}, а в файлах {len(whole)} и {len(due) - len(whole)}")
+    if len(read) != min(a.args.get("limit") or 50, 500, len(best)):
+        out.append(f"показано {len(read)}, подходит {len(best)}")
     out += [f"{path}:{start}: показано {k} раза" for (path, start, _), k in Counter((path, start, method) for _, method, start, _, path, *_ in read).items() if k > 1]
     for name, method, start, end, path, n, of, more in read:
-        text, lost = file_lines(files.get(path, ""))[int(start) - 1:int(end)], re.findall(r"`([^`]+)`", more)
-        if not text or name != module_name(path) or not re.search(rf"\b{method}\(", text[0]):
-            out.append(f"{path}:{start}: это не {name}.{method}")
-        if int(of) != len(a.args["terms"]) or not 0 < int(n) <= int(of) or len(lost) != int(of) - int(n) or not {*lost} <= {*a.args["terms"]}:
-            out.append(f"{path}:{start}: найдено {n} из {of}, не хватает {lost}")
-        body = "\n".join(text).lower()    # вместе с комментариями, а программа их пропускает: слов здесь не меньше
-        if missing := [t for t in a.args["terms"] if t not in lost and t.lower() not in body]:
-            out.append(f"{path}:{start}: в методе нет {missing}")
+        key, lost = (path, method, int(start), int(end)), sorted(re.findall(r"`([^`]+)`", more))
+        if key not in best or name != module_name(path):
+            out.append(f"{path}:{start}–{end}: {name}.{method} здесь не ждали")
+        elif lost != due[key] or int(n) != int(of) - len(lost) or int(of) != len({fold(x) for x in a.args["terms"]}):
+            out.append(f"{path}:{start}: найдено {n} из {of}, не хватает {lost}, а нет {due[key]}")
     return out
+
+
+# ─────────────────────────── хранение и число записей ────────────────────────
+
+def object_of(a: Answer) -> tuple[str, str]:
+    """Вид объекта по-английски и имя без вида."""
+    kind = next(k for k, names in m.KINDS.items() if plain(a.args["object_type"]) in map(plain, names))
+    return kind, short(kind, a.args["object_name"])
+
+
+def counted_by(a: Answer) -> dict[str, Any]:
+    kind, name = object_of(a)
+    return {**a.args, "object_type": kind, "object_name": name, "count": 42}    # столько записей у каждого объекта поддельной 1С
 
 
 # ─────────────────────────── проверки ────────────────────────────────────────
@@ -389,9 +450,10 @@ def strange_methods(a: Answer, files: dict[str, str]) -> list[str]:
 KINDS = {"get_object_structure": (BASE_STANDS + ("dump", "odd"), lambda a: rows(a.text), described_by, "1С: object"), "get_event_log": (BASE_STANDS, journal, journal_by, "1С: eventlog"),
          "execute_query": (BASE_STANDS, table, table_by, "1С: query"), "validate_query": (BASE_STANDS, verdict, verdict_by, "1С: validate-query"),
          "get_metadata_tree": (BASE_STANDS, hidden, hidden_by, "1С: metadata"),
-         "metadata_summary": (("dump", "odd"), summed, summed_by, "XML объектов"), "get_form_structure": (BASE_STANDS + ("dump", "cfe"), formed, form_by, "XML форм"),
-         "analyze_subsystems": (BASE_STANDS + ("dump",), places, places_by, "XML подсистем"),
-         "find_event_subscriptions": (("dump", "ext"), lambda a: a.data, subscribed_by, "XML подписок")}
+         "metadata_summary": (("dump", "odd", "ext"), summed, summed_by, "XML объектов"), "get_form_structure": (BASE_STANDS + ("dump", "cfe", "ext"), formed, form_by, "XML форм"),
+         "analyze_subsystems": (BASE_STANDS + ("dump", "ext"), places, places_by, "XML подсистем"),
+         "find_event_subscriptions": (("dump", "ext"), lambda a: a.data, subscribed_by, "XML подписок"),
+         "get_storage_structure": (BASE_STANDS, stored, lambda a: stored_by(*object_of(a)), "1С: storage"), "count_records": (BASE_STANDS, lambda a: a.data, counted_by, "1С: count")}
 
 
 def owner(args: dict[str, Any]) -> m.Obj:

@@ -7,7 +7,7 @@ import json
 import platform
 import re
 from pathlib import Path
-from typing import Any, Container
+from typing import Any
 
 from . import model
 from .causes import cause
@@ -41,6 +41,12 @@ def blind(c: dict[str, Any]) -> bool:
     return c["cause"] == "scanner"
 
 
+def took(lab: Lab) -> dict[str, list[str]]:
+    """Какие значения принял параметр, у которого проверено неизвестное: по удачным вызовам."""
+    asked = [(c["tool"], c["param"]) for c in lab.checks if c["id"].endswith(".enum")]
+    return {f"{tool}.{p}": sorted({a.args[p] for a in lab.calls.values() if a.ok and a.tool == tool and isinstance(a.args, dict) and isinstance(a.args.get(p), str)}) for tool, p in asked}
+
+
 def build(lab: Lab, static: dict[str, Any], ws: Path, version: str, version_line: str, seconds: float) -> dict[str, Any]:
     seen: dict[str, int] = {}
     for c in lab.checks:
@@ -54,7 +60,7 @@ def build(lab: Lab, static: dict[str, Any], ws: Path, version: str, version_line
             "date": datetime.datetime.now().astimezone().isoformat(timespec="minutes"), "seconds": round(seconds, 1), "calls": len(lab.calls),
             "schema": {n: {"description": t.get("description") or "", "params": {p: {"type": kind(s), "description": s.get("description") or "", "enum": enum(s)} for p, s in lab.params(n).items()},
                            "required": lab.required(n)} for n, t in sorted(lab.schema.items())},
-            "static": static, "checks": sorted(lab.checks, key=lambda c: c["id"]), "answers": lab.snap, "refused": lab.refused}
+            "static": static, "checks": sorted(lab.checks, key=lambda c: c["id"]), "answers": lab.snap, "refused": lab.refused, "took": took(lab)}
 
 
 def default_at(c: dict[str, Any], static: dict[str, Any]) -> str | None:
@@ -83,9 +89,10 @@ def enum(s: dict[str, Any]) -> list[Any]:
 
 # ─────────────────────────── сравнение версий ───────────────────────────────
 
-def picky(rep: dict[str, Any] | None) -> set[str]:
-    """Параметры, у которых версия отклоняла неизвестное значение, даже если списка в схеме нет."""
-    return {c["id"][:-5] for c in (rep or {}).get("checks", []) if c["id"].endswith(".enum") and c["status"] == "pass"}
+def picky(rep: dict[str, Any] | None) -> dict[str, list[str]]:
+    """Параметры, у которых версия отклоняла неизвестное значение, даже если списка в схеме нет, и значения, которые она приняла."""
+    values = (rep or {}).get("took", {})
+    return {c["id"][:-5]: values.get(c["id"][:-5], []) for c in (rep or {}).get("checks", []) if c["id"].endswith(".enum") and c["status"] == "pass"}
 
 
 def confirm(rep: dict[str, Any], again: dict[str, Any], old: dict[str, Any] | None = None) -> None:
@@ -169,7 +176,7 @@ def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]
     return out
 
 
-def changes(old: dict[str, Any], new: dict[str, Any], known: Container[str] = ()) -> list[dict[str, Any]]:
+def changes(old: dict[str, Any], new: dict[str, Any], known: dict[str, list[str]] | None = None) -> list[dict[str, Any]]:
     """Чем отличаются схемы инструментов. bad - прежний вызов больше не пройдёт. known - результат picky() для прошлой версии."""
     schema = []
     for t in sorted(set(old) | set(new)):
@@ -184,8 +191,9 @@ def changes(old: dict[str, Any], new: dict[str, Any], known: Container[str] = ()
             else:
                 for key, title in (("type", "тип"), ("enum", "список значений"), ("description", "описание")):
                     if m[key] != n[key]:
-                        lost = [v for v in m["enum"] if v not in n["enum"]] if key == "enum" and n["enum"] else []
-                        closed = key == "enum" and not m["enum"] and f"{t}.{p}" not in known    # годилось любое значение, остался список
+                        had = m["enum"] or (known or {}).get(f"{t}.{p}", [])    # без списка в схеме - то, что прошлая версия приняла
+                        lost = [v for v in had if v not in n["enum"]] if key == "enum" and n["enum"] else []
+                        closed = key == "enum" and not had    # годилось любое значение, остался список
                         what = "больше не принимает: " + ", ".join(map(str, lost)) if lost else "принимает только значения из списка" if closed else f"изменилось: {title}"
                         schema.append({"tool": t, "param": p, "what": what, "bad": key == "type" or closed or bool(lost), "old": m[key], "new": n[key]})
         for p in sorted(set(x["required"]) ^ set(y["required"])):

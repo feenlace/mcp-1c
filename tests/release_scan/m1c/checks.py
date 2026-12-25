@@ -177,12 +177,8 @@ def objects(lab: Lab) -> None:
         # таблицы хранения
         if k.en in OBJECT_KINDS and k.en not in ("Report", "DataProcessor", "DefinedType", "Subsystem"):
             a = lab.call("live", "get_storage_structure", {"object_type": k.en, "object_name": o.name})
-            t = storage(k.en, o.name)[1]["tables"][0]
-            want = [(f["name"], f["storage_name"], f["metadata"]) for f in t["fields"]]
-            lines = [f"# Хранение `{o.ru}` в СУБД", f"## `{t['storage_name']}` ({t['purpose']})", f"- Имя в языке запросов: `{o.ru}`", f"- Метаданные: `{o.ru}`",
-                     *(f"- `{x['storage_name']}` ({x['name']}): " + ", ".join(f["storage_name"] for f in x["fields"]) for x in t["indexes"])]
-            add("хранение", "get_storage_structure", a.ok and [truth.columns(x, "Поле", "Колонка СУБД", "Метаданные") for x in truth.tables(a.text)] == [want] and "Таблиц: 1." in a.text and re.findall(r"^(?:#+|-) .*$", a.text, re.M) == lines, a,
-                f"одна таблица {t['storage_name']}, её колонки и индексы: " + ", ".join(w[1] for w in want))
+            want = stored_by(k.en, o.name)
+            add("хранение", "get_storage_structure", a.ok and stored(a) == want, a, "одна таблица, её колонки и индексы: " + ", ".join(w[1] for t in want["колонки"] for w in t))
         # подсистемы
         a = lab.call("dump", "analyze_subsystems", {"action": "containing", "object": f"{k.en}.{o.name}"})
         want_sub = sorted(p for p, c in members() if f"{k.en}.{o.name}" in c)
@@ -198,6 +194,18 @@ def objects(lab: Lab) -> None:
     a = lab.call("dump", "metadata_summary", {"kind": "object", "object_type": "Document", "name": "ЗаказПокупателя"}, keep=True)
     lab.add("metadata_summary.parts.synonym", "Синоним назван у каждой части объекта", a.ok and not nameless, tool="metadata_summary", cause="synonym-lost", sev="minor", call=a, expected="синоним у реквизитов, измерений, ресурсов, табличных частей и их реквизитов",
             actual="нет синонима: " + "; ".join(nameless[:6]))
+
+
+def stored(a: Answer) -> dict[str, Any]:
+    """Таблицы хранения из ответа: их число, заголовки и строки списков, колонки."""
+    return {"таблиц": re.findall(r"^Таблиц: (\d+)\.", a.text, re.M), "строки": re.findall(r"^(?:#+|-) .*$", a.text, re.M), "колонки": [truth.columns(x, "Поле", "Колонка СУБД", "Метаданные") for x in truth.tables(a.text)]}
+
+
+def stored_by(kind: str, name: str) -> dict[str, Any]:
+    d = storage(kind, name)[1]
+    lines = [x for t in d["tables"] for x in (f"## `{t['storage_name']}` ({t['purpose']})", f"- Имя в языке запросов: `{t['table_name']}`", f"- Метаданные: `{t['metadata']}`",
+                                              *(f"- `{i['storage_name']}` ({i['name']}): " + ", ".join(f["storage_name"] for f in i["fields"]) for i in t["indexes"]))]
+    return {"таблиц": [str(len(d["tables"]))], "строки": [f"# Хранение `{d['full_name']}` в СУБД", *lines], "колонки": [[(f["name"], f["storage_name"], f["metadata"]) for f in t["fields"]] for t in d["tables"]]}
 
 
 def members(tree=None, path: str = "") -> list[tuple[str, list[str]]]:
@@ -486,8 +494,10 @@ def local_files(lab: Lab) -> None:
     before = (project / "img/a.png").read_bytes()
     a = lab.call("proj", "image_grid", {"input_path": "img/a.png", "output_path": "out/check.png", "spacing": 25})
     out = project / "out/check.png"
-    lab.add("image_grid.file", "Файл записан, оригинал цел", a.ok and out.is_file() and sha(out.read_bytes()) == a.data["output_sha256"] and before == (project / "img/a.png").read_bytes() == png(100, 60), tool="image_grid", cause="answer-wrong", sev="crit", call=a,
-            expected="out/check.png с тем же хешем, что в ответе", **kw)
+    drawn = out.read_bytes() if out.is_file() else b""
+    size = [int.from_bytes(drawn[at:at + 4], "big") for at in (16, 20)]    # ширина и высота из заголовка PNG
+    lab.add("image_grid.file", "Файл записан, оригинал цел", a.ok and sha(drawn) == a.data["output_sha256"] and size == [a.data["width"], a.data["height"]] and min(size) > 60 and before == (project / "img/a.png").read_bytes() == png(100, 60), tool="image_grid", cause="answer-wrong", sev="crit", call=a,
+            expected="out/check.png с тем же хешем и размером, что в ответе", **kw)
     for what, path in (("выход за папку", "../x.png"), ("абсолютный путь", "/tmp/x.png"), ("обратная косая черта", "out\\x.png"), ("существующий файл", "out/check.png"), ("нет папки", "нет/x.png")):
         a = lab.call("proj", "image_grid", {"input_path": "img/a.png", "output_path": path, "spacing": 25}, again=True)
         lab.add(f"image_grid.output_path.{what.replace(' ', '_')}", f"output_path: {what}", a.kind == "refusal", tool="image_grid", param="output_path", area="param", cause="answer-wrong", sev="crit", call=a, expected="отказ, ничего не записано", **kw)
@@ -526,6 +536,10 @@ def help_pages(lab: Lab) -> None:
     a = lab.call("dump", "bsl_syntax_help", {"query": "Окр"})
     first = next(iter(re.findall(r"^## (.+)", a.text, re.M)), "")
     lab.add("bsl_syntax_help.exact", "Статья с точным именем идёт первой", first.startswith("Окр "), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected="«Окр / Round» раньше «СокрЛП / TrimAll»", table="Справка в программе")
+    for part, names in (("Окр", {"Окр", "СокрЛП", "СокрЛ", "СокрП"}), ("Стр", {"СтрНайти", "СтрДлина", "СтрЗаменить", "СтрРазделить", "СтрСоединить", "СтрНачинаетсяС", "СтрЗаканчиваетсяНа"})):
+        a = lab.call("dump", "bsl_syntax_help", {"query": part})
+        lost = names - set(re.findall(r"^## (\S+) / ", a.text, re.M))
+        lab.add(f"bsl_syntax_help.part.{part}", f"По части имени «{part}» находятся все известные статьи", not lost, tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected=", ".join(sorted(names)), actual="нет: " + ", ".join(sorted(lost)), table="Справка в программе")
     a = lab.call("dump", "bsl_syntax_help", {"query": BOGUS})
     lab.add("bsl_syntax_help.missing", "Нет статьи: сказано, что подборка неполная", "неполная" in a.text or "не найден" in a.text.lower(), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected="пояснение", table="Справка в программе")
 

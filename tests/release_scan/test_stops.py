@@ -128,13 +128,22 @@ class Stops(unittest.TestCase):
         self.assertEqual(self.why(), {"schema.t.tz": "больше не принимает: b"})
         was["enum"] = []
         self.assertEqual(self.why(), {"schema.t.tz": "принимает только значения из списка"}, "раньше годилось любое")
-        for status, want in (("fail", {"schema.t.tz"}), ("pass", set())):
+        for status, took, want in (("fail", ["a"], {"schema.t.tz"}), ("pass", ["a"], set()), ("pass", ["a", "b"], {"schema.t.tz"}), ("pass", [], {"schema.t.tz"})):
             for r in (self.old, self.new):
+                r["took"] = {"t.tz": took} if status == "pass" else {}
                 r["checks"] = [c for c in r["checks"] if c["id"] != "t.tz.enum"] + [check("t.tz.enum", status, tool="t", param="tz")]
-            self.assertEqual(set(self.why()), want, "неизвестное значение отклонялось и без списка" if not want else "")
+            self.assertEqual(set(self.why()), want, f"неизвестное значение: {status}, приняты {took}, в списке только a")
             twin = copy.deepcopy(self.new)
             report.confirm(self.new, twin, self.old)
             self.assertEqual((set(self.why()), self.new["unstable"]), (want, []))
+
+    def test_values_the_version_took(self) -> None:
+        """Принятые значения собираются по удачным вызовам, и только у параметра, где проверено неизвестное."""
+        lab = Lab(None, [])
+        for n, (value, kind) in enumerate((("orphans", "ok"), ("containing", "ok"), ("нет", "refusal"), (5, "ok"))):
+            lab.calls[str(n)] = Answer("dump", "t", {"tz": value, "q": "x"}, {"kind": kind, "text": "", "ms": 0}, [])
+        lab.add("t.tz.enum", "Неизвестное значение", True, tool="t", param="tz")
+        self.assertEqual(report.took(lab), {"t.tz": ["containing", "orphans"]})
 
     def test_server_did_not_start_is_named_alone(self) -> None:
         self.old["checks"].append(check("server.start"))
@@ -673,7 +682,8 @@ class Search(unittest.TestCase):
         def call(stand: str, tool: str, args: dict) -> Answer:
             how, at = args.get("mode") or "smart", args.get("offset") or 0
             fits = index_checks.suits(args["query"], "exact" if how == "smart" else how)
-            found = [(p, n) for p, v in rows.items() for n, x in enumerate(v, 1) if fits(x)]
+            second = index_checks.alone(args["query"]).search if how == "smart" else lambda x: None    # слово языка smart находит и во втором написании
+            found = [(p, n) for p, v in rows.items() for n, x in enumerate(v, 1) if fits(x) or second(x)]
             mine = (args["query"], how) == (query, mode)
             found = spoil(found) if mine else found
             shown = "".join(f"\n### `{sweep.module_name(p)}` (строка {n})\nФайл в выгрузке `{p}`\n```bsl\n{rows[p][n - 1]}\n```\n" for p, n in found[at:at + args["limit"]])

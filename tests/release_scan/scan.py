@@ -71,7 +71,7 @@ def scan(binary: Path, source: Path | None, version: str, keep: bool) -> dict:
         with ThreadPoolExecutor(3) as pool:
             jobs = [pool.submit(checks.guard, lab, f, binary, args, ws) for f in (index_checks.incremental, index_checks.startup_edit, index_checks.layouts)]
             checks.run(lab)
-            for step in (index_checks.modules, index_checks.differential, index_checks.methods, index_checks.display):
+            for step in (index_checks.modules, index_checks.differential, index_checks.combined, index_checks.methods, index_checks.display):
                 checks.guard(lab, step)
             checks.guard(lab, sweep.run)
             checks.guard(lab, selftest.run, binary, args, ws)
