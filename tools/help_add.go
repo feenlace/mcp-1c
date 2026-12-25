@@ -62,7 +62,22 @@ func NewHelpAddHandler(root string, config *HelpCheckConfig) mcp.ToolHandler {
 		data, _ := json.MarshalIndent(result, "", "  ")
 		text := string(data)
 		if failed {
-			text = "Добавление справки не выполнено\n\nРезультат изменения исходников и отдельной проверки:\n\n" + text
+			var heading string
+			switch patch.Status {
+			case "partial":
+				heading = "Не удалось завершить запись справки и полностью восстановить исходные файлы. Проверьте файлы и резервные копии."
+			case "patched":
+				heading = "Справка записана."
+			case "unchanged":
+				heading = "Справка уже совпадает с заданной."
+			}
+			switch result.Check.NativeCheckStatus {
+			case "unavailable":
+				heading += " Проверка в Конфигураторе недоступна."
+			case "failed":
+				heading += " Проверка сборки не пройдена."
+			}
+			text = heading + "\n\nРезультат изменения исходников и отдельной проверки:\n\n" + text
 		}
 		out := textResult(text)
 		out.IsError = failed

@@ -62,28 +62,28 @@ func ValidReferenceIdentity(name, uuid string) bool {
 
 func validateCountRequest(r RecordCountRequest) error {
 	if r.ObjectType != "Catalog" && r.ObjectType != "Document" {
-		return fmt.Errorf("count supports Catalog and Document only")
+		return fmt.Errorf("В object_type укажите Catalog для справочника или Document для документа.")
 	}
 	if !countIdentifier(r.ObjectName) {
-		return fmt.Errorf("object_name must be a metadata identifier")
+		return fmt.Errorf("В object_name укажите техническое имя без префикса вида, например Товары. Допускаются буквы, цифры и знак подчёркивания. Первый символ не может быть цифрой.")
 	}
 	if p := r.Period; p != nil {
 		if !countIdentifier(p.Field) {
-			return fmt.Errorf("period field must be a metadata identifier")
+			return fmt.Errorf("В period.field укажите техническое имя поля даты, например Дата.")
 		}
-		for _, v := range []string{p.Start, p.End} {
-			t, e := time.Parse("2006-01-02T15:04:05", v)
-			if e != nil || len(v) != 19 || t.Year() < 1 || t.Format("2006-01-02T15:04:05") != v {
-				return fmt.Errorf("period requires exact valid civil dates YYYY-MM-DDTHH:MM:SS")
+		for _, date := range []struct{ field, value string }{{"period.start", p.Start}, {"period.end", p.End}} {
+			t, err := time.Parse("2006-01-02T15:04:05", date.value)
+			if err != nil || len(date.value) != 19 || t.Year() < 1 || t.Format("2006-01-02T15:04:05") != date.value {
+				return fmt.Errorf("В %s укажите существующую дату со временем в формате YYYY-MM-DDTHH:MM:SS без часового пояса.", date.field)
 			}
 		}
 		if p.Start >= p.End {
-			return fmt.Errorf("period start must precede end")
+			return fmt.Errorf("Значение period.start должно быть раньше period.end. Правая граница в период не входит.")
 		}
 	}
 	if o := r.Organization; o != nil {
 		if !countIdentifier(o.Field) || !ValidReferenceIdentity(o.Reference.CatalogName, o.Reference.UUID) {
-			return fmt.Errorf("organization requires an admitted Catalog name and nonempty UUID")
+			return fmt.Errorf("В organization.field укажите техническое имя поля организации, в organization.reference.catalog_name укажите техническое имя справочника, а в organization.reference.uuid передайте ненулевой UUID элемента этого справочника.")
 		}
 	}
 	return nil

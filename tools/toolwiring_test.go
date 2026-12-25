@@ -110,7 +110,7 @@ func operationalSites() []operationalSite {
 		{name: "help artifact refusal", site: `help_add.go "requires a selected"`, build: func(t *testing.T) mcp.ToolHandler { return NewHelpAddHandler("", nil) }, args: `{"mode":"patch_and_check"}`, heading: "Добавление справки не выполнено", wants: []string{"artifact_path"}},
 		{name: "help source refusal", site: `help_add.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewHelpAddHandler("", nil) }, args: `{"mode":"patch","language":"ru"}`, heading: "Добавление справки не выполнено", wants: []string{"project source directory"}},
 		{name: "count operation refusal", site: `record_count.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewRecordCountHandler(nil) }, args: `{}`, heading: "Количество доступных записей не получено", wants: []string{"Catalog"}},
-		{name: "metadata summary kind required", site: `metadata_summary.go "kind must be"`, build: func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, args: `{}`, heading: "Сводка XML метаданных не получена", wants: []string{"kind must be"}},
+		{name: "metadata summary kind required", site: `metadata_summary.go "В kind укажите"`, build: func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, args: `{}`, heading: "Сводка XML метаданных не получена", wants: []string{"В kind укажите"}},
 		{name: "metadata summary source failure", site: `metadata_summary.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, args: `{"kind":"configuration"}`, heading: "Сводка XML метаданных не получена", wants: []string{"--dump", "--project-root", "Configuration.xml", "перезапустите"}},
 		{name: "subscriptions source failure", site: `event_subscriptions.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewFindEventSubscriptionsHandler("") }, args: `{"name":"Orders"}`, heading: "Подписки на события не получены", wants: []string{"--dump", "--project-root"}},
 		{name: "passport mode refusal", site: `environment_passport.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler {
@@ -338,6 +338,12 @@ func operationalSites() []operationalSite {
 			heading: headingObject, wants: []string{oops},
 		},
 		{
+			name: "object_structure missing name in response", site: `object_structure.go "В поле name ожидалось"`,
+			build:   func(t *testing.T) mcp.ToolHandler { return NewObjectStructureHandler(envelope1C(t, 200, oops)) },
+			args:    `{"object_type":"Catalog","object_name":"Номенклатура"}`,
+			heading: headingObject, wants: []string{"В поле name ожидалось"},
+		},
+		{
 			name: "query required", site: `query.go "query is required"`,
 			build:   func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(envelope1C(t, 500, oops)) },
 			args:    `{}`,
@@ -466,6 +472,12 @@ func operationalSites() []operationalSite {
 			build:   func(t *testing.T) mcp.ToolHandler { return NewValidateQueryHandler(envelope1C(t, 500, oops)) },
 			args:    `{}`,
 			heading: headingValidateQuery, wants: []string{"query is required"},
+		},
+		{
+			name: "validate_query missing valid in response", site: `validate_query.go "В поле valid ожидалось"`,
+			build:   func(t *testing.T) mcp.ToolHandler { return NewValidateQueryHandler(envelope1C(t, 200, oops)) },
+			args:    `{"query":"ВЫБРАТЬ 1"}`,
+			heading: headingValidateQuery, wants: []string{"В поле valid ожидалось"},
 		},
 		{
 			name: "validate_query call", site: `validate_query.go "validating query in 1C"`,

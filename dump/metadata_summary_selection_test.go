@@ -207,7 +207,7 @@ func TestMetadataSummarySubsystemCanonicalAlternatives(t *testing.T) {
 	}
 	parentName, childName := "Подсистема.Administration", "Подсистема.Administration.Administration"
 	for _, tc := range []struct{ name, want string }{
-		{"Absent", "selected subsystem was not found"},
+		{"Absent", errSubsystemNotFound.Error()},
 		{"Administration", "selected subsystem is ambiguous. Choose one of " + parentName + ", " + childName},
 		{"Repeated", "selected subsystem is ambiguous"},
 		{"Shadowed", "selected subsystem is ambiguous. Choose one of Подсистема.Shadowed"},

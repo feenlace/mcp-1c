@@ -371,7 +371,7 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 	if counter.read > c.maxResponseSize {
 		return c.errResponseTooLarge()
 	}
-	return &DecodeError{Endpoint: endpoint, Err: decodeErr}
+	return &DecodeError{Endpoint: endpoint, Err: decodeErr, Source: c.baseSource, StartsWithMarkup: counter.firstByte == '<'}
 }
 
 // statusError строит *StatusError по ответу, отличному от 200.
@@ -422,12 +422,20 @@ func (c *Client) errResponseTooLarge() error {
 
 // countingReader wraps a reader and counts the total number of bytes read.
 type countingReader struct {
-	r    io.Reader
-	read int64
+	r            io.Reader
+	read         int64
+	firstByte    byte
+	hasFirstByte bool
 }
 
 func (cr *countingReader) Read(p []byte) (int, error) {
 	n, err := cr.r.Read(p)
 	cr.read += int64(n)
+	if !cr.hasFirstByte {
+		if content := bytes.TrimLeft(p[:n], " \t\r\n"); len(content) > 0 {
+			cr.firstByte = content[0]
+			cr.hasFirstByte = true
+		}
+	}
 	return n, err
 }

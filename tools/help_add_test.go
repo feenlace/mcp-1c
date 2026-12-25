@@ -35,8 +35,30 @@ func TestHelpAddSourceOnlyAndUnavailableCheck(t *testing.T) {
 			if !strings.Contains(text, `"status": "patched"`) || !strings.Contains(text, `"ui_open_status": "NOT_RUN"`) {
 				t.Fatal(text)
 			}
-			if mode == "patch_and_check" && (!result.IsError || !strings.Contains(text, "configure_explicit_platform_file_fixture_output_root")) {
-				t.Fatal("missing configuration marked verified")
+			if mode != "patch_and_check" {
+				return
+			}
+			if !result.IsError || !strings.HasPrefix(text, "Справка записана. Проверка в Конфигураторе недоступна.") ||
+				!strings.Contains(text, "configure_explicit_platform_file_fixture_output_root") {
+				t.Fatalf("unexpected result with unavailable check: %s", text)
+			}
+			source, err = dump.InspectExternalSource(t.Context(), root, "HelpProbeReport.xml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			input.ExpectedSourceSHA256 = source.SourceTreeSHA256
+			input.Overwrite = true
+			args, _ = json.Marshal(input)
+			result, err = NewHelpAddHandler(root, nil)(t.Context(), &mcp.CallToolRequest{
+				Params: &mcp.CallToolParamsRaw{Name: "help_add", Arguments: args},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text = resultText(t, result)
+			if !result.IsError || !strings.Contains(text, `"status": "unchanged"`) ||
+				!strings.HasPrefix(text, "Справка уже совпадает с заданной. Проверка в Конфигураторе недоступна.") {
+				t.Fatalf("unexpected result with unchanged help: %s", text)
 			}
 		})
 	}

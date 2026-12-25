@@ -29,15 +29,15 @@ func TestMetadataSummaryObjectSynonymHints(t *testing.T) {
 		name, reason string
 		want, reject []string
 	}{
-		{"  заКаЗ покупателя  ", "supported metadata kind and identifier", []string{"IncomingOrder", "LegacyOrder"}, []string{"OtherKind", "Ambiguous", "WrongName", "Different"}},
-		{"salesorder", "missing or ambiguous", []string{"IncomingOrder"}, []string{"LegacyOrder"}},
-		{"RE\u0301SUME\u0301", "supported metadata kind and identifier", []string{"IncomingOrder"}, []string{"LegacyOrder"}},
-		{"Краи\u0306нии\u0306", "missing or ambiguous", []string{"LegacyOrder"}, []string{"IncomingOrder"}},
-		{"Заказ", "missing or ambiguous", nil, []string{"IncomingOrder", "LegacyOrder"}},
-		{"Заказ  покупателя", "supported metadata kind and identifier", nil, []string{"IncomingOrder", "LegacyOrder"}},
-		{"Ambiguous", "missing or ambiguous", nil, []string{"AnotherOrder"}},
+		{"  заКаЗ покупателя  ", "В name укажите техническое имя", []string{"IncomingOrder", "LegacyOrder"}, []string{"OtherKind", "Ambiguous", "WrongName", "Different"}},
+		{"salesorder", "не удалось однозначно определить объект", []string{"IncomingOrder"}, []string{"LegacyOrder"}},
+		{"RE\u0301SUME\u0301", "В name укажите техническое имя", []string{"IncomingOrder"}, []string{"LegacyOrder"}},
+		{"Краи\u0306нии\u0306", "не удалось однозначно определить объект", []string{"LegacyOrder"}, []string{"IncomingOrder"}},
+		{"Заказ", "не удалось однозначно определить объект", nil, []string{"IncomingOrder", "LegacyOrder"}},
+		{"Заказ  покупателя", "В name укажите техническое имя", nil, []string{"IncomingOrder", "LegacyOrder"}},
+		{"Ambiguous", "не удалось однозначно определить объект", nil, []string{"AnotherOrder"}},
 		{"Unreadable", "malformed metadata XML", nil, []string{"AnotherOrder"}},
-		{"../IncomingOrder", "supported metadata kind and identifier", nil, []string{"IncomingOrder"}},
+		{"../IncomingOrder", "В name укажите техническое имя", nil, []string{"IncomingOrder"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			selection := MetadataSelection{Kind: "object", ObjectType: "Document", Name: tc.name}
@@ -103,7 +103,7 @@ func TestMetadataSummarySubsystemSynonymHints(t *testing.T) {
 			{Kind: "object", ObjectType: "Subsystem", Name: "ordercontrol"},
 		} {
 			got, err := ReadMetadataSummary(t.Context(), root, selection)
-			if err == nil || got.Name != "" || len(got.Sources) != 0 || !strings.Contains(err.Error(), "selected subsystem was not found") {
+			if err == nil || got.Name != "" || len(got.Sources) != 0 || !strings.Contains(err.Error(), "Подсистема не найдена в XML-выгрузке") {
 				t.Fatalf("legacy=%t: got summary %+v and error %v, want missing subsystem refusal", legacy, got, err)
 			}
 			for _, name := range []string{"Подсистема.Sales.Orders", "Подсистема.Supplies.Orders"} {

@@ -1029,6 +1029,18 @@ func renderFailure(heading string, err error) string {
 	default:
 		p.add(lineGeneric)
 		addQuoted(&p, captionCause, errText(err))
+		var decode *onec.DecodeError
+		if errors.As(err, &decode) && decode.StartsWithMarkup {
+			p.connectionAdvice(decode.Source, "Вместо JSON могла прийти страница HTML. Проверьте, что адрес ведёт к HTTP-сервису 1С, например https://server/base/hs/mcp-1c. Проверьте также перенаправления на страницу входа или веб-клиент.")
+		}
+	}
+
+	var kindFailure objectKindFailure
+	if errors.As(err, &kindFailure) {
+		p.add("Возможно, обработчик 1С не поддерживает этот вид объекта. Проверьте object_type и object_name. В описании object_type перечислены виды, которые поддерживает стандартный обработчик.")
+		if kindFailure.xmlKind {
+			p.add("Если подключена XML-выгрузка через --dump или --project-root, вызовите metadata_summary с kind=object и тем же object_type. Имя из object_name передайте в name.")
+		}
 	}
 
 	var referenceFailure queryReferenceFailure

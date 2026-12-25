@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -50,12 +51,18 @@ func NewValidateQueryHandler(client *onec.Client) mcp.ToolHandler {
 		}
 
 		body := onec.ValidateQueryRequest{Query: input.Query}
-		var result onec.ValidateQueryResult
+		var result struct {
+			Valid  *bool    `json:"valid"`
+			Errors []string `json:"errors,omitempty"`
+		}
 		if err := client.Post(ctx, "/validate-query", body, &result); err != nil {
 			return nil, fmt.Errorf("validating query in 1C: %w", err)
 		}
+		if result.Valid == nil {
+			return nil, errors.New("Ответ 1С неполный. В поле valid ожидалось значение true или false. По этому ответу нельзя судить о корректности запроса.")
+		}
 
-		return textResult(formatValidateResult(&result)), nil
+		return textResult(formatValidateResult(&onec.ValidateQueryResult{Valid: *result.Valid, Errors: result.Errors})), nil
 	})
 }
 
@@ -67,6 +74,9 @@ func formatValidateResult(r *onec.ValidateQueryResult) string {
 		return b.String()
 	}
 
+	if len(r.Errors) == 0 {
+		return "## Результат проверки\n\n❌ Запрос содержит ошибки. 1С не передала подробности.\n"
+	}
 	b.WriteString("## Результат проверки\n\n❌ Запрос содержит ошибки:\n\n")
 	for _, e := range r.Errors {
 		fmt.Fprintf(&b, "- %s\n", e)

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,6 +19,15 @@ import (
 const objectSourceHint = "Для чтения структуры нужна база 1С, кроме случая, когда указан --dump и object_type=Subsystem. Тогда подсистема читается из XML. " + objectDumpHint
 
 const objectDumpHint = "Для сводки по объекту из XML вызови metadata_summary с kind=object и поддерживаемым object_type. Имя из object_name передай в name."
+
+const objectStructureKinds = "Catalog, Document, Enum, InformationRegister, AccumulationRegister, AccountingRegister, CalculationRegister, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, DataProcessor, Report, DefinedType, Subsystem"
+
+type objectKindFailure struct {
+	error
+	xmlKind bool
+}
+
+func (e objectKindFailure) Unwrap() error { return e.error }
 
 // ObjectStructureTool returns the MCP tool definition for get_object_structure.
 func ObjectStructureTool() *mcp.Tool {
@@ -35,7 +46,7 @@ func ObjectStructureTool() *mcp.Tool {
 			"properties": {
 				"object_type": {
 					"type": "string",
-					"description": "Тип объекта метаданных: Catalog, Document, Enum, InformationRegister, AccumulationRegister, AccountingRegister, CalculationRegister, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, DataProcessor, Report, DefinedType, Subsystem. Для Enum дополнительно возвращается поле values со списком значений перечисления. Для DefinedType возвращается поле types с составом типов. Для Subsystem видны состав выбранной подсистемы и дерево вложенных подсистем. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники."
+					"description": "Тип объекта метаданных: ` + objectStructureKinds + `. Для Enum дополнительно возвращается поле values со списком значений перечисления. Для DefinedType возвращается поле types с составом типов. Для Subsystem видны состав выбранной подсистемы и дерево вложенных подсистем. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники."
 				},
 				"object_name": {
 					"type": "string",
@@ -136,7 +147,16 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		endpoint := fmt.Sprintf("/object/%s/%s", objectType, url.PathEscape(objectName))
 		var obj onec.ObjectStructure
 		if err := client.Get(ctx, endpoint, &obj); err != nil {
+			var status *onec.StatusError
+			if errors.As(err, &status) && status.StatusCode == http.StatusNotFound &&
+				status.BodyKind == onec.BodyKindExtension && !status.Truncated && status.Detail == "Object not found" &&
+				!slices.Contains(strings.Split(objectStructureKinds, ", "), objectType) {
+				err = objectKindFailure{error: err, xmlKind: dump.IsMetadataObjectKind(objectType)}
+			}
 			return nil, fmt.Errorf("fetching object structure from 1C: %w", err)
+		}
+		if obj.Name == "" && len(obj.Ambiguous) == 0 {
+			return nil, errors.New("Ответ 1С неполный. В поле name ожидалось непустое имя объекта.")
 		}
 
 		return textResult(format(&obj)), nil

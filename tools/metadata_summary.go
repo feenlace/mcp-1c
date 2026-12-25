@@ -58,7 +58,7 @@ func NewMetadataSummaryHandler(root string) mcp.ToolHandler {
 			return nil, InvalidParams(argumentDecodeError(err))
 		}
 		if sel.Kind == "" {
-			return nil, fmt.Errorf("kind must be configuration, object or subsystem")
+			return nil, fmt.Errorf("В kind укажите configuration, object или subsystem.")
 		}
 		summary, err := dump.ReadMetadataSummary(ctx, root, sel)
 		if err != nil {

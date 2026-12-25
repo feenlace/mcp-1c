@@ -104,8 +104,16 @@ var (
 	errMetadataLayout    = fmt.Errorf("%w", errMetadataSource)
 	errMetadataMatch     = errors.New("selected metadata XML is missing or ambiguous")
 	errMetadataNotFound  = fmt.Errorf("%w", errMetadataMatch)
-	errSubsystemNotFound = errors.New("selected subsystem was not found")
+	errSubsystemNotFound = errors.New("Подсистема не найдена в XML-выгрузке. Проверьте name или укажите полный путь, например Подсистема.Продажи.Заказы.")
 )
+
+type metadataSummaryMatchError struct{ error }
+
+func (e metadataSummaryMatchError) Error() string {
+	return "В XML-выгрузке не удалось однозначно определить объект. Проверьте object_type и name."
+}
+
+func (e metadataSummaryMatchError) Unwrap() error { return e.error }
 
 const summaryMaxXML = 8 << 20
 
@@ -499,7 +507,7 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if sel.Kind == "subsystem" {
 		kind = "Subsystem"
 	} else if sel.Kind != "object" {
-		return result, errors.New("summary kind must be configuration, object or subsystem")
+		return result, errors.New("В kind укажите configuration, object или subsystem.")
 	} else if found, ok := summaryKindOf(sel.ObjectType); ok {
 		kind, folder = found.element, found.folder
 	}
@@ -507,17 +515,20 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		return readSubsystemSummary(ctx, root, dir, prefix, sel, result, conf.child("ChildObjects"), extensionWarning)
 	}
 	if folder == "" {
-		return result, errors.New("select a supported metadata kind and identifier")
+		return result, errors.New("В object_type укажите поддерживаемый вид объекта, например Catalog, Document или CommonModule. Не для всех видов из object_counts доступна сводка по объекту.")
 	}
 	name, nameErr := QualifiedMetadataName(sel.ObjectType, sel.Name, "name")
 	if nameErr != nil || !summaryIdentifier(name) {
 		if nameErr == nil {
-			nameErr = errors.New("select a supported metadata kind and identifier")
+			nameErr = errors.New("В name укажите техническое имя объекта, например Товары или Справочник.Товары для object_type=Catalog.")
 		}
 		return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), nameErr, "")
 	}
 	obj, source, err := readSummarySelectedObject(ctx, root, prefix, folder, kind, name)
 	if err != nil {
+		if errors.Is(err, errMetadataMatch) {
+			err = metadataSummaryMatchError{err}
+		}
 		if errors.Is(err, errMetadataNotFound) {
 			return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), err, extensionWarning)
 		}
@@ -707,6 +718,9 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 
 func summarySelectionFailure(cause error, extensionWarning string) error {
 	if extensionWarning != "" && (errors.Is(cause, errMetadataMatch) || errors.Is(cause, errSubsystemNotFound)) {
+		if strings.HasSuffix(cause.Error(), ".") {
+			return fmt.Errorf("%w %s", cause, extensionWarning)
+		}
 		return fmt.Errorf("%w. %s", cause, extensionWarning)
 	}
 	return cause
