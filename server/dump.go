@@ -49,30 +49,46 @@ func withDump(acquire AcquireDump, initial DumpSource, factory func(DumpSource) 
 
 // SetDumpTools publishes the search/reload pair on the existing MCP server.
 func SetDumpTools(s *mcp.Server, acquire AcquireDump, enabled bool) {
+	Options{AcquireDump: acquire}.SetDumpTools(s, enabled)
+}
+
+// SetDumpTools updates the dump tools using the same filter and source
+// acquisition as the initial server registration.
+func (opts Options) SetDumpTools(s *mcp.Server, enabled bool) {
 	if !enabled {
 		s.RemoveTools(tools.SearchCodeTool().Name, tools.ReloadDumpTool().Name)
 		return
 	}
-	addDumpTools(s, acquire, DumpSource{})
+	opts.addDumpTools(s, DumpSource{})
 }
 
-func addDumpTools(s *mcp.Server, acquire AcquireDump, initial DumpSource) {
+func (opts Options) allowsTool(name string) bool {
+	return opts.AllowTool == nil || opts.AllowTool(name)
+}
+
+func (opts Options) addDumpTools(s *mcp.Server, initial DumpSource) {
 	missing := func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return toolError(errDumpUnavailable)
 	}
-	s.AddTool(tools.SearchCodeTool(), withDump(acquire, initial, func(current DumpSource) mcp.ToolHandler {
-		if current.Index == nil {
-			return missing
-		}
-		return tools.NewSearchCodeHandler(current.Index)
-	}))
-	s.AddTool(tools.ReloadDumpTool(), withDump(acquire, initial, func(current DumpSource) mcp.ToolHandler {
-		if current.Index == nil {
-			return missing
-		}
-		if current.Reload != nil {
-			return tools.NewObservedReloadDumpHandler(current.Index, current.Reload)
-		}
-		return tools.NewReloadDumpHandler(current.Index)
-	}))
+	search := tools.SearchCodeTool()
+	if opts.allowsTool(search.Name) {
+		s.AddTool(search, withDump(opts.AcquireDump, initial, func(current DumpSource) mcp.ToolHandler {
+			if current.Index == nil {
+				return missing
+			}
+			return tools.NewSearchCodeHandler(current.Index)
+		}))
+	}
+	reload := tools.ReloadDumpTool()
+	if opts.allowsTool(reload.Name) {
+		s.AddTool(reload, withDump(opts.AcquireDump, initial, func(current DumpSource) mcp.ToolHandler {
+			if current.Index == nil {
+				return missing
+			}
+			if current.Reload != nil {
+				return tools.NewObservedReloadDumpHandler(current.Index, current.Reload)
+			}
+			return tools.NewReloadDumpHandler(current.Index)
+		}))
+	}
 }

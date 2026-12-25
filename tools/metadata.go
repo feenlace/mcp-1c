@@ -160,6 +160,24 @@ func filterNoise(tree map[string][]string) int {
 
 // NewMetadataHandler returns a ToolHandler that fetches the metadata tree from 1C.
 func NewMetadataHandler(client *onec.Client) mcp.ToolHandler {
+	return newMetadataHandler(func(ctx context.Context) (map[string][]string, error) {
+		var tree map[string][]string
+		if err := client.Get(ctx, "/metadata", &tree); err != nil {
+			return nil, fmt.Errorf("fetching metadata from 1C: %w", err)
+		}
+		return tree, nil
+	}, func(tree map[string][]string, filter string) string {
+		return formatMetadataResponse(tree, filter, "")
+	})
+}
+
+// NewMetadataHandlerWithSource renders the declarations of a selected XML
+// configuration using the same filter argument as the live metadata tool.
+func NewMetadataHandlerWithSource(read func(context.Context) (map[string][]string, error)) mcp.ToolHandler {
+	return newMetadataHandler(read, FormatConfigurationMetadataTree)
+}
+
+func newMetadataHandler(read func(context.Context) (map[string][]string, error), render func(map[string][]string, string) string) mcp.ToolHandler {
 	return WithToolErrors(headingMetadata, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// The decode error is CHECKED, and that is the whole of this branch's
 		// job. It used to be discarded, and the argument this tool takes is the
@@ -177,12 +195,11 @@ func NewMetadataHandler(client *onec.Client) mcp.ToolHandler {
 			}
 		}
 
-		var tree map[string][]string
-		if err := client.Get(ctx, "/metadata", &tree); err != nil {
-			return nil, fmt.Errorf("fetching metadata from 1C: %w", err)
+		tree, err := read(ctx)
+		if err != nil {
+			return nil, err
 		}
-
-		return textResult(formatMetadataResponse(tree, input.Filter, "")), nil
+		return textResult(render(tree, input.Filter)), nil
 	})
 }
 

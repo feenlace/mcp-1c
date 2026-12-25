@@ -92,12 +92,13 @@ func failureText(t *testing.T, res *mcp.CallToolResult, err error) string {
 
 // operationalSite is one row of the contract: a failure the caller can act on.
 type operationalSite struct {
-	name    string
-	site    string
-	build   func(t *testing.T) mcp.ToolHandler
-	args    string
-	heading string
-	wants   []string
+	name       string
+	site       string
+	build      func(t *testing.T) mcp.ToolHandler
+	args       string
+	heading    string
+	wants      []string
+	sharedSite bool // This row exercises a second route through a counted site.
 }
 
 func operationalSites() []operationalSite {
@@ -146,7 +147,7 @@ func operationalSites() []operationalSite {
 			heading: headingSubsystems, wants: []string{"выгрузка подсистем не прочитана"},
 		},
 		{
-			name: "analyze_subsystems live fetch", site: `analyze_subsystems.go "fetching subsystems from 1C"`,
+			name: "analyze_subsystems live fetch", site: `analyze_subsystems.go "return nil, err"`, sharedSite: true,
 			build: func(t *testing.T) mcp.ToolHandler {
 				return NewAnalyzeSubsystemsHandlerWithSource(envelope1C(t, 500, oops), nil)
 			},

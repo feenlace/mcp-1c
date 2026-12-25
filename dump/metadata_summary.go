@@ -210,6 +210,9 @@ func summaryRead(ctx context.Context, root dumpReadRoot, rel string) (*summaryXM
 		}
 	}
 	f, err := root.OpenFile(rel, os.O_RDONLY|nonblockOpenFlag, 0)
+	if errors.Is(err, ErrDumpSourceChanged) {
+		return nil, source, err
+	}
 	if err != nil {
 		return nil, source, errMetadataSource
 	}

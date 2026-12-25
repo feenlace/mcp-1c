@@ -668,3 +668,70 @@ func TestEventSubscriptionsCancellation(t *testing.T) {
 		t.Fatalf("expired: %+v, %v", got, err)
 	}
 }
+
+func TestEventSubscriptionsAtRootObservesChosenFiles(t *testing.T) {
+	dir := t.TempDir()
+	selected := filepath.Join(dir, "Wrapped")
+	const direct = "<v8:Type>cfg:DocumentObject.Orders</v8:Type>"
+	writeSummarySelectionXML(t, selected, "Configuration.xml", eventConfigXML(
+		"<Document>Orders</Document><DefinedType>Scope</DefinedType><EventSubscription>Write</EventSubscription><EventSubscription>Missing</EventSubscription>"))
+	writeSummarySelectionXML(t, selected, "Documents/Orders.xml", eventObjectXML("Document", "Orders", ""))
+	writeSummarySelectionXML(t, selected, "DefinedTypes/Scope.xml", eventObjectXML("DefinedType", "Scope", "<Type>"+direct+"</Type>"))
+	writeSummarySelectionXML(t, selected, "EventSubscriptions/Write.xml", eventSubXML("Write", "<v8:TypeSet>cfg:DefinedType.Scope</v8:TypeSet>"))
+	root, err := os.OpenRoot(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	// Another export has the same object name under the outer directory.
+	writeSummarySelectionXML(t, dir, "Configuration.xml", eventConfigXML(
+		"<Document>Orders</Document><EventSubscription>NeighborWrite</EventSubscription>"))
+	writeSummarySelectionXML(t, dir, "Documents/Orders.xml", eventObjectXML("Document", "Orders", ""))
+	writeSummarySelectionXML(t, dir, "EventSubscriptions/NeighborWrite.xml", eventSubXML("NeighborWrite", direct))
+
+	sel := EventSubscriptionSelection{Name: "Orders"}
+	read := func(witness *ReadObservation) EventSubscriptions {
+		t.Helper()
+		got, err := ReadEventSubscriptionsAtRoot(t.Context(), root, sel, witness)
+		if err != nil || !witness.Current(t.Context(), root) {
+			t.Fatalf("borrowed read = %+v, %v", got, err)
+		}
+		return got
+	}
+	var before ReadObservation
+	got := read(&before)
+	if got.Complete || got.Count != 1 || got.Subscriptions[0].Name != "Write" ||
+		got.Subscriptions[0].Source.Path != "EventSubscriptions/Write.xml" ||
+		len(got.Warnings) != 1 || got.Warnings[0].Name != "Missing" {
+		t.Fatalf("wrong partial result: %+v", got)
+	}
+	writeSummarySelectionXML(t, dir, "EventSubscriptions/NeighborWrite.xml", "<broken")
+	if !before.Current(t.Context(), root) {
+		t.Fatal("changing the neighbor affected the borrowed export")
+	}
+	writeSummarySelectionXML(t, selected, "DefinedTypes/Scope.xml", eventObjectXML("DefinedType", "Scope", "<Type><v8:Type>cfg:DocumentObject.OtherOrders</v8:Type></Type>"))
+	if before.Current(t.Context(), root) {
+		t.Fatal("a changed referenced type did not invalidate the answer")
+	}
+	var missing ReadObservation
+	got = read(&missing)
+	if got.Complete || got.Count != 0 {
+		t.Fatalf("expected no currently confirmed matches: %+v", got)
+	}
+	writeSummarySelectionXML(t, selected, "EventSubscriptions/Missing.xml", eventSubXML("Missing", direct))
+	if missing.Current(t.Context(), root) {
+		t.Fatal("a late declaration file did not invalidate the partial answer")
+	}
+	var fresh ReadObservation
+	got = read(&fresh)
+	if !got.Complete || got.Count != 1 || got.Subscriptions[0].Name != "Missing" {
+		t.Fatalf("wrong recovered result: %+v", got)
+	}
+	if err := os.Remove(filepath.Join(selected, "Configuration.xml")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadEventSubscriptionsAtRoot(t.Context(), root, sel, &ReadObservation{}); err == nil || got.Count != 0 {
+		t.Fatalf("borrowed root fell back to the neighboring export: %+v, %v", got, err)
+	}
+}

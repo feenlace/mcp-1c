@@ -118,8 +118,20 @@ func classifyPassportError(source string, err error) PassportFieldStatus {
 // ReadEnvironmentPassport discards upstream errors before returning. Its error chain never retains a URL, body or credentials.
 // Offline mode performs zero client calls, even when a client is supplied.
 func ReadEnvironmentPassport(ctx context.Context, client *onec.Client, pc PassportContext) (EnvironmentPassport, error) {
+	return ReadEnvironmentPassportWithSource(ctx, client, pc, nil)
+}
+
+// ReadEnvironmentPassportWithSource accepts the already selected XML reader
+// for offline mode and retains the typed passport for either presentation.
+func ReadEnvironmentPassportWithSource(ctx context.Context, client *onec.Client, pc PassportContext, read func(context.Context) (dump.MetadataSummary, error)) (EnvironmentPassport, error) {
 	if pc.Mode == ModeOffline {
-		summary, err := dump.ReadMetadataSummary(ctx, pc.SourceRoot, dump.MetadataSelection{Kind: "configuration"})
+		var summary dump.MetadataSummary
+		var err error
+		if read == nil {
+			summary, err = dump.ReadMetadataSummary(ctx, pc.SourceRoot, dump.MetadataSelection{Kind: "configuration"})
+		} else {
+			summary, err = read(ctx)
+		}
 		return OfflineEnvironmentPassport(pc, summary, err), nil
 	}
 	p := passportIdentity(pc)

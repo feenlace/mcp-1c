@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/feenlace/mcp-1c/dump"
@@ -352,4 +353,43 @@ func TestToolRegistryContract_AnEmptyListingIsAFailure(t *testing.T) {
 		t.Errorf("an unclassified tool of the right count produced no R2 finding: %v", findings)
 	}
 	t.Logf("an unclassified tool at the right count is rejected by %v", findings)
+}
+
+func TestToolRegistryAllowsInitialAndLateDumpTools(t *testing.T) {
+	index := dump.NewServePlaceholder(t.TempDir())
+	var acquisitions atomic.Int32
+	opts := Options{
+		AllowTool: func(name string) bool { return name == "metadata_summary" || name == "search_code" },
+		AcquireDump: func(ctx context.Context) (context.Context, DumpSource, func()) {
+			acquisitions.Add(1)
+			return ctx, DumpSource{}, func() {}
+		},
+	}
+	server := NewWithOptions("guard", nil, index, opts)
+	session, logger, cleanup := connectLoggedSession(t, server, func() {})
+	defer cleanup()
+	checkList := func(want string) {
+		t.Helper()
+		if got := strings.Join(sortedNames(listToolNames(t, session)), ","); got != want {
+			t.Fatalf("registered %q, want %q", got, want)
+		}
+	}
+	checkList("metadata_summary,search_code")
+	for _, denied := range []string{"execute_query", "bsl_syntax_help", "reload_dump"} {
+		if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: denied, Arguments: map[string]any{}}); err == nil {
+			t.Errorf("filtered tool %q is still callable", denied)
+		}
+	}
+	opts.SetDumpTools(server, false)
+	checkList("metadata_summary")
+	opts.SetDumpTools(server, true)
+	checkList("metadata_summary,search_code")
+	_, err, frame := call(t, session, logger, "search_code", map[string]any{"query": "probe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFrameIsError(t, frame)
+	if acquisitions.Load() != 1 || !strings.Contains(frameText(t, frame), errDumpUnavailable.Error()) {
+		t.Fatalf("late search did not use the configured source: acquisitions %d", acquisitions.Load())
+	}
 }

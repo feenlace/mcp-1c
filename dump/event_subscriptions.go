@@ -78,43 +78,71 @@ func eventSourceName(kind, name string) bool {
 
 // ReadEventSubscriptions finds subscriptions in the selected XML root without opening a code index or a live connection.
 func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscriptionSelection) (EventSubscriptions, error) {
-	var result EventSubscriptions
+	sel, recalculation, err := prepareEventSubscriptionSelection(ctx, sel)
+	if err != nil {
+		return EventSubscriptions{}, err
+	}
+	st, err := os.Lstat(dir)
+	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return EventSubscriptions{}, errors.New("укажите каталог XML-выгрузки через --dump или --project-root")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return EventSubscriptions{}, errMetadataSource
+	}
+	defer root.Close()
+	prefix, err := summarySourcePrefix(root)
+	if err != nil {
+		return EventSubscriptions{}, err
+	}
+	return readEventSubscriptions(ctx, root, prefix, sel, recalculation, func() []string {
+		return unaccountedExtensionNames(root, prefix)
+	})
+}
+
+// ReadEventSubscriptionsAtRoot reads the exact configuration at the borrowed
+// root and records the sources needed to revalidate the result. The caller
+// retains ownership of root and must confirm the observation before delivery.
+func ReadEventSubscriptionsAtRoot(ctx context.Context, root *os.Root, sel EventSubscriptionSelection, read *ReadObservation) (EventSubscriptions, error) {
+	sel, recalculation, err := prepareEventSubscriptionSelection(ctx, sel)
+	if err != nil {
+		return EventSubscriptions{}, err
+	}
+	observed := withReadObservation(root, read)
+	return readEventSubscriptions(ctx, observed, "", sel, recalculation, func() []string {
+		return unaccountedExtensionNamesInRoot(observed)
+	})
+}
+
+func prepareEventSubscriptionSelection(ctx context.Context, sel EventSubscriptionSelection) (EventSubscriptionSelection, string, error) {
 	if err := ctx.Err(); err != nil {
-		return result, err
+		return sel, "", err
 	}
 	sel.Name = NFC(sel.Name)
 	recalculation := ""
 	switch strings.ToLower(NFC(sel.ObjectType)) {
 	case "recalculation", "перерасчет", "перерасчёт":
 		if !eventSourceName("Recalculation", sel.Name) {
-			return result, errors.New("для перерасчёта передайте name в виде РегистрРасчета.Перерасчет")
+			return sel, "", errors.New("для перерасчёта передайте name в виде РегистрРасчета.Перерасчет")
 		}
 		sel.Name, recalculation, _ = strings.Cut(sel.Name, ".")
 		sel.ObjectType = "CalculationRegister"
 	}
 	if !summaryIdentifier(sel.Name) {
-		return result, errors.New("передайте name с именем объекта метаданных из выгрузки")
+		return sel, "", errors.New("передайте name с именем объекта метаданных из выгрузки")
 	}
 	if sel.ObjectType != "" {
 		kind, ok := summaryKindOf(sel.ObjectType)
 		if !ok || eventSourceKind(kind.element) == "" {
-			return result, errors.New("неподдерживаемый object_type для поиска подписок")
+			return sel, "", errors.New("неподдерживаемый object_type для поиска подписок")
 		}
 		sel.ObjectType = kind.element
 	}
-	st, err := os.Lstat(dir)
-	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return result, errors.New("укажите каталог XML-выгрузки через --dump или --project-root")
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return result, errMetadataSource
-	}
-	defer root.Close()
-	prefix, err := summarySourcePrefix(root)
-	if err != nil {
-		return result, err
-	}
+	return sel, recalculation, nil
+}
+
+func readEventSubscriptions(ctx context.Context, root dumpReadRoot, prefix string, sel EventSubscriptionSelection, recalculation string, unaccountedExtensions func() []string) (EventSubscriptions, error) {
+	var result EventSubscriptions
 	conf, configSource, err := summaryRead(ctx, root, filepath.Join(prefix, "Configuration.xml"))
 	if err != nil {
 		return result, err
@@ -208,7 +236,7 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return EventSubscriptions{}, ctxErr
 			}
-			if errors.Is(err, errMetadataLayout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(err, ErrDumpSourceChanged) || errors.Is(err, errMetadataLayout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return EventSubscriptions{}, err
 			}
 			if firstError == nil {
@@ -233,7 +261,7 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 	if !result.Complete {
 		result.DefinedTypeSources = search.reachableEdges(result.Subscriptions)
 	}
-	for _, name := range unaccountedExtensionNames(root, prefix) {
+	for _, name := range unaccountedExtensions() {
 		result.Warnings = append(result.Warnings, EventSubscriptionWarning{
 			Name:    name,
 			Code:    "extension_not_included",
@@ -392,7 +420,7 @@ type eventTypeResolution struct {
 }
 
 type eventSourceSearch struct {
-	root                           *os.Root
+	root                           dumpReadRoot
 	prefix, targetType, targetName string
 	directories                    map[string][]os.DirEntry
 	definitions                    map[string][]string
