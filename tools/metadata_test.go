@@ -374,4 +374,24 @@ func TestConfigurationMetadataTreeUsesSharedProjection(t *testing.T) {
 	}
 	mustNotContain(t, FormatConfigurationMetadataTree(declared, "Document"), "\n## Injected")
 	mustContain(t, FormatConfigurationMetadataTree(declared, "Role"), "нет объявленных объектов")
+
+	const emptySummary = "В выгрузке нет объектов поддерживаемых категорий."
+	for _, tc := range []struct{ name, filter string }{
+		{"summary", ""},
+		{"catalogs", "Catalogs"},
+	} {
+		t.Run("hidden only "+tc.name, func(t *testing.T) {
+			got := FormatConfigurationMetadataTree(map[string][]string{"Catalog": {"GoodsAttachedFiles"}}, tc.filter)
+			mustContain(t, got, "Скрыто справочников присоединённых файлов: 1\n")
+			mustContain(t, got, filteredCatalogsNotice)
+			mustNotContain(t, got, "GoodsAttachedFiles")
+			mustNotContain(t, got, emptySummary)
+		})
+	}
+	t.Run("no declarations", func(t *testing.T) {
+		got := FormatConfigurationMetadataTree(nil, "")
+		mustContain(t, got, emptySummary)
+		mustNotContain(t, got, "Скрыто справочников присоединённых файлов")
+		mustNotContain(t, got, filteredCatalogsNotice)
+	})
 }

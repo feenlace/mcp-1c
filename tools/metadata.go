@@ -395,9 +395,7 @@ func formatMetadataTreeFrom(tree map[string][]string, warnings []string, filter 
 				fmt.Fprintf(&b, "Категория %q не поддерживается. Вызовите code_read.metadata_tree без filter для списка категорий.\n", filter)
 			}
 		case filter == noiseCategory && hiddenCatalogs > 0:
-			if xmlSource == "" {
-				b.WriteString(filteredCatalogsNotice)
-			}
+			b.WriteString(filteredCatalogsNotice)
 		case filter != "":
 			if !rendered[filter] {
 				b.WriteString(unknownKeyNotice + "\n\n")
@@ -451,7 +449,7 @@ func formatMetadataSummaryFrom(tree map[string][]string, warnings []string, hidd
 
 	if known == 0 && len(unknown) == 0 {
 		switch {
-		case xmlSource != "":
+		case xmlSource != "" && hiddenCatalogs == 0:
 			b.WriteString("В выгрузке нет объектов поддерживаемых категорий.\n")
 		case len(tree) == 0:
 			b.WriteString(emptyTreeNotice)
