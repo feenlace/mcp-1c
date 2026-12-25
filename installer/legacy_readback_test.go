@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/feenlace/mcp-1c/extension"
 )
 
 func TestBundledExtensionVersionMatchesInstallerTarget(t *testing.T) {
@@ -213,5 +215,26 @@ func TestKnownExportRejectsMissingDesignerIndex(t *testing.T) {
 	}
 	if got := knownExport(dir, "2.20"); got.version != "" {
 		t.Fatalf("classified a six-file export as %+v", got)
+	}
+}
+
+// TestKnownExportHoldsTheShippedModule: Designer exports the module as it was loaded, with
+// a BOM. A module changed without its hash would be installed and then reported as foreign.
+func TestKnownExportHoldsTheShippedModule(t *testing.T) {
+	const modulePath = "HTTPServices/MCPService/Ext/Module.bsl"
+	module, err := extension.Source.ReadFile("src/" + modulePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if !fakeExport(dir, []byte(shippedConfiguration(t)), "2.20") {
+		t.Fatal("could not read the native fixture")
+	}
+	exported, err := os.ReadFile(filepath.Join(dir, modulePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(exported, append([]byte("\uFEFF"), module...)) {
+		t.Fatal("the shipped module differs from the export the installer expects")
 	}
 }
