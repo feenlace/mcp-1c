@@ -1037,7 +1037,7 @@ func parseFormElement(decoder *xml.Decoder, start xml.StartElement, depth *int, 
 				case local == "Title":
 					elem.Title = readLocalizedString(decoder, depth, lang)
 				case local == "DataPath":
-					elem.DataPath = readCharData(decoder, depth)
+					elem.DataPath = readName(decoder, depth)
 				case local == "Events":
 					// Element-level <Events> belong to this element only.
 					// Nested ChildItems will keep their own <Events> attached
@@ -1392,7 +1392,7 @@ func parseFormCommand(decoder *xml.Decoder, start xml.StartElement, depth *int) 
 		case xml.StartElement:
 			*depth++
 			if *depth == cmdDepth+1 && t.Name.Local == "Action" {
-				cmd.Action = readCharData(decoder, depth)
+				cmd.Action = readName(decoder, depth)
 			} else {
 				skipElement(decoder, depth)
 			}
@@ -1425,7 +1425,7 @@ func parseEventsSection(decoder *xml.Decoder, depth *int) []FormHandlerInfo {
 			if t.Name.Local == "Event" {
 				h := FormHandlerInfo{
 					Event:   attr(t, "name"),
-					Handler: readCharData(decoder, depth),
+					Handler: readName(decoder, depth),
 				}
 				if h.Event != "" && h.Handler != "" {
 					handlers = append(handlers, h)
@@ -1446,12 +1446,30 @@ func parseEventsSection(decoder *xml.Decoder, depth *int) []FormHandlerInfo {
 // readCharData reads the text content of the current element and consumes its
 // end tag. Nested elements (if any) are skipped to keep the depth balanced.
 func readCharData(decoder *xml.Decoder, depth *int) string {
+	text, _ := readClosedText(decoder, depth)
+	return text
+}
+
+// readName is readCharData for a name: a handler, a command action, a data path. It
+// returns "" unless the end tag was read, because a part of a name left by a file
+// that is cut short reads as the name of something else.
+func readName(decoder *xml.Decoder, depth *int) string {
+	name, closed := readClosedText(decoder, depth)
+	if !closed {
+		return ""
+	}
+	return name
+}
+
+// readClosedText does the reading for readCharData and reports whether it got to the
+// end tag of the element.
+func readClosedText(decoder *xml.Decoder, depth *int) (text string, closed bool) {
 	var sb strings.Builder
 
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
-			return strings.TrimSpace(sb.String())
+			return strings.TrimSpace(sb.String()), false
 		}
 
 		switch t := tok.(type) {
@@ -1462,7 +1480,7 @@ func readCharData(decoder *xml.Decoder, depth *int) string {
 			skipElement(decoder, depth)
 		case xml.EndElement:
 			*depth--
-			return strings.TrimSpace(sb.String())
+			return strings.TrimSpace(sb.String()), true
 		}
 	}
 }
