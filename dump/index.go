@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -3403,11 +3402,15 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 		params.Limit = 500
 	}
 
+	// A query copied from macOS or a PDF may spell short I and IO as two runes,
+	// while modules normally hold one. Each mode looks for the composed spelling
+	// (NFC) beside the query as written, so a module holding two runes is still found.
 	switch params.Mode {
 	case SearchModeSmart:
+		params.Query = addComposedWords(params.Query)
 		return idx.searchSmart(params, selection)
 	case SearchModeRegex:
-		re, err := regexp.Compile(params.Query)
+		re, err := compileSearchRegex(params.Query)
 		if err != nil {
 			return nil, SearchStats{}, fmt.Errorf("invalid regex %q: %w", params.Query, err)
 		}
@@ -3416,8 +3419,9 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 		}, params.Query, false, path, offset, selection)
 	case SearchModeExact:
 		lower := strings.ToLower(params.Query)
+		composed := NFC(lower)
 		return idx.searchLineByLine(params, func(line, _ string) bool {
-			return strings.Contains(line, lower)
+			return strings.Contains(line, lower) || composed != lower && strings.Contains(line, composed)
 		}, lower, true, path, offset, selection)
 	default:
 		return nil, SearchStats{}, fmt.Errorf("unknown search mode: %q", params.Mode)
