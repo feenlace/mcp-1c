@@ -1134,7 +1134,7 @@ func TestIntegration_QueryReferences(t *testing.T) {
 		props := schemaProperties(t, tool)
 		for name, hints := range map[string][]string{
 			"query":      {"//", "номера строк", "validate_query"},
-			"parameters": {"&Склад", "остаются строками", `{"Даты":{"date_array":["2026-01-01","2026-01-02T12:30:00"]}}`, "непустым", "YYYY-MM-DDTHH:MM:SS", "В (&Дата1, &Дата2)"},
+			"parameters": {"&Склад", "остаются строками", `{"Даты":{"date_array":["2026-01-01","2026-01-02T12:30:00"]}}`, "непустым", "YYYY-MM-DDTHH:MM:SS", "HTTP-расширение 0.4.13", "EPF с поддержкой date_array", "В (&Дата1, &Дата2)"},
 		} {
 			var prop struct{ Description string }
 			if err := json.Unmarshal(props[name], &prop); err != nil {

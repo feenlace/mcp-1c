@@ -210,7 +210,7 @@ func TestQueryDateArrays(t *testing.T) {
 		source onec.BaseSource
 		advice string
 	}{
-		{"HTTP", "http://example.test", onec.BaseFlag, "HTTP-обработчик"},
+		{"HTTP", "http://example.test", onec.BaseFlag, "0.4.13"},
 		{"EPF", "http://epf.invalid", onec.BaseEPF, "сопряжение"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -267,6 +267,7 @@ func TestQueryDateArrays(t *testing.T) {
 				got := failureText(t, res, err)
 				if tr.calls != before+1 || strings.Contains(got, "99123") || !strings.Contains(got, bad.want) ||
 					strings.Contains(got, "Похоже, обработчик 1С не поддерживает date_array.") != bad.old ||
+					bad.want == "не подтвердил" && !strings.Contains(got, tc.advice) ||
 					bad.old && (strings.Contains(got, "прокси") || !strings.Contains(got, "query is required") || !strings.Contains(got, "В (&Дата1, &Дата2)")) {
 					t.Errorf("unexpected refusal for %d %s: %s", bad.status, bad.body, got)
 				}

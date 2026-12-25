@@ -243,16 +243,22 @@ func TestExtensionPreviewOffersOnlyTheActionSupportedByTheSnapshot(t *testing.T)
 }
 
 func TestExtensionPreviewOffersUpdateForPreviousBundle(t *testing.T) {
-	p := installer.FirstInstallPreview{BundledVersion: "0.4.11", InstalledVersion: "0.4.10", UpdateAvailable: true}
+	p := installer.FirstInstallPreview{BundledVersion: "0.4.13", InstalledVersion: "0.4.12", UpdateAvailable: true}
 	view := extensionInstallPreview(p, installer.InstallFirstIntent, nil)
-	if view.NextIntent != "update" || !strings.Contains(view.NextLabel, "0.4.11") || view.ConfirmLabel != "" {
+	if view.NextIntent != "update" || view.NextLabel != "Проверить обновление до 0.4.13" || view.ConfirmLabel != "" {
 		t.Fatalf("expected a new update check for the previous bundle, got %+v", view)
+	}
+	p.Target = &installer.FirstInstallTarget{}
+	view = extensionInstallPreview(p, installer.InstallUpdateIntent, nil)
+	if view.ConfirmLabel != "Обновить в этой базе" || view.InstalledRole != "Не объявлена" || view.TargetRole != view.InstalledRole ||
+		!strings.Contains(view.Summary, "с 0.4.12 до 0.4.13") || !strings.Contains(view.Summary, "не изменится") {
+		t.Fatalf("update confirmation must preserve the undeclared role, got %+v", view)
 	}
 }
 
 func TestFirstOnlyPreviewDoesNotOfferAnotherWrite(t *testing.T) {
-	for _, version := range []string{"0.4.8", "0.4.10", "0.4.11"} {
-		p := installer.FirstInstallPreview{FirstOnly: true, BundledVersion: "0.4.11", InstalledVersion: version, UpdateAvailable: version != "0.4.11"}
+	for _, version := range []string{"0.4.8", "0.4.10", "0.4.11", "0.4.12", "0.4.13"} {
+		p := installer.FirstInstallPreview{FirstOnly: true, BundledVersion: "0.4.13", InstalledVersion: version, UpdateAvailable: version != "0.4.13"}
 		view := extensionInstallPreview(p, installer.InstallFirstIntent, nil)
 		if view.InstalledVersion != version || view.NextIntent != "" || view.ConfirmLabel != "" {
 			t.Fatal("an occupied first-install target offered an unsupported action")

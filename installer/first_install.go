@@ -223,9 +223,9 @@ func prepareInstallOnTarget(ctx context.Context, target FirstInstallTarget, inpu
 				preview.Unchanged = true
 				return preview, nil
 			}
-			return preview, errors.New("Обновление доступно для проверенных версий 0.4.8, 0.4.10 и 0.4.11.")
+			return preview, errors.New("Обновление доступно для проверенных версий 0.4.8, 0.4.10, 0.4.11 и 0.4.12.")
 		case InstallRoleIntent:
-			return preview, errors.New("Изменение объявления роли доступно для проверенной версии " + bundledExtensionVersion + ". Для версий 0.4.8, 0.4.10 и 0.4.11 сначала проверьте отдельное обновление.")
+			return preview, errors.New("Изменение объявления роли доступно для проверенной версии " + bundledExtensionVersion + ". Для версий 0.4.8, 0.4.10, 0.4.11 и 0.4.12 сначала проверьте отдельное обновление.")
 		default:
 			return preview, errors.New("Проверьте выбранное действие заново.")
 		}

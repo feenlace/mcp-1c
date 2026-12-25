@@ -1190,11 +1190,7 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError, date
 		referenceRemedy := queryReferenceRemedy(se.Detail)
 		switch {
 		case dateArrayUnsupported:
-			upgrade := "Обновите HTTP-обработчик целиком, включая общие функции."
-			if se.Source == onec.BaseEPF {
-				upgrade = queryReferenceEPFUpgradeAdvice
-			}
-			p.add("Похоже, обработчик 1С не поддерживает date_array. " + upgrade + " " + queryDateArrayScalarAdvice)
+			p.add("Похоже, обработчик 1С не поддерживает date_array. " + queryDateArrayAdvice(se.Source))
 		case se.StatusCode == 400 && se.Detail == queryDateArrayInvalid:
 			p.add(remedyQueryDateArrayShape)
 		case referenceRemedy != "":
