@@ -50,6 +50,14 @@ func decodeMetadataSummaryInput(data []byte, known map[string]json.RawMessage, s
 }
 
 func NewMetadataSummaryHandler(root string) mcp.ToolHandler {
+	return NewMetadataSummaryHandlerWithSource(func(ctx context.Context, sel dump.MetadataSelection) (dump.MetadataSummary, error) {
+		return dump.ReadMetadataSummary(ctx, root, sel)
+	})
+}
+
+// NewMetadataSummaryHandlerWithSource uses the common metadata contract with a
+// caller-selected typed XML reader.
+func NewMetadataSummaryHandlerWithSource(read func(context.Context, dump.MetadataSelection) (dump.MetadataSummary, error)) mcp.ToolHandler {
 	known := schemaArguments(MetadataSummaryTool())
 	return WithToolErrors("Сводка XML метаданных не получена", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var sel dump.MetadataSelection
@@ -59,7 +67,7 @@ func NewMetadataSummaryHandler(root string) mcp.ToolHandler {
 		if sel.Kind == "" {
 			return nil, fmt.Errorf("В kind укажите configuration, object или subsystem.")
 		}
-		summary, err := dump.ReadMetadataSummary(ctx, root, sel)
+		summary, err := read(ctx, sel)
 		if err != nil {
 			return nil, err
 		}

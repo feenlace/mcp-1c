@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -86,19 +87,87 @@ func NewAnalyzeSubsystemsHandlerWithSource(client *onec.Client, src onec.Subsyst
 }
 
 func NewAnalyzeSubsystemsHandlerWithSources(client *onec.Client, src onec.SubsystemForestFunc, dumpDir string) mcp.ToolHandler {
-	if src != nil {
-		dumpDir = ""
-	} else {
-		src = DumpSubsystemForestFunc(dumpDir)
+	return newAnalyzeSubsystemsHandler(func(ctx context.Context, input analyzeSubsystemsInput) (string, error) {
+		switch {
+		case src != nil:
+			forest, err := src(ctx)
+			if err != nil {
+				return "", err
+			}
+			return analyzeSubsystemForest(ctx, forest, input, nil)
+		case dumpDir != "":
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			root, err := dump.OpenSubsystemRoot(dumpDir)
+			if err != nil {
+				return "", err
+			}
+			if root == nil {
+				return analyzeSubsystemForest(ctx, onec.SubsystemForest{}, input, nil)
+			}
+			defer root.Close()
+			nameInfo, nameErr := os.Lstat(dumpDir)
+			rootInfo, rootErr := root.Stat(".")
+			allowAbsence := nameErr == nil && rootErr == nil && nameInfo.IsDir() && os.SameFile(nameInfo, rootInfo)
+			return analyzeDumpSubsystems(ctx, root, nil, input, allowAbsence)
+		default:
+			var forest onec.SubsystemForest
+			if err := client.Get(ctx, "/subsystems", &forest); err != nil {
+				return "", fmt.Errorf("fetching subsystems from 1C: %w", err)
+			}
+			return analyzeSubsystemForest(ctx, forest, input, nil)
+		}
+	})
+}
+
+// NewAnalyzeSubsystemsHandlerAtRoot obtains topology and verifies containment
+// using the same borrowed root and read observation for the entire call.
+func NewAnalyzeSubsystemsHandlerAtRoot(root *os.Root, read *dump.ReadObservation) mcp.ToolHandler {
+	return newAnalyzeSubsystemsHandler(func(ctx context.Context, input analyzeSubsystemsInput) (string, error) {
+		return analyzeDumpSubsystems(ctx, root, read, input, true)
+	})
+}
+
+func analyzeDumpSubsystems(ctx context.Context, root *os.Root, read *dump.ReadObservation, input analyzeSubsystemsInput, allowAbsence bool) (out string, err error) {
+	defer recoverToDumpError(&err)
+	forest, err := buildDumpForest(ctx, root, read)
+	if err != nil {
+		return "", err
 	}
+	var absent func(string, string) bool
+	if allowAbsence {
+		absent = func(kind, name string) bool {
+			return dump.SubsystemObjectAbsentAtRoot(ctx, root, kind, name, forest.AllObjects, read)
+		}
+	}
+	out, err = analyzeSubsystemForest(ctx, forest, input, absent)
+	if err == nil && read != nil && !read.Current(ctx, root) {
+		return "", dump.ErrDumpSourceChanged
+	}
+	return out, err
+}
+
+func analyzeSubsystemForest(ctx context.Context, forest onec.SubsystemForest, input analyzeSubsystemsInput, absent func(string, string) bool) (string, error) {
+	switch input.Action {
+	case "orphans":
+		return computeOrphans(forest), nil
+	case "containing":
+		return computeContainingWithSource(ctx, forest, input.Object, input.ObjectType, absent)
+	default:
+		return computeIntersections(forest, input.CrossBranchOnly), nil
+	}
+}
+
+func newAnalyzeSubsystemsHandler(run func(context.Context, analyzeSubsystemsInput) (string, error)) mcp.ToolHandler {
 	return WithToolErrors(headingSubsystems, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input analyzeSubsystemsInput
 		if err := decodeToolArguments(req.Params.Arguments, &input); err != nil {
 			return nil, InvalidParams(err)
 		}
 
-		action := strings.TrimSpace(input.Action)
-		switch action {
+		input.Action = strings.TrimSpace(input.Action)
+		switch input.Action {
 		case "orphans", "containing", "intersections":
 			// valid
 		case "":
@@ -107,31 +176,12 @@ func NewAnalyzeSubsystemsHandlerWithSources(client *onec.Client, src onec.Subsys
 			return nil, fmt.Errorf("unknown action: %q (allowed: orphans, containing, intersections)", input.Action)
 		}
 
-		object := strings.TrimSpace(input.Object)
-		if action == "containing" && object == "" {
+		input.Object = strings.TrimSpace(input.Object)
+		if input.Action == "containing" && input.Object == "" {
 			return nil, fmt.Errorf("action=containing requires the object parameter (full or short metadata name)")
 		}
 
-		var forest onec.SubsystemForest
-		var err error
-		if src != nil {
-			forest, err = src(ctx)
-		} else {
-			if err = client.Get(ctx, "/subsystems", &forest); err != nil {
-				return nil, fmt.Errorf("fetching subsystems from 1C: %w", err)
-			}
-		}
-		var out string
-		if err == nil {
-			switch action {
-			case "orphans":
-				out = computeOrphans(forest)
-			case "containing":
-				out, err = computeContainingWithDump(ctx, forest, object, input.ObjectType, dumpDir)
-			default:
-				out = computeIntersections(forest, input.CrossBranchOnly)
-			}
-		}
+		out, err := run(ctx, input)
 		if errors.Is(err, errDumpSubsystemPanic) {
 			return nil, InternalError(err)
 		}
@@ -359,11 +409,11 @@ func computeOrphans(forest onec.SubsystemForest) string {
 // ambiguous short name matches every object sharing that segment and all are
 // listed. object_type optionally disambiguates an ambiguous short name.
 func computeContaining(forest onec.SubsystemForest, object, objectType string) string {
-	out, _ := computeContainingWithDump(context.Background(), forest, object, objectType, "")
+	out, _ := computeContainingWithSource(context.Background(), forest, object, objectType, nil)
 	return out
 }
 
-func computeContainingWithDump(ctx context.Context, forest onec.SubsystemForest, object, objectType, dumpDir string) (out string, err error) {
+func computeContainingWithSource(ctx context.Context, forest onec.SubsystemForest, object, objectType string, absent func(string, string) bool) (out string, err error) {
 	defer recoverToDumpError(&err)
 
 	membership := flattenForest(forest)
@@ -426,7 +476,7 @@ func computeContainingWithDump(ctx context.Context, forest onec.SubsystemForest,
 				return b.String(), nil
 			}
 		}
-		complete := dumpDir != "" && kind != "" && kind == strings.TrimSpace(kind) && len(forest.Warnings) == 0
+		complete := absent != nil && kind != "" && kind == strings.TrimSpace(kind) && len(forest.Warnings) == 0
 		if complete {
 			known := make(map[string]bool)
 			for _, obj := range forest.AllObjects {
@@ -439,7 +489,7 @@ func computeContainingWithDump(ctx context.Context, forest onec.SubsystemForest,
 				}
 			}
 		}
-		if complete && dump.SubsystemObjectAbsent(ctx, dumpDir, kind, name, forest.AllObjects) {
+		if complete && absent(kind, name) {
 			b.WriteString("Объекта с таким именем в конфигурации нет. Проверьте имя.\n")
 		} else {
 			b.WriteString("Объект не найден ни в одной подсистеме. Существование объекта в конфигурации не проверено.\n")

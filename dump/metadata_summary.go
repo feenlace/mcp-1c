@@ -189,7 +189,7 @@ func summaryIdentifier(s string) bool {
 	return true
 }
 
-func summaryRead(ctx context.Context, root *os.Root, rel string) (*summaryXML, MetadataSource, error) {
+func summaryRead(ctx context.Context, root dumpReadRoot, rel string) (*summaryXML, MetadataSource, error) {
 	source := MetadataSource{Kind: "dump_xml", Path: filepath.ToSlash(rel)}
 	// Refuse every symlink, including in-root links: source identities stay unambiguous.
 	var selected os.FileInfo
@@ -497,38 +497,9 @@ func QualifiedMetadataName(objectType, name, argument string) (string, error) {
 }
 
 // ReadMetadataSummary reads only declared XML through a confined root; no index or live client is used.
-func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection) (result MetadataSummary, err error) {
-	// The dump spells names composed; a name typed with a decomposed «й» is not an
-	// identifier to summaryIdentifier and names no file.
-	sel.Name = NFC(sel.Name)
-	result = MetadataSummary{Selection: sel, Sources: []MetadataSource{}}
-	defer func() {
-		if len(result.Warnings) < 2 {
-			return
-		}
-		seen := make(map[string]bool, len(result.Warnings))
-		warnings := result.Warnings[:0]
-		for _, warning := range result.Warnings {
-			if !seen[warning] {
-				warnings = append(warnings, warning)
-				seen[warning] = true
-			}
-		}
-		result.Warnings = warnings
-	}()
-	if err := ctx.Err(); err != nil {
-		return result, err
-	}
-	if err := validateSubsystemContentSelection(sel); err != nil {
-		return result, err
-	}
-	if err := validateExchangeContentSelection(sel); err != nil {
-		return result, err
-	}
-	if err := validatePredefinedSelection(sel); err != nil {
-		return result, err
-	}
-	if err := validateCommonContentSelection(sel); err != nil {
+func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection) (MetadataSummary, error) {
+	result, err := prepareMetadataSummary(ctx, sel)
+	if err != nil {
 		return result, err
 	}
 	if dir == "" {
@@ -547,16 +518,89 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if err != nil {
 		return result, err
 	}
-	conf, source, err := summaryRead(ctx, root, filepath.Join(prefix, "Configuration.xml"))
+	if prefix == "" {
+		return readMetadataSummary(ctx, root, result, false)
+	}
+	var before os.FileInfo
+	parts := strings.Split(filepath.ToSlash(prefix), "/")
+	for i := range parts {
+		before, err = root.Lstat(filepath.Join(parts[:i+1]...))
+		if err != nil || !before.IsDir() {
+			return result, errMetadataSource
+		}
+	}
+	selected, err := root.OpenRoot(prefix)
+	if err != nil {
+		return result, errMetadataSource
+	}
+	defer selected.Close()
+	if after, err := selected.Stat("."); err != nil || !os.SameFile(before, after) {
+		return result, ErrDumpSourceChanged
+	}
+	result, err = readMetadataSummary(ctx, selected, result, false)
+	for i := range result.Sources {
+		result.Sources[i].Path = filepath.ToSlash(filepath.Join(prefix, result.Sources[i].Path))
+	}
+	return result, err
+}
+
+// ReadMetadataSummaryAtRoot reads the exact configuration at the borrowed root.
+// It never searches another directory or closes the supplied root. Returned
+// sources are relative to that configuration.
+func ReadMetadataSummaryAtRoot(ctx context.Context, root *os.Root, sel MetadataSelection, read *ReadObservation) (MetadataSummary, error) {
+	result, err := prepareMetadataSummary(ctx, sel)
 	if err != nil {
 		return result, err
 	}
-	conf, err = summaryObject(conf, "Configuration")
+	return readMetadataSummary(ctx, withReadObservation(root, read), result, true)
+}
+
+func prepareMetadataSummary(ctx context.Context, sel MetadataSelection) (MetadataSummary, error) {
+	// Technical names in the dump use composed Unicode.
+	sel.Name = NFC(sel.Name)
+	result := MetadataSummary{Selection: sel, Sources: []MetadataSource{}}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	if err := validateSubsystemContentSelection(sel); err != nil {
+		return result, err
+	}
+	if err := validateExchangeContentSelection(sel); err != nil {
+		return result, err
+	}
+	if err := validatePredefinedSelection(sel); err != nil {
+		return result, err
+	}
+	if err := validateCommonContentSelection(sel); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func readMetadataSummary(ctx context.Context, root dumpReadRoot, result MetadataSummary, selected bool) (MetadataSummary, error) {
+	summary, err := readMetadataSummarySelection(ctx, root, result, selected)
+	if len(summary.Warnings) > 1 {
+		seen := make(map[string]bool, len(summary.Warnings))
+		warnings := summary.Warnings[:0]
+		for _, warning := range summary.Warnings {
+			if !seen[warning] {
+				warnings = append(warnings, warning)
+				seen[warning] = true
+			}
+		}
+		summary.Warnings = warnings
+	}
+	return summary, err
+}
+
+func readMetadataSummarySelection(ctx context.Context, root dumpReadRoot, result MetadataSummary, selected bool) (MetadataSummary, error) {
+	sel := result.Selection
+	conf, source, err := readConfigurationXML(ctx, root, "Configuration.xml", selected)
 	if err != nil {
 		return result, err
 	}
 	var extensionWarning string
-	if names := unaccountedExtensionNames(root, prefix); len(names) != 0 {
+	if names := unaccountedExtensionNamesInRoot(root); len(names) != 0 {
 		extensionWarning = UnaccountedExtensionsWarning(names)
 		result.Warnings = append(result.Warnings, extensionWarning)
 	}
@@ -599,7 +643,7 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		kind, folder = found.element, found.folder
 	}
 	if kind == "Subsystem" {
-		return readSubsystemSummary(ctx, root, dir, prefix, sel, result, conf.child("ChildObjects"), extensionWarning)
+		return readSubsystemSummary(ctx, root, sel, result, conf.child("ChildObjects"), extensionWarning)
 	}
 	if folder == "" {
 		return result, errors.New("В object_type укажите поддерживаемый вид объекта, например Catalog, Document или CommonModule. Не для всех видов из object_counts доступна сводка по объекту.")
@@ -609,15 +653,15 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		if nameErr == nil {
 			nameErr = errors.New("В name укажите техническое имя объекта, например Товары или Справочник.Товары для object_type=Catalog.")
 		}
-		return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), nameErr, "")
+		return result, summaryObjectSynonymHint(ctx, root, "", folder, kind, sel.Name, conf.child("ChildObjects"), nameErr, "")
 	}
-	obj, source, err := readSummarySelectedObject(ctx, root, prefix, folder, kind, name)
+	obj, source, err := readSummarySelectedObject(ctx, root, "", folder, kind, name)
 	if err != nil {
 		if errors.Is(err, errMetadataMatch) {
 			err = metadataSummaryMatchError{err}
 		}
 		if errors.Is(err, errMetadataNotFound) {
-			return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), err, extensionWarning)
+			return result, summaryObjectSynonymHint(ctx, root, "", folder, kind, sel.Name, conf.child("ChildObjects"), err, extensionWarning)
 		}
 		return result, summarySelectionFailure(err, extensionWarning)
 	}
@@ -816,6 +860,40 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	return result, nil
 }
 
+// ReadConfigurationObjectsAtRoot reads the declared top-level XML object names
+// from the exact selected configuration and requires a complete ChildObjects section.
+func ReadConfigurationObjectsAtRoot(ctx context.Context, root *os.Root, read *ReadObservation) (map[string][]string, error) {
+	conf, _, err := readConfigurationXML(ctx, withReadObservation(root, read), "Configuration.xml", true)
+	if err != nil {
+		return nil, err
+	}
+	objects := make(map[string][]string)
+	children := conf.child("ChildObjects")
+	if children == nil || strings.TrimSpace(children.text) != "" {
+		return nil, errors.New("configuration XML requires a declared ChildObjects section")
+	}
+	for _, child := range children.children {
+		name := NFC(strings.TrimSpace(child.text))
+		if len(child.children) != 0 || !summaryIdentifier(name) {
+			return nil, errors.New("unsupported configuration child declaration")
+		}
+		objects[child.name] = append(objects[child.name], name)
+	}
+	return objects, nil
+}
+
+func readConfigurationXML(ctx context.Context, root dumpReadRoot, path string, selected bool) (*summaryXML, MetadataSource, error) {
+	conf, source, err := summaryRead(ctx, root, path)
+	if err != nil {
+		return nil, source, err
+	}
+	if selected && conf.outsideText {
+		return nil, source, errors.New("non-whitespace text outside the configuration XML root")
+	}
+	conf, err = summaryObject(conf, "Configuration")
+	return conf, source, err
+}
+
 func summarySelectionFailure(cause error, extensionWarning string) error {
 	if extensionWarning != "" && (errors.Is(cause, errMetadataMatch) || errors.Is(cause, errSubsystemNotFound)) {
 		if strings.HasSuffix(cause.Error(), ".") {
@@ -955,7 +1033,7 @@ func summaryTypes(typ *summaryXML) []string {
 
 // summaryFixedDir keeps the layout's existing lookup semantics and resolves any
 // case alias to the real directory entry for the source path.
-func summaryFixedDir(root *os.Root, parent, name string, entries []os.DirEntry) (string, error) {
+func summaryFixedDir(root dumpReadRoot, parent, name string, entries []os.DirEntry) (string, error) {
 	path := filepath.Join(parent, name)
 	for _, entry := range entries {
 		if entry.Name() == name {
@@ -980,7 +1058,7 @@ func summaryFixedDir(root *os.Root, parent, name string, entries []os.DirEntry) 
 	return "", errMetadataSource
 }
 
-func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (primary, legacy []string, err error) {
+func summaryObjectPaths(ctx context.Context, root dumpReadRoot, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (primary, legacy []string, err error) {
 	prefix = filepath.Join(prefix, ".")
 	layout, err := readDir(prefix)
 	if err != nil {
@@ -1045,13 +1123,13 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 	return primary, legacy, nil
 }
 
-func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folder, kind, name string) (*summaryXML, MetadataSource, error) {
+func readSummarySelectedObject(ctx context.Context, root dumpReadRoot, prefix, folder, kind, name string) (*summaryXML, MetadataSource, error) {
 	return readSummarySelectedObjectWithListing(ctx, root, prefix, folder, kind, name, func(dir string) ([]os.DirEntry, error) {
 		return readDirInRoot(root, dir)
 	})
 }
 
-func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (*summaryXML, MetadataSource, error) {
+func readSummarySelectedObjectWithListing(ctx context.Context, root dumpReadRoot, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (*summaryXML, MetadataSource, error) {
 	primary, legacy, err := summaryObjectPaths(ctx, root, prefix, folder, kind, name, readDir)
 	if err != nil {
 		return nil, MetadataSource{}, err
@@ -1129,8 +1207,8 @@ func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, pr
 	return selected, source, nil
 }
 
-func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string, sel MetadataSelection, result MetadataSummary, declarations *summaryXML, extensionWarning string) (MetadataSummary, error) {
-	subs, warnings, err := ParseAllSubsystemsCtx(ctx, filepath.Join(dir, prefix))
+func readSubsystemSummary(ctx context.Context, root dumpReadRoot, sel MetadataSelection, result MetadataSummary, declarations *summaryXML, extensionWarning string) (MetadataSummary, error) {
+	subs, warnings, err := parseAllSubsystems(ctx, root)
 	if err != nil {
 		return result, err
 	}
@@ -1167,7 +1245,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 				return result, errSubsystemSummarySource
 			}
 		}
-		return result, summarySubsystemSynonymHint(ctx, root, prefix, subs, warnings, sel.Name, declarations, extensionWarning)
+		return result, summarySubsystemSynonymHint(ctx, root, "", subs, warnings, sel.Name, declarations, extensionWarning)
 	}
 	if len(matches) > 1 {
 		message := "Значению name соответствует несколько подсистем. Сверьте полный путь нужной подсистемы с XML-выгрузкой."
@@ -1209,7 +1287,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 		return result, errors.New(message)
 	}
 	selected := matches[0].node
-	path, identity, err := summarySubsystemSourcePath(root, prefix, selected, func(dir, _ string) ([]os.DirEntry, error) {
+	path, identity, err := summarySubsystemSourcePath(root, "", selected, func(dir, _ string) ([]os.DirEntry, error) {
 		return readDirInRoot(root, dir)
 	})
 	if err != nil {
@@ -1263,7 +1341,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	return result, nil
 }
 
-func summarySubsystemSourcePath(root *os.Root, prefix string, selected Subsystem, readDir func(string, string) ([]os.DirEntry, error)) (string, []string, error) {
+func summarySubsystemSourcePath(root dumpReadRoot, prefix string, selected Subsystem, readDir func(string, string) ([]os.DirEntry, error)) (string, []string, error) {
 	names := strings.Split(strings.TrimPrefix(NFC(selected.Path), "Подсистема."), ".")
 	for _, n := range names {
 		if !summaryIdentifier(n) {
@@ -1310,7 +1388,7 @@ func summarySubsystemSourcePath(root *os.Root, prefix string, selected Subsystem
 	return path, identity, nil
 }
 
-func readSummarySubsystemSource(ctx context.Context, root *os.Root, path, expected string) (*summaryXML, MetadataSource, error) {
+func readSummarySubsystemSource(ctx context.Context, root dumpReadRoot, path, expected string) (*summaryXML, MetadataSource, error) {
 	obj, source, err := summaryRead(ctx, root, path)
 	if err != nil {
 		return nil, MetadataSource{}, err
@@ -1352,7 +1430,7 @@ var errSubsystemSummarySource = errors.New("selected subsystem source is missing
 var errSubsystemSummaryIdentity = errors.New("subsystem source identity does not match selection")
 
 // Resolve the real spelling of every component, without arbitrarily choosing an NFC alias.
-func summarySubsystemPath(root *os.Root, parent string, readDir func(string, string) ([]os.DirEntry, error), parts ...string) (string, error) {
+func summarySubsystemPath(root dumpReadRoot, parent string, readDir func(string, string) ([]os.DirEntry, error), parts ...string) (string, error) {
 	parent = filepath.Join(parent, ".")
 	for i, part := range parts {
 		entries, err := readDir(parent, part)

@@ -353,3 +353,25 @@ func TestMetadataCategoryKeysAreRealMetadataProperties(t *testing.T) {
 			cat.key, cat.title, snapshotPath)
 	}
 }
+
+func TestConfigurationMetadataTreeUsesSharedProjection(t *testing.T) {
+	declared := map[string][]string{
+		"Catalog":     {"GoodsAttachedFiles", "Goods"},
+		"Document":    {"Order\n## Injected"},
+		"UnknownKind": {"Unsupported"},
+	}
+	summary := FormatConfigurationMetadataTree(declared, "")
+	mustContain(t, summary, "объявленные объекты XML выбранной выгрузки")
+	mustContain(t, summary, "виды объектов вне состава штатного дерева")
+	mustContain(t, summary, "Скрыто справочников присоединённых файлов: 1")
+	mustContain(t, summary, "**Справочники** (1)")
+	mustNotContain(t, summary, "Goods")
+	catalog := FormatConfigurationMetadataTree(declared, "Catalogs")
+	mustContain(t, catalog, "- Goods\n")
+	mustNotContain(t, catalog, "GoodsAttachedFiles")
+	if declared["Catalog"][0] != "GoodsAttachedFiles" {
+		t.Fatal("formatting mutated the caller's declarations")
+	}
+	mustNotContain(t, FormatConfigurationMetadataTree(declared, "Document"), "\n## Injected")
+	mustContain(t, FormatConfigurationMetadataTree(declared, "Role"), "нет объявленных объектов")
+}

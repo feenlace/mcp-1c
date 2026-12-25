@@ -167,7 +167,7 @@ func TestEnumerateAppliedObjects_RootShapeJudgedByListing(t *testing.T) {
 	if err := root.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if name, ok := appliedObjectName(root, "Catalogs", entries[0]); !ok || name != "Real" {
+	if name, ok := appliedObjectName(root, "Catalogs", entries[0], false); !ok || name != "Real" {
 		t.Errorf("appliedObjectName = %q, %v; want \"Real\", true from the listing alone", name, ok)
 	}
 }
