@@ -16,6 +16,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+const remedyEPFFormKind = "Через EPF нельзя запросить форму объекта этого вида. В object_type укажите вид объекта, которому принадлежит форма, например Catalog или Document."
+
 // FormStructureTool returns the MCP tool definition for get_form_structure.
 func FormStructureTool() *mcp.Tool {
 	return &mcp.Tool{
@@ -35,7 +37,7 @@ func FormStructureTool() *mcp.Tool {
 			"properties": {
 				"object_type": {
 					"type": "string",
-					"description": "Тип объекта: Document, Catalog, DataProcessor, Report и т.д. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники. Журнал документов, хранилище настроек и критерий отбора: DocumentJournal, SettingsStorage, FilterCriterion (или ЖурналДокументов, ХранилищеНастроек, КритерийОтбора), читаются только из выгрузки. Общая форма: ОбщаяФорма или CommonForm, читается только из выгрузки, имя формы совпадает с именем объекта."
+					"description": "Вид объекта, которому принадлежит форма, например Document, Catalog, DataProcessor или Report. Через EPF запрос возможен только для следующих видов объектов: ` + objectStructureKinds + `. Если форма найдена, EPF возвращает только её имя и заголовок. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники. Журнал документов, хранилище настроек и критерий отбора: DocumentJournal, SettingsStorage, FilterCriterion (или ЖурналДокументов, ХранилищеНастроек, КритерийОтбора), читаются только из выгрузки. Общая форма: ОбщаяФорма или CommonForm, читается только из выгрузки, имя формы совпадает с именем объекта."
 				},
 				"object_name": {
 					"type": "string",
@@ -187,8 +189,12 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 			} else if hasObjectNameURLControl(input.ObjectName) {
 				httpErr = errObjectNameURLControl
 			} else {
-				endpoint := fmt.Sprintf("/form/%s/%s", dump.CanonicalKind(input.ObjectType), url.PathEscape(dump.NFC(input.ObjectName)))
+				objectType := dump.CanonicalKind(input.ObjectType)
+				endpoint := fmt.Sprintf("/form/%s/%s", objectType, url.PathEscape(dump.NFC(input.ObjectName)))
 				httpErr = client.Get(ctx, endpoint, &form)
+				if isEPFMetadataKindFailure(httpErr, client.BaseSource(), objectType) {
+					httpErr = objectKindFailure{error: httpErr, epfAdvice: remedyEPFFormKind}
+				}
 			}
 		}
 
@@ -640,6 +646,10 @@ func formServiceCallFailedNote(source onec.BaseSource, err error) string {
 	if source == onec.BaseEPF {
 		service = "к 1С через EPF"
 		advice = remedyEPF
+		var kindFailure objectKindFailure
+		if errors.As(err, &kindFailure) && kindFailure.epfAdvice != "" {
+			advice = kindFailure.epfAdvice
+		}
 	} else if hint := baseHint(source); hint != "" {
 		advice = hint + " " + advice
 	}

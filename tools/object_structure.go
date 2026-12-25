@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/feenlace/mcp-1c/dump"
+	"github.com/feenlace/mcp-1c/epf"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -22,12 +23,24 @@ const objectDumpHint = "Если доступна XML-выгрузка чере�
 
 const objectStructureKinds = "Catalog, Document, Enum, InformationRegister, AccumulationRegister, AccountingRegister, CalculationRegister, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, DataProcessor, Report, DefinedType, Subsystem"
 
+const remedyEPFObjectKind = "Через EPF нельзя получить структуру объекта этого вида. Поддерживаемые виды перечислены в описании object_type."
+
 type objectKindFailure struct {
 	error
-	xmlKind bool
+	xmlKind   bool
+	epfAdvice string
 }
 
 func (e objectKindFailure) Unwrap() error { return e.error }
+
+func isObjectStructureKind(kind string) bool {
+	return slices.Contains(strings.Split(objectStructureKinds, ", "), kind)
+}
+
+func isEPFMetadataKindFailure(err error, source onec.BaseSource, kind string) bool {
+	return source == onec.BaseEPF && errors.Is(err, epf.ErrCapabilityUnavailable) &&
+		dump.IsMetadataObjectKind(kind) && !isObjectStructureKind(kind)
+}
 
 // ObjectStructureTool returns the MCP tool definition for get_object_structure.
 func ObjectStructureTool() *mcp.Tool {
@@ -148,9 +161,12 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		var obj onec.ObjectStructure
 		if err := client.Get(ctx, endpoint, &obj); err != nil {
 			var status *onec.StatusError
-			if errors.As(err, &status) && status.StatusCode == http.StatusNotFound &&
+			switch {
+			case isEPFMetadataKindFailure(err, client.BaseSource(), objectType):
+				err = objectKindFailure{error: err, xmlKind: true, epfAdvice: remedyEPFObjectKind}
+			case errors.As(err, &status) && status.StatusCode == http.StatusNotFound &&
 				status.BodyKind == onec.BodyKindExtension && !status.Truncated && status.Detail == "Object not found" &&
-				!slices.Contains(strings.Split(objectStructureKinds, ", "), objectType) {
+				!isObjectStructureKind(objectType):
 				err = objectKindFailure{error: err, xmlKind: dump.IsMetadataObjectKind(objectType)}
 			}
 			return nil, fmt.Errorf("fetching object structure from 1C: %w", err)

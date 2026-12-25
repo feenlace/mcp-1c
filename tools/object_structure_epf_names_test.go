@@ -138,6 +138,56 @@ func TestObjectAndFormPinnedEPFNames(t *testing.T) {
 			}
 		})
 	}
+	const objectAdvice = "Через EPF нельзя получить структуру объекта этого вида."
+	const formAdvice = "Через EPF нельзя запросить форму объекта этого вида."
+	for _, tc := range []struct {
+		name, tool, kind, objectName, want, absent string
+		handler                                    mcp.ToolHandler
+	}{
+		{"object kind", "get_object_structure", "CommonModule", "Общий", objectAdvice, remedyEPF, NewObjectStructureHandler(client)},
+		{"form kind", "get_form_structure", "CommonModule", "Общий", formAdvice, remedyEPF, NewFormStructureHandler(client, "")},
+		{"unknown kind", "get_object_structure", "FutureWidget", "Probe", remedyEPF, objectAdvice, NewObjectStructureHandler(client)},
+		{"supported kind with refused name", "get_form_structure", "Catalog", "Two.Parts", remedyEPF, formAdvice, NewFormStructureHandler(client, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, _ := json.Marshal(map[string]string{"object_type": tc.kind, "object_name": tc.objectName})
+			res, err := tc.handler(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: tc.tool, Arguments: args}})
+			if err != nil || !res.IsError {
+				t.Fatalf("want a tool refusal, got %v, %v", res, err)
+			}
+			text := resultText(t, res)
+			if !strings.Contains(text, epf.ErrCapabilityUnavailable.Error()) || !strings.Contains(text, tc.want) || strings.Contains(text, tc.absent) {
+				t.Fatalf("unexpected EPF advice: %s", text)
+			}
+			if poll := request("/poll", paired.Session, `{"identity":"synthetic"}`); poll.Code != 204 {
+				t.Fatalf("refusal queued an EPF task: %d", poll.Code)
+			}
+		})
+	}
+
+	t.Run("local form while EPF refuses the kind", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, "Constants", "Probe", "Forms", "Local", "Ext", "Form.xml")
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`<Form><ChildItems><InputField name="SyntheticLocalField"/></ChildItems></Form>`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
+			Name: "get_form_structure", Arguments: json.RawMessage(`{"object_type":"Constant","object_name":"Probe"}`),
+		}}
+		res, err := NewFormStructureHandler(client, root)(t.Context(), req)
+		if err != nil || res.IsError {
+			t.Fatalf("want local form success, got %v, %v", res, err)
+		}
+		text := resultText(t, res)
+		if !strings.Contains(text, "SyntheticLocalField") || !strings.Contains(text, epf.ErrCapabilityUnavailable.Error()) ||
+			!strings.Contains(text, formAdvice) || strings.Contains(text, remedyEPF) {
+			t.Fatalf("unexpected local form advice: %s", text)
+		}
+	})
+
 }
 
 func TestObjectAndFormHTTPNames(t *testing.T) {

@@ -206,12 +206,14 @@ func TestMetadataSummarySubsystemCanonicalAlternatives(t *testing.T) {
 		return ReadMetadataSummary(t.Context(), root, MetadataSelection{Kind: "subsystem", Name: name})
 	}
 	parentName, childName := "Подсистема.Administration", "Подсистема.Administration.Administration"
+	const ambiguous = "Значению name соответствует несколько подсистем. Сверьте полный путь нужной подсистемы с XML-выгрузкой."
+	const choose = " Если подходящий путь есть в списке, передайте его в name.\n"
 	for _, tc := range []struct{ name, want string }{
 		{"Absent", errSubsystemNotFound.Error()},
-		{"Administration", "selected subsystem is ambiguous. Choose one of " + parentName + ", " + childName},
-		{"Repeated", "selected subsystem is ambiguous"},
-		{"Shadowed", "selected subsystem is ambiguous. Choose one of Подсистема.Shadowed"},
-		{"Подсистема.Operations.Shadowed", "selected subsystem is ambiguous"},
+		{"Administration", ambiguous + choose + parentName + ", " + childName},
+		{"Repeated", ambiguous},
+		{"Shadowed", ambiguous + choose + "Подсистема.Shadowed"},
+		{"Подсистема.Operations.Shadowed", ambiguous},
 	} {
 		if _, err := selectSubsystem(tc.name); err == nil || err.Error() != tc.want {
 			t.Errorf("select %q returned %v, want %q", tc.name, err, tc.want)

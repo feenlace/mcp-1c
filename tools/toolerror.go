@@ -962,6 +962,8 @@ func renderFailure(heading string, err error) string {
 	var unknown *epf.UnknownOutcome
 	var dumpOnly *formDumpOnlyRefusal
 	var opening *indexOpening
+	var kindFailure objectKindFailure
+	hasKindFailure := errors.As(err, &kindFailure)
 	switch {
 	case errors.As(err, &opening):
 		p.add(opening.Error())
@@ -1019,7 +1021,7 @@ func renderFailure(heading string, err error) string {
 		addQuoted(&p, captionNetwork, errText(te.Err))
 		if deadline {
 			p.add(remedyOwnDeadline)
-		} else {
+		} else if kindFailure.epfAdvice == "" {
 			p.connectionAdvice(te.Source, unreachableAdvice(heading))
 		}
 	case errors.As(err, &re):
@@ -1035,9 +1037,12 @@ func renderFailure(heading string, err error) string {
 		}
 	}
 
-	var kindFailure objectKindFailure
-	if errors.As(err, &kindFailure) {
-		p.add("Возможно, обработчик 1С не поддерживает этот вид объекта. Проверьте object_type и object_name. В описании object_type перечислены виды, которые поддерживает стандартный обработчик.")
+	if hasKindFailure {
+		if kindFailure.epfAdvice != "" {
+			p.add(kindFailure.epfAdvice)
+		} else {
+			p.add("Возможно, обработчик 1С не поддерживает этот вид объекта. Проверьте object_type и object_name. В описании object_type перечислены виды, которые поддерживает стандартный обработчик.")
+		}
 		if kindFailure.xmlKind {
 			p.add("Если подключена XML-выгрузка через --dump или --project-root, вызовите metadata_summary с kind=object и тем же object_type. Имя из object_name передайте в name.")
 		}

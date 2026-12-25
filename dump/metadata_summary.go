@@ -980,7 +980,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 		return result, summarySubsystemSynonymHint(ctx, root, prefix, subs, warnings, sel.Name, declarations, extensionWarning)
 	}
 	if len(matches) > 1 {
-		message := "selected subsystem is ambiguous"
+		message := "Значению name соответствует несколько подсистем. Сверьте полный путь нужной подсистемы с XML-выгрузкой."
 		if short {
 			counts := make(map[string]int, len(matches))
 			for _, m := range matches {
@@ -1012,7 +1012,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 				}
 				if len(paths) > 0 {
 					sort.Strings(paths)
-					message += ". Choose one of " + strings.Join(paths, ", ")
+					message += " Если подходящий путь есть в списке, передайте его в name.\n" + strings.Join(paths, ", ")
 				}
 			}
 		}
