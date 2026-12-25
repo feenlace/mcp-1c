@@ -62,13 +62,22 @@ jobs:
           path: dist/
           retention-days: 1
 
+  # Сравнение с прошлым выпуском: если какой-то ответ работал и перестал,
+  # выпуск не публикуется, а карта с местом поломки лежит в прогоне.
+  scan:
+    needs: build
+    uses: ./.github/workflows/release-scan.yml
+    with:
+      artifact: build-linux-amd64
+
   release:
     name: Create Release
-    needs: build
+    needs: [build, scan]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: build-* # карта проверки к выпуску не прикладывается
           path: dist/
           merge-multiple: true
       - name: List artifacts
