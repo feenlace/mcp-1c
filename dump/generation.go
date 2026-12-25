@@ -1016,6 +1016,9 @@ func openGenerationShards(genDir string) ([]bleve.Index, error) {
 	if len(shardDirs) == 0 && !generationReadyDir(genDir) {
 		return nil, generationAttachmentError(genDir, fmt.Errorf("no shards and no %s sentinel", readySentinelName))
 	}
+	if err := checkGenerationFileSizes(genDir); err != nil {
+		return nil, generationAttachmentError(genDir, err)
+	}
 	shards, err := openCachedShards(shardDirs, true, defaultBoltTimeout)
 	if err != nil {
 		return nil, generationAttachmentError(genDir, fmt.Errorf("opening read-only generation shards: %w", err))
@@ -1023,9 +1026,14 @@ func openGenerationShards(genDir string) ([]bleve.Index, error) {
 	return shards, nil
 }
 
+const cacheDamageAdvice = "Stop processes using this cache, then restart with --reindex, or use a separate writable --cache-dir"
+
 func generationAttachmentError(genDir string, err error) error {
-	return fmt.Errorf("cannot open index generation %s: %w. Stop processes using this cache, then restart with --reindex, or use a separate writable --cache-dir",
-		filepath.Base(genDir), err)
+	return fmt.Errorf("cannot open index generation %s: %w. %s", filepath.Base(genDir), err, cacheDamageAdvice)
+}
+
+func flatAttachmentError(err error) error {
+	return fmt.Errorf("cannot open the flat index cache: %w. %s", err, cacheDamageAdvice)
 }
 
 // GCGenerations removes old immutable generations that are safe to delete: any
@@ -2517,7 +2525,8 @@ func (opts IndexOptions) buildSampledGenerationInto(input generationInput, dumpD
 
 // writeReadySentinel writes the READY sentinel into genDir. The file's PRESENCE
 // is the authority that a generation is complete and adoptable; its contents are
-// advisory (gensig + build timestamp + derivation version) for debugging.
+// advisory (gensig + build timestamp + derivation version) for debugging, except
+// the file=<size> <path> lines that checkGenerationFileSizes compares on open.
 func writeReadySentinel(genDir, gensig string) error {
 	return writeGenerationReady(genDir, gensig, genSigVersion, nil)
 }
@@ -2529,7 +2538,70 @@ func writeGenerationReady(genDir, gensig string, version int, cert *generationCe
 	if cert != nil {
 		body += fmt.Sprintf("seed_version=%d\ndelta_depth=%d\nmanifest_sha256=%s\n", generationSeedVersion, cert.depth, cert.manifest)
 	}
-	return os.WriteFile(readySentinelPath(genDir), []byte(body), 0o644)
+	sizes, err := generationFileSizes(genDir)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(readySentinelPath(genDir), []byte(body+sizes), 0o644)
+}
+
+// generationFileSizes lists the shard files for READY. The shards are closed by
+// now and never written again.
+func generationFileSizes(genDir string) (string, error) {
+	var body strings.Builder
+	for _, dir := range cacheShardDirs(genDir) {
+		err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			// Not entry.Info: a Windows directory listing can report an old size.
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(genDir, path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(&body, "file=%d %s\n", info.Size(), filepath.ToSlash(rel))
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	return body.String(), nil
+}
+
+// checkGenerationFileSizes compares the shard files with the sizes in READY
+// without reading them. A generation written before READY listed its files has
+// nothing to compare and opens as it always did.
+func checkGenerationFileSizes(genDir string) error {
+	body, err := os.ReadFile(readySentinelPath(genDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // a private build has no READY yet
+	}
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", readySentinelName, err)
+	}
+	for line := range strings.SplitSeq(string(body), "\n") {
+		recorded, ok := strings.CutPrefix(line, "file=")
+		if !ok {
+			continue
+		}
+		size, name, _ := strings.Cut(recorded, " ")
+		info, err := os.Stat(filepath.Join(genDir, filepath.FromSlash(name)))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // a missing file fails its own open with an ordinary error
+		}
+		if err != nil {
+			return fmt.Errorf("checking generation files: %w", err)
+		}
+		if strconv.FormatInt(info.Size(), 10) != size {
+			return fmt.Errorf("%s has %d bytes instead of %s", name, info.Size(), size)
+		}
+	}
+	return nil
 }
 
 // OpenForServe opens dir for serving, preferring the immutable generation path.
@@ -2691,7 +2763,11 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 		return nil, flatGenerationIneligible, err
 	}
 	if manifest != nil {
-		if err := verifyFlatShards(shardDirs, manifest); err != nil {
+		err := verifyFlatShards(shardDirs, manifest)
+		if errors.Is(err, errDamagedShard) {
+			return nil, flatGenerationIneligible, flatAttachmentError(err)
+		}
+		if err != nil {
 			manifest, reason = nil, fmt.Sprintf("flat shards do not match the manifest: %v", err)
 		}
 	}

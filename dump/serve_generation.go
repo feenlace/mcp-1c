@@ -170,7 +170,8 @@ func (opts IndexOptions) prepareServeGeneration(ctx context.Context, dumpDir, ca
 		var sourceErr generationSourceError
 		var rollbackErr flatMigrationRollbackError
 		switch {
-		case errors.As(adoptErr, &rollbackErr), errors.As(adoptErr, &sourceErr), errors.Is(adoptErr, errGenerationWait):
+		case errors.As(adoptErr, &rollbackErr), errors.As(adoptErr, &sourceErr),
+			errors.Is(adoptErr, errGenerationWait), errors.Is(adoptErr, errDamagedShard):
 			return nil, adoptErr
 		case ctx.Err() != nil:
 			reg.Close()
