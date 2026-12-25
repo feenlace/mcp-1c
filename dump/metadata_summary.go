@@ -528,7 +528,7 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		}
 		itemName := ""
 		switch p.name {
-		case "RegisterRecords", "BasedOn", "Owners", "RegisteredDocuments", "Content":
+		case "RegisterRecords", "BasedOn", "Owners", "RegisteredDocuments", "Content", "Documents", "Use":
 			itemName = "Item"
 		case "InputByString", "DataLockFields":
 			itemName = "Field"
