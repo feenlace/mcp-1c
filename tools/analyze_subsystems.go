@@ -297,25 +297,29 @@ func writeForestWarnings(b *strings.Builder, forest onec.SubsystemForest) {
 		diagnosticCauses(forest.Warnings))
 }
 
-// computeOrphans lists objects that belong to no subsystem. The universe is
+// orphanObjects lists objects that belong to no subsystem and counts hidden catalogs. The universe is
 // forest.AllObjects: the full set of top-level, Состав-eligible metadata kinds the
 // source enumerates (applied kinds PLUS service kinds like common modules, roles,
 // constants and defined types), not applied kinds only. Noise objects (auto-generated
-// attachments) are filtered out via the shared isNoise so they are never flagged.
-// Output uses ASCII list markers, sorted, no тире.
-func computeOrphans(forest onec.SubsystemForest) string {
+// attachments) are filtered out via the shared isNoise.
+func orphanObjects(forest onec.SubsystemForest) ([]string, int) {
 	membership := flattenForest(forest)
 
 	seen := make(map[string]bool)
 	var orphans []string
+	hidden := 0
 	for _, obj := range forest.AllObjects {
-		if isNoise(obj) || seen[obj] {
+		if seen[obj] {
 			continue
 		}
 		if _, contained := membership[obj]; contained {
 			continue
 		}
 		seen[obj] = true
+		if isNoise(obj) {
+			hidden++
+			continue
+		}
 		orphans = append(orphans, obj)
 	}
 	// Intentional UTF-8 byte-order sort (not linguistic collation): this output is
@@ -323,7 +327,11 @@ func computeOrphans(forest onec.SubsystemForest) string {
 	// linguistic Ё/ё-folding order is deliberately NOT applied (and would pull in
 	// a golang.org/x/text/collate dependency we do not want here).
 	sort.Strings(orphans)
+	return orphans, hidden
+}
 
+func computeOrphans(forest onec.SubsystemForest) string {
+	orphans, _ := orphanObjects(forest)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Объекты вне подсистем (%d)\n\n", len(orphans))
 	writeForestWarnings(&b, forest)
