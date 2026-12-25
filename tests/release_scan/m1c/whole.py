@@ -24,21 +24,23 @@ def values(a: Answer, *labels: str) -> list[str]:
 
 def expected(xml: str) -> dict[str, Any]:
     want = truth.form(xml)
-    return {**want, "повтор раздела": [], "выбрана другая": [], "команды": sorted(want["команды"]), "списков": [str(len(want["списки"]))] if want["списки"] else []}
+    return {**want, "связи": [], "повтор раздела": [], "выбрана другая": [], "события": [x for x, _ in want["события"]], "команды": sorted(want["команды"]), "списков": [str(len(want["списки"]))] if want["списки"] else []}
 
 
 def form(a: Answer, xml: str) -> dict[str, Any]:
     """Ответ о форме в виде эталона. У команды расширения бывает два обработчика, их число ждёт отдельная проверка,
-    поэтому здесь команда верна, если показан хотя бы один и ни одного чужого. Вид обработчика (callType) можно не
-    называть, но названный должен быть верным."""
-    commands, lines, tables = truth.form(xml)["команды"], bullets(a), truth.tables(a.text)
-    full = {name: {f"{action} (callType: `{kind}`)": action for action, kind in actions if kind} | {action: action for action, _ in actions} for name, actions in commands.items()}
-    lines = [next((known[x] for known in full.values() if x in known), x) for x in lines]
+    поэтому здесь команда верна, если показан хотя бы один и ни одного чужого. Вид обработчика (callType), команду
+    и родителя элемента можно не называть, но названные должны быть верными."""
+    want, lines, tables = truth.form(xml), bullets(a), truth.tables(a.text)
+    spelled = lambda rows: {f"{x} (callType: `{kind}`)": x for x, kind in rows if kind} | {x: x for x, _ in rows}  # noqa: E731
+    full = {name: spelled(actions) for name, actions in want["команды"].items()}
+    lines = [next((known[x] for known in (*full.values(), spelled(want["события"])) if x in known), x) for x in lines]
     shown = {name: [x for x in lines if x in known] for name, known in full.items()}
     return {"форма": form_name(a), "заголовок": "".join(re.findall(r"^\*\*Заголовок:\*\* (.*)$", a.text, re.M)),
             "элементы": [r[:3] if r[1] == "Кнопка" else r for r in truth.columns(tables[0], "Имя", "Тип", "Заголовок", "Путь к данным")],
             "реквизиты": truth.columns(tables[1], "Имя", "Типы", "Основной", "Колонки"), "списки": [r for t in tables[2:] if "Имя реквизита" in t[0] for r in truth.columns(t, "Имя реквизита", "Произвольный запрос", "Основная таблица")],
-            "повтор раздела": [x for x, n in Counter(re.findall(r"^##+ .*$", a.text, re.M)).items() if n > 1], "выбрана другая": [x for x in re.findall(r"выбрана форма `(\w+)`", a.text) if x != form_name(a)],
+            "связи": [(n, r[0], w) for n, rows in want["связи"].items() if n in tables[0][0] for r, w in zip(truth.columns(tables[0], n), rows) if r[0] != w],
+            "повтор раздела": [x for x, n in Counter(re.findall(r"^#+ .*$", a.text, re.M)).items() if n > 1], "выбрана другая": [x for x in re.findall(r"выбрана форма `(\w+)`", a.text) if x != form_name(a)],
             "списков": re.findall(r"^Списков: (\d+)", a.text, re.M), "события": [x for x in lines if not any(x in v for v in shown.values())], "команды": sorted(n for n, v in shown.items() if v and len(v) == len(set(v)))}
 
 

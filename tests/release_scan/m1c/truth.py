@@ -82,14 +82,21 @@ def summary(o: m.Obj) -> dict[str, Any]:
 
 
 def unshown(o: m.Obj, d: dict[str, Any]) -> list[str]:
-    """Части объекта, которых нет в разделах сводки, должны быть названы в предупреждениях: каждая один раз и ни одной лишней."""
-    kids = part(node(o.path + ".xml"))[2]
+    """Части объекта, которых нет в разделах сводки, должны быть названы в предупреждениях: каждая один раз и ни одной лишней.
+    Имя части после её вида можно не называть, но названное должно быть верным. Остальные предупреждения говорят о свойстве
+    со вложенными узлами, и такое свойство должно быть в файле."""
+    root = node(o.path + ".xml")
+    kids = part(root)[2]
     inner = [x for k in kids if tag(k) == "Operation" for x in part(k)[2]]
     shown = {"Attribute", "Dimension", "Resource", "TabularSection", "EnumValue", "Form", "Template", "Command", "Operation", "URLTemplate"}
     # Имя части в самой сводке заменяет предупреждение
-    hidden = {tag(k) for k in kids + inner if tag(k) not in shown and f'"{k.text or part(k)[0]}"' not in json.dumps(d, ensure_ascii=False)}
-    named = [w.split()[-1] for w in d.get("warnings") or []]
-    return [] if sorted(named) == sorted(hidden) else [f"предупреждения: {named} вместо {sorted(hidden)}"]
+    hidden = [(tag(k), n) for k in kids + inner for n in [k.text or part(k)[0]] if tag(k) not in shown and f'"{n}"' not in json.dumps(d, ensure_ascii=False)]
+    kinds, nested = Counter(t for t, _ in hidden), {tag(x) for x in root.iter() if len(x)}
+    named = [re.fullmatch(r".* child node: (\w+)(?:: (\w+))?", w) or w.split()[-1] for w in d.get("warnings") or []]
+    said = Counter((x[1], x[2]) for x in named if isinstance(x, re.Match))
+    wrong = [x for x, n in said.items() if x[1] and n > hidden.count(x) or sum(said[y] for y in said if y[0] == x[0]) > kinds[x[0]]] + [x for x in named if isinstance(x, str) and x not in nested]
+    lost = [x for x in hidden if x not in said and (x[0], None) not in said]
+    return [f"предупреждения: лишние {wrong}, не названы {lost}"] if wrong or lost else []
 
 
 def predefined(e: ET.Element, parent: str = "") -> list[dict]:
@@ -154,27 +161,30 @@ def form(xml: str) -> dict[str, Any]:
     root = {tag(x): x for x in ET.fromstring(xml.encode())}
     title = lambda e: next((c.text or "" for t in e if tag(t) == "Title" for c in t.iter() if tag(c) == "content"), "")  # noqa: E731
     one = lambda e, name: next((x.text or "" for x in e.iter() if tag(x) == name), "")  # noqa: E731
-    out: dict[str, Any] = {"заголовок": title(root.values()), "элементы": [], "реквизиты": [], "списки": []}
+    call = lambda x: x.get("callType", "")  # noqa: E731
+    out: dict[str, Any] = {"заголовок": title(root.values()), "элементы": [], "реквизиты": [], "списки": [], "связи": {"Команда": [], "Родитель": []}}
     events, commands = [], {}
 
-    def walk(e: ET.Element) -> None:
+    def walk(e: ET.Element, parent: str = "") -> None:
         for x in e:
             if tag(x) not in ELEMENTS:
                 continue
             inside = {tag(y): y for y in x}
             row = (x.get("name"), ELEMENTS[tag(x)], title(x), inside["DataPath"].text if "DataPath" in inside else "")
             out["элементы"].append(row[:3] if tag(x) == "Button" else row)  # путь кнопки ждёт отдельная проверка
-            events.extend(f"**{x.get('name')}** (`{y.get('name')}`) → {y.text}()" for y in inside.get("Events", []))
-            walk(inside.get("ChildItems", []))
+            out["связи"]["Команда"].append(inside["CommandName"].text if "CommandName" in inside else "")
+            out["связи"]["Родитель"].append(parent)
+            events.extend((f"**{x.get('name')}** (`{y.get('name')}`) → {y.text}()", call(y)) for y in inside.get("Events", []))
+            walk(inside.get("ChildItems", []), x.get("name"))
     walk(root["ChildItems"])
     for x in root.get("Commands", []):
-        commands[x.get("name")] = [(f"**{x.get('name')}** → {y.text}", y.get("callType", "")) for y in x if tag(y) == "Action"]
+        commands[x.get("name")] = [(f"**{x.get('name')}** → {y.text}", call(y)) for y in x if tag(y) == "Action"]
     for x in root["Attributes"]:
         kinds = next(types(y) for y in x if tag(y) == "Type")
         out["реквизиты"].append((x.get("name"), ", ".join(kinds), "да" if one(x, "MainAttribute") == "true" else "нет", ", ".join(y.get("name") for y in x.iter() if tag(y) == "Column")))
         if "cfg:DynamicList" in kinds:
             out["списки"].append((f"`{x.get('name')}`", "да" if one(x, "ManualQuery") == "true" else "нет", f"`{one(x, 'MainTable')}`"))
-    return {**out, "события": events + [f"**{y.get('name')}** → {y.text}()" for y in root.get("Events", [])], "команды": commands}
+    return {**out, "события": events + [(f"**{y.get('name')}** → {y.text}()", call(y)) for y in root.get("Events", [])], "команды": commands}
 
 
 def main_form(o: m.Obj) -> str:

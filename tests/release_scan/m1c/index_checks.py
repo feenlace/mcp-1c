@@ -297,11 +297,11 @@ def startup_edit(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
     query = {"query": "ОкруглитьСумму", "mode": "exact"}
 
     def wait(sv: Any, limit: float, want: int = 0) -> tuple[bool, float, dict]:
-        """Ждёт, пока поиск найдёт столько же строк, сколько без правок."""
+        """Ждёт, пока поиск найдёт столько же строк, сколько без правок. Два одинаковых отказа совпадением не считаются."""
         t = time.monotonic()
         while (n := found(r := sv.call("search_code", query))) < max(want, 1) and time.monotonic() - t < limit:
             time.sleep(0.2)
-        return n == want, time.monotonic() - t, r
+        return n == want > 0, time.monotonic() - t, r
     with lab.server(binary, args(dump=root), ws / "edit" / "calm") as sv:
         _, calm, r = wait(sv, 30)  # сколько первая сборка длится на этой машине без правок
     with lab.server(binary, args(dump=root), ws / "edit" / "cache") as sv:

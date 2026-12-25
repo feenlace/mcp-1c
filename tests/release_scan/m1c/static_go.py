@@ -160,8 +160,8 @@ def contract(go: Go, lab: Lab) -> None:
     ours, theirs = set(re.findall(r'"/([a-z-]+)[/"]', "\n".join(re.findall(r'(?:Get|Post)\(ctx, "[^"]+"|Sprintf\("/[^"]+"|endpoint := "[^"]+"', server)))), {t.strip("/").split("/")[0] for t, _, _ in routes}
     add("contract.routes", "У каждого запроса сервера есть обработчик в расширении", ours <= theirs, sev="crit", cause="contract", at="extension/src/HTTPServices/MCPService.xml:1", expected=", ".join(sorted(theirs)), actual="нет обработчика: " + ", ".join(sorted(ours - theirs)))
     conv = fn.get("ПреобразоватьЗначениеПараметра", {"body": "", "line": 1})
-    add("contract.query.date_array", "Даты внутри массива параметров становятся датами", 'Тип("Массив")' in conv["body"], tool="execute_query", param="parameters", table="1С: query", sev="major", cause="query-date-array", at=f"{EXT}:{conv['line']}",
-        expected="ПреобразоватьЗначениеПараметра обходит массив: описание параметра предлагает передавать списки для В (&Список)", actual="массив возвращается как есть, даты в нём остаются строками, и условие В (&Даты) не находит ничего")
+    add("contract.query.date_array", "Даты внутри массива параметров становятся датами", 'Тип("Массив")' in conv["body"] or "date_array" in module and "date_array" in server, tool="execute_query", param="parameters", table="1С: query", sev="major", cause="query-date-array", at=f"{EXT}:{conv['line']}",
+        expected="ПреобразоватьЗначениеПараметра обходит массив или сервер и модуль знают date_array: описание параметра предлагает передавать списки для В (&Список)", actual="массив возвращается как есть, даты в нём остаются строками, и условие В (&Даты) не находит ничего")
     m = re.search(r"Версия расширения: ([\d.]+)", module)
     want = re.search(r'ExpectedExtensionVersion\s*=\s*"([\d.]+)"', read(root / "internal/config/config.go") + "".join(read(p) for p in (root / "internal/config").glob("*.go")))
     conf = re.search(r"<Version>([\d.]+)</Version>", read(root / "extension/src/Configuration.xml"))

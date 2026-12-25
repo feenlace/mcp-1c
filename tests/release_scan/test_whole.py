@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import re
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterator
+from unittest import mock
 
-from m1c import model as m, sweep, truth, whole
+from m1c import index_checks, model as m, sweep, truth, whole
 from m1c.lab import Answer, Lab
 
 
@@ -65,8 +69,22 @@ class Whole(unittest.TestCase):
         both = ["unsupported child node: AccountingFlag", "unsupported child node: ExtDimensionAccountingFlag"]
         self.assertEqual(truth.unshown(o, {"warnings": both}), [])
         self.assertEqual(truth.unshown(o, {"accounting_flags": ["Количественный"], "warnings": both[1:]}), [])
-        for bad in ([], both[:1], both + both[:1], [*both, "unsupported child node: Attribute"]):
+        named = [both[0] + ": Количественный", both[1] + ": Суммовой"]
+        for good in (named, [named[0], both[1]], [*both, "unsupported complex property: Synonym"]):
+            self.assertEqual(truth.unshown(o, {"warnings": good}), [], good)
+        for bad in ([], both[:1], both + both[:1], named + both[:1], named + named[:1], [both[0] + ": Суммовой", both[1]], [*both, "unsupported child node: Attribute"], [*both, "unsupported complex property: Code"]):
             self.assertTrue(truth.unshown(o, {"warnings": bad}), bad)
+
+    def test_search_during_the_first_build(self) -> None:
+        """Правка во время первой сборки: поиск, который не работает и без правок, исправным не считается."""
+        good, empty = ({"kind": "ok", "text": f"с совпадениями: {n}"} for n in (602, 0))
+        refusal = {"kind": "refusal", "text": "индекс не построен"}
+        for calm, edited, want in ((good, good, "pass"), (good, empty, "fail"), (good, refusal, "fail"), (empty, empty, "fail"), (refusal, refusal, "fail")):
+            lab, clock = Lab(None, []), iter(range(10_000))
+            lab.server = lambda b, a, cache: contextlib.nullcontext(SimpleNamespace(call=lambda tool, q: calm if cache.name == "calm" else edited if tool == "search_code" else good))
+            with mock.patch.object(index_checks, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda s: None)), tempfile.TemporaryDirectory() as tmp:
+                index_checks.startup_edit(lab, Path("нет"), lambda **kw: [], Path(tmp))
+            self.assertEqual(lab.checks[-1]["status"], want, (calm["text"], edited["text"]))
 
     def test_tables(self) -> None:
         text = "| А | Б |\n|---|---|\n| 1 | x\\|y |\n\nтекст\n\n| В |\n|:-:|\n| 2 |\n"

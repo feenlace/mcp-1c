@@ -563,8 +563,9 @@ class Subsystems(unittest.TestCase):
 
         def real(xml: str, name: str, last_action: bool, kinds: bool = False) -> str:
             f = truth.form(xml)
-            rows = [r if len(r) == 4 else (*r, "") for r in f["элементы"]]
-            return "\n".join([f"# Форма: {name}", f"**Заголовок:** {f['заголовок']}", "", *table(("Имя", "Тип", "Заголовок", "Путь к данным"), rows), *(f"- {x}" for x in f["события"]),
+            more = tuple(f["связи"]) if kinds else ()  # столбцы, которых нет у прежних выпусков
+            rows = [(*r, *("",) * (4 - len(r)), *(f["связи"][n][i] for n in more)) for i, r in enumerate(f["элементы"])]
+            return "\n".join([f"# Форма: {name}", f"**Заголовок:** {f['заголовок']}", "", *table(("Имя", "Тип", "Заголовок", "Путь к данным", *more), rows), *(f"- {x}" + f" (callType: `{kind}`)" * bool(kinds and kind) for x, kind in f["события"]),
                               *(f"- {x}" + f" (callType: `{kind}`)" * bool(kinds and kind) for v in f["команды"].values() for x, kind in (v[-1:] if last_action else v)), "", *table(("Имя", "Типы", "Основной", "Колонки"), f["реквизиты"]),
                               *([f"Списков: {len(f['списки'])}. Текст", "", *table(("Имя реквизита", "Произвольный запрос", "Основная таблица"), f["списки"])] if f["списки"] else [])])
 
@@ -577,15 +578,19 @@ class Subsystems(unittest.TestCase):
 
             self.assertEqual(gaps(), [], name)
             self.assertEqual(gaps(last=True), [], "один обработчик команды ждёт отдельная проверка")
-            self.assertEqual(gaps(kinds=True), [], "вид обработчика назван")
+            self.assertEqual(gaps(kinds=True), [], "вид обработчика, команда и родитель названы")
+            self.assertTrue(gaps(lambda t: t + f"\n# Форма: {name}"), "имя формы повторено")
             row, mark = r"^(\| (?!Имя)\S.*\|)$", r"^(- .*)$"
             for what, rx, new in (("каждая строка таблицы дважды", row, r"\1\n\1"), ("строки пропали", row + r"\n", ""), ("чужая строка", row, "| Нет | Нет | Нет | Нет |"), ("лишняя строка", row, r"\1\n| Нет | Нет | Нет | Нет |"),
                                   ("каждый обработчик дважды", mark, r"\1\n\1"), ("обработчики пропали", mark + r"\n", ""), ("чужой обработчик", mark, "- **OnOpen** → Нет()"), ("другая форма", r"^# Форма: .*$", "# Форма: Нет"),
                                   ("другой заголовок", r"^(\*\*Заголовок:\*\*) .*$", r"\1 Нет")):
                 self.assertTrue(gaps(lambda t: re.sub(rx, new, t, flags=re.M)), f"{name}: {what}")
+            if "Form.Command." in real(xml, name, False, True):
+                for rx in (r"Form\.Command\.\w+", r"(?<=\| )ГруппаШапка(?= \|$)", r"(?<=\| )(?= \|$)"):
+                    self.assertTrue(gaps(lambda t: re.sub(rx, "Нет", t, count=1, flags=re.M), kinds=True), f"{name}: {rx}")
             if "Списков: 1" in real(xml, name, False):
                 self.assertTrue(gaps(lambda t: t.replace("Списков: 1", "Списков: 2")), name)
-        for old, new in (("`Before`", "`After`"), ("`After`", "``"), ("- **др_Печать** → др_ПечатьПосле (callType: `After`)", "- **др_Печать** → др_ПечатьПеред"),
+        for old, new in (("`Before`", "`After`"), ("ПриОткрытииПеред() (callType: `Before`)", "ПриОткрытииПеред() (callType: `After`)"), ("`After`", "``"), ("- **др_Печать** → др_ПечатьПосле (callType: `After`)", "- **др_Печать** → др_ПечатьПеред"),
                          ("- **др_Печать** → др_ПечатьПеред", "- **др_Нет** → др_ПечатьПеред"), ("др_ПечатьПеред (", "др_Печать (")):
             self.assertIn(old, real(xml, name, False, True))
             self.assertTrue(gaps(lambda t: t.replace(old, new), kinds=True), f"{old} - {new}")
