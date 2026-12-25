@@ -1006,7 +1006,14 @@ func (idx *Index) attachReadOnlyShards(genDir string, held *readerRegistration) 
 	return nil
 }
 
-func openGenerationShards(genDir string) ([]bleve.Index, error) {
+func openGenerationShards(genDir string) (shards []bleve.Index, err error) {
+	// Bleve can panic on a damaged segment. The remedy is the same as for any
+	// other generation that does not open, and a reload has no recover of its own.
+	defer func() {
+		if recover() != nil {
+			shards, err = nil, generationAttachmentError(genDir, errors.New("internal error while opening the index"))
+		}
+	}()
 	shardDirs, err := canonicalCacheShardDirs(genDir)
 	if err != nil {
 		return nil, generationAttachmentError(genDir, fmt.Errorf("listing generation shards: %w", err))
@@ -1016,7 +1023,7 @@ func openGenerationShards(genDir string) ([]bleve.Index, error) {
 	if len(shardDirs) == 0 && !generationReadyDir(genDir) {
 		return nil, generationAttachmentError(genDir, fmt.Errorf("no shards and no %s sentinel", readySentinelName))
 	}
-	shards, err := openCachedShards(shardDirs, true, defaultBoltTimeout)
+	shards, err = openCachedShards(shardDirs, true, defaultBoltTimeout)
 	if err != nil {
 		return nil, generationAttachmentError(genDir, fmt.Errorf("opening read-only generation shards: %w", err))
 	}
