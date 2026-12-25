@@ -63,6 +63,33 @@ func TestFormRemedy_AppearsOnlyOnAFormNotFound(t *testing.T) {
 	}
 }
 
+// TestFormRemedy_ObjectWithoutForms: the same status also answers for an object the
+// handler did find, and advice to check its name is false there.
+func TestFormRemedy_ObjectWithoutForms(t *testing.T) {
+	for _, tc := range []struct{ module, detail string }{
+		{"../extension/src/HTTPServices/MCPService/Ext/Module.bsl", "Form not found"},
+		{"../epf/source/MCPConnector/Forms/Main/Ext/Form/Module.bsl",
+			"Form not found; configure --dump for forms available only in the source export"},
+	} {
+		source, err := os.ReadFile(filepath.FromSlash(tc.module))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(source), `ОтветОшибка(404, "`+tc.detail+`")`) {
+			t.Errorf("%s no longer answers 404 with %q", tc.module, tc.detail)
+		}
+		se := formStatusError(404)
+		se.Detail = tc.detail
+		body := renderFailure(headingForm, se)
+		if strings.Contains(body, remedyFormNotFoundMarker()) {
+			t.Errorf("%q is explained as a missing object:\n%s", tc.detail, body)
+		}
+		if !strings.Contains(body, "своих форм у него в базе нет") {
+			t.Errorf("%q is not explained as an object without forms:\n%s", tc.detail, body)
+		}
+	}
+}
+
 // TestFormRemedy_NamesNoToolRegisteredInThisEdition is a guard on the text, and
 // the reason is not style.
 //
@@ -74,7 +101,7 @@ func TestFormRemedy_AppearsOnlyOnAFormNotFound(t *testing.T) {
 // all, and this is where that is enforced, in the repository the sentence is
 // written in.
 func TestFormRemedy_NamesNoToolRegisteredInThisEdition(t *testing.T) {
-	remedy := remedyFormNotFound
+	remedy := remedyFormNotFound + remedyObjectWithoutForms
 
 	names := make([]string, 0, len(shippedToolDefs()))
 	for _, tool := range shippedToolDefs() {
@@ -132,9 +159,10 @@ func TestFormRemedy_CarriesNoDash(t *testing.T) {
 	// its wording lives in format strings that no constant names, and a scan
 	// over constants alone would be blind to exactly those.
 	texts := map[string]string{
-		"remedyFormNotFound": remedyFormNotFound,
-		"lineDumpLegReason":  lineDumpLegReason,
-		"tool description":   FormStructureTool().Description,
+		"remedyFormNotFound":       remedyFormNotFound,
+		"remedyObjectWithoutForms": remedyObjectWithoutForms,
+		"lineDumpLegReason":        lineDumpLegReason,
+		"tool description":         FormStructureTool().Description,
 		"rendered dynamic list section": formatFormStructure(
 			&onec.FormStructure{Name: "Ф"},
 			[]dump.FormDynamicList{

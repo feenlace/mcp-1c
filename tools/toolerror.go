@@ -557,7 +557,7 @@ const remedyFormDumpOnlyNoDump = "Сервер запущен без флага 
 const lineFormDumpOnlyReason = "Причина `%s`: %s"
 
 // formNotFoundStatus is the status the extension answers when it cannot resolve
-// the object a form was asked for.
+// the object a form was asked for, and when that object has no form.
 //
 // It is 404 for a whole CLASS of metadata and not only for a misspelt name, and
 // that class is what remedyFormNotFound exists to name.
@@ -598,6 +598,21 @@ const remedyFormNotFound = "Так отвечает расширение, ког
 	"файла, минуя расширение: укажите вид объекта как ОбщаяФорма или CommonForm, а именем " +
 	"объекта имя самой формы. Состав элементов, команды, обработчики и сводка динамических " +
 	"списков берутся оттуда же.\n"
+
+// formMissingDetail opens the refusal both handlers build for an object they did
+// find; the external data processor continues it with a sentence of its own.
+const formMissingDetail = "Form not found"
+
+// remedyObjectWithoutForms is what formMissingDetail gets instead of
+// remedyFormNotFound: the object is there, so its name and kind are not the cause.
+// IT NAMES NO TOOL, for the reason given on remedyFormNotFound.
+//
+// Customer-facing RU: no тире.
+const remedyObjectWithoutForms = "Объект найден, но своих форм у него в базе нет. Имя и вид объекта " +
+	"исправлять не нужно.\n\n" +
+	"Если форма у объекта должна быть, проверьте, что подключена нужная база и что изменения " +
+	"конфигурации в ней применены. Форму, которая есть только в выгрузке конфигурации, сервер " +
+	"читает при запуске с флагом `--dump`.\n"
 
 // remedyDenialEnvelope ASSERTS NO CAUSE, and that is the whole of its design.
 //
@@ -1169,14 +1184,17 @@ func renderStatusError(p *paragraphs, heading string, se *onec.StatusError) {
 			p.add(remedyQueryRejected)
 		}
 	}
-	// Keyed on the heading AND the status, like the event-log branch above and
-	// unlike it in one respect: this endpoint answers 404 for exactly one cause,
-	// an object it could not resolve, so the status alone identifies it and no
-	// second test on the detail is needed. Extension envelope only: a foreign 404
-	// has no established author, and asserting a cause for it is the defect
-	// remedyForeignBody was rewritten to stop committing.
+	// Keyed on the heading AND the status, like the event-log branch above. This
+	// endpoint answers 404 for two causes, an object it could not resolve and an
+	// object without forms, and the detail tells them apart. Extension envelope
+	// only: a foreign 404 has no established author, and asserting a cause for it is
+	// the defect remedyForeignBody was rewritten to stop committing.
 	if heading == headingForm && se.StatusCode == formNotFoundStatus {
-		p.add(remedyFormNotFound)
+		if strings.HasPrefix(se.Detail, formMissingDetail) {
+			p.add(remedyObjectWithoutForms)
+		} else {
+			p.add(remedyFormNotFound)
+		}
 	}
 }
 
