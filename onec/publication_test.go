@@ -81,6 +81,39 @@ func TestPublicationRedirects(t *testing.T) {
 	}
 }
 
+// TestObjectNotFoundMark: a direct client and a profile client mark the same answers, and
+// the profile client reports nothing else about the body.
+func TestObjectNotFoundMark(t *testing.T) {
+	const notFound = `{"error":"Object not found"}`
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{404, notFound, true},
+		{404, `{"error":"Form not found"}`, false},
+		{404, `{"error":"Route not found"}`, false},
+		{404, `{"error":{"message":"Object not found"}}`, false},
+		{404, `<h1>Object not found</h1>`, false},
+		{404, "", false},
+		{401, notFound, false},
+		{503, notFound, false},
+	} {
+		srv := statusServer(t, tc.status, "application/json", tc.body)
+		for _, opts := range [][]Option{nil, {WithPublicationScope()}} {
+			const endpoint = "/object/Subsystem/Sales"
+			err := NewClient(srv.URL, "", "", opts...).Get(context.Background(), endpoint, new(ObjectStructure))
+			var refusal *StatusError
+			if !errors.As(err, &refusal) || refusal.ObjectNotFound != tc.want {
+				t.Fatalf("%d %s, profile=%t: got %#v, want ObjectNotFound=%t", tc.status, tc.body, opts != nil, err, tc.want)
+			}
+			if opts != nil && *refusal != (StatusError{StatusCode: tc.status, Endpoint: endpoint, Base: DisplayBase(srv.URL), ObjectNotFound: tc.want}) {
+				t.Errorf("a profile error describes the body: %#v", refusal)
+			}
+		}
+	}
+}
+
 func TestPublicationURLPreservesEscapesWithUnicode(t *testing.T) {
 	parsed, err := PublicationURL("http://example.test:8080/Регион/%40архив/")
 	if err != nil {

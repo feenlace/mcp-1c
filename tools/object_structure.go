@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"sort"
 	"strings"
 
 	"github.com/feenlace/mcp-1c/dump"
+	"github.com/feenlace/mcp-1c/epf"
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -140,8 +140,13 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		for _, name := range names {
 			endpoint := fmt.Sprintf("/object/%s/%s", objectType, url.PathEscape(name))
 			err = client.Get(ctx, endpoint, &obj)
+			if refused != nil && errors.Is(err, epf.ErrCapabilityUnavailable) {
+				// The EPF route does not accept this longer name, 1C was not asked.
+				err = refused
+				continue
+			}
 			var status *onec.StatusError
-			if !errors.As(err, &status) || status.StatusCode != http.StatusNotFound || status.BodyKind != onec.BodyKindExtension {
+			if !errors.As(err, &status) || !status.ObjectNotFound {
 				break
 			}
 			if refused == nil {

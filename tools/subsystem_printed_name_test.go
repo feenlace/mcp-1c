@@ -1,12 +1,18 @@
 package tools
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/feenlace/mcp-1c/epf"
 	"github.com/feenlace/mcp-1c/onec"
 )
 
@@ -124,4 +130,161 @@ func TestSubsystemNamedLikeTheKind(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSubsystemNameRetryNeedsObjectNotFound: another reading of a subsystem name is
+// asked only after 1C itself has not found the object, whatever the connection, and any
+// other failure of either request reaches the user. A profile never shows the error body.
+func TestSubsystemNameRetryNeedsObjectNotFound(t *testing.T) {
+	type reply struct {
+		status int // 0 is a lost connection
+		body   string
+	}
+	const noAnswer = "Ответ от 1С не получен"
+	const root, nested = "Подсистема.Розница", "Подсистема.Подсистема.Подсистема.Розница"
+	notFound := reply{404, `{"error":"Object not found"}`}
+	found := reply{200, `{"name":"Розница","content":["Справочник.Товары"]}`}
+	connections := map[string]func(*testing.T, func(string) (int, string)) *onec.Client{
+		"base": func(t *testing.T, answer func(string) (int, string)) *onec.Client {
+			return onec.NewClient(subsystemServer(t, answer), "", "")
+		},
+		"profile": func(t *testing.T, answer func(string) (int, string)) *onec.Client {
+			return onec.NewClient(subsystemServer(t, answer), "reader", "synthetic", onec.WithPublicationScope())
+		},
+		"EPF": subsystemEPF,
+	}
+	for _, tt := range []struct {
+		name, ask string
+		replies   []reply
+		asked     []string
+		want      string
+	}{
+		{"found by the second request", root, []reply{notFound, found}, []string{root, nested}, "Справочник.Товары"},
+		{"not found in any reading", "Подсистема.Продажи.Подсистема.Розница", []reply{notFound, notFound, notFound, found}, []string{
+			"Подсистема.Продажи.Подсистема.Розница",
+			"Подсистема.Продажи.Подсистема.Подсистема.Подсистема.Розница",
+			"Подсистема.Подсистема.Подсистема.Продажи.Подсистема.Подсистема.Подсистема.Розница",
+		}, "HTTP 404"},
+		{"another 404", root, []reply{{404, `{"error":"Route not found"}`}, found}, []string{root}, "HTTP 404"},
+		{"404 of a gateway", root, []reply{{404, `{"error":{"message":"Object not found"}}`}, found}, []string{root}, "HTTP 404"},
+		{"401", root, []reply{{401, notFound.body}, found}, []string{root}, "HTTP 401"},
+		{"503", root, []reply{{503, notFound.body}, found}, []string{root}, "HTTP 503"},
+		{"503 to the second request", root, []reply{notFound, {503, `{"error":"Route not found"}`}}, []string{root, nested}, "HTTP 503"},
+		{"no answer to the second request", root, []reply{notFound, {}}, []string{root, nested}, noAnswer},
+	} {
+		for connection, connect := range connections {
+			t.Run(tt.name+"/"+connection, func(t *testing.T) {
+				var mu sync.Mutex
+				var asked []string
+				client := connect(t, func(name string) (int, string) {
+					mu.Lock()
+					defer mu.Unlock()
+					asked = append(asked, name)
+					r := tt.replies[len(asked)-1]
+					return r.status, r.body
+				})
+				got, err := runHandlerText(t, NewObjectStructureHandler(client), "get_object_structure", map[string]any{"object_type": "Subsystem", "object_name": tt.ask})
+				if err != nil {
+					got = err.Error()
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if !slices.Equal(asked, tt.asked) {
+					t.Errorf("asked %q, want %q", asked, tt.asked)
+				}
+				want := tt.want
+				if connection == "profile" && want == noAnswer {
+					want = "Подключение к публикации 1С не удалось"
+				}
+				if !strings.Contains(got, want) {
+					t.Errorf("no %q in the answer:\n%s", want, got)
+				}
+				if connection == "profile" && strings.Contains(got, " not found") {
+					t.Errorf("the error body is shown:\n%s", got)
+				}
+			})
+		}
+	}
+}
+
+// TestSubsystemReadingTooLongForEPF: a reading the EPF route does not accept is not a
+// failed request, so the answer 1C has already given stays.
+func TestSubsystemReadingTooLongForEPF(t *testing.T) {
+	var names []string
+	for i := range 7 {
+		names = append(names, fmt.Sprintf("Раздел%d%s", i+1, strings.Repeat("я", 49)))
+	}
+	path := "Подсистема." + strings.Join(names, ".Подсистема.")
+	var asked []string
+	client := subsystemEPF(t, func(name string) (int, string) {
+		asked = append(asked, name)
+		return 404, `{"error":"Object not found"}`
+	})
+	_, err := runHandlerText(t, NewObjectStructureHandler(client), "get_object_structure", map[string]any{"object_type": "Subsystem", "object_name": path})
+	if err == nil || !strings.Contains(err.Error(), "Object not found") {
+		t.Errorf("the refusal of 1C is lost: %v", err)
+	}
+	if !slices.Equal(asked, []string{path}) {
+		t.Errorf("asked %q, want only the name given", asked)
+	}
+}
+
+// subsystemServer publishes answer as the subsystems of a base. Status 0 drops the connection.
+func subsystemServer(t *testing.T, answer func(name string) (status int, body string)) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		status, body := answer(strings.TrimPrefix(r.URL.Path, "/object/Subsystem/"))
+		if status == 0 {
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// subsystemEPF is subsystemServer for a client connected through EPF.
+func subsystemEPF(t *testing.T, answer func(name string) (status int, body string)) *onec.Client {
+	token := strings.Repeat("0", 64)
+	bridge, err := epf.New(token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bridge.Close)
+	send := func(path, bearer, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "http://127.0.0.1:9000"+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		w := httptest.NewRecorder()
+		bridge.Handler("127.0.0.1:9000").ServeHTTP(w, r)
+		return w
+	}
+	var paired struct {
+		Session string `json:"session"`
+	}
+	if w := send("/pair", token, `{"protocol":1,"identity":"synthetic"}`); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &paired) != nil {
+		t.Fatalf("pair: %d", w.Code)
+	}
+	go func() {
+		for {
+			w := send("/poll", paired.Session, `{"identity":"synthetic"}`)
+			if w.Code == 204 {
+				time.Sleep(time.Millisecond)
+				continue
+			}
+			var task epf.Task
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &task) != nil {
+				return // the bridge is closed
+			}
+			status, body := answer(task.ObjectName)
+			if status == 0 {
+				bridge.Close()
+				return
+			}
+			send("/result/"+task.ID, paired.Session, fmt.Sprintf(`{"identity":"synthetic","status":%d,"body":%s}`, status, body))
+		}
+	}()
+	client := onec.NewClient("epf://local", "", "", onec.WithBaseSource(onec.BaseEPF))
+	client.HTTPClient.Transport = bridge
+	return client
 }

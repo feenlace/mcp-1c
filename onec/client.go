@@ -344,10 +344,11 @@ func (c *Client) do(req *http.Request, endpoint string, result any) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		refusal := c.statusError(resp, endpoint)
 		if c.publicationRoot != nil {
-			return &StatusError{StatusCode: resp.StatusCode, Endpoint: endpoint, Base: c.displayBase}
+			return &StatusError{StatusCode: resp.StatusCode, Endpoint: endpoint, Base: c.displayBase, ObjectNotFound: refusal.ObjectNotFound}
 		}
-		return c.statusError(resp, endpoint)
+		return refusal
 	}
 
 	// Лимит размера ответа защищает от OOM на неожиданно больших ответах.
@@ -404,6 +405,7 @@ func (c *Client) statusError(resp *http.Response, endpoint string) *StatusError 
 	}
 	if detail, kind, ok := extensionEnvelopeDetail(raw); ok {
 		e.BodyKind, e.Detail = kind, detail
+		e.ObjectNotFound = resp.StatusCode == http.StatusNotFound && kind == BodyKindExtension && detail == objectNotFoundDetail
 	}
 	return e
 }

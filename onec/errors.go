@@ -137,7 +137,13 @@ type StatusError struct {
 	BodyBytes int
 	// Truncated — тело оказалось длиннее потолка чтения maxErrorBodyBytes.
 	Truncated bool
+	// ObjectNotFound marks the 404 the extension and the EPF give for an unknown
+	// object name. It is the only fact about the body that a client with
+	// WithPublicationScope reports.
+	ObjectNotFound bool
 }
+
+const objectNotFoundDetail = "Object not found"
 
 // IsRedirectStatus сообщает, пошёл ли бы по такому коду net/http. Набор взят у
 // redirectBehavior (/usr/local/go/src/net/http/client.go), а не у диапазона 3xx,
