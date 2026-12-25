@@ -277,7 +277,9 @@ func TestSearchMethodsDecomposedTerms(t *testing.T) {
 			t.Errorf("terms %+q: found %q (full %d)", raw, got, r.Full)
 		}
 	}
-	if _, err := PrepareMethodTerms([]string{districtNFC, districtNFD}); err == nil {
-		t.Error("two spellings of one word were counted as two terms")
+	for _, pair := range [][]string{{districtNFC, districtNFD}, {volumeNFC, volumeNFD}} {
+		if _, err := PrepareMethodTerms(pair); err == nil || !strings.Contains(err.Error(), "й и ё") {
+			t.Errorf("expected an explanation for duplicate spellings %q, got %v", pair, err)
+		}
 	}
 }
