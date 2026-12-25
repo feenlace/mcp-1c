@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -129,13 +130,26 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		if err != nil {
 			return nil, err
 		}
+		names := []string{objectName}
 		if objectType == "Subsystem" {
 			// The service compares a path with ПолноеИмя().
-			objectName = dump.SubsystemFullName(objectName)
+			names = dump.SubsystemFullNames(objectName)
 		}
-		endpoint := fmt.Sprintf("/object/%s/%s", objectType, url.PathEscape(objectName))
 		var obj onec.ObjectStructure
-		if err := client.Get(ctx, endpoint, &obj); err != nil {
+		var refused error
+		for _, name := range names {
+			endpoint := fmt.Sprintf("/object/%s/%s", objectType, url.PathEscape(name))
+			err = client.Get(ctx, endpoint, &obj)
+			var status *onec.StatusError
+			if !errors.As(err, &status) || status.StatusCode != http.StatusNotFound || status.BodyKind != onec.BodyKindExtension {
+				break
+			}
+			if refused == nil {
+				refused = err
+			}
+			err = refused // the refusal of the likeliest reading
+		}
+		if err != nil {
 			return nil, fmt.Errorf("fetching object structure from 1C: %w", err)
 		}
 

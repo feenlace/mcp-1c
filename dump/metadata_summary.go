@@ -931,8 +931,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	short := summaryIdentifier(sel.Name)
 	walk(subs, short)
 	if len(matches) == 0 && !short {
-		full := SubsystemFullName(sel.Name)
-		same = func(s Subsystem) bool { return SubsystemFullName(s.Path) == full }
+		same = func(s Subsystem) bool { return SubsystemPathIs(s.Path, sel.Name) }
 		walk(subs, short)
 	}
 	if len(matches) == 0 {
