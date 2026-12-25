@@ -3,6 +3,8 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,6 +65,109 @@ func TestFormRemedy_AppearsOnlyOnAFormNotFound(t *testing.T) {
 	}
 }
 
+// checkNoFormChosen: the handler says neither that the object is missing nor that it has
+// no forms, so the answer may name the second one only as something that happens.
+func checkNoFormChosen(t *testing.T, body string) {
+	t.Helper()
+	const happens = "1С не смогла выбрать форму объекта. Такое бывает, если у объекта нет собственных форм."
+	if !strings.Contains(body, happens) {
+		t.Errorf("the answer does not say that no form was chosen:\n%s", body)
+	}
+	rest := strings.ReplaceAll(body, happens, "")
+	for _, wrong := range []string{remedyFormNotFoundMarker(), "Объект найден", "исправлять не нужно", "Проверьте имя объекта", "форм у него", "форм этого объекта", "собственных форм", "формы этого объекта в выгрузке нет"} {
+		if strings.Contains(rest, wrong) {
+			t.Errorf("the answer claims %q:\n%s", wrong, body)
+		}
+	}
+}
+
+// TestFormRemedy_FormNotChosen: the same status also answers when the handler could not
+// choose a form, and advice to check the name of the object is false there.
+func TestFormRemedy_FormNotChosen(t *testing.T) {
+	for _, tc := range []struct{ module, detail string }{
+		{"../extension/src/HTTPServices/MCPService/Ext/Module.bsl", "Form not found"},
+		{"../epf/source/MCPConnector/Forms/Main/Ext/Form/Module.bsl",
+			"Form not found; configure --dump for forms available only in the source export"},
+	} {
+		source, err := os.ReadFile(filepath.FromSlash(tc.module))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(source), `ОтветОшибка(404, "`+tc.detail+`")`) {
+			t.Errorf("%s no longer answers 404 with %q", tc.module, tc.detail)
+		}
+		se := formStatusError(404)
+		se.Detail = tc.detail
+		body := renderFailure(headingForm, se)
+		checkNoFormChosen(t, body)
+	}
+}
+
+// TestNewFormStructureHandler_FormNotChosenAnywhere: with a dump the answer has two
+// parts, and neither may advise to check the name or to start with `--dump`. A dump that
+// lost Form.xml still describes the form, so the answer names the file and not the form.
+func TestNewFormStructureHandler_FormNotChosenAnywhere(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"Form not found"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	incomplete := t.TempDir()
+	for name, content := range map[string]string{
+		"Catalogs/Валюты.xml":                "<MetaDataObject><Catalog><ChildObjects><Form>ЯСписок</Form></ChildObjects></Catalog></MetaDataObject>",
+		"Catalogs/Валюты/Forms/ЯСписок.xml":  "<MetaDataObject><Form><Properties><Name>ЯСписок</Name></Properties></Form></MetaDataObject>",
+		"Catalogs/Валюты/Forms/ЯСписок/note": "",
+	} {
+		path := filepath.Join(incomplete, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, dumpDir := range map[string]string{"no forms in the dump": t.TempDir(), "Form.xml is missing": incomplete} {
+		t.Run(name, func(t *testing.T) {
+			result, err := callFormHandler(t, srv.URL, dumpDir, "Catalog", "Валюты", "")
+			text := failureText(t, result, err)
+			checkNoFormChosen(t, text)
+			for _, want := range []string{"В выгрузке не найден файл Form.xml для формы этого объекта", "`not_found`", "проверьте полноту выгрузки"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("the answer does not say %q:\n%s", want, text)
+				}
+			}
+			if strings.Contains(text, "при запуске с флагом `--dump`") {
+				t.Errorf("the answer advises the dump the server already has:\n%s", text)
+			}
+		})
+	}
+
+	// A dump that lost Form.xml may still describe the form, so no answer says it has none.
+	if text := dumpLegReasonText[dumpReasonNotFound]; !strings.Contains(text, "не найден файл Form.xml") {
+		t.Errorf("the reason does not name the missing file: %s", text)
+	}
+
+	// Every other combination keeps the text of its reason.
+	missing := formStatusError(404)
+	missing.Detail = formMissingDetail
+	for reason, reasonText := range dumpLegReasonText {
+		for _, se := range []*onec.StatusError{missing, formStatusError(404)} {
+			if se == missing && reason == dumpReasonNotFound {
+				continue
+			}
+			body := renderFailure(headingForm, withDumpLegReason(se, reason))
+			if !strings.Contains(body, fmt.Sprintf(lineDumpLegReason, reason.code(), reasonText)) {
+				t.Errorf("%q with %s lost the text of the reason:\n%s", se.Detail, reason.code(), body)
+			}
+			if se == missing && strings.Contains(body, "при запуске с флагом `--dump`") {
+				t.Errorf("%s: the answer advises the dump the server already has:\n%s", reason.code(), body)
+			}
+		}
+	}
+}
+
 // TestFormRemedy_NamesNoToolRegisteredInThisEdition is a guard on the text, and
 // the reason is not style.
 //
@@ -74,7 +179,7 @@ func TestFormRemedy_AppearsOnlyOnAFormNotFound(t *testing.T) {
 // all, and this is where that is enforced, in the repository the sentence is
 // written in.
 func TestFormRemedy_NamesNoToolRegisteredInThisEdition(t *testing.T) {
-	remedy := remedyFormNotFound
+	remedy := remedyFormNotFound + remedyFormNotChosen + remedyFormOnlyInDump + lineNoFormFileInDump
 
 	names := make([]string, 0, len(shippedToolDefs()))
 	for _, tool := range shippedToolDefs() {
@@ -132,9 +237,12 @@ func TestFormRemedy_CarriesNoDash(t *testing.T) {
 	// its wording lives in format strings that no constant names, and a scan
 	// over constants alone would be blind to exactly those.
 	texts := map[string]string{
-		"remedyFormNotFound": remedyFormNotFound,
-		"lineDumpLegReason":  lineDumpLegReason,
-		"tool description":   FormStructureTool().Description,
+		"remedyFormNotFound":   remedyFormNotFound,
+		"remedyFormNotChosen":  remedyFormNotChosen,
+		"remedyFormOnlyInDump": remedyFormOnlyInDump,
+		"lineNoFormFileInDump": lineNoFormFileInDump,
+		"lineDumpLegReason":    lineDumpLegReason,
+		"tool description":     FormStructureTool().Description,
 		"rendered dynamic list section": formatFormStructure(
 			&onec.FormStructure{Name: "Ф"},
 			[]dump.FormDynamicList{
