@@ -24,11 +24,11 @@ func FormStructureTool() *mcp.Tool {
 		Name:        "get_form_structure",
 		Title:       "Структура формы объекта",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-		Description: "Получить структуру управляемой формы объекта 1С: элементы интерфейса, реквизиты, команды, кнопки, обработчики событий и сводку динамических списков формы. " +
-			"Используй когда нужно понять как выглядит форма документа, справочника или обработки. " +
+		Description: "Получить структуру управляемой формы объекта 1С. Из Form.xml читаются элементы и их родители, команды кнопок, реквизиты, действия команд, обработчики событий и сводка динамических списков. Для действий и событий указан вид вызова (callType), если он задан. Если форма найдена в расширении, указано его имя. " +
+			"Состав обычной формы из Form.bin не читается. " +
 			"События расширенной подсказки указаны у её элемента с приставкой ExtendedTooltip, например ExtendedTooltip.URLProcessing. " +
-			"Полный состав формы (элементы, реквизиты, команды, обработчики) читается из выгрузки, из Form.xml, поэтому для него нужен запуск сервера с флагом --dump (выгрузка конфигурации в файлы). Без --dump доступны только данные из 1С, обычно это имя и заголовок формы. " +
-			"Общие формы, а также формы журналов документов, хранилищ настроек и критериев отбора (CommonForm, DocumentJournal, SettingsStorage, FilterCriterion) читаются только из выгрузки. При отсутствии --dump или нужного XML инструмент сообщает локальную причину. " +
+			"Подключите XML-выгрузку в настройках или через --dump. В командной строке --project-root без --dump даёт доступ к метаданным через metadata_summary, но не к XML форм. Без выгрузки доступны только данные подключённой базы, обычно имя и заголовок формы. " +
+			"Общие формы, а также формы журналов документов, хранилищ настроек и критериев отбора (CommonForm, DocumentJournal, SettingsStorage, FilterCriterion) читаются только из выгрузки. При отсутствии выгрузки или нужного XML инструмент сообщает локальную причину. " +
 			"Сводка динамических списков перечисляет имя реквизита, признак произвольного запроса и основную таблицу. " +
 			"Текст запроса в неё не входит намеренно: это ответ о структуре, а один такой запрос бывает и в несколько сотен строк. " +
 			"Повторный вызов текста не добавит.",
@@ -45,7 +45,7 @@ func FormStructureTool() *mcp.Tool {
 				},
 				"form_name": {
 					"type": "string",
-					"description": "Имя формы. С --dump указанная форма ищется в выгрузке без замены другой формой. Если её нет, возвращается ошибка со списком доступных форм. Без имени выбирается первая пригодная форма. Сначала проверяются назначения в XML объекта в порядке DefaultObjectForm, DefaultListForm, DefaultChoiceForm, DefaultForm, затем остальные формы по алфавиту. Подходит и корректная пустая форма. При ошибке XML достаточно прочитать заголовок или часть состава. Без --dump параметр не действует, форму выбирает 1С."
+					"description": "Имя формы для поиска в XML-выгрузке. Если у объекта есть XML-формы, но указанной среди них нет, вернётся ошибка со списком доступных XML-форм. Без имени выбирается первая пригодная форма. Сначала проверяются назначения в XML объекта в порядке DefaultObjectForm, DefaultListForm, DefaultChoiceForm, DefaultForm, затем остальные формы по алфавиту. Подходит и корректная пустая форма. При ошибке XML достаточно прочитать заголовок или часть состава. Параметр не передаётся в базу. Если XML-форм нет, подключённая база может вернуть выбранную ею форму."
 				}
 			},
 			"required": ["object_type", "object_name"]
@@ -243,6 +243,7 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		serviceNamedForm := form.Name != ""
 		serviceCallFailed := false
 		var dumpRead dumpFormRead
+		var xmlFormName string
 		// Dynamic lists and form attributes are only available from the dump.
 		var dynamicLists []dump.FormDynamicList
 		if dumpDir != "" {
@@ -250,6 +251,7 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 			dumpRead = readOutcome
 			switch {
 			case dumpErr == nil && dumpForm != nil:
+				xmlFormName = dumpForm.Name
 				hasAttributes := len(dumpRead.attributes) > 0
 				namedFormWithoutStructure = input.FormName != "" && !suppliesStructure(dumpForm, dumpLists) && !hasAttributes
 				if hasAttributes && dumpForm.Name != "" && !dump.SameName(dumpForm.Name, form.Name) {
@@ -279,7 +281,7 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 				// The dump is the only source for this kind and it did not answer.
 				// The cause travels as a CODE from the closed set, for the reason
 				// given on the next case.
-				return nil, &formDumpOnlyRefusal{reason: classifyDumpLegFailure(dumpErr), offline: offline}
+				return nil, &formDumpOnlyRefusal{reason: classifyDumpLegFailure(dumpErr), offline: offline, requested: input.FormName}
 			case httpErr != nil:
 				// Both sources failed. The HTTP error is wrapped so the renderer
 				// still classifies it with errors.As and answers about the 1C
@@ -299,7 +301,7 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 				// the premise so the drive cannot quietly stop reaching it.
 				return nil, withDumpLegReason(
 					fmt.Errorf("fetching form structure from 1C: %w", httpErr),
-					classifyDumpLegFailure(dumpErr))
+					classifyDumpLegFailure(dumpErr), input.FormName)
 			default:
 				// HTTP gave us at least Name+Title but the dump enrichment
 				// did not work. Log it so users notice missing details.
@@ -323,6 +325,9 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		if offline {
 			text += "\n\nИсточник: XML-выгрузка.\n"
 		}
+		if dumpRead.extensionName != "" {
+			text += "> XML формы " + inlineCode(xmlFormName) + " прочитан из расширения " + inlineCode(dumpRead.extensionName) + ".\n"
+		}
 		// bodyHasComposition is read off the SAME predicate formatFormStructure
 		// renders the sections from, so a note about what is shown above cannot
 		// drift from what is actually printed. Every note below that says
@@ -342,7 +347,7 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 			text += formServiceCallFailedNote(client.BaseSource(), httpErr)
 		}
 		if dumpStructureMissing {
-			text += formDumpUnreadableNote(dumpFailureReason)
+			text += formDumpUnreadableNote(dumpFailureReason, input.FormName)
 			if input.FormName != "" {
 				// The name lookup lives inside formFromDump, so a dump that
 				// yielded no form never got to honour form_name either.
@@ -410,9 +415,8 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 // invisible in the default stdio mode, so the body is the only place the user
 // can learn that the answer is about a form they did not ask for.
 const formNameNeedsDumpNote = "> Параметр `form_name` не применялся: выбор формы по имени работает " +
-	"только при запуске сервера с флагом `--dump`. Без него 1С выбирает форму сама " +
-	"и не получает указанное имя. С `--dump` форма ищется " +
-	"по имени в выгрузке конфигурации, откуда читаются также состав элементов, команды и обработчики.\n"
+	"только с XML-выгрузкой. Подключите её в настройках или через `--dump`. " +
+	"1С выбирает форму сама и не получает указанное имя.\n"
 
 // formDumpUnreadableNote is appended when --dump is configured and the 1C
 // service answered, but the dump could not supply the form structure. The
@@ -437,10 +441,10 @@ const formNameNeedsDumpNote = "> Параметр `form_name` не примен�
 // established anywhere in this repository (see NewFormStructureHandler), and a
 // note asserting they are absent is falsified the moment the body above it
 // lists them.
-func formDumpUnreadableNote(reason dumpLegReason) string {
+func formDumpUnreadableNote(reason dumpLegReason, requested string) string {
 	return "> Состав формы не прочитан из выгрузки: выше только данные из 1С, " +
 		"поэтому элементы, команды и обработчики могут быть неполными или отсутствовать. " +
-		"Причина `" + reason.code() + "`: " + dumpLegReasonText[reason] + "\n"
+		"Причина `" + reason.code() + "`: " + reason.explanation(requested) + "\n"
 }
 
 // formNameDumpUnreadableNote extends the note above for the caller who also
@@ -860,6 +864,7 @@ const (
 	dumpReasonTraversalRefused
 	dumpReasonTooLarge
 	dumpReasonExtensionUnresolved
+	dumpReasonBinaryForm
 )
 
 // dumpLegReasonCode is the machine-readable half of the vocabulary.
@@ -871,7 +876,10 @@ var dumpLegReasonCode = map[dumpLegReason]string{
 	dumpReasonTraversalRefused:    "traversal_refused",
 	dumpReasonTooLarge:            "too_large",
 	dumpReasonExtensionUnresolved: "extension_unresolved",
+	dumpReasonBinaryForm:          "binary_form",
 }
+
+const binaryFormDetails = "Её состав хранится в `Form.bin`. Инструмент читает только `Form.xml`."
 
 // dumpLegReasonText is the reader's half, and it says what to do about each
 // cause rather than restating the code in Russian.
@@ -888,13 +896,14 @@ var dumpLegReasonCode = map[dumpLegReason]string{
 // NOT THREE. dump.ErrFormObjectNameRejected classifies three causes at the
 // dump package's own level (empty, a NUL byte, path-traversal characters),
 // but NewFormStructureHandler rejects an empty object_name itself, before
-// formFromDump - the only caller of dump.FindFormFiles - is ever reached. The
+// formFromDump is ever reached. The
 // text used to list "оно пустое" as a possible cause of THIS refusal, which
 // could never be true of anything this tool's caller can trigger. See
 // TestDumpReasonTraversalRefusedNamesOnlyReachableCauses.
 //
 // Customer-facing RU: no тире.
 var dumpLegReasonText = map[dumpLegReason]string{
+	dumpReasonBinaryForm: "в выгрузке есть обычная форма. " + binaryFormDetails,
 	dumpReasonExtensionUnresolved: "источник формы расширения не определён однозначно: " +
 		"найдены формы нескольких расширений либо список расширений прочитан не полностью. " +
 		"Состав формы не выбран. Укажите отдельную выгрузку нужного расширения в `--dump` " +
@@ -922,21 +931,29 @@ var dumpLegReasonText = map[dumpLegReason]string{
 // code returns the closed-vocabulary code, empty for a value outside the set.
 func (r dumpLegReason) code() string { return dumpLegReasonCode[r] }
 
+func (r dumpLegReason) explanation(requested string) string {
+	if r == dumpReasonBinaryForm && requested != "" {
+		return "в выгрузке есть обычная форма " + inlineCode(requested) + ". " + binaryFormDetails
+	}
+	return dumpLegReasonText[r]
+}
+
 // dumpLegFailure carries a classified dump-leg cause alongside another error.
 //
 // It wraps rather than replaces, so the HTTP side of a both-legs-failed answer
 // keeps its own typed error and reaches renderStatusError exactly as before.
 type dumpLegFailure struct {
-	err    error
-	reason dumpLegReason
+	err       error
+	reason    dumpLegReason
+	requested string
 }
 
 func (e *dumpLegFailure) Error() string { return e.err.Error() }
 func (e *dumpLegFailure) Unwrap() error { return e.err }
 
 // withDumpLegReason attaches a classified dump-leg cause to err.
-func withDumpLegReason(err error, reason dumpLegReason) error {
-	return &dumpLegFailure{err: err, reason: reason}
+func withDumpLegReason(err error, reason dumpLegReason, requested string) error {
+	return &dumpLegFailure{err: err, reason: reason, requested: requested}
 }
 
 // formDumpOnlyRefusal is the failure of a form only the dump can supply, the
@@ -945,7 +962,8 @@ func withDumpLegReason(err error, reason dumpLegReason) error {
 // that failed, after an HTTP error this refusal does not have. renderFailure
 // gives it its own lines.
 type formDumpOnlyRefusal struct {
-	offline bool
+	requested string
+	offline   bool
 	// noDump: the server runs without --dump, so there was nothing to read from.
 	noDump bool
 	// reason: why the dump did not supply the form. Read only when noDump is
@@ -991,6 +1009,8 @@ func classifyDumpLegFailure(err error) dumpLegReason {
 		return dumpReasonNotRegular
 	case errors.Is(err, dump.ErrFormXMLTooLarge):
 		return dumpReasonTooLarge
+	case errors.Is(err, errBinaryForm):
+		return dumpReasonBinaryForm
 	case errors.Is(err, errFormNotInDump), errors.Is(err, errNoFormsInDump):
 		return dumpReasonNotFound
 	default:
@@ -998,8 +1018,8 @@ func classifyDumpLegFailure(err error) dumpLegReason {
 	}
 }
 
-// errNoFormsInDump marks the dump having no forms for the object at all, as
-// distinct from having them and not the one that was named.
+var errBinaryForm = errors.New("form stored in Form.bin")
+
 var errNoFormsInDump = errors.New("no forms for this object in the dump")
 
 // errFormNotInDump marks the one formFromDump failure that belongs to the
@@ -1016,9 +1036,13 @@ var errFormNotInDump = errors.New("requested form is not present in the dump")
 type formNotInDumpError struct {
 	requested string
 	available string
+	binary    bool
 }
 
 func (e *formNotInDumpError) Error() string {
+	if e.binary {
+		return "В выгрузке есть обычная форма " + inlineCode(e.requested) + ". " + binaryFormDetails + " Доступные XML-формы: " + inlineCode(e.available) + "."
+	}
 	return fmt.Sprintf("form %q not found in dump (available: %s)", e.requested, e.available)
 }
 
@@ -1027,7 +1051,8 @@ func (e *formNotInDumpError) Unwrap() error { return errFormNotInDump }
 // dumpFormRead carries the parse state of the returned form and the results of
 // any rejected automatic attempts before it.
 type dumpFormRead struct {
-	attributes []dump.FormAttribute
+	extensionName string
+	attributes    []dump.FormAttribute
 	// partial: the decoder stopped on a syntax error before the end of the file.
 	partial bool
 	// noFormRoot: the file was read whole and contained no <Form> at all.
@@ -1078,11 +1103,15 @@ type skippedDumpForm struct {
 
 // formFromDump reads the named form or the first usable automatic candidate.
 func formFromDump(ctx context.Context, dumpDir, objectType, objectName, formName string) (*onec.FormStructure, dumpFormRead, []dump.FormDynamicList, error) {
-	formFiles, err := dump.FindFormFiles(dumpDir, objectType, objectName)
+	files, err := dump.LookupFormFiles(dumpDir, objectType, objectName, formName)
 	if err != nil {
 		return nil, dumpFormRead{}, nil, fmt.Errorf("finding form files: %w", err)
 	}
+	formFiles := files.XML
 	if len(formFiles) == 0 {
+		if files.HasBinaryForm {
+			return nil, dumpFormRead{}, nil, errBinaryForm
+		}
 		return nil, dumpFormRead{}, nil, fmt.Errorf("%w: %s.%s", errNoFormsInDump, objectType, objectName)
 	}
 
@@ -1096,7 +1125,7 @@ func formFromDump(ctx context.Context, dumpDir, objectType, objectName, formName
 	if formName != "" {
 		name, ok := dump.FormNamed(formFiles, formName)
 		if !ok {
-			return nil, dumpFormRead{}, nil, &formNotInDumpError{requested: formName, available: joinMapKeys(formFiles)}
+			return nil, dumpFormRead{}, nil, &formNotInDumpError{requested: formName, available: joinMapKeys(formFiles), binary: files.HasBinaryForm}
 		}
 		selected.Name = name
 		parsed, err = readForm(name)
@@ -1158,6 +1187,7 @@ func formFromDump(ctx context.Context, dumpDir, objectType, objectName, formName
 		// Parser errors carry the reason without exposing the selected path.
 		return nil, read, nil, fmt.Errorf("parsing form XML: %w", err)
 	}
+	read.extensionName = files.ExtensionName
 	read.attributes = parsed.Attributes
 	read.partial = parsed.ParseIncomplete
 	read.noFormRoot = parsed.NoFormRoot
@@ -1182,17 +1212,20 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 			events = make([]onec.FormHandler, 0, len(e.Events))
 			for _, ev := range e.Events {
 				events = append(events, onec.FormHandler{
-					Event:   ev.Event,
-					Handler: ev.Handler,
+					Event:    ev.Event,
+					Handler:  ev.Handler,
+					CallType: ev.CallType,
 				})
 			}
 		}
 		form.Elements = append(form.Elements, onec.FormElement{
-			Name:     e.Name,
-			Type:     dump.DisplayType(e.Type),
-			Title:    e.Title,
-			DataPath: e.DataPath,
-			Events:   events,
+			Name:        e.Name,
+			Type:        dump.DisplayType(e.Type),
+			Title:       e.Title,
+			DataPath:    e.DataPath,
+			CommandName: e.CommandName,
+			ParentName:  e.ParentName,
+			Events:      events,
 		})
 	}
 
@@ -1206,8 +1239,9 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 
 	for _, h := range info.Handlers {
 		form.Handlers = append(form.Handlers, onec.FormHandler{
-			Event:   h.Event,
-			Handler: h.Handler,
+			Event:    h.Event,
+			Handler:  h.Handler,
+			CallType: h.CallType,
 		})
 	}
 
@@ -1309,6 +1343,13 @@ func suppliesNameBoundStructure(f *onec.FormStructure) bool {
 	return len(f.Elements) > 0 || len(f.Commands) > 0 || len(f.Handlers) > 0
 }
 
+func eventCallType(h onec.FormHandler) string {
+	if h.CallType == "" {
+		return ""
+	}
+	return " (callType: " + inlineCode(h.CallType) + ")"
+}
+
 func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList, attributeSets ...[]dump.FormAttribute) string {
 	var b strings.Builder
 
@@ -1323,11 +1364,28 @@ func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList, at
 
 	if len(f.Elements) > 0 {
 		b.WriteString("## Элементы формы\n\n")
-		b.WriteString("| Имя | Тип | Заголовок | Путь к данным |\n")
-		b.WriteString("|-----|-----|-----------|---------------|\n")
+		commands := slices.ContainsFunc(f.Elements, func(e onec.FormElement) bool { return e.CommandName != "" })
+		parents := slices.ContainsFunc(f.Elements, func(e onec.FormElement) bool { return e.ParentName != "" })
+		header, rule := "| Имя | Тип | Заголовок | Путь к данным |", "|-----|-----|-----------|---------------|"
+		if commands {
+			header += " Команда |"
+			rule += "---------|"
+		}
+		if parents {
+			header += " Родитель |"
+			rule += "----------|"
+		}
+		fmt.Fprintf(&b, "%s\n%s\n", header, rule)
 		for _, e := range f.Elements {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n",
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |",
 				escapePipe(e.Name), escapePipe(e.Type), escapePipe(titleOnOneLine(e.Title)), escapePipe(e.DataPath))
+			if commands {
+				fmt.Fprintf(&b, " %s |", escapePipe(titleOnOneLine(e.CommandName)))
+			}
+			if parents {
+				fmt.Fprintf(&b, " %s |", escapePipe(titleOnOneLine(e.ParentName)))
+			}
+			b.WriteByte('\n')
 		}
 		b.WriteByte('\n')
 
@@ -1338,8 +1396,8 @@ func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList, at
 			b.WriteString("### События элементов\n\n")
 			for _, e := range f.Elements {
 				for _, ev := range e.Events {
-					fmt.Fprintf(&b, "- **%s** (`%s`) → %s()\n",
-						e.Name, ev.Event, ev.Handler)
+					fmt.Fprintf(&b, "- **%s** (`%s`) → %s()%s\n",
+						e.Name, ev.Event, ev.Handler, eventCallType(ev))
 				}
 			}
 			b.WriteByte('\n')
@@ -1361,7 +1419,7 @@ func formatFormStructure(f *onec.FormStructure, lists []dump.FormDynamicList, at
 	if len(f.Handlers) > 0 {
 		b.WriteString("## Обработчики событий\n\n")
 		for _, h := range f.Handlers {
-			fmt.Fprintf(&b, "- **%s** → %s()\n", h.Event, h.Handler)
+			fmt.Fprintf(&b, "- **%s** → %s()%s\n", h.Event, h.Handler, eventCallType(h))
 		}
 		b.WriteByte('\n')
 	}

@@ -157,7 +157,7 @@ func TestNewFormStructureHandler_FormNotChosenAnywhere(t *testing.T) {
 			if se == missing && reason == dumpReasonNotFound {
 				continue
 			}
-			body := renderFailure(headingForm, withDumpLegReason(se, reason))
+			body := renderFailure(headingForm, withDumpLegReason(se, reason, ""))
 			if !strings.Contains(body, fmt.Sprintf(lineDumpLegReason, reason.code(), reasonText)) {
 				t.Errorf("%q with %s lost the text of the reason:\n%s", se.Detail, reason.code(), body)
 			}
@@ -284,6 +284,7 @@ func TestDumpLegReasonsAreAClosedSet(t *testing.T) {
 		dumpReasonTraversalRefused:    "traversal_refused",
 		dumpReasonTooLarge:            "too_large",
 		dumpReasonExtensionUnresolved: "extension_unresolved",
+		dumpReasonBinaryForm:          "binary_form",
 	}
 	if len(dumpLegReasonText) != len(want) {
 		t.Fatalf("the reason set holds %d values, want %d. It is closed by design: "+
@@ -355,7 +356,7 @@ func TestFormFailure_CarriesTheReasonCodeAndNotTheLowerText(t *testing.T) {
 	}
 
 	err := fmt.Errorf("fetching form structure from 1C: %w", formStatusError(404))
-	body := renderFailure(headingForm, withDumpLegReason(err, classifyDumpLegFailure(lower)))
+	body := renderFailure(headingForm, withDumpLegReason(err, classifyDumpLegFailure(lower), ""))
 
 	if strings.Contains(body, secret) {
 		t.Errorf("the absolute path from the dump leg reached the answer:\n%s", body)
