@@ -91,6 +91,7 @@ func TestComputeOrphans(t *testing.T) {
 	mustNotContain(t, out, "Документ.РеализацияТоваровУслуг", "Справочник.Контрагенты")
 	// Noise must be filtered even though it belongs to no subsystem.
 	mustNotContain(t, out, "КонтрагентыПрисоединенныеФайлы")
+	mustContain(t, out, "Скрыто справочников присоединённых файлов: 1")
 }
 
 func TestComputeOrphans_EmptyForest(t *testing.T) {
@@ -350,7 +351,9 @@ func TestComputeSubsystems_OmitsNoise(t *testing.T) {
 
 			forest.Subsystems = nil
 			forest.AllObjects = []string{noise}
-			mustNotContain(t, computeOrphans(forest), noise)
+			out = computeOrphans(forest)
+			mustContain(t, out, "Скрыто справочников присоединённых файлов: 1")
+			mustNotContain(t, out, noise, "распределены", "пуст или недоступен")
 		})
 	}
 }

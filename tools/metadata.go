@@ -86,14 +86,15 @@ func MetadataTool() *mcp.Tool {
 		Title:       "Дерево метаданных конфигурации",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: metadataSourceHint + " " +
-			"get_metadata_tree без filter показывает категории и количество объектов в базе, с filter перечисляет объекты выбранной категории. " +
+			"get_metadata_tree без filter показывает категории и количество видимых объектов, с filter перечисляет объекты выбранной категории. " +
+			"В сводке и в списке справочников число скрытых справочников присоединённых файлов указано отдельно, если они есть. " +
 			"Имена объектов из результата используются в get_object_structure и в запросах.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"filter": {
 					"type": "string",
-					"description": "Ключ категории, например Справочники, Документы, Перечисления, Обработки, Отчеты, РегистрыСведений, РегистрыНакопления или ОбщиеМодули. Точное совпадение имеет приоритет. Можно указать название вида (Справочник, Catalog, Catalogs) или заголовок (Регистры сведений), если совпадение однозначно. Без filter возвращаются названия категорий и количество объектов."
+					"description": "Ключ категории, например Справочники, Документы, Перечисления, Обработки, Отчеты, РегистрыСведений, РегистрыНакопления или ОбщиеМодули. Точное совпадение имеет приоритет. Можно указать название вида (Справочник, Catalog, Catalogs) или заголовок (Регистры сведений), если совпадение однозначно. Без filter возвращаются названия категорий и количество видимых объектов."
 				}
 			}
 		}`),
@@ -298,6 +299,12 @@ const emptyKeysNotice = "В ответе 1С есть ключи, но объе�
 
 const filteredCatalogsNotice = "1С вернула справочники, но после исключения справочников присоединённых файлов объектов для показа нет.\n"
 
+func writeHiddenCatalogs(b *strings.Builder, count int) {
+	if count > 0 {
+		fmt.Fprintf(b, "Скрыто справочников присоединённых файлов: %d\n\n", count)
+	}
+}
+
 // formatMetadataTree formats the metadata tree as markdown text.
 //
 // warnings carries the collections 1C could not read; it is rendered right under
@@ -306,6 +313,7 @@ func formatMetadataTree(tree map[string][]string, warnings []string, filter stri
 	var b strings.Builder
 	b.WriteString("# Метаданные конфигурации 1С\n\n")
 	writeMetadataWarnings(&b, warnings)
+	writeHiddenCatalogs(&b, hiddenCatalogs)
 
 	// Track which keys have been rendered.
 	rendered := make(map[string]bool, len(metadataCategories))
@@ -378,6 +386,7 @@ func formatMetadataSummary(tree map[string][]string, warnings []string, hiddenCa
 	var b strings.Builder
 	b.WriteString("# Метаданные конфигурации 1С (сводка)\n\n")
 	writeMetadataWarnings(&b, warnings)
+	writeHiddenCatalogs(&b, hiddenCatalogs)
 	// Unknown keys are counted first, because whether the invitation to call
 	// with a filter is worth printing depends on there being something to
 	// filter, and an answer with nothing in it must say so instead.
