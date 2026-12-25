@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -12,6 +13,52 @@ import (
 	"github.com/feenlace/mcp-1c/onec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestSubsystemPageToolSchemas(t *testing.T) {
+	for _, tool := range []*mcp.Tool{ObjectStructureTool(), MetadataSummaryTool()} {
+		var schema struct {
+			Properties map[string]map[string]any `json:"properties"`
+			Required   []string                  `json:"required"`
+		}
+		if err := json.Unmarshal(tool.InputSchema.(json.RawMessage), &schema); err != nil {
+			t.Fatal(err)
+		}
+		for key, bounds := range map[string][2]float64{"subsystem_content_offset": {0, 2147483647}, "subsystem_content_limit": {1, 500}} {
+			p := schema.Properties[key]
+			_, hasDefault := p["default"]
+			if p["type"] != "integer" || p["minimum"] != bounds[0] || p["maximum"] != bounds[1] || hasDefault || slices.Contains(schema.Required, key) {
+				t.Errorf("%s: expected optional %s with bounds %v, got %v", tool.Name, key, bounds, p)
+			}
+			mustContain(t, tool.Description, key)
+		}
+	}
+}
+
+func TestSubsystemPageOutput(t *testing.T) {
+	obj := onec.ObjectStructure{
+		Name: "Root", Content: []string{"R"}, Warnings: []string{"ошибка"},
+		Subsystems: []onec.SubsystemNode{
+			{Name: "A", FullName: "Subsystem.Root.Subsystem.A", Content: []string{"A1", "A2"}},
+			{Name: "B"},
+			{Name: "C", Content: []string{"C1"}},
+		},
+	}
+	render := func(offset int) string {
+		result, page := pageSubsystemObject(&obj, subsystemContentPage{Offset: offset, Limit: 2})
+		return formatObjectStructurePage(&result, page)
+	}
+	mustNotContain(t, formatObjectStructure(&obj), "subsystem_content_", "на других страницах")
+	first := render(1)
+	mustContain(t, first, "состав подсистемы неполный", "Показано вхождений ссылок: 2 из 4", "get_object_structure", "subsystem_content_offset=3",
+		"[Subsystem.Root.Subsystem.A]\n  - A1", "**B**\n- **C** [прямые ссылки на других страницах]\n", "## Состав\n- Прямые ссылки на других страницах.")
+	mustNotContain(t, first, "  - Прямых ссылок не прочитано.", "  - Прямые ссылки на других страницах.")
+	last := render(3)
+	mustContain(t, last, "Показано вхождений ссылок: 1 из 4", "[Subsystem.Root.Subsystem.A] [прямые ссылки на других страницах]", "**C**\n  - C1")
+	mustNotContain(t, last, "Повторите", "subsystem_content_offset=")
+	past := render(10)
+	mustContain(t, past, "Показано вхождений ссылок: 0 из 4", "На этой странице ссылок нет.")
+	mustNotContain(t, past, "Повторите", "A1", "C1")
+}
 
 func TestObjectStructureHandler(t *testing.T) {
 	const mockResponse = `{

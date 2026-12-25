@@ -19,13 +19,15 @@ import (
 
 // MetadataSelection selects configuration, object, or subsystem XML, never code modules.
 type MetadataSelection struct {
-	Kind                  string `json:"kind"`
-	ObjectType            string `json:"object_type,omitempty"`
-	Name                  string `json:"name,omitempty"`
-	PredefinedOffset      *int   `json:"predefined_offset,omitempty"`
-	PredefinedLimit       *int   `json:"predefined_limit,omitempty"`
-	ExchangeContentOffset *int   `json:"exchange_content_offset,omitempty"`
-	ExchangeContentLimit  *int   `json:"exchange_content_limit,omitempty"`
+	SubsystemContentOffset *int   `json:"subsystem_content_offset,omitempty"`
+	SubsystemContentLimit  *int   `json:"subsystem_content_limit,omitempty"`
+	Kind                   string `json:"kind"`
+	ObjectType             string `json:"object_type,omitempty"`
+	Name                   string `json:"name,omitempty"`
+	PredefinedOffset       *int   `json:"predefined_offset,omitempty"`
+	PredefinedLimit        *int   `json:"predefined_limit,omitempty"`
+	ExchangeContentOffset  *int   `json:"exchange_content_offset,omitempty"`
+	ExchangeContentLimit   *int   `json:"exchange_content_limit,omitempty"`
 }
 type MetadataSource struct {
 	Kind   string `json:"kind"`
@@ -63,31 +65,34 @@ type MetadataOperation struct {
 	Procedure string `json:"procedure"`
 }
 type MetadataSummary struct {
-	Selection       MetadataSelection        `json:"selection"`
-	Name            string                   `json:"name"`
-	Version         string                   `json:"version,omitempty"`
-	Vendor          string                   `json:"vendor,omitempty"`
-	ObjectCounts    map[string]int           `json:"object_counts,omitempty"`
-	Properties      []MetadataProperty       `json:"properties,omitempty"`
-	Attributes      []MetadataAttribute      `json:"attributes,omitempty"`
-	Dimensions      []MetadataAttribute      `json:"dimensions,omitempty"`
-	Resources       []MetadataAttribute      `json:"resources,omitempty"`
-	Values          []MetadataEnumValue      `json:"values,omitempty"`
-	Types           []string                 `json:"types,omitempty"`
-	TableParts      []MetadataTablePart      `json:"table_parts,omitempty"`
-	Forms           []string                 `json:"forms,omitempty"`
-	Templates       []string                 `json:"templates,omitempty"`
-	Commands        []string                 `json:"commands,omitempty"`
-	ReferenceLists  map[string][]string      `json:"reference_lists,omitempty"`
-	TypeProperties  map[string][]string      `json:"type_properties,omitempty"`
-	Content         []string                 `json:"content,omitempty"`
-	Children        []string                 `json:"children,omitempty"`
-	Sources         []MetadataSource         `json:"sources"`
-	Warnings        []string                 `json:"warnings,omitempty"`
-	Predefined      *MetadataPredefined      `json:"predefined,omitempty"`
-	ExchangeContent *MetadataExchangeContent `json:"exchange_content,omitempty"`
-	URLTemplates    []MetadataURLTemplate    `json:"url_templates,omitempty"`
-	Operations      []MetadataOperation      `json:"operations,omitempty"`
+	SubsystemContentOffset *int                     `json:"subsystem_content_offset,omitempty"`
+	SubsystemContentLimit  *int                     `json:"subsystem_content_limit,omitempty"`
+	SubsystemContentTotal  *int                     `json:"subsystem_content_total,omitempty"`
+	Selection              MetadataSelection        `json:"selection"`
+	Name                   string                   `json:"name"`
+	Version                string                   `json:"version,omitempty"`
+	Vendor                 string                   `json:"vendor,omitempty"`
+	ObjectCounts           map[string]int           `json:"object_counts,omitempty"`
+	Properties             []MetadataProperty       `json:"properties,omitempty"`
+	Attributes             []MetadataAttribute      `json:"attributes,omitempty"`
+	Dimensions             []MetadataAttribute      `json:"dimensions,omitempty"`
+	Resources              []MetadataAttribute      `json:"resources,omitempty"`
+	Values                 []MetadataEnumValue      `json:"values,omitempty"`
+	Types                  []string                 `json:"types,omitempty"`
+	TableParts             []MetadataTablePart      `json:"table_parts,omitempty"`
+	Forms                  []string                 `json:"forms,omitempty"`
+	Templates              []string                 `json:"templates,omitempty"`
+	Commands               []string                 `json:"commands,omitempty"`
+	ReferenceLists         map[string][]string      `json:"reference_lists,omitempty"`
+	TypeProperties         map[string][]string      `json:"type_properties,omitempty"`
+	Content                []string                 `json:"content,omitempty"`
+	Children               []string                 `json:"children,omitempty"`
+	Sources                []MetadataSource         `json:"sources"`
+	Warnings               []string                 `json:"warnings,omitempty"`
+	Predefined             *MetadataPredefined      `json:"predefined,omitempty"`
+	ExchangeContent        *MetadataExchangeContent `json:"exchange_content,omitempty"`
+	URLTemplates           []MetadataURLTemplate    `json:"url_templates,omitempty"`
+	Operations             []MetadataOperation      `json:"operations,omitempty"`
 }
 
 var (
@@ -95,6 +100,7 @@ var (
 	// Layout failures invalidate a whole kind of metadata objects.
 	errMetadataLayout    = fmt.Errorf("%w", errMetadataSource)
 	errMetadataMatch     = errors.New("selected metadata XML is missing or ambiguous")
+	errMetadataNotFound  = fmt.Errorf("%w", errMetadataMatch)
 	errSubsystemNotFound = errors.New("selected subsystem was not found")
 )
 
@@ -391,6 +397,9 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	if err := validateSubsystemContentSelection(sel); err != nil {
+		return result, err
+	}
 	if err := validateExchangeContentSelection(sel); err != nil {
 		return result, err
 	}
@@ -421,14 +430,10 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	if err != nil {
 		return result, err
 	}
+	var extensionWarning string
 	if names := unaccountedExtensionNames(root, prefix); len(names) != 0 {
-		warning := UnaccountedExtensionsWarning(names)
-		result.Warnings = append(result.Warnings, warning)
-		defer func() {
-			if errors.Is(err, errMetadataMatch) || errors.Is(err, errSubsystemNotFound) {
-				err = fmt.Errorf("%w. %s", err, warning)
-			}
-		}()
+		extensionWarning = UnaccountedExtensionsWarning(names)
+		result.Warnings = append(result.Warnings, extensionWarning)
 	}
 	if sel.Kind == "" || sel.Kind == "configuration" {
 		result.Selection.Kind = "configuration"
@@ -469,14 +474,20 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		kind, folder = found.element, found.folder
 	}
 	if kind == "Subsystem" {
-		return readSubsystemSummary(ctx, root, dir, prefix, sel, result)
+		return readSubsystemSummary(ctx, root, dir, prefix, sel, result, conf.child("ChildObjects"), extensionWarning)
 	}
-	if folder == "" || !summaryIdentifier(sel.Name) {
+	if folder == "" {
 		return result, errors.New("select a supported metadata kind and identifier")
+	}
+	if !summaryIdentifier(sel.Name) {
+		return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), errors.New("select a supported metadata kind and identifier"), "")
 	}
 	obj, source, err := readSummarySelectedObject(ctx, root, prefix, folder, kind, sel.Name)
 	if err != nil {
-		return result, err
+		if errors.Is(err, errMetadataNotFound) {
+			return result, summaryObjectSynonymHint(ctx, root, prefix, folder, kind, sel.Name, conf.child("ChildObjects"), err, extensionWarning)
+		}
+		return result, summarySelectionFailure(err, extensionWarning)
 	}
 	result.Sources = append(result.Sources, source)
 	if predefinedType(kind) != "" {
@@ -653,6 +664,14 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 	}
 	return result, nil
 }
+
+func summarySelectionFailure(cause error, extensionWarning string) error {
+	if extensionWarning != "" && (errors.Is(cause, errMetadataMatch) || errors.Is(cause, errSubsystemNotFound)) {
+		return fmt.Errorf("%w. %s", cause, extensionWarning)
+	}
+	return cause
+}
+
 func summaryList(n *summaryXML, itemName, otherItem string, qualifiers ...string) ([]string, bool) {
 	var values []string
 	unsupported := strings.TrimSpace(n.text) != ""
@@ -868,13 +887,13 @@ func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, pr
 		selected, source, selectedOutsideText = object, current, doc.outsideText
 	}
 	if selected == nil {
-		return nil, MetadataSource{}, errMetadataMatch
+		return nil, MetadataSource{}, errMetadataNotFound
 	}
 	selected.outsideText = selectedOutsideText
 	return selected, source, nil
 }
 
-func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string, sel MetadataSelection, result MetadataSummary) (MetadataSummary, error) {
+func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string, sel MetadataSelection, result MetadataSummary, declarations *summaryXML, extensionWarning string) (MetadataSummary, error) {
 	subs, warnings, err := ParseAllSubsystemsCtx(ctx, filepath.Join(dir, prefix))
 	if err != nil {
 		return result, err
@@ -904,7 +923,7 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 				return result, errSubsystemSummarySource
 			}
 		}
-		return result, errSubsystemNotFound
+		return result, summarySubsystemSynonymHint(ctx, root, prefix, subs, warnings, sel.Name, declarations, extensionWarning)
 	}
 	if len(matches) > 1 {
 		message := "selected subsystem is ambiguous"
@@ -946,45 +965,32 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 		return result, errors.New(message)
 	}
 	selected := matches[0].node
-	names := strings.Split(strings.TrimPrefix(NFC(selected.Path), "Подсистема."), ".")
-	for _, n := range names {
-		if !summaryIdentifier(n) {
-			return result, errors.New("unsupported subsystem identity")
-		}
-	}
-	hierarchicalParts := []string{"Subsystems"}
-	for _, name := range names[:len(names)-1] {
-		hierarchicalParts = append(hierarchicalParts, name, "Subsystems")
-	}
-	hierarchicalParts = append(hierarchicalParts, names[len(names)-1]+".xml")
-	hierarchical, err := summarySubsystemPath(root, prefix, hierarchicalParts...)
+	path, identity, err := summarySubsystemSourcePath(root, prefix, selected, func(dir, _ string) ([]os.DirEntry, error) {
+		return readDirInRoot(root, dir)
+	})
 	if err != nil {
 		return result, err
 	}
-	legacy, err := summarySubsystemPath(root, prefix, "Subsystems", names[0], "Ext", "Subsystem.xml")
+	source, err := readSummarySubsystemSource(ctx, root, path, identity)
 	if err != nil {
 		return result, err
-	}
-	if (hierarchical == "") == (legacy == "") {
-		return result, errSubsystemSummarySource
-	}
-	path, expected := hierarchical, NFC(selected.Name)
-	if path == "" {
-		path, expected = legacy, names[0]
-	}
-	obj, source, err := summaryRead(ctx, root, path)
-	if err != nil {
-		return result, err
-	}
-	obj, err = summaryObject(obj, "Subsystem")
-	if err != nil {
-		return result, err
-	}
-	if NFC(obj.child("Properties").value("Name")) != expected {
-		return result, errors.New("subsystem source identity does not match selection")
 	}
 	result.Name = selected.Name
 	result.Content = selected.Content
+	if sel.SubsystemContentOffset != nil || sel.SubsystemContentLimit != nil {
+		offset, limit := 0, 50
+		if sel.SubsystemContentOffset != nil {
+			offset = *sel.SubsystemContentOffset
+		}
+		if sel.SubsystemContentLimit != nil {
+			limit = *sel.SubsystemContentLimit
+		}
+		total := len(selected.Content)
+		start := min(offset, total)
+		end := min(start+limit, total)
+		result.Content = selected.Content[start:end]
+		result.SubsystemContentOffset, result.SubsystemContentLimit, result.SubsystemContentTotal = &offset, &limit, &total
+	}
 	result.Sources = append(result.Sources, source)
 	for _, child := range selected.Children {
 		result.Children = append(result.Children, child.Path)
@@ -992,13 +998,57 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 	return result, nil
 }
 
+func summarySubsystemSourcePath(root *os.Root, prefix string, selected Subsystem, readDir func(string, string) ([]os.DirEntry, error)) (string, string, error) {
+	names := strings.Split(strings.TrimPrefix(NFC(selected.Path), "Подсистема."), ".")
+	for _, n := range names {
+		if !summaryIdentifier(n) {
+			return "", "", errors.New("unsupported subsystem identity")
+		}
+	}
+	hierarchicalParts := []string{"Subsystems"}
+	for _, name := range names[:len(names)-1] {
+		hierarchicalParts = append(hierarchicalParts, name, "Subsystems")
+	}
+	hierarchicalParts = append(hierarchicalParts, names[len(names)-1]+".xml")
+	hierarchical, err := summarySubsystemPath(root, prefix, readDir, hierarchicalParts...)
+	if err != nil {
+		return "", "", err
+	}
+	legacy, err := summarySubsystemPath(root, prefix, readDir, "Subsystems", names[0], "Ext", "Subsystem.xml")
+	if err != nil {
+		return "", "", err
+	}
+	if (hierarchical == "") == (legacy == "") {
+		return "", "", errSubsystemSummarySource
+	}
+	if hierarchical == "" {
+		return legacy, names[0], nil
+	}
+	return hierarchical, NFC(selected.Name), nil
+}
+
+func readSummarySubsystemSource(ctx context.Context, root *os.Root, path, expected string) (MetadataSource, error) {
+	obj, source, err := summaryRead(ctx, root, path)
+	if err != nil {
+		return MetadataSource{}, err
+	}
+	obj, err = summaryObject(obj, "Subsystem")
+	if err != nil {
+		return MetadataSource{}, err
+	}
+	if NFC(obj.child("Properties").value("Name")) != expected {
+		return MetadataSource{}, errors.New("subsystem source identity does not match selection")
+	}
+	return source, nil
+}
+
 var errSubsystemSummarySource = errors.New("selected subsystem source is missing or ambiguous")
 
 // Resolve the real spelling of every component, without arbitrarily choosing an NFC alias.
-func summarySubsystemPath(root *os.Root, parent string, parts ...string) (string, error) {
+func summarySubsystemPath(root *os.Root, parent string, readDir func(string, string) ([]os.DirEntry, error), parts ...string) (string, error) {
 	parent = filepath.Join(parent, ".")
 	for i, part := range parts {
-		entries, err := readDirInRoot(root, parent)
+		entries, err := readDir(parent, part)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, errNotDirectory) {
 				return "", nil

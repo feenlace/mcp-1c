@@ -1,6 +1,10 @@
 package tools
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,8 +13,8 @@ import (
 
 // SILENCE USED TO BE HARMLESS AND IS NOT ANY MORE.
 //
-// With no form_name the dump leg picks the first form in order. That was always
-// so, and while the answer only carried elements, commands and handlers, a
+// Without a usable default the dump leg picks the first form in order.
+// While the answer only carried elements, commands and handlers, a
 // reader took a thin answer for a thin form. The answer now also carries a
 // dynamic-list section, and an ABSENT section reads as a finding: this form
 // declares no dynamic list. When the form was chosen by this code rather than by
@@ -55,6 +59,7 @@ func TestNewFormStructureHandler_AutoChosenFormIsNamedWithTheAlternatives(t *tes
 
 	for _, want := range []string{
 		"Имя формы не задано",
+		"первая по алфавиту",
 		"`АФормаВыбора`",
 		"`БФормаЭлемента`",
 		"`ЯФормаСписка`",
@@ -73,6 +78,121 @@ func TestNewFormStructureHandler_AutoChosenFormIsNamedWithTheAlternatives(t *tes
 			t.Errorf("the answer quotes the reference-dump figure %q, which is not a fact about "+
 				"the dump this server was pointed at:\n%s", forbidden, text)
 		}
+	}
+}
+
+func TestNewFormStructureHandler_DefaultFormPropertyIsNamed(t *testing.T) {
+	srv := formHTTPServer(t, "АВыбор", "Выбор валюты")
+	dir := t.TempDir()
+	writeDumpForm(t, dir, "Catalogs", "Валюты", "АВыбор", formXMLWithTitle("Выбор валюты", "ПолеВыбора"))
+	writeDumpForm(t, dir, "Catalogs", "Валюты", "ЯСписок", listsOnlyFormXML)
+	xml := `<MetaDataObject><Catalog><Properties><Name>Валюты</Name><DefaultListForm>Catalog.Валюты.Form.ЯСписок</DefaultListForm></Properties></Catalog></MetaDataObject>`
+	if err := os.WriteFile(filepath.Join(dir, "Catalogs", "Валюты.xml"), []byte(xml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := callFormHandler(t, srv.URL, dir, "Catalog", "Валюты", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := resultText(t, result)
+	for _, want := range []string{"# Форма: ЯСписок", "`DefaultListForm`", "`ЯСписок`", "`АВыбор`", "`form_name`"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in default selection:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "по алфавиту") {
+		t.Errorf("the selected default was reported as alphabetical:\n%s", text)
+	}
+	if strings.Contains(text, "1С вернула другую форму") {
+		t.Errorf("the heading and content came from the selected default:\n%s", text)
+	}
+}
+
+func TestNewFormStructureHandler_EmptyDefaultKeepsServiceForm(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"A", "B", "Z"} {
+		writeDumpForm(t, dir, "Catalogs", "Invoice", name, `<Form/>`)
+	}
+	xml := `<MetaDataObject><Catalog><Properties><Name>Invoice</Name><DefaultObjectForm>Catalog.Invoice.Form.Z</DefaultObjectForm></Properties></Catalog></MetaDataObject>`
+	if err := os.WriteFile(filepath.Join(dir, "Catalogs", "Invoice.xml"), []byte(xml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := formHTTPServerWithStructure(t, "A", "Invoice")
+	result, err := callFormHandler(t, srv.URL, dir, "Catalog", "Invoice", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := resultText(t, result)
+	for _, want := range []string{
+		"# Форма: A", "ЭлементОтСервиса", "`Z`", "`DefaultObjectForm`", "`A`, `B`",
+		"Состав других форм из XML в ответ не включён", "1С вернула другую форму",
+		"имя в заголовке и сведения о составе",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in service fallback:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Их состав и динамические списки в ответ выше не попали") {
+		t.Errorf("the answer denies the service form's content:\n%s", text)
+	}
+
+	// EPF returns static metadata and a warning through the same client.
+	headerOnly := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name":"A","title":"Счёт","elements":[],"commands":[],"handlers":[],"warnings":["EPF прочитал только статические имя и заголовок формы."]}`))
+	}))
+	defer headerOnly.Close()
+	result, err = callFormHandler(t, headerOnly.URL, dir, "Catalog", "Invoice", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = resultText(t, result)
+	for _, want := range []string{"# Форма: A", "**Заголовок:** Счёт", "EPF прочитал", "1С вернула другую форму", "В заголовке указано её имя"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in EPF reply:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "HTTP") || strings.Contains(text, "и сведения о составе") {
+		t.Errorf("the service supplied only the heading:\n%s", text)
+	}
+}
+
+func TestFormAutoChosenNote_ReadFailures(t *testing.T) {
+	srv := formHTTPServer(t, "Live", "")
+	for _, tc := range []struct {
+		name, first, last string
+		want              []string
+	}{
+		{"missing root", "<Other/>", "<Form/>", []string{"Пропущена форма `A`", "нет элемента `Form`", "Затем пропущено ещё 1", "выбрана форма `C`", "первая по алфавиту среди пригодных", "`A`, `B`"}},
+		{"partial", "<Form><", "<Form/>", []string{"Пропущена форма `A`", "ошибки XML", "Затем пропущено ещё 1", "выбрана форма `C`"}},
+		{"exhausted", "<Other/>", "<Form><", []string{"Ни одна форма из выгрузки не подошла", "первой проверенной формы `A`", noFormRootNoteMarker}},
+		{"hard failure", "", "<Form><", []string{"Ни одна форма из выгрузки не подошла", "первой проверенной формы `A`", "`too_large`"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.first == "" {
+				writeOversizedDumpForm(t, dir, "Catalogs", "Goods", "A")
+			} else {
+				writeDumpForm(t, dir, "Catalogs", "Goods", "A", tc.first)
+			}
+			writeDumpForm(t, dir, "Catalogs", "Goods", "B", "<Form><")
+			writeDumpForm(t, dir, "Catalogs", "Goods", "C", tc.last)
+			result, err := callFormHandler(t, srv.URL, dir, "Catalog", "Goods", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := resultText(t, result)
+			for _, want := range tc.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing %q", want)
+				}
+			}
+			if strings.Contains(body, dir) || strings.Contains(body, partialNoteMarker) ||
+				strings.Contains(body, "из их XML не читался") ||
+				strings.Contains(body, "выбрана форма") != (tc.last == "<Form/>") {
+				t.Errorf("incorrect selection diagnostic: %s", body)
+			}
+		})
 	}
 }
 
@@ -139,7 +259,7 @@ func TestFormAutoChosenNote_BoundsTheNameList(t *testing.T) {
 	for i := range 242 {
 		others = append(others, string(rune('А'+i%32))+"Форма"+strings.Repeat("х", 1+i%3))
 	}
-	note := formAutoChosenNote("АПерваяФорма", others)
+	note := formAutoChosenNote(dumpFormRead{autoChosenForm: "АПерваяФорма", otherForms: others})
 
 	if strings.Count(note, "\n") != 1 || !strings.HasSuffix(note, "\n") {
 		t.Errorf("the note is not one blockquote line: %q", note)
@@ -154,7 +274,7 @@ func TestFormAutoChosenNote_BoundsTheNameList(t *testing.T) {
 	}
 
 	// A short list is printed whole, with no remainder clause.
-	short := formAutoChosenNote("АПервая", []string{"БВторая", "ВТретья"})
+	short := formAutoChosenNote(dumpFormRead{autoChosenForm: "АПервая", otherForms: []string{"БВторая", "ВТретья"}})
 	if strings.Contains(short, "и ещё") {
 		t.Errorf("two other forms fit under the cap, so nothing is left over:\n%s", short)
 	}
@@ -177,9 +297,11 @@ func TestFormAutoChosenNote_BoundsTheNameList(t *testing.T) {
 // reference dump no form directory name carries a line break or a backtick, so
 // there is no specimen in the corpus to draw on.
 func TestFormAutoChosenNote_HostileFormNameCannotLeaveTheBlockquote(t *testing.T) {
-	note := formAutoChosenNote(
-		"Фор\nма```Один",
-		[]string{"Втор\u2028ая", "Треть``я", "> # Заголовок"})
+	note := formAutoChosenNote(dumpFormRead{
+		autoChosenForm: "Фор\nма```Один", defaultFormProperty: "DefaultForm",
+		skippedForms: 1, firstSkippedForm: skippedDumpForm{name: "Втор\u2028ая\n``", reason: dumpReasonUnreadable},
+		otherForms: []string{"Втор\u2028ая\n``", "Треть``я", "> # Заголовок"},
+	})
 
 	if strings.Count(note, "\n") != 1 {
 		t.Errorf("a name carrying a line break broke the blockquote into %d lines: %q",
@@ -200,7 +322,7 @@ func TestFormAutoChosenNote_HostileFormNameCannotLeaveTheBlockquote(t *testing.T
 		t.Fatal("control failed: the fixture carries neither a break nor a backtick run")
 	}
 	// The name is still READABLE: the rule is containment, not deletion.
-	if !strings.Contains(note, "Один") || !strings.Contains(note, "Треть") {
+	if !strings.Contains(note, "Один") || !strings.Contains(note, "Треть") || strings.Count(note, "Втор") != 2 {
 		t.Errorf("the names were dropped rather than contained: %q", note)
 	}
 }
@@ -226,7 +348,7 @@ func TestFormAutoChosenNote_CarriesNoDash(t *testing.T) {
 
 	// The names are the CALLER's data, not our prose, so the scan runs over a
 	// note built from names that carry none.
-	note := formAutoChosenNote("ФормаОдин", []string{"ФормаДва", "ФормаТри"})
+	note := formAutoChosenNote(dumpFormRead{autoChosenForm: "ФормаОдин", otherForms: []string{"ФормаДва", "ФормаТри"}})
 	for i, r := range note {
 		for _, d := range dashes {
 			if r == d {
@@ -245,7 +367,7 @@ func TestFormFromDump_ReportsTheAutoChoiceOnlyWhenThereWasOne(t *testing.T) {
 	writeDumpForm(t, dumpDir, "Catalogs", "Много", "БВторая", listsOnlyFormXML)
 	writeDumpForm(t, dumpDir, "Catalogs", "Много", "ВТретья", listsOnlyFormXML)
 
-	single, read, _, err := formFromDump(dumpDir, "Catalog", "Одна", "")
+	single, read, _, err := formFromDump(t.Context(), dumpDir, "Catalog", "Одна", "")
 	if err != nil {
 		t.Fatalf("single form: %v", err)
 	}
@@ -257,7 +379,7 @@ func TestFormFromDump_ReportsTheAutoChoiceOnlyWhenThereWasOne(t *testing.T) {
 			read.autoChosenForm, read.otherForms)
 	}
 
-	many, read, _, err := formFromDump(dumpDir, "Catalog", "Много", "")
+	many, read, _, err := formFromDump(t.Context(), dumpDir, "Catalog", "Много", "")
 	if err != nil {
 		t.Fatalf("several forms: %v", err)
 	}
@@ -280,7 +402,7 @@ func TestFormFromDump_ReportsTheAutoChoiceOnlyWhenThereWasOne(t *testing.T) {
 		}
 	}
 
-	named, read, _, err := formFromDump(dumpDir, "Catalog", "Много", "ВТретья")
+	named, read, _, err := formFromDump(t.Context(), dumpDir, "Catalog", "Много", "ВТретья")
 	if err != nil {
 		t.Fatalf("named form: %v", err)
 	}

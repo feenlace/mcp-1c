@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -22,6 +23,7 @@ func ObjectStructureTool() *mcp.Tool {
 		Name:  "get_object_structure",
 		Title: "Реквизиты и структура объекта",
 		Description: objectSourceHint + " " +
+			"Только для object_type=Subsystem укажи subsystem_content_offset (с нуля) или subsystem_content_limit (от 1 до 500, по умолчанию 50), чтобы читать состав по страницам. Без этих параметров возвращается весь доступный состав. Страница общая для всей ветки, каждое вхождение ссылки учитывается отдельно. Для продолжения используй смещение из ответа. При изменении состава начни сначала. " +
 			"Показывает реквизиты, табличные части, измерения, ресурсы, значения перечисления и типы полей объекта метаданных 1С. Обновлённый обработчик 1С отдельно показывает используемые стандартные реквизиты объекта и табличных частей. " +
 			"Используй точные имена полей и значений перечислений из результата в запросах и коде. " +
 			"Для Report обновлённый HTTP-обработчик Открытой редакции возвращает наборы данных и параметры основной схемы компоновки данных, включая записанный в схеме текст запросов. Требуется право «Использование» на отчёт. " +
@@ -32,12 +34,12 @@ func ObjectStructureTool() *mcp.Tool {
 			"properties": {
 				"object_type": {
 					"type": "string",
-					"description": "Тип объекта метаданных: Catalog, Document, Enum, InformationRegister, AccumulationRegister, AccountingRegister, CalculationRegister, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, DataProcessor, Report, DefinedType, Subsystem. Для Enum дополнительно возвращается поле values со списком значений перечисления. Для DefinedType возвращается поле types с составом типов. Для Subsystem возвращаются поля content (состав подсистемы) и subsystems (дерево вложенных подсистем). Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники."
+					"description": "Тип объекта метаданных: Catalog, Document, Enum, InformationRegister, AccumulationRegister, AccountingRegister, CalculationRegister, ChartOfAccounts, ChartOfCharacteristicTypes, ChartOfCalculationTypes, ExchangePlan, BusinessProcess, Task, DataProcessor, Report, DefinedType, Subsystem. Для Enum дополнительно возвращается поле values со списком значений перечисления. Для DefinedType возвращается поле types с составом типов. Для Subsystem видны состав выбранной подсистемы и дерево вложенных подсистем. Для поддерживаемых видов принимаются английские и русские названия в единственном и множественном числе, например Catalog, Catalogs, Справочник, Справочники."
 				},
 				"object_name": {
 					"type": "string",
 					"description": "Имя объекта метаданных, например РеализацияТоваровУслуг"
-				}
+				},` + subsystemContentPageSchema + `
 			},
 			"required": ["object_type", "object_name"]
 		}`),
@@ -71,7 +73,11 @@ func NewObjectStructureHandlerWithSource(client *onec.Client, sub onec.Subsystem
 // NewObjectStructureHandlerWithConnection resolves live only after the local subsystem lookup.
 func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live func(context.Context) (context.Context, *onec.Client, error)) mcp.ToolHandler {
 	return WithToolErrors(headingObject, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var input objectInput
+		var input struct {
+			objectInput
+			Offset json.RawMessage `json:"subsystem_content_offset"`
+			Limit  json.RawMessage `json:"subsystem_content_limit"`
+		}
 		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
 			return nil, InvalidParams(argumentDecodeError(err))
 		}
@@ -83,6 +89,17 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 		// and the name composed, the spelling 1C names its metadata in, as
 		// get_form_structure sends them.
 		objectType, objectName := dump.CanonicalKind(input.ObjectType), dump.NFC(input.ObjectName)
+		page, err := parseSubsystemPage(input.Offset, input.Limit, objectType)
+		if err != nil {
+			return nil, err
+		}
+		format := func(obj *onec.ObjectStructure) string {
+			if page == nil || len(obj.Ambiguous) > 0 {
+				return formatObjectStructure(obj)
+			}
+			result, info := pageSubsystemObject(obj, *page)
+			return formatObjectStructurePage(&result, info)
+		}
 
 		if sub != nil {
 			obj, handled, err := sub(ctx, objectType, objectName)
@@ -98,26 +115,42 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 				if err != nil {
 					return nil, err
 				}
-				return textResult(formatObjectStructure(&obj)), nil
+				return textResult(format(&obj)), nil
 			}
 		}
 
-		ctx, client, err := live(ctx)
+		var client *onec.Client
+		if hasObjectNameURLControl(objectName) {
+			err = errObjectNameURLControl
+		} else {
+			ctx, client, err = live(ctx)
+		}
 		if err != nil {
 			return nil, err
 		}
-		endpoint := fmt.Sprintf("/object/%s/%s", objectType, objectName)
+		endpoint := fmt.Sprintf("/object/%s/%s", objectType, url.PathEscape(objectName))
 		var obj onec.ObjectStructure
 		if err := client.Get(ctx, endpoint, &obj); err != nil {
 			return nil, fmt.Errorf("fetching object structure from 1C: %w", err)
 		}
 
-		return textResult(formatObjectStructure(&obj)), nil
+		return textResult(format(&obj)), nil
 	})
+}
+
+var errObjectNameURLControl = errors.New("В object_name есть управляющий символ. Укажите техническое имя объекта без управляющих символов.")
+
+func hasObjectNameURLControl(name string) bool {
+	// PathEscape encodes the ASCII controls that net/url otherwise refuses.
+	return strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
 // formatObjectStructure formats the object structure as markdown text.
 func formatObjectStructure(obj *onec.ObjectStructure) string {
+	return formatObjectStructurePage(obj, subsystemContentPage{})
+}
+
+func formatObjectStructurePage(obj *onec.ObjectStructure, page subsystemContentPage) string {
 	var b strings.Builder
 
 	// Ambiguity signal (Subsystem short name matched more than one subsystem): the
@@ -160,6 +193,10 @@ func formatObjectStructure(obj *onec.ObjectStructure) string {
 	// and inside a code span that тире is the customer's data rather than our prose.
 	fmt.Fprintf(&b, "# %s (%s)\n\n", inlineCode(obj.Name), inlineCode(obj.Synonym))
 	writeObjectWarnings(&b, obj)
+	paged := page.Limit > 0
+	if paged {
+		writeSubsystemPageNote(&b, page)
+	}
 
 	attrSections := []struct {
 		title string
@@ -221,21 +258,16 @@ func formatObjectStructure(obj *onec.ObjectStructure) string {
 		b.WriteByte('\n')
 	}
 
-	// Subsystem (object_type="Subsystem"): direct member composition. Sorted in
-	// place for stable output, ASCII list markers only (no тире).
-	if len(obj.Content) > 0 {
-		sort.Strings(obj.Content)
+	if paged || len(obj.Content) > 0 {
 		b.WriteString("## Состав\n")
-		for _, c := range obj.Content {
-			fmt.Fprintf(&b, "- %s\n", c)
-		}
+		writeSubsystemContent(&b, obj.Content, "", paged)
 		b.WriteByte('\n')
 	}
 
 	// Subsystem child tree, rendered recursively with per-depth indentation.
 	if len(obj.Subsystems) > 0 {
 		b.WriteString("## Подсистемы\n")
-		writeSubsystemTree(&b, obj.Subsystems, 0)
+		writeSubsystemTree(&b, obj.Subsystems, 0, paged)
 		b.WriteByte('\n')
 	}
 
@@ -309,6 +341,20 @@ func writeObjectWarnings(b *strings.Builder, obj *onec.ObjectStructure) {
 		len(obj.Warnings), diagnosticCauses(obj.Warnings))
 }
 
+func writeSubsystemContent(b *strings.Builder, content []string, indent string, paged bool) {
+	if !paged {
+		content = append([]string(nil), content...)
+		sort.Strings(content)
+	} else if content == nil {
+		fmt.Fprintf(b, "%s- Прямых ссылок не прочитано.\n", indent)
+	} else if len(content) == 0 {
+		fmt.Fprintf(b, "%s- Прямые ссылки на других страницах.\n", indent)
+	}
+	for _, c := range content {
+		fmt.Fprintf(b, "%s- %s\n", indent, c)
+	}
+}
+
 // writeSubsystemTree renders a subsystem tree as an indented ASCII list. Each
 // node header is bold; its member composition and child subsystems are indented
 // one level deeper. Nodes and their Состав are sorted for deterministic output
@@ -317,12 +363,14 @@ func writeObjectWarnings(b *strings.Builder, obj *onec.ObjectStructure) {
 // full metadata name is surfaced in brackets when present, because it is the
 // only unique key when two nested subsystems share a short name under different
 // roots. No em/en-dash is emitted (no-тире rule).
-func writeSubsystemTree(b *strings.Builder, nodes []onec.SubsystemNode, depth int) {
-	sorted := append([]onec.SubsystemNode(nil), nodes...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+func writeSubsystemTree(b *strings.Builder, nodes []onec.SubsystemNode, depth int, paged bool) {
+	if !paged {
+		nodes = append([]onec.SubsystemNode(nil), nodes...)
+		sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
+	}
 
 	indent := strings.Repeat("  ", depth)
-	for _, n := range sorted {
+	for _, n := range nodes {
 		line := fmt.Sprintf("%s- **%s**", indent, n.Name)
 		if n.Synonym != "" {
 			line += fmt.Sprintf(" (%s)", n.Synonym)
@@ -330,16 +378,17 @@ func writeSubsystemTree(b *strings.Builder, nodes []onec.SubsystemNode, depth in
 		if n.FullName != "" {
 			line += fmt.Sprintf(" [%s]", n.FullName)
 		}
+		if paged && n.Content != nil && len(n.Content) == 0 {
+			line += " [прямые ссылки на других страницах]"
+		}
 		fmt.Fprintf(b, "%s\n", line)
 
-		content := append([]string(nil), n.Content...)
-		sort.Strings(content)
-		for _, c := range content {
-			fmt.Fprintf(b, "%s  - %s\n", indent, c)
+		if len(n.Content) > 0 {
+			writeSubsystemContent(b, n.Content, indent+"  ", paged)
 		}
 
 		if len(n.Subsystems) > 0 {
-			writeSubsystemTree(b, n.Subsystems, depth+1)
+			writeSubsystemTree(b, n.Subsystems, depth+1, paged)
 		}
 	}
 }

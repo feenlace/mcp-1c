@@ -277,14 +277,15 @@ func (p *dumpSourceProbe) hasForm(rel string, parts []string) bool {
 }
 
 func (p *dumpSourceProbe) readForm(rel string) bool {
+	const maxProbeFormBytes = 16 << 20
 	w := subsystemWalker{ctx: p.ctx, root: p.root}
 	f, ok := w.openSubsystemFile("", filepath.FromSlash(rel))
 	if !ok {
 		return false
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxFormFileBytes+1))
-	if err != nil || int64(len(data)) > maxFormFileBytes {
+	data, err := io.ReadAll(io.LimitReader(f, maxProbeFormBytes+1))
+	if err != nil || int64(len(data)) > maxProbeFormBytes {
 		return false
 	}
 	form, err := parseFormXMLDataLang(data, "")

@@ -598,6 +598,10 @@ func TestReload_ConcurrentSearchesNeverPanicOrEmpty(t *testing.T) {
 	var rep ReloadReport
 	for i := range reloads {
 		time.Sleep(120 * time.Millisecond)
+		// A slow machine needs longer to build up the load required below.
+		for end := time.Now().Add(30 * time.Second); searches.Load() < int64(100*(i+1)/reloads) && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+		}
 		mkBSLFile(t, dir, fmt.Sprintf("CommonModules/ПодНагрузкой%d/Ext/Module.bsl", i),
 			"Процедура ПодНагрузкой() Экспорт\n\t// базовыйМаркер\nКонецПроцедуры\n")
 		rep = mustReload(t, idx)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -23,7 +24,7 @@ func FormStructureTool() *mcp.Tool {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Получить структуру управляемой формы объекта 1С: элементы интерфейса, реквизиты, команды, кнопки, обработчики событий и сводку динамических списков формы. " +
 			"Используй когда нужно понять как выглядит форма документа, справочника или обработки. " +
-			"Полный состав формы (элементы, реквизиты, команды, обработчики) читается из выгрузки, из Form.xml, поэтому для него нужен запуск сервера с флагом --dump (выгрузка конфигурации в файлы). Без --dump возвращается только то, что отдал HTTP-сервис 1С, и на практике это имя и заголовок формы. " +
+			"Полный состав формы (элементы, реквизиты, команды, обработчики) читается из выгрузки, из Form.xml, поэтому для него нужен запуск сервера с флагом --dump (выгрузка конфигурации в файлы). Без --dump доступны только данные из 1С, обычно это имя и заголовок формы. " +
 			"Общие формы, а также формы журналов документов, хранилищ настроек и критериев отбора (CommonForm, DocumentJournal, SettingsStorage, FilterCriterion) читаются только из выгрузки. При отсутствии --dump или нужного XML инструмент сообщает локальную причину. " +
 			"Сводка динамических списков перечисляет имя реквизита, признак произвольного запроса и основную таблицу. " +
 			"Текст запроса в неё не входит намеренно: это ответ о структуре, а один такой запрос бывает и в несколько сотен строк. " +
@@ -41,7 +42,7 @@ func FormStructureTool() *mcp.Tool {
 				},
 				"form_name": {
 					"type": "string",
-					"description": "Имя формы. Учитывается только при запуске сервера с флагом --dump: имя ищется среди форм объекта в выгрузке, и если не указано - берётся первая форма по алфавиту. Если формы с таким именем у объекта нет, возвращается ошибка со списком доступных форм. Без --dump параметр не действует, форму выбирает сам HTTP-сервис 1С."
+					"description": "Имя формы. С --dump указанная форма ищется в выгрузке без замены другой формой. Если её нет, возвращается ошибка со списком доступных форм. Без имени выбирается первая пригодная форма. Сначала проверяются назначения в XML объекта в порядке DefaultObjectForm, DefaultListForm, DefaultChoiceForm, DefaultForm, затем остальные формы по алфавиту. Подходит и корректная пустая форма. При ошибке XML достаточно прочитать заголовок или часть состава. Без --dump параметр не действует, форму выбирает 1С."
 				}
 			},
 			"required": ["object_type", "object_name"]
@@ -161,12 +162,14 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		// Composed, the spelling 1C names its metadata in: a name copied from a
 		// dump unpacked on macOS arrives decomposed and would not be found. The
 		// kind goes as the service's case-sensitive table of kinds spells it.
-		endpoint := fmt.Sprintf("/form/%s/%s", dump.CanonicalKind(input.ObjectType), dump.NFC(input.ObjectName))
 		var httpErr error
 		if !offline && !dumpOnlyKind {
 			if client == nil {
 				httpErr = errors.New("transport_unavailable")
+			} else if hasObjectNameURLControl(input.ObjectName) {
+				httpErr = errObjectNameURLControl
 			} else {
+				endpoint := fmt.Sprintf("/form/%s/%s", dump.CanonicalKind(input.ObjectType), url.PathEscape(dump.NFC(input.ObjectName)))
 				httpErr = client.Get(ctx, endpoint, &form)
 			}
 		}
@@ -221,10 +224,10 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		// Dynamic lists and form attributes are only available from the dump.
 		var dynamicLists []dump.FormDynamicList
 		if dumpDir != "" {
-			dumpForm, readOutcome, dumpLists, dumpErr := formFromDump(dumpDir, input.ObjectType, input.ObjectName, input.FormName)
+			dumpForm, readOutcome, dumpLists, dumpErr := formFromDump(ctx, dumpDir, input.ObjectType, input.ObjectName, input.FormName)
+			dumpRead = readOutcome
 			switch {
 			case dumpErr == nil && dumpForm != nil:
-				dumpRead = readOutcome
 				hasAttributes := len(dumpRead.attributes) > 0
 				namedFormWithoutStructure = input.FormName != "" && !suppliesStructure(dumpForm, dumpLists) && !hasAttributes
 				if hasAttributes && dumpForm.Name != "" && !dump.SameName(dumpForm.Name, form.Name) {
@@ -235,7 +238,9 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 					form.Warnings = nil
 				}
 				serviceCallFailed = client != nil && httpErr != nil
-			case errors.Is(dumpErr, errFormNotInDump):
+			case errors.Is(dumpErr, errFormNotInDump), errors.Is(dumpErr, context.Canceled), errors.Is(dumpErr, context.DeadlineExceeded):
+				// Stop on cancellation and return the original cause, as with
+				// an explicitly requested form the dump does not contain.
 				// The named-form failure keeps its own message, which lists the
 				// object's real form names and is the whole reason it is fatal.
 				// It carries no path: joinMapKeys prints the map's KEYS, which
@@ -326,8 +331,16 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		// and this one says WHICH file that was. A reader who learns second that
 		// the answer is about a form they did not choose has already read the
 		// sections as if they were about the one they meant.
-		if dumpRead.autoChosenForm != "" {
-			text += formAutoChosenNote(dumpRead.autoChosenForm, dumpRead.otherForms)
+		if dumpRead.autoChosenForm != "" || (dumpRead.autoExhausted && dumpRead.skippedForms > 1) {
+			text += formAutoChosenNote(dumpRead)
+			if dumpRead.autoChosenForm != "" && serviceNamedForm && !dump.SameName(form.Name, dumpRead.autoChosenForm) {
+				text += "> Из XML формы " + inlineCode(dumpRead.autoChosenForm) + " состав не получен. 1С вернула другую форму. "
+				if bodyHasComposition {
+					text += "Из ответа взяты её имя в заголовке и сведения о составе.\n"
+				} else {
+					text += "В заголовке указано её имя.\n"
+				}
+			}
 		}
 		// Two independent ifs rather than an if/else. The parser guarantees the
 		// two are mutually exclusive, so at most one fires; writing it as a chain
@@ -335,7 +348,11 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 		// and a note going missing is harder to notice than one too many.
 		if dumpRead.partial {
 			if offline {
-				text += "> Файл Form.xml прочитан не полностью. Разбор остановился на ошибке XML. Ответ содержит сведения из прочитанной части файла. Проверьте полноту выгрузки.\n"
+				text += "> Файл Form.xml прочитан не полностью. Разбор остановился на ошибке XML. "
+				if !dumpRead.autoExhausted {
+					text += "Ответ содержит сведения из прочитанной части файла. "
+				}
+				text += "Проверьте полноту выгрузки.\n"
 			} else {
 				text += formPartialParseNote(bodyHasComposition, !dumpOnlyKind)
 			}
@@ -371,8 +388,8 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 // invisible in the default stdio mode, so the body is the only place the user
 // can learn that the answer is about a form they did not ask for.
 const formNameNeedsDumpNote = "> Параметр `form_name` не применялся: выбор формы по имени работает " +
-	"только при запуске сервера с флагом `--dump`. Без него имя формы в 1С не передаётся, " +
-	"форму выбирает сам HTTP-сервис, и выше возвращена именно она. С `--dump` форма ищется " +
+	"только при запуске сервера с флагом `--dump`. Без него 1С выбирает форму сама " +
+	"и не получает указанное имя. С `--dump` форма ищется " +
 	"по имени в выгрузке конфигурации, откуда читаются также состав элементов, команды и обработчики.\n"
 
 // formDumpUnreadableNote is appended when --dump is configured and the 1C
@@ -399,8 +416,8 @@ const formNameNeedsDumpNote = "> Параметр `form_name` не примен�
 // note asserting they are absent is falsified the moment the body above it
 // lists them.
 func formDumpUnreadableNote(reason dumpLegReason) string {
-	return "> Состав формы не прочитан из выгрузки: выше только то, что вернул " +
-		"HTTP-сервис 1С, поэтому элементы, команды и обработчики могут быть неполными или отсутствовать. " +
+	return "> Состав формы не прочитан из выгрузки: выше только данные из 1С, " +
+		"поэтому элементы, команды и обработчики могут быть неполными или отсутствовать. " +
 		"Причина `" + reason.code() + "`: " + dumpLegReasonText[reason] + "\n"
 }
 
@@ -415,8 +432,7 @@ func formDumpUnreadableNote(reason dumpLegReason) string {
 // in the dump at all is the common case, and describing it as "the form could
 // not be read" sends the user hunting for a corrupt file that was never there.
 const formNameDumpUnreadableNote = "> Параметр `form_name` при этом не применялся: форма с таким именем " +
-	"ищется в выгрузке, а выгрузка её не дала по причине выше. Форму выбрал сам HTTP-сервис 1С, " +
-	"и выше возвращена именно она.\n"
+	"ищется в выгрузке, а выгрузка её не дала по причине выше. В ответе показана форма, которую выбрала 1С.\n"
 
 // formNameNoStructureNote is appended when --dump is configured, the caller
 // passed form_name, the dump HAS that form, and it supplied no composition at
@@ -444,7 +460,7 @@ const formNameDumpUnreadableNote = "> Параметр `form_name` при это
 // returned no name.
 //
 // The clause naming who chose the form is CONDITIONAL, and that is the whole
-// point of the parameter. "Форму для ответа выбирает сам HTTP-сервис 1С" is true
+// point of the parameter. "Форму для ответа выбирает 1С" is true
 // only while the service supplied a name of its own; when it did not, the merge
 // filled the heading from the dump form, the dump form is the one form_name
 // selected, and the sentence is refuted by the heading two lines above it.
@@ -459,11 +475,11 @@ func formNameNoStructureNote(serviceNamedForm, serviceAsked bool) string {
 		"не прочитано, и в разделы состава формы выше из выгрузки не попало ничего. "
 	switch {
 	case serviceNamedForm:
-		note += "Форму для ответа выбирает сам HTTP-сервис 1С, параметр `form_name` " +
+		note += "Форму для ответа выбирает 1С, параметр `form_name` " +
 			"на этот выбор не влияет. "
 	case serviceAsked:
 		note += "Имя формы в заголовке выше взято из выгрузки именно по этому параметру: " +
-			"своего имени формы HTTP-сервис 1С не вернул. "
+			"1С не вернула имя формы. "
 	default:
 		note += "Имя формы в заголовке выше взято из выгрузки именно по этому параметру: " +
 			formServiceNotAskedClause + ". "
@@ -476,7 +492,7 @@ func formNameNoStructureNote(serviceNamedForm, serviceAsked bool) string {
 // (dump.IsDumpOnlyFormKind).
 //
 // Customer-facing RU: no тире.
-const formServiceNotAskedClause = "HTTP-сервис 1С о формах этого вида не запрашивается"
+const formServiceNotAskedClause = "для форм этого вида запрос в 1С не отправляется"
 
 // maxOtherFormNames caps how many of the object's remaining form names the note
 // below prints.
@@ -490,8 +506,7 @@ const formServiceNotAskedClause = "HTTP-сервис 1С о формах это�
 const maxOtherFormNames = 10
 
 // formAutoChosenNote is appended when the caller named no form and the object
-// has more than one in the dump, so the dump leg picked one by itself: the first
-// in order.
+// has more than one in the dump. It explains the default or alphabetical pick.
 //
 // THE PICK IS OLDER THAN THIS NOTE AND SO IS THE SILENCE; WHAT CHANGED IS THE
 // COST. A form the caller did not ask for used to mean the element list might
@@ -516,8 +531,40 @@ const maxOtherFormNames = 10
 // markdown in an answer the model reads as this server's own words.
 //
 // Customer-facing RU: no тире.
-func formAutoChosenNote(chosen string, others []string) string {
-	shown := others
+func formAutoChosenNote(read dumpFormRead) string {
+	note := "> Имя формы не задано. "
+	first := read.firstSkippedForm
+	if read.autoExhausted {
+		note += "Ни одна форма из выгрузки не подошла. Показана диагностика первой проверенной формы " + inlineCode(first.name)
+		if read.autoChosenForm == "" {
+			return note + ".\n"
+		}
+	} else {
+		if read.skippedForms > 0 {
+			note += "Пропущена форма " + inlineCode(first.name) + ". "
+			switch {
+			case first.noFormRoot:
+				note += "В её XML нет элемента `Form`. "
+			case first.partial:
+				note += "До ошибки XML не удалось прочитать ни заголовок, ни состав формы. "
+			case first.reason == dumpReasonTooLarge:
+				note += "Файл превышает допустимый размер (" + inlineCode(first.reason.code()) + "). "
+			default:
+				note += "Файл не удалось прочитать (" + inlineCode(first.reason.code()) + "). "
+			}
+			if read.skippedForms > 1 {
+				note += fmt.Sprintf("Затем пропущено ещё %d. ", read.skippedForms-1)
+			}
+		}
+		note += "Из выгрузки выбрана форма " + inlineCode(read.autoChosenForm)
+	}
+	if read.defaultFormProperty != "" {
+		note += " (свойство " + inlineCode(read.defaultFormProperty) + ")"
+	} else if !read.autoExhausted {
+		note += ", первая по алфавиту среди пригодных"
+	}
+
+	shown := read.otherForms
 	extra := 0
 	if len(shown) > maxOtherFormNames {
 		extra = len(shown) - maxOtherFormNames
@@ -528,14 +575,12 @@ func formAutoChosenNote(chosen string, others []string) string {
 		quoted = append(quoted, inlineCode(name))
 	}
 
-	note := "> Имя формы не задано, поэтому из выгрузки прочитана первая по порядку: " +
-		inlineCode(chosen) + ". У объекта в выгрузке есть и другие формы: " +
-		strings.Join(quoted, ", ")
+	note += ". У объекта в выгрузке есть и другие формы: " + strings.Join(quoted, ", ")
 	if extra > 0 {
 		note += fmt.Sprintf(" и ещё %d", extra)
 	}
-	return note + ". Их состав и динамические списки в ответ выше не попали, " +
-		"поэтому отсутствие раздела не означает, что списков нет у объекта. " +
+	return note + ". Состав других форм из XML в ответ не включён, " +
+		"поэтому отсутствие раздела не означает, что у объекта нет динамических списков. " +
 		"Чтобы получить любую из них, укажите её имя в параметре `form_name`.\n"
 }
 
@@ -675,14 +720,14 @@ func formPartialParseNote(bodyHasComposition, serviceAsked bool) string {
 	switch {
 	case bodyHasComposition && serviceAsked:
 		note += "Из выгрузки в ответ могло попасть мало или совсем ничего, а разделы состава формы " +
-			"выше могут содержать данные, которые вернул HTTP-сервис 1С. Состав формы выше может " +
+			"выше могут содержать данные, которые вернула 1С. Состав формы выше может " +
 			"быть неполным. "
 	case bodyHasComposition:
 		note += "Разделы состава формы выше взяты только из выгрузки, из прочитанной части файла, " +
 			"и могут быть неполными: " + formServiceNotAskedClause + ". "
 	case serviceAsked:
 		note += "Разделов состава формы выше нет ни одного: до места ошибки из файла не прочитано " +
-			"ни элементов, ни команд, ни обработчиков, и HTTP-сервис 1С их тоже не дал. "
+			"ни элементов, ни команд, ни обработчиков, и 1С их тоже не вернула. "
 	default:
 		note += "Разделов состава формы выше нет ни одного: до места ошибки из файла не прочитано " +
 			"ни элементов, ни команд, ни обработчиков, а " + formServiceNotAskedClause + ". "
@@ -736,10 +781,10 @@ func formNoFormRootNote(bodyHasComposition, serviceAsked bool) string {
 		"ни команды, ни обработчики. "
 	switch {
 	case bodyHasComposition:
-		note += "Всё, что показано выше в разделах состава формы, вернул HTTP-сервис 1С. "
+		note += "Всё, что показано выше в разделах состава формы, вернула 1С. "
 	case serviceAsked:
 		note += "Разделов состава формы выше нет ни одного: выгрузка состава не дала, " +
-			"и HTTP-сервис 1С его тоже не вернул. "
+			"и 1С его тоже не вернула. "
 	default:
 		note += "Разделов состава формы выше нет ни одного: выгрузка состава не дала, а " +
 			formServiceNotAskedClause + ". "
@@ -953,13 +998,8 @@ func (e *formNotInDumpError) Error() string {
 
 func (e *formNotInDumpError) Unwrap() error { return errFormNotInDump }
 
-// dumpFormRead reports WHICH form the dump leg read and HOW it read it, for the
-// response notes. Every field describes a read that SUCCEEDED, which is the whole
-// point: these are the outcomes that never reach an error and would otherwise be
-// invisible.
-//
-// Grouped in a struct rather than returned as bare values so a call site cannot
-// silently swap them, which for adjacent same-typed values is a matter of time.
+// dumpFormRead carries the parse state of the returned form and the results of
+// any rejected automatic attempts before it.
 type dumpFormRead struct {
 	attributes []dump.FormAttribute
 	// partial: the decoder stopped on a syntax error before the end of the file.
@@ -977,7 +1017,7 @@ type dumpFormRead struct {
 
 	// autoChosenForm is the form the dump leg picked BY ITSELF, set only when the
 	// caller named none and the object has more than one form. otherForms lists
-	// the rest, in the same order the pick was made from, and is never empty when
+	// the rest in alphabetical order, and is never empty when
 	// autoChosenForm is set.
 	//
 	// WHY THIS IS RECORDED AT ALL, when the picking is older than this file's
@@ -993,24 +1033,25 @@ type dumpFormRead struct {
 	// dynamic lists while another form of the same object carries some, and 874
 	// lists sit in those other forms. The figures do not go into the answer;
 	// they are why the note exists.
-	autoChosenForm string
-	otherForms     []string
+	autoChosenForm      string
+	defaultFormProperty string
+	otherForms          []string
+
+	// On exhaustion, all attempts were rejected and the first diagnosis is returned.
+	skippedForms     int
+	firstSkippedForm skippedDumpForm
+	autoExhausted    bool
 }
 
-// formFromDump loads form structure from a DumpConfigToFiles XML file.
-//
-// The second return value reports how the Form.xml was read: parsed only up to a
-// syntax error, or read to the end but holding no form. The third carries the
-// form's dynamic lists. NEITHER is a field on onec.FormStructure, and for the
-// same reason: that type is the shape of the 1C HTTP service's JSON reply,
-// shared with the HTTP path, and neither a fact about how a local file was read
-// nor a section only the dump can supply belongs on the wire type. The read
-// outcome is not folded into the error either: an error here would be classified
-// as a dump failure by the caller's switch and would turn a dump that parses
-// well enough today into a degraded answer, which is exactly the tolerance that
-// must be preserved. The signature is unexported with a single call site, so
-// widening it ripples nowhere.
-func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormStructure, dumpFormRead, []dump.FormDynamicList, error) {
+type skippedDumpForm struct {
+	name       string
+	reason     dumpLegReason
+	noFormRoot bool
+	partial    bool
+}
+
+// formFromDump reads the named form or the first usable automatic candidate.
+func formFromDump(ctx context.Context, dumpDir, objectType, objectName, formName string) (*onec.FormStructure, dumpFormRead, []dump.FormDynamicList, error) {
 	formFiles, err := dump.FindFormFiles(dumpDir, objectType, objectName)
 	if err != nil {
 		return nil, dumpFormRead{}, nil, fmt.Errorf("finding form files: %w", err)
@@ -1019,28 +1060,21 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 		return nil, dumpFormRead{}, nil, fmt.Errorf("%w: %s.%s", errNoFormsInDump, objectType, objectName)
 	}
 
-	// Select the requested form or pick the first one.
-	var selectedPath string
-	var selectedName string
-	var autoChosen string
-	var otherForms []string
+	readForm := func(name string) (*dump.FormInfo, error) {
+		path := formFiles[name]
+		return dump.ParseFormXMLLang(path, dump.FormLanguage(dumpDir, path))
+	}
+	var selected dump.DefaultFormChoice
+	var parsed *dump.FormInfo
+	var read dumpFormRead
 	if formName != "" {
-		// Names are compared as 1C compares them (dump.SameName, through
-		// dump.FormNamed): form_name copied from a listing of a dump unpacked on
-		// macOS arrives decomposed, and its case need not match the directory or
-		// the object_name a common form is keyed by. The key and the path stay as
-		// FindFormFiles reported them, for the read and for the answer, and the
-		// names an error lists are those keys, so none of them names the form
-		// it was refused for.
 		name, ok := dump.FormNamed(formFiles, formName)
 		if !ok {
 			return nil, dumpFormRead{}, nil, &formNotInDumpError{requested: formName, available: joinMapKeys(formFiles)}
 		}
-		selectedName, selectedPath = name, formFiles[name]
+		selected.Name = name
+		parsed, err = readForm(name)
 	} else {
-		// Pick the first form alphabetically for deterministic results, by the
-		// composed name, so a dump unpacked on macOS picks the form the same
-		// dump picks elsewhere.
 		keys := make([]string, 0, len(formFiles))
 		for name := range formFiles {
 			keys = append(keys, name)
@@ -1048,50 +1082,62 @@ func formFromDump(dumpDir, objectType, objectName, formName string) (*onec.FormS
 		slices.SortFunc(keys, func(a, b string) int {
 			return cmp.Or(cmp.Compare(dump.NFC(a), dump.NFC(b)), cmp.Compare(a, b))
 		})
-		selectedName = keys[0]
-		selectedPath = formFiles[selectedName]
-		// Recorded only when there WAS a choice. One form is not a pick, and a
-		// note saying which of one form was taken is noise on every object that
-		// has exactly one. Measured: 372 of the 1537 objects with forms have
-		// exactly one, so this stays quiet for those and speaks for the rest.
-		if len(keys) > 1 {
-			autoChosen = selectedName
-			otherForms = keys[1:]
+		defaults := dump.DefaultForms(dumpDir, objectType, objectName, formFiles)
+		candidates := defaults
+		for _, name := range keys {
+			if !slices.ContainsFunc(defaults, func(choice dump.DefaultFormChoice) bool { return choice.Name == name }) {
+				candidates = append(candidates, dump.DefaultFormChoice{Name: name})
+			}
+		}
+
+		for i, candidate := range candidates {
+			if contextErr := ctx.Err(); contextErr != nil {
+				return nil, dumpFormRead{}, nil, contextErr
+			}
+			current, readErr := readForm(candidate.Name)
+			usable := readErr == nil && !current.NoFormRoot && (!current.ParseIncomplete ||
+				current.Title != "" || len(current.Elements)+len(current.Commands)+len(current.Handlers)+len(current.Attributes)+len(current.DynamicLists) > 0)
+
+			// Keep the first diagnosis if every actual read is rejected.
+			if i == 0 || usable {
+				selected, parsed, err = candidate, current, readErr
+			}
+			if usable {
+				break
+			}
+
+			read.skippedForms++
+			if i == 0 {
+				read.firstSkippedForm.name = candidate.Name
+				if readErr != nil {
+					read.firstSkippedForm.reason = classifyDumpLegFailure(readErr)
+				} else {
+					read.firstSkippedForm.noFormRoot = current.NoFormRoot
+					read.firstSkippedForm.partial = current.ParseIncomplete
+				}
+			}
+		}
+		read.autoExhausted = read.skippedForms == len(candidates)
+		if err == nil && len(keys) > 1 {
+			read.autoChosenForm = selected.Name
+			for _, name := range keys {
+				if name != selected.Name {
+					read.otherForms = append(read.otherForms, name)
+				}
+			}
 		}
 	}
 
-	parsed, err := dump.ParseFormXMLLang(selectedPath, dump.FormLanguage(dumpDir, selectedPath))
 	if err != nil {
-		// THE PATH IS NOT IN THE MESSAGE, and its removal is the point of this
-		// line rather than tidying. selectedPath is an absolute path into the
-		// operator's filesystem: it names the dump root, and through it the OS
-		// account the server runs under. It used to be quoted here, and from
-		// here it travelled into the both-legs-failed error the caller reads and
-		// into the WARN written to server.log under --debug. What the caller
-		// needs is the CLASS of the failure, which classifyDumpLegFailure reads
-		// off the sentinel underneath.
-		//
-		// PINNED HERE, not only where the answer is rendered, and the distinction
-		// is what the first attempt got wrong. Putting the %q back is invisible to
-		// every test about a rendered answer, because on its own it fills an error
-		// nothing prints: the path only becomes readable when the both-legs-failed
-		// branch also forwards this error's TEXT. The two sites are one defect and
-		// they are pinned at both ends, in tools/form_path_leak_test.go:
-		// TestFormFromDump_ParseFailureCarriesNoPath fires on this line alone, and
-		// TestNewFormStructureHandler_BothLegsFailedCarriesNoAbsolutePath fires on
-		// the pair. Restoring only the %q reddens the first and leaves the second
-		// green, which is exactly the state that shipped before they existed.
-		return nil, dumpFormRead{}, nil, fmt.Errorf("parsing form XML: %w", err)
+		// Parser errors carry the reason without exposing the selected path.
+		return nil, read, nil, fmt.Errorf("parsing form XML: %w", err)
 	}
-
-	return convertDumpForm(selectedName, parsed), dumpFormRead{
-		attributes:      parsed.Attributes,
-		partial:         parsed.ParseIncomplete,
-		noFormRoot:      parsed.NoFormRoot,
-		unknownElements: parsed.UnknownElements,
-		autoChosenForm:  autoChosen,
-		otherForms:      otherForms,
-	}, parsed.DynamicLists, nil
+	read.attributes = parsed.Attributes
+	read.partial = parsed.ParseIncomplete
+	read.noFormRoot = parsed.NoFormRoot
+	read.unknownElements = parsed.UnknownElements
+	read.defaultFormProperty = selected.Property
+	return convertDumpForm(selected.Name, parsed), read, parsed.DynamicLists, nil
 }
 
 // convertDumpForm converts dump.FormInfo to onec.FormStructure.
@@ -1146,8 +1192,8 @@ func convertDumpForm(formName string, info *dump.FormInfo) *onec.FormStructure {
 // The two sources do not necessarily describe the same form. The HTTP endpoint
 // answers about the form its BSL handler resolved (ПолучитьОсновнуюФорму in
 // extension/src/HTTPServices/MCPService/Ext/Module.bsl), while formFromDump
-// answers about the form named in form_name or, when none was given, the first
-// one alphabetically. So whenever the dump supplied the structure, the identity
+// answers about the requested form, an available default or the alphabetical
+// fallback. So whenever the dump supplied the structure, the identity
 // is taken from the dump too: a header naming one form above another form's
 // elements is not a partial answer, it is a wrong one.
 //
@@ -1195,7 +1241,7 @@ func mergeDumpIntoForm(form *onec.FormStructure, dumpForm *onec.FormStructure, d
 	if form.Name == "" {
 		form.Name = dumpForm.Name
 	}
-	if form.Title == "" {
+	if form.Title == "" && dump.SameName(form.Name, dumpForm.Name) {
 		form.Title = dumpForm.Title
 	}
 	if suppliesStructure(dumpForm, dumpLists) {

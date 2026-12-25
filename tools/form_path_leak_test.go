@@ -64,7 +64,7 @@ func unreadableDumpForm(t *testing.T, objectDir, objectName, formName string) st
 func TestFormFromDump_ParseFailureCarriesNoPath(t *testing.T) {
 	dumpDir := unreadableDumpForm(t, "Catalogs", "Валюты", "ФормаСписка")
 
-	form, _, lists, err := formFromDump(dumpDir, "Catalog", "Валюты", "")
+	form, _, lists, err := formFromDump(t.Context(), dumpDir, "Catalog", "Валюты", "")
 	if err == nil {
 		t.Fatalf("an unreadable Form.xml must fail the dump leg, got form %+v lists %+v", form, lists)
 	}

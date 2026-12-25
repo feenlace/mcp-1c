@@ -83,11 +83,13 @@ func dumpDirIsNonDir(dumpDir string) bool {
 // display synonym, direct member composition (Content, canonical RU full names)
 // and any nested child subsystems.
 type Subsystem struct {
-	Name     string
-	Path     string // canonical "Подсистема.<Root>[.<Child>...]"
-	Synonym  string
-	Content  []string
-	Children []Subsystem
+	Name             string
+	Path             string // canonical "Подсистема.<Root>[.<Child>...]"
+	Synonym          string
+	Content          []string
+	Children         []Subsystem
+	synonyms         []xmlLocalizedItem
+	declaredChildren []string
 }
 
 // ---------------------------------------------------------------------------
@@ -98,6 +100,7 @@ type xmlSubsystem struct {
 	XMLName    xml.Name             `xml:"Subsystem"`
 	Properties xmlSubsystemProps    `xml:"Properties"`
 	Children   xmlSubsystemChildren `xml:"ChildObjects"`
+	Text       string               `xml:",chardata"`
 }
 
 type xmlSubsystemProps struct {
@@ -223,9 +226,10 @@ func convertSubsystem(x xmlSubsystem, parentPath string) Subsystem {
 		path = parentPath + "." + x.Properties.Name
 	}
 	s := Subsystem{
-		Name:    x.Properties.Name,
-		Path:    path,
-		Synonym: x.Properties.Synonym.pick(),
+		Name:     x.Properties.Name,
+		Path:     path,
+		Synonym:  x.Properties.Synonym.pick(),
+		synonyms: x.Properties.Synonym.Items,
 	}
 	for _, raw := range x.Properties.Content.Items {
 		if p := canonicalizeContentPath(raw); p != "" {
@@ -235,6 +239,9 @@ func convertSubsystem(x xmlSubsystem, parentPath string) Subsystem {
 	sort.Strings(s.Content)
 
 	for _, c := range x.Children.Subsystems {
+		if name := strings.TrimSpace(c.Text); name != "" {
+			s.declaredChildren = append(s.declaredChildren, name)
+		}
 		s.Children = append(s.Children, convertSubsystem(c, path))
 	}
 	sort.Slice(s.Children, func(i, j int) bool {
@@ -244,9 +251,8 @@ func convertSubsystem(x xmlSubsystem, parentPath string) Subsystem {
 }
 
 // parseSubsystemHierarchical decodes a single Hierarchical Subsystem XML file,
-// extracting Name, Synonym and Content. <ChildObjects> is intentionally ignored:
-// in Hierarchical layout it is a flat text-name list, not a nested struct, and
-// children are discovered via disk traversal in walkHierarchical.
+// extracting Name, Synonym and Content. The flat text-name list records declarations;
+// the actual children are discovered via disk traversal in walkHierarchical.
 func parseSubsystemHierarchical(r io.Reader, parentPath string) (Subsystem, error) {
 	doc, err := decodeMetaObject(r)
 	if err != nil {
@@ -262,7 +268,12 @@ func parseSubsystemHierarchical(r io.Reader, parentPath string) (Subsystem, erro
 	} else {
 		path = parentPath + "." + name
 	}
-	s := Subsystem{Name: name, Path: path, Synonym: doc.Subsystem.Properties.Synonym.pick()}
+	s := Subsystem{Name: name, Path: path, Synonym: doc.Subsystem.Properties.Synonym.pick(), synonyms: doc.Subsystem.Properties.Synonym.Items}
+	for _, c := range doc.Subsystem.Children.Subsystems {
+		if name := strings.TrimSpace(c.Text); name != "" {
+			s.declaredChildren = append(s.declaredChildren, name)
+		}
+	}
 	for _, raw := range doc.Subsystem.Properties.Content.Items {
 		if p := canonicalizeContentPath(raw); p != "" {
 			s.Content = append(s.Content, p)

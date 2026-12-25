@@ -303,6 +303,12 @@ func operationalSites() []operationalSite {
 			heading: headingObject, wants: []string{"выбранный источник недоступен"},
 		},
 		{
+			name: "object_structure invalid subsystem page", site: `object_structure.go parseSubsystemPage`,
+			build:   func(t *testing.T) mcp.ToolHandler { return NewObjectStructureHandler(nil) },
+			args:    `{"object_type":"Subsystem","object_name":"S","subsystem_content_limit":0}`,
+			heading: headingObject, wants: []string{"subsystem_content_limit"},
+		},
+		{
 			name: "object_structure live fetch", site: `object_structure.go "fetching object structure from 1C"`,
 			build: func(t *testing.T) mcp.ToolHandler {
 				sub := func(context.Context, string, string) (onec.ObjectStructure, bool, error) {

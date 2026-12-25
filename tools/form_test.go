@@ -26,6 +26,13 @@ func TestFormStructureTool(t *testing.T) {
 	if tool.Description == "" {
 		t.Error("expected non-empty description")
 	}
+	schema, err := json.Marshal(tool.InputSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(tool.Description, "HTTP-сервис") || strings.Contains(string(schema), "HTTP-сервис") {
+		t.Error("get_form_structure also supports EPF")
+	}
 }
 
 func TestFormatFormStructure(t *testing.T) {
@@ -1165,7 +1172,7 @@ func TestNewFormStructureHandler_PartialNoteDoesNotClaimFileProvenance(t *testin
 	}
 	// And the positive half: the note has to leave room for what actually
 	// happened, namely that the sections above are the HTTP service's.
-	if !strings.Contains(text, "HTTP-сервис") {
+	if !strings.Contains(text, "данные, которые вернула 1С") {
 		t.Errorf("the note never mentions the other source, so a reader takes the "+
 			"composition above for dump content:\n%s", text)
 	}
@@ -1203,11 +1210,11 @@ func TestNewFormStructureHandler_PartialNoteDoesNotClaimHTTPOnlyProvenance(t *te
 
 	// Claims that everything above is HTTP content. Each is false for this body.
 	httpOnlyClaims := []string{
-		"Всё, что показано выше в разделах состава формы, вернул HTTP-сервис 1С",
+		"Всё, что показано выше в разделах состава формы, вернула 1С",
 		"из выгрузки ничего не взято",
 		"выгрузка не дала ничего",
 	}
-	const control = "Всё, что показано выше в разделах состава формы, вернул HTTP-сервис 1С."
+	const control = "Всё, что показано выше в разделах состава формы, вернула 1С."
 	if !containsAny(control, httpOnlyClaims) {
 		t.Fatal("the HTTP-only scan does not detect the claim it was handed directly")
 	}
@@ -1510,8 +1517,8 @@ func TestNewFormStructureHandler_KnownFormNameWithoutStructureShowsAnotherForm(t
 	}
 	// And it has to say WHO chose the form that is shown, otherwise the caller
 	// cannot tell that the header belongs to someone else's choice.
-	if !strings.Contains(text, "HTTP-сервис") {
-		t.Errorf("body never says the shown form was chosen by the 1C HTTP service:\n%s", text)
+	if !strings.Contains(text, "Форму для ответа выбирает 1С") {
+		t.Errorf("body never says the shown form was chosen by 1C:\n%s", text)
 	}
 }
 
@@ -1624,7 +1631,7 @@ func TestFormFromDump_FormNameMatchesADecomposedDirectory(t *testing.T) {
 	writeDumpForm(t, dumpDir, "Catalogs", "Валюты", decomposed, formXMLWithTitle("Настройки", "Поле"))
 
 	for _, formName := range []string{composed, decomposed, ""} {
-		form, _, _, err := formFromDump(dumpDir, "Catalog", "Валюты", formName)
+		form, _, _, err := formFromDump(t.Context(), dumpDir, "Catalog", "Валюты", formName)
 		if err != nil {
 			t.Fatalf("form_name %q: %v", formName, err)
 		}

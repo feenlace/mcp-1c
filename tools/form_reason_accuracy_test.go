@@ -99,11 +99,9 @@ func TestNulObjectNameIsRefusedOnTheNameForBothFormShapes(t *testing.T) {
 // answer, because the code is only half the fix: what the caller acts on is the
 // sentence.
 //
-// BOTH LEGS FAIL HERE, and that was measured rather than expected. A NUL in the
-// name also stops the 1C leg before any request goes out: the endpoint is
-// /form/{type}/{name}, and net/http refuses to build a request around a URL
-// carrying a control byte. So the answer is the both-legs-failed render, and the
-// dump leg's cause reaches it as a code from the closed vocabulary.
+// The live form reader rejects a NUL in the object name before sending a request.
+// The dump reader also refuses the name, so both failures are reported with the
+// classified dump cause.
 func TestNulObjectNameAnswerAdvisesTheName(t *testing.T) {
 	srv := formHTTPServer(t, "ФормаСписка", "Список валют")
 	dumpDir := t.TempDir()
