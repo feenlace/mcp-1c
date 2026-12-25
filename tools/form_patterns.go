@@ -53,8 +53,11 @@ func FormPatternsTool() *mcp.Tool {
 func NewFormPatternsHandler() mcp.ToolHandler {
 	return WithToolErrors("Паттерны компоновки форм не получены", func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input FormPatternsRequest
-		if err := localDecode(req.Params.Arguments, &input); err != nil {
-			return nil, InvalidParams(argumentDecodeError(err))
+		// No arguments at all is a legitimate call: selection is optional.
+		if req.Params.Arguments != nil {
+			if err := localDecode(req.Params.Arguments, &input); err != nil {
+				return nil, InvalidParams(argumentDecodeError(err))
+			}
 		}
 		text, err := FormPatternsText(input.Selection)
 		if err != nil {

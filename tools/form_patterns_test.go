@@ -27,6 +27,15 @@ func TestFormPatternsReference(t *testing.T) {
 	if err != nil || result.IsError || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "## Список") {
 		t.Fatalf("handler: %+v %v", result, err)
 	}
+	result, err = NewFormPatternsHandler()(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{}})
+	if err != nil || result.IsError || result.Content[0].(*mcp.TextContent).Text != all {
+		t.Fatalf("a call without arguments must return the whole reference: %+v %v", result, err)
+	}
+	for _, args := range []string{`null`, `[]`} {
+		if _, err := NewFormPatternsHandler()(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(args)}}); err == nil {
+			t.Fatalf("arguments %s accepted", args)
+		}
+	}
 	_, err = NewFormPatternsHandler()(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(`{"selection":"list","action":"anything"}`)}})
 	if err == nil {
 		t.Fatal("unknown argument accepted")

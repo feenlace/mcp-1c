@@ -111,7 +111,11 @@ func EventLogTool() *mcp.Tool {
 }
 
 // An unrecognized or null filter must not silently become an unfiltered read.
+// No arguments at all is a legitimate call: every filter is optional.
 func decodeEventLogInput(data []byte, out *onec.EventLogRequest) error {
+	if data == nil {
+		return nil
+	}
 	var fields map[string]json.RawMessage
 	if err := localDecode(data, &fields); err != nil {
 		return err
