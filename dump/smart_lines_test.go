@@ -1,6 +1,10 @@
 package dump
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
 // TestSearchSmartShowsWholeWordLine pins which line of a found module is shown and
 // how many lines are counted. The index finds a module by whole words, so a line
@@ -196,5 +200,90 @@ func TestSearchSmartStillSelectsByWholeWord(t *testing.T) {
 	matches, total, err := openBuiltIndex(t, dir).Search(SearchParams{Query: "Код"})
 	if err != nil || total != 1 || len(matches) != 1 || matches[0].Module != "ОбщийМодуль.Отчеты.Модуль" {
 		t.Errorf("total=%d matches=%+v err=%v, want only ОбщийМодуль.Отчеты.Модуль", total, matches, err)
+	}
+}
+
+// TestSearchSmartLineForTwoRuneLetters: a query that spells short I or IO as two runes
+// finds the modules of both spellings, and the line is chosen as for the letter itself.
+func TestSearchSmartLineForTwoRuneLetters(t *testing.T) {
+	const (
+		shortI, twoShortI = "\u0439", "\u0438\u0306"
+		io, twoIO         = "\u0451", "\u0435\u0308"
+	)
+	for _, word := range []struct{ name, letter, two, first, second string }{
+		{"short I", shortI, twoShortI, "Ра" + shortI + "он", "НовыйРайон"},
+		{"IO", io, twoIO, "Расч" + io + "т", "НовыйРасчёт"},
+	} {
+		apart := strings.ReplaceAll(word.first, word.letter, word.two)
+		for _, spelling := range []struct{ name, query, code string }{
+			{"two runes in the query", apart, word.first},
+			{"two runes in both", apart, apart},
+			{"one rune in both", word.first, word.first},
+		} {
+			code, second := spelling.code, word.second
+			call := "\tПроверить" + code + "();\n"
+			for _, tt := range []struct {
+				name, query   string
+				lines         []string
+				line, matched int
+			}{
+				{"whole phrase", spelling.query + " = " + second, []string{
+					"Процедура Выбрать(Объект, " + code + ", " + second + ")\n",
+					"\tОбъект." + code + " = " + second + ";\n",
+					"\tИзменился = Отличается(" + code + ", " + second + ");\n"}, 2, 3},
+				{"brackets", "Проверить" + spelling.query + "()", []string{
+					"// Проверить" + code + " до записи\n", "\tПроверить" + code + "(Отказ);\n", call}, 3, 1},
+				{"brackets after a dot", "Модуль Проверить" + spelling.query + "()", []string{
+					"\tМодуль = 1;\n", "\tМодуль.Проверить" + code + "();\n"}, 2, 2},
+				{"sign", "= " + spelling.query, []string{
+					"\tСообщить(" + code + ");\n", "\tХ = " + code + ";\n"}, 2, 2},
+				{"longer name", spelling.query, []string{
+					"\t" + code + "ы = 1;\n", "\tНовый" + code + " = 1;\n", "\tХ = " + code + ";\n"}, 3, 1},
+			} {
+				reversed := slices.Clone(tt.lines)
+				slices.Reverse(reversed)
+				for _, order := range []struct {
+					name  string
+					lines []string
+					line  int
+				}{{"", tt.lines, tt.line}, {", the other order", reversed, len(tt.lines) + 1 - tt.line}} {
+					t.Run(word.name+"/"+spelling.name+"/"+tt.name+order.name, func(t *testing.T) {
+						dir := t.TempDir()
+						writeSearchFixture(t, dir, "CommonModules/Отчеты/Ext/Module.bsl", strings.Join(order.lines, ""))
+						matches, total, err := openBuiltIndex(t, dir).Search(SearchParams{Query: tt.query})
+						if err != nil || total != 1 || len(matches) != 1 {
+							t.Fatalf("total=%d matches=%+v err=%v, want the one module", total, matches, err)
+						}
+						if got := matches[0]; got.Line != order.line || got.LinesMatched != tt.matched {
+							t.Errorf("line %d, matched %d, want line %d, matched %d", got.Line, got.LinesMatched, order.line, tt.matched)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestSearchSmartCountsOnlyAskedSpellings: a query with short I or IO as one rune is not
+// given the lines of the other spelling, the index does not look for it either.
+func TestSearchSmartCountsOnlyAskedSpellings(t *testing.T) {
+	for _, tt := range []struct {
+		name, query   string
+		line, matched int
+	}{
+		{"one rune", "Ра\u0439он", 2, 1},
+		{"two runes", "Ра\u0438\u0306он", 1, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeSearchFixture(t, dir, "CommonModules/Отчеты/Ext/Module.bsl", "Ра\u0438\u0306он = 1;\nРа\u0439он = 2;\n")
+			matches, total, err := openBuiltIndex(t, dir).Search(SearchParams{Query: tt.query})
+			if err != nil || total != 1 || len(matches) != 1 {
+				t.Fatalf("total=%d matches=%+v err=%v, want the one module", total, matches, err)
+			}
+			if got := matches[0]; got.Line != tt.line || got.LinesMatched != tt.matched {
+				t.Errorf("line %d, matched %d, want line %d, matched %d", got.Line, got.LinesMatched, tt.line, tt.matched)
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	stdunicode "unicode"
@@ -49,20 +50,71 @@ func indexWords(text string) analysis.TokenStream {
 	return lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(text)))
 }
 
-// spellings returns a lowercase word of the index with its synonyms: the one the index
-// knows and, for the pairs it lacks, those searchSmart adds to the query itself.
-func spellings(term string) []string {
-	forms := []string{term}
-	if indexed, ok := cachedSynonymMap[term]; ok {
-		forms = append(forms, indexed)
+// spellings returns the forms of a lowercase word of the index: own are the word as the
+// query spells it and, when that takes two runes for short I or IO, its composed (NFC)
+// spelling. all adds the synonyms: the one the index knows and, for the pairs it lacks,
+// those searchSmart adds to the query itself.
+func spellings(term string) (own, all []string) {
+	own = []string{term}
+	composed := NFC(term)
+	if composed != term {
+		own = append(own, composed)
 	}
-	for _, synonym := range missingSynonyms[term] {
-		forms = append(forms, synonym)
+	all = slices.Clone(own)
+	if indexed, ok := cachedSynonymMap[composed]; ok {
+		all = append(all, indexed)
+	}
+	for _, synonym := range missingSynonyms[composed] {
+		all = append(all, synonym)
 		if indexed, ok := cachedSynonymMap[synonym]; ok {
-			forms = append(forms, indexed)
+			all = append(all, indexed)
 		}
 	}
-	return forms
+	return own, all
+}
+
+// spelled is a lowercase text looked for as a substring. A word of it that has two runes
+// for short I or IO stands for its composed (NFC) spelling as well. The reverse does not
+// hold: the index is not asked for a spelling the query does not have.
+type spelled struct {
+	text string
+	both *regexp.Regexp // nil when the text has a single spelling
+}
+
+func newSpelled(lower string) spelled {
+	if NFC(lower) == lower {
+		return spelled{text: lower}
+	}
+	var b strings.Builder
+	at := 0
+	for _, word := range unicode.NewUnicodeTokenizer().Tokenize([]byte(lower)) {
+		term := string(word.Term)
+		if composed := NFC(term); composed != term {
+			b.WriteString(regexp.QuoteMeta(lower[at:word.Start]) + "(?:" + regexp.QuoteMeta(term) + "|" + regexp.QuoteMeta(composed) + ")")
+			at = word.End
+		}
+	}
+	// A text the package regexp does not take is looked for as it is written.
+	both, _ := regexp.Compile(b.String() + regexp.QuoteMeta(lower[at:]))
+	return spelled{text: lower, both: both}
+}
+
+// find returns the bounds of the first place of the text in a line, or -1.
+func (s spelled) find(line string) (start, end int) {
+	if s.both != nil {
+		if at := s.both.FindStringIndex(line); at != nil {
+			return at[0], at[1]
+		}
+		return -1, -1
+	}
+	at := strings.Index(line, s.text)
+	return at, at + len(s.text)
+}
+
+// in reports whether the text stands anywhere in a line.
+func (s spelled) in(line string) bool {
+	at, _ := s.find(line)
+	return at >= 0
 }
 
 // queryPart is a piece of a smart query between spaces. It is a word of the index,
@@ -70,8 +122,8 @@ func spellings(term string) []string {
 // as "=", that has no words at all.
 type queryPart struct {
 	text    string // as it is written in the query
-	lower   string // looked for as a substring
-	synonym string // of the part itself, looked for as a substring; "" when it has none
+	lower   spelled
+	synonym spelled // of the part itself; empty when it has none
 	words   analysis.TokenStream
 	numbers []int      // for each word, its number among the different words of the query
 	own     [][]string // for each word, the forms that count as the word itself
@@ -81,8 +133,8 @@ type queryPart struct {
 // smartQuery is a smart query split into parts.
 type smartQuery struct {
 	parts []queryPart
-	words int    // how many different words it has
-	whole string // the query as a whole, see spaced
+	words int     // how many different words it has
+	whole spelled // the query as a whole, see spaced
 }
 
 // newSmartQuery splits a query. With equal set, a synonym counts as the word itself, the
@@ -92,30 +144,33 @@ func newSmartQuery(query string, equal bool) smartQuery {
 	var parts []queryPart
 	numbers := make(map[string]int)
 	for _, text := range strings.Fields(query) {
-		p := queryPart{text: text, lower: strings.ToLower(text), words: indexWords(text)}
+		lower := strings.ToLower(text)
+		p := queryPart{text: text, lower: newSpelled(lower), synonym: spelled{text: cachedSynonymMap[NFC(lower)]}, words: indexWords(text)}
 		for _, word := range p.words {
-			number, ok := numbers[string(word.Term)]
+			term := string(word.Term)
+			number, ok := numbers[NFC(term)]
 			if !ok {
 				number = len(numbers)
-				numbers[string(word.Term)] = number
+				numbers[NFC(term)] = number
 			}
 			p.numbers = append(p.numbers, number)
-		}
-		if slices.ContainsFunc(parts, func(q queryPart) bool { return q.lower == p.lower && slices.Equal(q.numbers, p.numbers) }) {
-			continue
-		}
-		p.synonym = cachedSynonymMap[p.lower]
-		for _, word := range p.words {
-			forms := spellings(string(word.Term))
-			p.all = append(p.all, forms)
-			if !equal {
-				forms = forms[:1]
+			own, all := spellings(term)
+			if equal {
+				own = all
 			}
-			p.own = append(p.own, forms)
+			p.own, p.all = append(p.own, own), append(p.all, all)
 		}
-		parts = append(parts, p)
+		same := slices.IndexFunc(parts, func(q queryPart) bool {
+			return NFC(q.lower.text) == NFC(lower) && slices.Equal(q.numbers, p.numbers)
+		})
+		switch {
+		case same < 0:
+			parts = append(parts, p)
+		case parts[same].lower.both == nil:
+			parts[same] = p // two runes stand for the composed letter too
+		}
 	}
-	return smartQuery{parts: parts, words: len(numbers), whole: spaced(strings.ToLower(query))}
+	return smartQuery{parts: parts, words: len(numbers), whole: newSpelled(spaced(strings.ToLower(query)))}
 }
 
 // spaced writes a text with single spaces in place of its dots and other spaces.
@@ -210,20 +265,21 @@ func (l *sourceLine) holdsPart(p queryPart) bool {
 // standsApart reports whether a line holds the text outside a longer name, both in lower
 // case. Unlike holdsPart it lets a dot stand beside it: "Записать(Отказ)" is in
 // "Объект.Записать(Отказ)", but not in "ПерезаписьЗаписать(Отказ)".
-func standsApart(line, text string) bool {
-	first, size := utf8.DecodeRuneInString(text)
-	last, _ := utf8.DecodeLastRuneInString(text)
-	for from := 0; ; from += size {
-		at := strings.Index(line[from:], text)
-		if at < 0 {
+func standsApart(line string, text spelled) bool {
+	for from := 0; ; {
+		start, end := text.find(line[from:])
+		if start < 0 {
 			return false
 		}
-		from += at
-		before, _ := utf8.DecodeLastRuneInString(line[:from])
-		after, _ := utf8.DecodeRuneInString(line[from+len(text):])
+		start, end = from+start, from+end
+		first, size := utf8.DecodeRuneInString(line[start:])
+		last, _ := utf8.DecodeLastRuneInString(line[:end])
+		before, _ := utf8.DecodeLastRuneInString(line[:start])
+		after, _ := utf8.DecodeRuneInString(line[end:])
 		if !(identifierRune(first) && identifierRune(before)) && !(identifierRune(last) && identifierRune(after)) {
 			return true
 		}
+		from = start + size
 	}
 }
 
@@ -240,7 +296,7 @@ func (l *sourceLine) rank(query smartQuery, forms func(p queryPart) [][]string) 
 	held, indexed := make([]bool, query.words), make([]bool, query.words)
 	var rank lineRank
 	for _, p := range query.parts {
-		inside := strings.Contains(l.lower, p.lower)
+		inside := p.lower.in(l.lower)
 		if len(p.words) == 0 {
 			// The index does not look for lone signs, they only help to choose.
 			if inside {
@@ -279,14 +335,14 @@ func (l *sourceLine) rank(query smartQuery, forms func(p queryPart) [][]string) 
 }
 
 // substrings ranks the line by the texts of the parts alone, wherever they stand.
-func (l *sourceLine) substrings(query smartQuery, text func(p queryPart) string) lineRank {
+func (l *sourceLine) substrings(query smartQuery, text func(p queryPart) spelled) lineRank {
 	n, signs := 0, 0
 	for _, p := range query.parts {
 		if len(p.words) == 0 {
-			if strings.Contains(l.lower, p.lower) {
+			if p.lower.in(l.lower) {
 				signs++
 			}
-		} else if t := text(p); t != "" && strings.Contains(l.lower, t) {
+		} else if t := text(p); t.text != "" && t.in(l.lower) {
 			n++
 		}
 	}
@@ -335,8 +391,8 @@ func chooseLine(lines []string, query smartQuery, equal bool) smartLines {
 
 	var substring, synonym smartLines
 	for i, line := range source {
-		substring.add(i+1, line.substrings(query, func(p queryPart) string { return p.lower }))
-		synonym.add(i+1, line.substrings(query, func(p queryPart) string { return p.synonym }))
+		substring.add(i+1, line.substrings(query, func(p queryPart) spelled { return p.lower }))
+		synonym.add(i+1, line.substrings(query, func(p queryPart) spelled { return p.synonym }))
 	}
 	if substring.line == 0 && synonym.line == 0 {
 		return smartLines{}

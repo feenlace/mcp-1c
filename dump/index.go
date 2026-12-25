@@ -3419,8 +3419,10 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 	// (NFC) beside the query as written, so a module holding two runes is still found.
 	switch params.Mode {
 	case SearchModeSmart:
-		params.Query = addComposedWords(params.Query)
-		return idx.searchSmart(params, selection)
+		// The line is chosen by the query as written, where both spellings are one word.
+		written := params.Query
+		params.Query = addComposedWords(written)
+		return idx.searchSmart(params, written, selection)
 	case SearchModeRegex:
 		re, err := compileSearchRegex(params.Query)
 		if err != nil {
@@ -3557,7 +3559,7 @@ func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query
 // but it makes the answer smaller than result.Total, and a count that outruns the
 // answer silently is what turns a moved dump into "N совпадений" over an empty
 // body.
-func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) ([]Match, SearchStats, error) {
+func (idx *Index) searchSmart(params SearchParams, written string, selection *SearchSelection) ([]Match, SearchStats, error) {
 	synonymMapOnce.Do(func() {
 		cachedSynonymMap = buildSynonymMap()
 		missingSynonyms = searchSynonyms(cachedSynonymMap)
@@ -3654,7 +3656,7 @@ func (idx *Index) searchSmart(params SearchParams, selection *SearchSelection) (
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
 	}
 
-	query := newSmartQuery(params.Query, expanded)
+	query := newSmartQuery(written, expanded)
 	var matches []Match
 	unreadable := 0
 	for _, hit := range result.Hits {
