@@ -6,15 +6,22 @@ from __future__ import annotations
 import json
 import re
 import zlib
+from functools import lru_cache
 from typing import Any
 
-from . import model as m, truth
-from .checks import full_name, located
-from .fake1c import eventlog, query, structure, tree
-from .index_checks import NAMES, lines as file_lines, random_dump
+from . import index_checks, model as m, truth, whole
+from .checks import full_name, listed, located, members
+from .fake1c import UNIVERSE, eventlog, form as fake_form, query, structure, tree
+from .index_checks import NAMES, lines as file_lines
 from .lab import Answer, Lab
 
 BASE_STANDS = ("live", "warn")  # здесь отвечает исправная поддельная 1С
+
+
+@lru_cache
+def dumps() -> dict[str, dict[str, str]]:
+    """Файлы каждого стенда с выгрузкой: {стенд: {путь: текст}}."""
+    return {"dump": truth.FILES, "rnd": index_checks.random_dump(), "odd": index_checks.odd_files(), "cfe": m.extension_files(), "ext": {**truth.FILES, **m.extension_files("extensions/Доработки/")}}
 
 
 def cid(a: Answer) -> str:
@@ -72,7 +79,7 @@ def datasets(sets: list[dict], parent: str = "") -> list[str]:
     return out
 
 
-def branch(path: str, live: bool, args: dict[str, Any]) -> list[str]:
+def branch(path: str, live: bool, args: dict[str, Any], tree: list[tuple] = m.SUBSYSTEMS) -> list[str]:
     """Строки ответа о подсистеме: её ветка по порядку имён, ссылки - только со своей страницы."""
     paged = any(k.startswith("subsystem_content_") for k in args)
     start = args.get("subsystem_content_offset") or 0
@@ -92,7 +99,7 @@ def branch(path: str, live: bool, args: dict[str, Any]) -> list[str]:
             out.append(f"{'  ' * depth}- **{x[0]}** ({x[1]}) [{full_name(here) if live else 'Подсистема.' + here}]" + (" [прямые ссылки на других страницах]" if x[2] and not refs else ""))
             out += [f"{'  ' * depth}  - {r}" for r in refs] + show(x[3], here, depth + 1)
         return out
-    node, at = ("", "", [], m.SUBSYSTEMS), path.split(".")
+    node, at = ("", "", [], tree), path.split(".")
     for name in at:
         node = next(x for x in node[3] if x[0] == name)
     refs = content(node)
@@ -114,8 +121,89 @@ def described_by(a: Answer) -> list[str]:
     if kind != "Subsystem":
         code, found = structure(kind, short(kind, name))
         return described(found) if code == 200 else [f"отказ: в базе нет объекта «{name}»"]
-    path = next(filter(None, (located(name, x[0]) for x in m.SUBSYSTEMS)))
-    return branch(path, a.stand == "live", a.args)
+    return branch(under(name, a.stand), a.stand in BASE_STANDS, a.args, subsystems(a.stand))
+
+
+def subsystems(stand: str) -> list[tuple]:
+    return index_checks.ODD_SUBSYSTEMS if stand == "odd" else m.SUBSYSTEMS
+
+
+def under(name: str, stand: str) -> str:
+    """Путь подсистемы по любому её имени. Регистр в вызове может быть любым: принимает ли его инструмент, решает отдельная проверка."""
+    tree = subsystems(stand)
+    known = {x.casefold(): x for p, _ in members(tree) for x in (p.split(".")[-1], p, "Подсистема." + p, full_name(p))}
+    return next(filter(None, (located(known.get(name.casefold(), name), x[0], tree) for x in tree)))
+
+
+def subscribed_by(a: Answer) -> dict[str, Any]:
+    want = truth.subscriptions(owner(a.args))
+    return {**want, "complete": False} if a.stand == "ext" else want    # подписки расширения не читаются, и об этом должно быть сказано
+
+
+# ─────────────────────────── подсистемы объекта ──────────────────────────────
+
+def places(a: Answer) -> tuple[int | None, dict[str, list[str]]]:
+    """Ответ analyze_subsystems целиком. Если показывать нечего, причину пишут предложением с точкой, её слова не сверяются."""
+    total, out = listed(a.text)
+    return total, {k: rest for k, v in out.items() if (rest := [x for x in v if total or not re.fullmatch(r"не пункт списка: .+\s.+\.", x)])}
+
+
+def places_by(a: Answer) -> tuple[int, dict[str, list[str]]]:
+    paths: dict[str, list[str]] = {}
+    for path, content in members():
+        for c in content:
+            paths.setdefault(c, []).append(path)
+    if a.args["action"] == "orphans":
+        lone = sorted(f"- {o.ru}" for o in m.OBJECTS if o.kind in UNIVERSE and f"{o.kind}.{o.name}" not in paths)
+        return len(lone), {"": lone}
+    if a.args["action"] == "containing":
+        kind = a.args.get("object_type")
+        rows = {c: p for c, p in paths.items() if short(c.split(".")[0], a.args["object"]) == c.split(".", 1)[1] and (kind is None or plain(kind) in map(plain, m.KINDS[c.split(".")[0]]))}
+        return sum(map(len, rows.values())), {m.ru_name(c): sorted(p) for c, p in rows.items()}
+    rows = {c: p for c, p in paths.items() if len({x.split(".")[0] for x in p} if a.args.get("cross_branch_only") else p) > 1}
+    return len(rows), {m.ru_name(c): sorted(p) for c, p in rows.items()}
+
+
+# ─────────────────────────── сводки и формы из выгрузки ──────────────────────
+
+def is_subsystem(args: dict[str, Any]) -> bool:
+    return args["kind"] == "subsystem" or args["kind"] == "object" and args["object_type"] == "Subsystem"
+
+
+def summed(a: Answer) -> Any:
+    if is_subsystem(a.args):    # вид «Bot» не переведён: об этом говорит metadata_summary.content.kinds
+        return {**a.data, "content": [x.replace("Bot.", "Бот.") for x in a.data.get("content") or []]}
+    return {**a.data, "части": truth.unshown(owner(a.args), a.data)} if a.args["kind"] == "object" else a.data
+
+
+def summed_by(a: Answer) -> Any:
+    if is_subsystem(a.args):
+        return truth.subsystem(under(a.args["name"], a.stand).split("."), a.data.get("properties"), a.args, dumps()[a.stand])
+    return truth.summary(owner(a.args), a.args) | {"части": []} if a.args["kind"] == "object" else truth.configuration()
+
+
+def form_of(a: Answer) -> tuple[str, str, list[tuple[str, str]] | None]:
+    """Какую форму должен показать вызов: имя, её XML и расширение, из которого она взята."""
+    name = a.args.get("form_name")
+    if a.stand == "cfe":
+        return "др_Форма", m.FORM_EXT, [("др_Форма", m.EXT_CONF["name"])]
+    o = owner({"object_type": a.args["object_type"], "name": a.args["object_name"]})
+    name = name or truth.main_form(o)
+    return name, o.forms.get(name) or o.forms[""], None
+
+
+def formed(a: Answer) -> Any:
+    if a.stand in BASE_STANDS:    # из базы приходят имя и заголовок, элементов у поддельной 1С нет
+        return {"форма": whole.form_name(a), "заголовок": re.findall(r"^\*\*Заголовок:\*\* (.*)$", a.text, re.M)}
+    return whole.form(a, form_of(a)[1])
+
+
+def form_by(a: Answer) -> Any:
+    if a.stand in BASE_STANDS:
+        d = fake_form(a.args["object_type"], short(a.args["object_type"], a.args["object_name"]))[1]
+        return {"форма": d["name"], "заголовок": [d["title"]]}
+    name, xml, ext = form_of(a)
+    return {"форма": name, **whole.expected(xml, ext)}
 
 
 # ─────────────────────────── журнал и запросы ────────────────────────────────
@@ -181,7 +269,7 @@ HIDDEN = [x for v in tree().values() for x in v if x.endswith("Присоеди�
 
 def hidden(a: Answer) -> Any:
     """Состав дерева и число скрытых справочников: его можно не называть, но названное должно быть верным и стоять только там, где эти справочники показаны."""
-    return {"состав": categories(a), "скрыто": re.findall(r"^Скрыто справочников присоединённых файлов: (\d+)", a.text, re.M) or None}
+    return {"состав": categories(a), "скрыто": re.findall(r"^Скрыто справочников присоединённых файлов: (.*?)\.?$", a.text, re.M) or None}
 
 
 def hidden_by(a: Answer) -> Any:
@@ -214,7 +302,7 @@ def no_category(a: Answer) -> bool:
 
 # ─────────────────────────── поиск по коду ───────────────────────────────────
 
-HIT = re.compile(r"^### `([^`\n]+)` \(строка (\d+)[^\n]*\n(?:Файл в выгрузке `([^`\n]+)`\n)?```bsl\n(.*?)\n```$", re.M | re.S)
+HIT = re.compile(r"^### `([^`\n]+)` \(строка (\d+)[^\n]*\nФайл в выгрузке `([^`\n]+)`\n```bsl\n(.*?)\n```$", re.M | re.S)
 
 SAME_WORD = {"выбрать": ("select",), "strfind": ("стрнайти",)}  # smart ищет слово языка в обоих написаниях, список в dump/analyzer.go
 APPLICATION = {"SessionModule": "МодульСеанса", "ManagedApplicationModule": "МодульУправляемогоПриложения", "OrdinaryApplicationModule": "МодульОбычногоПриложения",
@@ -224,6 +312,8 @@ APPLICATION = {"SessionModule": "МодульСеанса", "ManagedApplicationM
 def module_name(path: str) -> str:
     """ОбщийМодуль.Имя.Модуль по пути файла выгрузки."""
     at = path.split("/")
+    if at[0] == "extensions":
+        return f"ext.{at[1]}.{module_name('/'.join(at[2:]))}"
     if at[0] == "Ext":
         return f"Конфигурация.{APPLICATION[at[-1][:-4]]}.Модуль"
     kind = next(k.ru for k in m.KINDS.values() if k.folder == at[0])
@@ -233,14 +323,22 @@ def module_name(path: str) -> str:
     return ".".join([kind, at[1], stem])
 
 
+def same(shown: str, row: str) -> bool:
+    """Строка фрагмента равна строке файла. Середину длинной строки можно заменить пометкой «[... пропущено … ...]»."""
+    parts = re.split(r"\[\.\.\. .*? \.\.\.\]", shown)
+    return shown == row or len(parts) > 1 and len(row) > len(shown) and bool(re.fullmatch(".+".join(map(re.escape, parts)), row))
+
+
 def strange(a: Answer, files: dict[str, str]) -> list[str]:
-    """Чем найденное место отличается от файла: имя модуля, номер строки, текст фрагмента."""
-    out = []
+    """Чем найденное место отличается от файла: имя модуля, номер строки, текст фрагмента. Путь и фрагмент есть у каждой находки."""
+    every, read = len(re.findall(r"^### ", a.text, re.M)), HIT.findall(a.text)
+    out = [f"путь и фрагмент есть у {len(read)} находок из {every}"] if len(read) != every else []
+    if total := re.search(r"^## .*совпадениями: (\d+)", a.text):    # в шапке число до деления на страницы
+        due = max(0, min(a.args.get("limit") or 50, int(total[1]) - (a.args.get("offset") or 0)))
+        out += [f"в шапке {total[1]}, показано {every} вместо {due}"] if every != due else []
     q, mode = a.args.get("query") or "", a.args.get("mode") or "smart"
     words = [x for w in re.findall(r"\w+", q.lower()) for x in (w, *SAME_WORD.get(w, ()))] or [q.lower()]
-    for name, n, path, code in HIT.findall(a.text):
-        if not path:
-            continue
+    for name, n, path, code in read:
         if path not in files:
             out.append(f"{path}: такого файла нет")
             continue
@@ -249,26 +347,44 @@ def strange(a: Answer, files: dict[str, str]) -> list[str]:
         fits = q.lower() in row.lower() if mode == "exact" else any(w in row.lower() for w in words) if mode == "smart" else True
         if not fits:
             out.append(f"{path}:{n}: в строке нет искомого")
-        if not any(text[i:i + len(part)] == part for i in range(max(0, n - len(part)), n)):
+        if not any(len(text[i:i + len(part)]) == len(part) and all(map(same, part, text[i:])) for i in range(max(0, n - len(part)), n)):
             out.append(f"{path}:{n}: фрагмент не совпадает с файлом")
         if name != module_name(path):
             out.append(f"{path}: назван {name}")
     return out
 
 
+METHOD = re.compile(r"^- `([^`]+)`, `(\w+)`, строки (\d+)–(\d+) \(`([^`]+)`\)\. Найдено (\d+) из (\d+)\.(.*)$", re.M)
+
+
+def strange_methods(a: Answer, files: dict[str, str]) -> list[str]:
+    """То же для all_of: метод стоит в названных строках названного файла и содержит столько слов, сколько сказано."""
+    every, read = re.findall(r"^- .*$", a.text, re.M), METHOD.findall(a.text)
+    said = re.findall(r"^Показано методов: (\d+)", a.text, re.M)
+    out = [f"разобрано методов {len(read)}, строк {len(every)}, сказано {said}"] if len(read) != len(every) or said and said != [str(len(read))] else []
+    for name, method, start, end, path, n, of, more in read:
+        text, lost = file_lines(files.get(path, ""))[int(start) - 1:int(end)], re.findall(r"`([^`]+)`", more)
+        if not text or name != module_name(path) or not re.search(rf"\b{method}\(", text[0]):
+            out.append(f"{path}:{start}: это не {name}.{method}")
+        if int(of) != len(a.args["terms"]) or not 0 < int(n) <= int(of) or lost and (len(lost) != int(of) - int(n) or not {*lost} <= {*a.args["terms"]}):
+            out.append(f"{path}:{start}: найдено {n} из {of}, не хватает {lost}")
+    return out
+
+
 # ─────────────────────────── проверки ────────────────────────────────────────
 
-KINDS = {"get_object_structure": (BASE_STANDS + ("dump",), lambda a: rows(a.text), described_by, "1С: object"), "get_event_log": (BASE_STANDS, journal, journal_by, "1С: eventlog"),
+KINDS = {"get_object_structure": (BASE_STANDS + ("dump", "odd"), lambda a: rows(a.text), described_by, "1С: object"), "get_event_log": (BASE_STANDS, journal, journal_by, "1С: eventlog"),
          "execute_query": (BASE_STANDS, table, table_by, "1С: query"), "validate_query": (BASE_STANDS, verdict, verdict_by, "1С: validate-query"),
          "get_metadata_tree": (BASE_STANDS, hidden, hidden_by, "1С: metadata"),
-         "find_event_subscriptions": (("dump",), lambda a: a.data, lambda a: truth.subscriptions(owner(a.args)), "XML подписок")}
+         "metadata_summary": (("dump", "odd"), summed, summed_by, "XML объектов"), "get_form_structure": (BASE_STANDS + ("dump", "cfe"), formed, form_by, "XML форм"),
+         "analyze_subsystems": (BASE_STANDS + ("dump",), places, places_by, "XML подсистем"),
+         "find_event_subscriptions": (("dump", "ext"), lambda a: a.data, subscribed_by, "XML подписок")}
 
 
 def owner(args: dict[str, Any]) -> m.Obj:
-    """Объект вызова: вид бывает на любом языке, а без вида имя единственное."""
+    """Объект вызова: вид бывает на любом языке и в любом регистре, перед именем он может повториться, а без вида имя единственное."""
     kind = args.get("object_type")
-    names = lambda k: (k.en, k.ru, k.many, k.folder)  # noqa: E731
-    return next(o for o in m.OBJECTS if o.name == args["name"] and (kind is None or kind in names(m.KINDS[o.kind])))
+    return next(o for o in m.OBJECTS if o.name == short(o.kind, args["name"]) and (kind is None or plain(kind) in map(plain, m.KINDS[o.kind])))
 
 
 def call_key(stand: str, tool: str, args: Any) -> tuple[str, str, str]:
@@ -285,18 +401,22 @@ def run(lab: Lab) -> None:
             if call_key(a.stand, a.tool, a.args) not in right and not no_category(a):
                 lab.refused.append(cid(a))
             continue
-        try:
-            diff = truth.gaps(got(a), want(a))
-        except Exception as exc:  # noqa: BLE001 - ответ не той формы, что ожидали
-            diff = [f"ответ не разобран: {type(exc).__name__} {exc}"]
+        diff = truth.differs(lambda: truth.gaps(got(a), want(a)))  # noqa: B023 - вызывается сразу
         lab.add(cid(a), "Каждая запись ответа верна", not diff, tool=a.tool, cause="answer-wrong", sev="crit", call=a, table=source, expected="записи совпадают с эталоном: ничего лишнего, повторного, пропущенного и чужого",
                 actual="; ".join(diff[:4]))
     masked = [a for a in lab.calls.values() if a.ok and re.search(r"\\u00(?:26|3c|3e)", a.text, re.I)]
     lab.add("answers.escape", "Знаки & < > не превращаются в \\u0026 ни в одном ответе", bool(lab.calls) and not masked, tool=masked[0].tool if masked else "metadata_summary", cause="json-escape", sev="minor",
             call=masked[0] if masked else None, expected="знаки записаны как есть", actual="; ".join(sorted({cid(a) for a in masked})[:4]))
-    files = {"dump": truth.FILES, "rnd": random_dump()}
-    for stand, mode in ((s, x) for s in files for x in ("smart", "exact", "regex")):
-        found = [a for a in lab.calls.values() if a.tool == "search_code" and a.ok and a.stand == stand and isinstance(a.args, dict) and (a.args.get("mode") or "smart") == mode]
-        bad = [(a, x) for a in found for x in strange(a, files[stand])]
+    every: dict[tuple[str, str], list[Answer]] = {}
+    for a in lab.calls.values():
+        if a.tool != "search_code" or a.stand not in dumps() or not isinstance(a.args, dict):
+            continue
+        mode = a.args.get("mode") or "smart"
+        asked = bool(a.args.get("terms" if mode == "all_of" else "query"))    # без слов поиска отказ верен
+        if a.ok or asked and call_key(a.stand, a.tool, a.args) not in right:
+            every.setdefault((a.stand, mode), []).append(a)
+    for stand, mode in sorted({(s, x) for s in ("dump", "rnd") for x in ("smart", "exact", "regex")} | set(every)):
+        found = every.get((stand, mode), [])
+        bad = [(a, x) for a in found for x in ([f"отказ: {a.short(120)}"] if not a.ok else (strange_methods if mode == "all_of" else strange)(a, dumps()[stand]))]
         lab.add(f"search_code.every.{stand}.{mode}", "Имя модуля, номер строки и фрагмент верны во всех ответах поиска", bool(found) and not bad, tool="search_code", param="query", area="index", cause="answer-wrong",
                 sev="crit", call=bad[0][0] if bad else found[0] if found else None, table="Индекс кода", expected="имя соответствует файлу, искомое стоит в названной строке, фрагмент дословный", actual="; ".join(x for _, x in bad[:4]))

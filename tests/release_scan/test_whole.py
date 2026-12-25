@@ -10,10 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from unittest import mock
 
-from m1c import index_checks, model as m, sweep, truth, whole
+from m1c import checks, effects, index_checks, model as m, sweep, truth, whole
 from m1c.lab import Answer, Lab
 
 
@@ -65,6 +65,10 @@ class Whole(unittest.TestCase):
                 self.every(truth.summary(o))
         self.every(truth.configuration())
         self.every(truth.subsystem(["Продажи", "Розница"]))
+        self.every(truth.subsystem(["Продажи"], args={"kind": "subsystem", "name": "Продажи", "subsystem_content_offset": 1, "subsystem_content_limit": 2}))
+        o = m.BY_NAME["Catalog", "Контрагенты"]
+        first, rest = (truth.summary(o, {"predefined_offset": n, "predefined_limit": 1})["predefined"] for n in (0, 1))
+        self.assertEqual((first["items"] + rest["items"], first["total"]), (truth.summary(o)["predefined"]["items"][:2], len(truth.summary(o)["predefined"]["items"])))
 
     def test_every_subscription(self) -> None:
         for kind, name, count in (("Document", "ЗаказПокупателя", 2), ("Catalog", "Контрагенты", 2), ("Catalog", "Склады", 1), ("InformationRegister", "ЦеныНоменклатуры", 1), ("ChartOfAccounts", "Хозрасчетный", 0)):
@@ -100,6 +104,14 @@ class Whole(unittest.TestCase):
             self.assertTrue(unshown(warnings=bad), bad)
         for count, right in ((3, True), (4, False)):    # синоним объекта и двух признаков не показан, у реквизита показан
             self.assertEqual(not unshown(warnings=[*both, *["unsupported complex property: Synonym"] * count]), right, count)
+
+    def test_channel_is_named_or_not(self) -> None:
+        """Прежнее предупреждение называет только вид части, новое - ещё и имя."""
+        o = next(o for o in m.OBJECTS if o.kind == "IntegrationService")
+        d, note = told(truth.summary(o)), "unsupported child node: IntegrationServiceChannel"
+        channel = re.search(r"<IntegrationServiceChannel [^>]*><Properties><Name>(\w+)", o.kids)[1]
+        for w, right in ((note, True), (f"{note}: {channel}", True), (f"{note}: Чужой", False), ("unsupported child node: Command", False), (f"unsupported child node: Command: {channel}", False), (None, False)):
+            self.assertEqual(truth.unshown(o, {**d, "warnings": [w] if w else []}) == [], right, w)
 
     def test_property_is_shown_or_warned_about(self) -> None:
         """Предупреждение о свойстве, которое ответ показал, ложное: и у объекта, и у его части."""
@@ -137,15 +149,15 @@ class Whole(unittest.TestCase):
         self.assertEqual(truth.silent({}, truth.subsystem(path)), ["properties"])
 
     def test_search_during_the_first_build(self) -> None:
-        """Правка во время первой сборки: поиск, который не работает и без правок, исправным не считается."""
-        good, empty = ({"kind": "ok", "text": f"с совпадениями: {n}"} for n in (602, 0))
+        """Поиск без правок сверяется с файлами, а поиск после правок - только если без них он исправен."""
+        good, part, empty = ({"kind": "ok", "text": f"с совпадениями: {n}"} for n in (602, 601, 0))
         refusal = {"kind": "refusal", "text": "индекс не построен"}
-        for calm, edited, want in ((good, good, "pass"), (good, empty, "fail"), (good, refusal, "fail"), (empty, empty, "fail"), (refusal, refusal, "fail")):
+        for calm, edited, want in ((good, good, ["pass", "pass"]), *((good, x, ["pass", "fail"]) for x in (part, empty, refusal)), *((x, x, ["fail", "skip"]) for x in (part, empty, refusal)), (empty, good, ["fail", "skip"])):
             lab, clock = Lab(None, []), iter(range(10_000))
             lab.server = lambda b, a, cache: contextlib.nullcontext(SimpleNamespace(call=lambda tool, q: calm if cache.name == "calm" else edited if tool == "search_code" else good))
             with mock.patch.object(index_checks, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda s: None)), tempfile.TemporaryDirectory() as tmp:
                 index_checks.startup_edit(lab, Path("нет"), lambda **kw: [], Path(tmp))
-            self.assertEqual(lab.checks[-1]["status"], want, (calm["text"], edited["text"]))
+            self.assertEqual([c["status"] for c in lab.checks], want, (calm["text"], edited["text"]))
 
     def test_tables(self) -> None:
         text = "| А | Б |\n|---|---|\n| 1 | x\\|y |\n\nтекст\n\n| В |\n|:-:|\n| 2 |\n"
@@ -164,15 +176,59 @@ class Whole(unittest.TestCase):
         lab.args["proj"] = ["--project-root", "."]
         lab.call = lambda stand, tool, args=None, **_: Answer(stand, tool, args, {"kind": "ok", "text": "не то", "ms": 0}, [])  # type: ignore[method-assign]
         whole.run(lab)
-        self.assertGreater(len(lab.checks), 20)
+        self.assertGreater(len(lab.checks), 15)
         self.assertEqual([c["id"] for c in lab.checks if c["status"] != "fail"], [])
+
+    def test_refusal_is_not_a_right_answer(self) -> None:
+        """Программа отказывает на всё. Проходят только проверки, которые отказа и ждут."""
+        lab = Lab(None, [])
+        for p in effects.EFFECTS:
+            lab.schema.setdefault(p.tool, {"inputSchema": {"properties": {}}})["inputSchema"]["properties"][p.param] = {"type": "string"}
+        lab.call = lambda stand, tool, args=None, **_: Answer(stand, tool, args, {"kind": "refusal", "text": "внутренняя ошибка", "ms": 0}, [])  # type: ignore[method-assign]
+        for step in (checks.effects, checks.objects, checks.offline, checks.subsystems, checks.portable, checks.forms, checks.queries, index_checks.modules, index_checks.differential, index_checks.methods, index_checks.display):
+            checks.guard(lab, step)
+        waits = ("names.subsystem.missing.", "get_form_structure.no_forms.", "execute_query.parameters.name.", "execute_query.select_only", "get_event_log.period.order", "help_add.manifest_path.effect")
+        self.assertEqual([c["id"] for c in lab.checks if c["status"] == "pass" and not c["id"].startswith(waits)], [])
+        self.assertLessEqual({"search_code.offset.effect", "metadata_summary.parts.synonym", "search_code.all_of.comment", "search_code.context.size"}, {c["id"] for c in lab.checks})
+
+    def objects(self, spoil: Callable[[str, dict], dict]) -> list[dict[str, Any]]:
+        """Проверки объектов, когда сводки верные, а spoil их портит. Остальные инструменты отказывают."""
+        lab = Lab(None, [])
+
+        def call(stand: str, tool: str, args: Any = None, **_: Any) -> Answer:
+            o = m.BY_NAME.get((args.get("object_type"), args.get("name"))) if tool == "metadata_summary" else None
+            data = spoil(o.kind, told(truth.summary(o, args))) if o else {}
+            return Answer(stand, tool, args, {"kind": "ok" if o else "refusal", "text": f"```json\n{json.dumps(data, ensure_ascii=False)}\n```", "ms": 0}, [])
+        lab.call = call  # type: ignore[method-assign]
+        checks.objects(lab)
+        return lab.checks
+
+    def test_strange_section_stays_inside_its_kind(self) -> None:
+        """Раздел сводки другой формы не обрывает проверки остальных видов."""
+        others = lambda rows: {c["id"]: c["status"] for c in rows if not c["id"].startswith(("kind.Document.", "scanner.crash", "metadata_summary."))}  # noqa: E731
+        fine = others(self.objects(lambda kind, d: d))
+        self.assertGreater(len(fine), 100)
+        for key in ("reference_lists", "type_properties", "types", "common_content", "properties", "warnings", "attributes", "table_parts"):
+            for value in (5, [5], [[]], "x"):
+                rows = self.objects(lambda kind, d: {**d, key: value} if kind == "Document" else d)
+                self.assertEqual(others(rows), fine, (key, value))
+                self.assertFalse([c for c in rows if c["cause"] == "scanner-crash"], (key, value))
+                if key in truth.summary(m.BY_NAME["Document", "ЗаказПокупателя"]):    # остальных разделов у документа нет, и лишний виден в сравнении версий
+                    self.assertTrue([c for c in rows if c["status"] == "fail" and c["id"].startswith("kind.Document.сводка")], (key, value))
+
+    def test_silence_about_details_is_noticed(self) -> None:
+        """Верный ответ может не назвать синоним, но если раньше он был, пропажу видит своя проверка."""
+        status = lambda spoil: next(c["status"] for c in self.objects(spoil) if c["id"] == "metadata_summary.parts.synonym")  # noqa: E731
+        self.assertEqual(status(lambda kind, d: d), "pass")
+        for key, kind in (("attributes", "Document"), ("dimensions", "InformationRegister"), ("table_parts", "Document"), ("accounting_flags", "ChartOfAccounts")):
+            self.assertEqual(status(lambda k, d: {**d, key: [{n: v for n, v in x.items() if n != "synonym"} for x in d[key]]} if k == kind else d), "fail", key)
 
 
 class Sweep(unittest.TestCase):
     """Общая сверка удачных ответов. В answers.json записаны настоящие верные ответы сервера."""
 
     CALLS = json.loads((Path(__file__).parent / "answers.json").read_text(encoding="utf-8"))
-    SERVICE = re.compile(r"## (Результат|Журнал)|# (Метаданные|Подписки)|### `")  # заголовки без данных и заголовок находки, у него свой тест
+    SERVICE = re.compile(r"## (Результат|Журнал)|# (Метаданные|Подписки|Подсистемы|Объекты|Форма)|### `|#+ (Элементы|События|Команды|Обработчики|Реквизиты)\b.* (формы|событий|элементов)$")  # заголовки без данных и заголовок находки, у него свой тест
 
     def failed(self, *calls: dict) -> set[str]:
         lab = Lab(None, [])
@@ -213,6 +269,16 @@ class Sweep(unittest.TestCase):
                 self.assertTrue(self.failed({**c, "args": args, "text": c["text"].replace(part, "Чужое", 1)}))
         self.assertTrue(self.failed({**order, "args": {**order["args"], "object_name": "Справочник.ЗаказПокупателя"}}))
 
+    def test_other_spelling_of_kind(self) -> None:
+        """Вид написан по-русски, строчными или повторён перед именем: ответ сверяется с тем же объектом."""
+        right = next(c for c in self.CALLS if c["tool"] == "metadata_summary" and c["args"].get("object_type") == "Document")
+        for more in ({"object_type": "документ"}, {"object_type": "Документы"}, {"name": "Документ.ЗаказПокупателя"}):
+            other, k = {**right, "args": {**right["args"], **more}}, next(iter(more))
+            other["text"] = right["text"].replace(json.dumps(right["args"][k], ensure_ascii=False), json.dumps(more[k], ensure_ascii=False), 1)
+            with self.subTest(more):
+                self.assertFalse(self.failed(other))
+                self.assertTrue(self.failed({**other, "text": other["text"].replace("Контрагент", "Чужое")}))
+
     def test_other_spelling_of_category(self) -> None:
         """Категорию в другом написании программа может понять или не понять, но чужую показать не должна."""
         right = next(c for c in self.CALLS if c["tool"] == "get_metadata_tree" and c["args"].get("filter") in sweep.tree())
@@ -233,6 +299,27 @@ class Sweep(unittest.TestCase):
             text = calls[name]["text"].replace("\n\n", f"\n\nСкрыто справочников присоединённых файлов: {n}\n\n", 1)
             self.assertEqual(not self.failed({**calls[name], "text": text}), right, (name, n))
 
+    def test_lost_details_are_noticed(self) -> None:
+        """Общая сверка разрешает не называть число скрытых, расширение формы и вид обработчика. Когда они пропали, об этом говорит своя проверка."""
+        form = next(c for c in self.CALLS if c["stand"] == "cfe")
+        tree = next(c for c in self.CALLS if c["tool"] == "get_metadata_tree" and not c["args"])
+        kinds = truth.form(m.FORM_EXT)
+        rows = [*(f"- {x} (callType: `{kind}`)" for x, kind in [*kinds["события"], *(y for v in kinds["команды"].values() for y in v)] if kind)]
+        full = "\n".join([re.sub(r"^- .*\n", "", form["text"], flags=re.M), *rows, f"> XML формы `др_Форма` прочитан из расширения `{m.EXT_CONF['name']}`."])
+        counted = tree["text"].replace("\n\n", "\n\nСкрыто справочников присоединённых файлов: 1\n\n", 1)
+        for step, c, cid, good, bad in ((checks.forms, form, "get_form_structure.extension.owner", full, [full.replace(m.EXT_CONF["name"], ""), full.split("\n>")[0]]),
+                                        (checks.forms, form, "get_form_structure.extension.call_type", full, [full.replace(x, x.split(" (callType")[0]) for x in rows]),
+                                        (checks.subsystems, tree, "get_metadata_tree.hidden.summary", counted, [re.sub(r"^Скрыто.*\n", "", counted, flags=re.M)])):
+            for text, want in ((good, "pass"), *((x, "fail") for x in bad)):
+                lab = Lab(None, [])
+
+                def call(stand: str, tool: str, args: Any = None, **_: Any) -> Answer:
+                    mine = (stand, tool, args) == (c["stand"], c["tool"], c["args"])
+                    return Answer(stand, tool, args, {"kind": "ok" if mine else "refusal", "text": text if mine else "", "ms": 0}, [])
+                lab.call = call  # type: ignore[method-assign]
+                step(lab)
+                self.assertEqual(next(x["status"] for x in lab.checks if x["id"] == cid), want, (cid, text[-300:]))
+
     def test_escaped_signs(self) -> None:
         c = next(c for c in self.CALLS if c["tool"] == "find_event_subscriptions")
         self.assertEqual(self.failed({**c, "text": c["text"] + "\n\\u0026"}), {"answers.escape"})
@@ -243,15 +330,32 @@ class Sweep(unittest.TestCase):
         for c in self.CALLS:
             lines = c["text"].split("\n")
             for i, x in enumerate(lines):
-                if self.SERVICE.match(x) or not re.match(r"\s*- |#|\| [^|]|\*\*20|\t", x) or c["tool"] == "find_event_subscriptions":
+                if self.SERVICE.match(x) or not re.match(r"\s*- |#|\| [^|]|\*\*20|\t", x) or c["tool"] in ("find_event_subscriptions", "metadata_summary"):  # ответы в JSON проверяют другие тесты
                     continue
                 for what, new in (("пропала", []), ("дважды", [x, x]), ("изменена", [re.sub(r"\w+(?=\W*$)", "Чужое", x)])):
-                    if new == [x] or (not new and c["tool"] == "search_code"):  # фрагмент кода может быть и короче
+                    if new == [x] or (not new and (c["tool"] == "search_code" or "**др_Печать**" in x)):  # фрагмент кода может быть и короче, а о втором обработчике команды говорит своя проверка
                         continue
                     count += 1
                     with self.subTest(what, tool=c["tool"], args=c["args"], line=x):
                         self.assertTrue(self.failed({**c, "text": "\n".join([*lines[:i], *new, *lines[i + 1:]])}))
         self.assertGreater(count, 300)
+
+    def test_every_value_of_a_summary_is_compared(self) -> None:
+        count = 0
+
+        def places(x: Any) -> Iterator[tuple[Any, Any]]:
+            for k, v in list(x.items() if isinstance(x, dict) else enumerate(x)):
+                yield from places(v) if isinstance(v, (dict, list)) and v else [(x, k)]
+        for c in (c for c in self.CALLS if c["tool"] == "metadata_summary"):
+            block = re.search(r"```json\n(.*?)\n```", c["text"], re.S)[1]
+            data = json.loads(block)
+            for x, k in places(data):
+                right, count = x[k], count + 1
+                x[k] = "Чужое"
+                with self.subTest(args=c["args"], key=k, value=right):
+                    self.assertTrue(self.failed({**c, "text": c["text"].replace(block, json.dumps(data, ensure_ascii=False))}))
+                x[k] = right
+        self.assertGreater(count, 80)
 
     def test_answer_to_another_call(self) -> None:
         """Верный, но чужой ответ того же инструмента."""
@@ -261,11 +365,81 @@ class Sweep(unittest.TestCase):
                     with self.subTest(c["tool"], args=c["args"], other=other["args"]):
                         self.assertTrue(self.failed({**c, "text": other["text"]}))
 
+    def test_unreadable_line_about_subsystems(self) -> None:
+        """Строка без дефиса, без корня или со словами вместо подсистемы не пропускается ни в одном ответе."""
+        for c in (c for c in self.CALLS if c["tool"] == "analyze_subsystems"):
+            for text in (c["text"].rstrip() + "\nНетТакой\n", c["text"].rstrip() + "\n- НетТакой (корень: Продажи)\n", *(c["text"].replace(x, y, 1) for x in re.findall(r"^- .*$", c["text"], re.M)[:1] for y in (x[2:], x.split(" (")[0][2:]))):
+                with self.subTest(args=c["args"], stand=c["stand"], text=text[-80:]):
+                    self.assertTrue(self.failed({**c, "text": text}))
+            empty = "(0)" in c["text"]    # почему показывать нечего, можно сказать любыми словами, а рядом со списком непонятного быть не должно
+            self.assertEqual(not self.failed({**c, "text": c["text"].rstrip() + "\nЭто новое пояснение словами.\n"}), empty, c["args"])
+
+    def test_other_case_of_a_subsystem(self) -> None:
+        """Имя в другом регистре программа может понять. Верный ответ тогда не ошибка, чужой - ошибка."""
+        c = next(c for c in self.CALLS if c["stand"] == "dump" and c["args"] == {"object_name": "Продажи", "object_type": "Subsystem"})
+        for name in ("продажи", "ПРОДАЖИ", "подсистема.продажи"):
+            other = {**c, "args": {**c["args"], "object_name": name}}
+            self.assertFalse(self.failed(other), name)
+            self.assertTrue(self.failed({**other, "text": other["text"].replace("Розница", "Чужая")}), name)
+
+    def test_summary_of_a_large_subsystem(self) -> None:
+        """Стенд с необычной выгрузкой: у него своя подсистема, её сводка сверяется с его файлами."""
+        for args in ({"kind": "subsystem", "name": "Большая"}, {"kind": "object", "object_type": "Subsystem", "name": "Большая", "subsystem_content_offset": 500, "subsystem_content_limit": 500}):
+            right = told(truth.subsystem(["Большая"], None, args, sweep.dumps()["odd"]))
+            swapped = [right["content"][1], right["content"][0], *right["content"][2:]]
+            for more, fine in (({}, True), ({"name": "Чужая"}, False), ({"sources": [{**right["sources"][0], "path": "Subsystems/Чужая.xml"}]}, False), ({"content": right["content"][:-1]}, False), ({"content": swapped}, False), ({"children": ["Подсистема.Большая.Чужая"]}, False)):
+                text = f"```json\n{json.dumps({**right, **more}, ensure_ascii=False)}\n```"
+                self.assertEqual(not self.failed({"stand": "odd", "tool": "metadata_summary", "args": args, "text": text}), fine, (args, list(more)))
+
+    def test_wrong_method_in_all_of(self) -> None:
+        """all_of называет метод, его строки и файл: каждое должно быть верным."""
+        c = next(c for c in self.CALLS if c["args"].get("mode") == "all_of")
+        for old, new in (("ВыбратьПоУмолчанию", "Чужой"), ("ОбщийМодуль.Сложный", "ОбщийМодуль.РаботаСЗаказами"), ("Сложный/Ext", "РаботаСЗаказами/Ext"), ("строки 4", "строки 5"), ("1 из 2", "2 из 3"), ("Показано методов: 1", "Показано методов: 2")):
+            self.assertIn(old, c["text"])
+            self.assertTrue(self.failed({**c, "text": c["text"].replace(old, new, 1)}), old)
+
+    def test_subscriptions_of_an_extension(self) -> None:
+        """Подписки расширения не читаются: ответ верен, только если он назван неполным."""
+        for complete, right in ((False, True), (True, False)):
+            data = {**told(truth.subscriptions(m.BY_NAME["Document", "ЗаказПокупателя"])), "complete": complete}
+            c = {"stand": "ext", "tool": "find_event_subscriptions", "args": {"name": "ЗаказПокупателя"}, "text": f"```json\n{json.dumps(data, ensure_ascii=False)}\n```"}
+            self.assertEqual(not self.failed(c), right)
+
+    def test_refused_search(self) -> None:
+        """Отказ на заданный поиск - ошибка, если его не ждёт отдельная проверка. Без слов поиска отказ верен."""
+        for stand, args, wrong in (("dump", {"query": "Код"}, True), ("ext", {"query": "Код", "mode": "exact"}, True), ("dump", {"mode": "all_of", "terms": ["Код"]}, True), ("dump", {}, False), ("dump", {"mode": "all_of"}, False)):
+            for expected in (False, True):
+                lab = Lab(None, [])
+                lab.calls["0"] = a = Answer(stand, "search_code", args, {"kind": "refusal", "text": "внутренняя ошибка", "ms": 0}, [])
+                lab.add("refusal", "Отказ назван", expected, call=a)
+                sweep.run(lab)
+                bad = [c for c in lab.checks if c["id"] == f"search_code.every.{stand}.{args.get('mode') or 'smart'}" and "отказ" in (c["actual"] or "")]
+                self.assertEqual(bool(bad), wrong and not expected, (args, expected))
+
+    def test_shortened_line(self) -> None:
+        """Середину длинной строки можно заменить пометкой, но начало и конец должны быть из файла."""
+        for shown, right in (("Данные = \"AAA[... пропущено символов: 9 ...]BBB\";", True), ("Чужое = \"AAA[... пропущено символов: 9 ...]BBB\";", False), ("Данные = \"AAA[... пропущено символов: 9 ...]Чужое", False), ("[... пропущено ...]" * 9, False)):
+            self.assertEqual(sweep.same(shown, "Данные = \"AAA" + "x" * 90 + "BBB\";"), right, shown)
+
     def test_wrong_place_in_code(self) -> None:
         c = next(c for c in self.CALLS if c["tool"] == "search_code" and c["args"].get("mode") == "exact")
         for rx, new in ((r"(?m)^(### `)[^`]+", r"\1ОбщийМодуль.Нет.Модуль"), (r"\(строка (\d+)", lambda x: f"(строка {int(x[1]) + 1}"), (r"(?m)^(Файл в выгрузке `)[^`]+", r"\1CommonModules/Нет/Ext/Module.bsl")):
             self.assertRegex(c["text"], rx)
             self.assertTrue(self.failed({**c, "text": re.sub(rx, new, c["text"], count=1)}), rx)
+
+    def test_every_hit_has_a_path_and_a_fragment(self) -> None:
+        """Вторая находка без пути или без кода: заголовков столько же, а проверить её нечем."""
+        hit = lambda path, n: f"### `{sweep.module_name(path)}` (строка {n})\nФайл в выгрузке `{path}`\n```bsl\n{sweep.file_lines(truth.FILES[path])[n - 1]}\n```\n"  # noqa: E731
+        q = "РассчитатьСумму"
+        places = [(p, n) for p, t in truth.FILES.items() if p.endswith(".bsl") for n, x in enumerate(sweep.file_lines(t), 1) if q in x][:2]
+        first, second = (hit(*x) for x in places)
+        path, code, other = re.escape(places[1][0]), r"```bsl\n.*?\n```\n", next(p for p in truth.FILES if p.endswith(".bsl") and p != places[1][0])
+        for text, right in ((second, True), (re.sub(r"Файл в .*\n", "", second), False), (re.sub(code, "", second, flags=re.S), False), (second.split("\n")[0] + "\n", False), (re.sub(path, other, second), False), (re.sub(path, "CommonModules/Нет/Ext/Module.bsl", second), False)):
+            c = {"stand": "dump", "tool": "search_code", "args": {"query": q, "mode": "exact"}, "text": f"## Результаты поиска `{q}` (строк с совпадениями: 2)\n\n{first}\n{text}"}
+            self.assertEqual(not self.failed(c), right, text)
+        for more, text, right in (({}, first, False), ({}, "", False), ({"limit": 1}, first, True), ({"offset": 1}, second, True), ({"offset": 2}, "", True), ({"limit": 1}, first + second, False)):    # в шапке число до деления на страницы
+            c = {"stand": "dump", "tool": "search_code", "args": {"query": q, "mode": "exact", **more}, "text": f"## Результаты поиска `{q}` (строк с совпадениями: 2)\n\n{text}"}
+            self.assertEqual(not self.failed(c), right, (more, text))
 
     def test_verdict_in_other_words(self) -> None:
         good, bad = (next(c for c in self.CALLS if c["tool"] == "validate_query" and ("ОШИБКА" in c["args"]["query"]) is x) for x in (False, True))
@@ -281,7 +455,7 @@ class Sweep(unittest.TestCase):
     def test_both_languages(self) -> None:
         """smart находит слово языка в обоих написаниях."""
         for word, other in (("ВЫБРАТЬ", "select"), ("StrFind", "СтрНайти")):
-            path, rows = next((p, sweep.file_lines(t)) for p, t in sweep.random_dump().items() if p.endswith(".bsl") and other in t and word not in t)
+            path, rows = next((p, sweep.file_lines(t)) for p, t in sweep.dumps()["rnd"].items() if p.endswith(".bsl") and other in t and word not in t)
             n = next(i for i, x in enumerate(rows) if other in x)
             c = {"stand": "rnd", "tool": "search_code", "args": {"query": word}, "text": f"### `{sweep.module_name(path)}` (строка {n + 1})\nФайл в выгрузке `{path}`\n```bsl\n{rows[n]}\n```"}
             self.assertEqual(self.failed(c), set())

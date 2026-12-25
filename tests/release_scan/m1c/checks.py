@@ -132,21 +132,23 @@ SUBSCRIBED = {"Document": "DocumentObject", "Catalog": "CatalogObject", "Informa
 
 def objects(lab: Lab) -> None:
     nameless: list[str] = []
-    for k in m.KINDS.values():
+
+    def one(_: Lab, k: m.Kind) -> None:
         o = next((x for x in m.OBJECTS if x.kind == k.en), None)
         if o is None:
-            continue
+            return
         add = lambda what, tool, ok, a, exp, cause="answer-wrong", sev="major", param=None, actual="": lab.add(  # noqa: E731
             f"kind.{k.en}.{what}", f"{k.ru}: {what}", ok, tool=tool, param=param, sev=sev, cause=cause, call=a, expected=exp, actual=actual, lang=k.ru)
         # сводка из выгрузки
         a = lab.call("dump", "metadata_summary", {"kind": "object", "object_type": k.en, "name": o.name}, keep=True)
-        d = a.data or {}
-        nameless += [f"{o.ru}: {x}" for x in truth.silent(d, truth.summary(o)) if x.endswith("synonym") and not x.startswith("columns")]
+        d = a.data if isinstance(a.data, dict) else {}
+        nameless.extend(f"{o.ru}: {x}" for x in truth.differs(lambda: truth.silent(d, truth.summary(o))) if x.endswith("synonym") and not x.startswith("columns"))
         want = {"attributes": [x[0] for x in o.attrs], "dimensions": [x[0] for x in o.dims] or re.findall(r"<Dimension [^>]*><Properties><Name>(\w+)", o.kids), "resources": [x[0] for x in o.res],
                 "values": [x[0] for x in o.values], "table_parts": [x[0] for x in o.tabs]}
-        ok = a.ok and all(names(d.get(key) or []) == v for key, v in want.items()) and (d.get("forms") or []) == [f for f in o.forms if f] and (d.get("types") or []) == o.types
+        lists = {**want, "forms": [f for f in o.forms if f], "types": o.types}
+        ok = a.ok and not truth.differs(lambda: [key for key, v in lists.items() if (names(d.get(key) or []) if key in want else d.get(key) or []) != v])
         add("сводка", "metadata_summary", ok, a, f"состав {o.ru}: " + ", ".join(f"{key} {v}" for key, v in want.items() if v))
-        diff = truth.gaps(d, truth.summary(o)) + truth.unshown(o, d) if a.ok else [a.short()]
+        diff = truth.differs(lambda: truth.gaps(d, truth.summary(o)) + truth.unshown(o, d)) if a.ok else [a.short()]
         add("сводка целиком", "metadata_summary", not diff, a, "каждый раздел совпадает с файлом объекта: имена, типы, значения свойств, порядок и число записей", actual="; ".join(diff[:4]))
         # части, которые сервер не показал: имя обязано быть хотя бы в предупреждении
         hidden = [n for t, n in re.findall(r"<(AccountingFlag|ExtDimensionAccountingFlag|AddressingAttribute|Column|IntegrationServiceChannel) [^>]*><Properties><Name>(\w+)", o.kids)] + re.findall(r"<Recalculation>(\w+)", o.kids)
@@ -156,7 +158,8 @@ def objects(lab: Lab) -> None:
         bad = []
         for n in (k.folder, k.ru, k.many, k.ru.lower()):
             b = lab.call("dump", "metadata_summary", {"kind": "object", "object_type": n, "name": o.name})
-            if not b.ok or {**(b.data or {}), "selection": None} != {**d, "selection": None} or truth.gaps((b.data or {}).get("selection"), b.args):
+            same = b.data if isinstance(b.data, dict) else {}
+            if not b.ok or {**same, "selection": None} != {**d, "selection": None} or truth.gaps(same.get("selection"), b.args):
                 bad.append(n)
         add("названия вида", "metadata_summary", not bad, a, "вид принимается по-русски и по-английски, в единственном и множественном числе, и ответ тот же; отклонено или ответ другой: " + (", ".join(bad) or "ничего"), "kind-name", param="object_type")
         # структура из базы
@@ -190,8 +193,10 @@ def objects(lab: Lab) -> None:
         else:  # вместо списка одна фраза
             ok = a.ok and named and total == 0 and [len(v) for v in rows.values()] == [1] and "\n- " not in a.text and ("Объект найден" in a.text or k.en in ("Language", "Bot", "IntegrationService"))
         add("подсистемы", "analyze_subsystems", ok, a, "подсистемы: " + (", ".join(want_sub) or "нет, и сказано, что объект есть в конфигурации"))
+    for k in m.KINDS.values():
+        guard(lab, one, k)
     a = lab.call("dump", "metadata_summary", {"kind": "object", "object_type": "Document", "name": "ЗаказПокупателя"}, keep=True)
-    lab.add("metadata_summary.parts.synonym", "Синоним назван у каждой части объекта", not nameless, tool="metadata_summary", cause="synonym-lost", sev="minor", call=a, expected="синоним у реквизитов, измерений, ресурсов, табличных частей и их реквизитов",
+    lab.add("metadata_summary.parts.synonym", "Синоним назван у каждой части объекта", a.ok and not nameless, tool="metadata_summary", cause="synonym-lost", sev="minor", call=a, expected="синоним у реквизитов, измерений, ресурсов, табличных частей и их реквизитов",
             actual="нет синонима: " + "; ".join(nameless[:6]))
 
 
@@ -207,9 +212,9 @@ def members(tree=None, path: str = "") -> list[tuple[str, list[str]]]:
 SHOWN = re.compile(r"^-(?: (.*?))??(?: \(корень: *(.*?)\))?$", re.M)
 
 
-def located(name: str, root: str) -> str | None:
+def located(name: str, root: str, tree: list[tuple] | None = None) -> str | None:
     """Путь подсистемы, которую назвал ответ, или None, если такой нет. До v1.30.1 включительно вместо пути стоит короткое имя: оно годится, когда под этим корнем такое одно."""
-    under = [p for p, _ in members() if p.split(".")[0] == root]
+    under = [p for p, _ in members(tree) if p.split(".")[0] == root]
     # Имя могут написать путём, путём с видом впереди и полным именем 1С.
     exact = [p for p in under if name in (p, "Подсистема." + p, full_name(p))]
     short = [p for p in under if p.split(".")[-1] == name]
@@ -217,7 +222,7 @@ def located(name: str, root: str) -> str | None:
 
 
 def listed(text: str) -> tuple[int | None, dict[str, list[str]]]:
-    """Весь ответ analyze_subsystems: число из заголовка и подсистемы каждого объекта. Неузнанная строка остаётся как есть и с эталоном не совпадёт."""
+    """Весь ответ analyze_subsystems: число из заголовка и подсистемы каждого объекта. Неузнанная строка с эталоном не совпадёт."""
     total, out, key = None, {}, ""
     for line in text.splitlines():
         if not line.strip() or line.startswith("> Диагностика"):
@@ -230,7 +235,7 @@ def listed(text: str) -> tuple[int | None, dict[str, list[str]]]:
             out[key] = [*out[key], "раздел повторяется"] if key in out else []
         else:
             row = SHOWN.fullmatch(line)
-            out.setdefault(key, []).append(row and located(row[1] or "", row[2] or "") or line)
+            out.setdefault(key, []).append(row and located(row[1] or "", row[2] or "") or (line if line.startswith("- ") else f"не пункт списка: {line}"))
     return total, {k: sorted(v) for k, v in out.items()}
 
 
@@ -437,10 +442,10 @@ def details(lab: Lab) -> None:
 # ─────────────────────────── сбои базы ──────────────────────────────────────
 
 def faults(lab: Lab) -> None:
-    if "slow" in lab.stands:  # каждый вызов ждёт предела, поэтому пускаем их вместе
+    if "slow" in lab.stands:  # каждый вызов ждёт предела, поэтому пускаем их вместе. Паспорт спрашивает 1С дважды и называет причину каждого отказа, ему нужен свободный стенд
         with ThreadPoolExecutor(len(LIVE)) as pool:
-            for tool in LIVE:
-                pool.submit(lab.call, "slow", tool, BASE[tool][1] if tool != "analyze_subsystems" else {"action": "orphans"})
+            for tool in (x for x in LIVE if x != "environment_passport"):
+                pool.submit(lab.call, "slow", tool, BASE[tool][1] if tool != "analyze_subsystems" else {"action": "orphans"}, together=True)
     advice = re.compile(r"Проверьте|Что делать|Укажите|Поднимите|недоступ|--base|check_|retry_|use_final|update_", re.I)
     for mode, title in FAULTS.items():
         if mode not in lab.stands:

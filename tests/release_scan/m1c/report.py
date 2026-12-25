@@ -20,6 +20,17 @@ SEV = {"crit": 0, "major": 1, "minor": 2}
 SERVER = ("server.start", "server.alive")
 
 
+def read(path: Path) -> dict[str, Any] | None:
+    """Готовый отчёт. None, если файл оборван или это не отчёт сканера: сравнивать пришлось бы с пустотой."""
+    try:
+        rep = json.loads(path.read_text(encoding="utf-8"))
+        good = isinstance(rep["version"], str) and rep["checks"] and all({"id", "status", "cause", "area"} <= set(c) for c in rep["checks"])
+        good = good and all(isinstance(rep[k], dict) and rep[k] and all(isinstance(v, dict) for v in rep[k].values()) for k in ("schema", "answers"))
+    except (ValueError, KeyError, TypeError):
+        return None
+    return rep if good else None
+
+
 def cut(rep: dict[str, Any]) -> list[str]:
     """Почему отчёт неполный: упал сервер, сломалась проверка или не прошла самопроверка сканера. Такому отчёту верить нельзя."""
     return [c["title"] for c in rep["checks"] if c["status"] == "fail" and (c["id"] in SERVER or blind(c) or c["cause"] == "scanner-crash" and c["area"] != "source")]
@@ -136,6 +147,7 @@ def crashed(rep: dict[str, Any], again: dict[str, Any]) -> None:
 
 def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]]:
     """Поля, которых больше нет ни в одном ответе инструмента. Сравниваются одинаковые вызовы, удачные в обеих версиях."""
+    unnumbered = {("environment_passport", "product_version")} if not re.search(r"\d+\.\d+\.\d+", new.get("version_line", "")) else set()  # у сборки без номера версии паспорту назвать нечего
     have: dict[str, tuple[set[str], set[str]]] = {}
     for key in set(old["answers"]) & set(new["answers"]):
         x, y = old["answers"][key].get("fields"), new["answers"][key].get("fields")
@@ -147,7 +159,7 @@ def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]
     for tool, (was, now) in sorted(have.items()):
         lost = was - now
         # вместе с полем пропадает и всё вложенное: называем только верхнее
-        out += [{"id": f"field.{tool}.{f}", "tool": tool, "field": f} for f in sorted(lost) if not any(f.startswith((p + ".", p + "[]")) for p in lost)]
+        out += [{"id": f"field.{tool}.{f}", "tool": tool, "field": f} for f in sorted(lost) if (tool, f) not in unnumbered and not any(f.startswith((p + ".", p + "[]")) for p in lost)]
     return out
 
 

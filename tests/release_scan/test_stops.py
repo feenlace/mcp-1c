@@ -14,10 +14,13 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import urllib.error
 from email.message import Message
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
 from unittest import mock
 
@@ -162,6 +165,14 @@ class Stops(unittest.TestCase):
         self.assertEqual(self.why(), {})
         self.new["answers"]["t 2"]["fields"] = []
         self.assertEqual(set(self.why()), {"field.t.a"})
+
+    def test_build_without_a_number(self) -> None:
+        """Сборке без номера версии паспорту назвать нечего. Остальные поля и сборки с номером проверяются как раньше."""
+        for line, fields_now, want in (("mcp-1c dev", ["edition"], set()), ("mcp-1c dev", [], {"field.environment_passport.edition"}), ("mcp-1c v1.31.0", ["edition"], {"field.environment_passport.product_version"})):
+            for r, f in ((self.old, ["edition", "product_version"]), (self.new, fields_now)):
+                r["answers"]["p"] = {"tool": "environment_passport", "args": {}, "answer": "{}", "fields": f}
+            self.new["version_line"] = line
+            self.assertEqual(set(self.why()), want, (line, fields_now))
 
     def test_all_fields_gone(self) -> None:
         self.new["answers"]["t {}"]["fields"] = []
@@ -326,16 +337,26 @@ class PreviousRelease(unittest.TestCase):
                     self.assertEqual((run.call_count, report.cut(got)), (len(again), report.cut(again[-1]) if again else []))
 
 
+    def test_damaged_report_is_not_taken_from_disk(self) -> None:
+        """Сохранённый отчёт оборван, пуст или без ответов: версия проверяется заново, а годный берётся готовым."""
+        good, fresh = rep("1.0.0", check("a")), rep("1.0.0", check("b"))
+        for text, again in ((json.dumps(good), False), ("{}", True), ("null", True), ("", True), (json.dumps(good)[:-9], True), (json.dumps({**good, "answers": {}}), True)):
+            with self.subTest(text[:40]), tempfile.TemporaryDirectory() as tmp, mock.patch.object(scan, "scan", return_value=fresh), mock.patch.object(scan, "save"), mock.patch.object(release, "get", return_value=(None, None)):
+                Path(tmp, "1.0.0").mkdir()
+                Path(tmp, "1.0.0", "report.json").write_text(text, encoding="utf-8")
+                self.assertEqual(scan.by_version("1.0.0", mock.Mock(out=Path(tmp), fresh=False)), fresh if again else good)
+
+
 class Codes(unittest.TestCase):
     """Код возврата целиком: что разрешает выпуск, что нет."""
 
-    def run_scan(self, new: dict | list[dict], *old: dict | Exception) -> tuple[int, str]:
+    def run_scan(self, new: dict | list[dict], *old: dict | Exception, baseline: str | None = None) -> tuple[int, str]:
         """Новая версия 1.1.0 против 1.0.0. new - отчёт или список отчётов по прогонам, old - отчёт прошлой версии или то, чем закончилась попытка его получить."""
         runs = new if isinstance(new, list) else [new] * 2
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             (binary := Path(tmp, "mcp-1c")).write_bytes(b"")
-            for p in (mock.patch.object(sys, "argv", ["scan.py", "--binary", str(binary), "--out", tmp]), mock.patch.object(release, "binary_version", return_value="1.1.0"),
+            for p in (mock.patch.object(sys, "argv", ["scan.py", "--binary", str(binary), "--out", tmp, *(["--baseline", baseline] if baseline else [])]), mock.patch.object(release, "binary_version", return_value="1.1.0"),
                       mock.patch.object(release, "published", return_value="1.0.0"), mock.patch.object(scan, "scan", side_effect=runs), mock.patch.object(scan, "save", return_value=[]),
                       mock.patch.object(scan, "by_version", side_effect=old), mock.patch.object(scan.signal, "signal"), contextlib.redirect_stdout(out)):
                 stack.enter_context(p)
@@ -355,6 +376,16 @@ class Codes(unittest.TestCase):
             with self.subTest(name):
                 code, text = self.run_scan(new, old)
                 self.assertEqual((code, report.summary(new, None).count("\nПроверено не всё: "), text.count("\nПроверено не всё: ")), (3, 1, 1))
+
+    def test_baseline_from_file(self) -> None:
+        """Файл без отчёта - это неполное сравнение, а не отказ от него."""
+        good = rep("1.0.0", check("a"))
+        for text, want, reason in ((json.dumps(good), 0, 0), ("{}", 3, 1), ("null", 3, 1), ("[]", 3, 1), ("", 3, 1), (json.dumps(good)[:-9], 3, 1), (json.dumps({**good, "checks": []}), 3, 1), (json.dumps({**good, "checks": [{}]}), 3, 1),
+                                   (json.dumps({k: v for k, v in good.items() if k != "answers"}), 3, 1), *((json.dumps({**good, k: v}), 3, 1) for k in ("answers", "schema") for v in ({}, {"t {}": None})), (None, 0, 0)):
+            with self.subTest(text), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "old.json").write_text(text or "", encoding="utf-8")
+                code, said = self.run_scan(rep("1.1.0-local", check("a")), baseline="no" if text is None else str(Path(tmp, "old.json")))
+                self.assertEqual((code, said.count("нет отчёта сканера")), (want, reason))
 
     def test_failed_self_check_is_not_a_regression(self) -> None:
         """Самопроверка не прошла только у новой версии: сравнение неполное, но в программе ничего не отвалилось."""
@@ -509,7 +540,7 @@ class Subsystems(unittest.TestCase):
         fine = {p: f"- {p} (корень: {p.split('.')[0]})" for p in paths}
         self.assertTrue(passed(list(fine.values())))
         for p in paths:
-            for line in (f"- {p} (корень: Склад)", f"- {p} (корень: )", f"- {p}"):
+            for line in (f"- {p} (корень: Склад)", f"- {p} (корень: )", f"- {p}", p, f"{p} (корень: {p.split('.')[0]})"):
                 self.assertFalse(passed(list({**fine, p: line}.values())), line)
             short = p.split(".")[-1]
             self.assertTrue(passed(list({**fine, p: f"- {short} (корень: {p.split('.')[0]})"}.values())), "короткое имя версий до 1.30.1")
@@ -553,6 +584,7 @@ class Subsystems(unittest.TestCase):
         self.assertEqual(failed(lambda t: re.sub(r"^(# .*)\(\d+\)$", r"\1(99)", t, flags=re.M)), every, "число в заголовке")
         self.assertEqual(failed(lambda t: re.sub(r"^(- .*)$", r"\1\n\1", t, flags=re.M)), every, "каждая строка дважды")
         self.assertEqual(failed(lambda t: "\n".join(t.rstrip().split("\n")[:-1])), every, "последняя строка пропала")
+        self.assertEqual(failed(lambda t: re.sub(r"^- (.*?)(?: \(корень: .*\))?$", r"\1", t, flags=re.M)), every, "строки без дефиса и корня")
         for root in ("", "Нет такой", "Закупки"):
             self.assertEqual(failed(lambda t: re.sub(r"\(корень: .*\)", f"(корень: {root})", t)), every - {"orphans"}, "корень: " + root)
         self.assertEqual(failed(lambda t: re.sub(r"^## .*$", "## Справочник.Нет", t, flags=re.M)), every - {"orphans"}, "чужой объект")
@@ -598,6 +630,12 @@ class Subsystems(unittest.TestCase):
                          ("- **др_Печать** → др_ПечатьПеред", "- **др_Нет** → др_ПечатьПеред"), ("др_ПечатьПеред (", "др_Печать (")):
             self.assertIn(old, real(xml, name, False, True))
             self.assertTrue(gaps(lambda t: t.replace(old, new), kinds=True), f"{old} - {new}")
+        for one, two in (("др_ПечатьПеред", "др_ПечатьПосле"), ("др_ПриОткрытииПеред", "др_ПриОткрытииПосле")):
+            for kinds in (False, True):
+                rows = real(xml, name, False, kinds).split("\n")
+                i, j = (next(n for n, x in enumerate(rows) if y in x) for y in (one, two))
+                rows[i], rows[j] = rows[j], rows[i]
+                self.assertTrue(gaps(lambda _: "\n".join(rows)), f"{one} после {two}")
         mine = [("др_Форма", "Доработки")]
         for owner, said, right in ((mine, None, True), (mine, mine[0], True), (mine, ("др_Форма", "Чужое"), False), (mine, ("Чужая", "Доработки"), False), (None, mine[0], False)):
             text = real(xml, name, False, True) + ("\n> XML формы `{}` прочитан из расширения `{}`.".format(*said) if said else "")
@@ -636,6 +674,29 @@ class Summary(unittest.TestCase):
             self.assertIn(part, text)
         scan.stops(new, old, diff, [])
         self.assertIn("  b: проверка раньше проходила", report.summary(new, diff))
+
+
+
+class Stands(unittest.TestCase):
+    def test_passport_is_asked_alone(self) -> None:
+        """На медленной базе паспорт спрашивают после остальных: в отчёт попадают только его запросы, и причины отказов свои."""
+        fake, log = Fake1C(), []
+        self.addCleanup(fake.close)
+        lab = Lab(fake, [])
+
+        def ask(tool: str, args: dict) -> dict:
+            log.append(tool)
+            for path in ("configuration", "version") if tool == "environment_passport" else ("subsystems",):
+                with fake.lock:
+                    fake.log.append({"mode": "slow", "method": "GET", "path": "/" + path, "body": None})
+            time.sleep(0.01)
+            return {"kind": "timeout", "text": "нет ответа", "ms": 0}
+        lab.stands["slow"], lab.args["slow"], lab.locks["slow"] = SimpleNamespace(call=ask, alive=True), ["--base", fake.url("slow")], threading.Lock()
+        lab.schema = {t: {} for t in checks.LIVE}
+        checks.faults(lab)
+        a = lab.call("slow", "environment_passport", {})
+        self.assertEqual((log[-1], log.count("environment_passport"), {r["path"] for r in a.seen}), ("environment_passport", 1, {"/configuration"}))
+        self.assertEqual({c["id"]: c.get("sent") for c in lab.checks if c["tool"]}, {f"fault.slow.{t}": "GET /configuration" if t == "environment_passport" else None for t in checks.LIVE})
 
 
 class Shape(unittest.TestCase):

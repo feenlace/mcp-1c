@@ -29,7 +29,7 @@ def expected(xml: str, owner: list[tuple[str, str]] | None = None) -> dict[str, 
 
 def form(a: Answer, xml: str) -> dict[str, Any]:
     """Ответ о форме в виде эталона. У команды расширения бывает два обработчика, их число ждёт отдельная проверка,
-    поэтому здесь команда верна, если показан хотя бы один и ни одного чужого. Вид обработчика (callType), команду
+    поэтому здесь команда верна, если показан хотя бы один, ни одного чужого и порядок как в файле. Вид обработчика (callType), команду
     и родителя элемента можно не называть, но названные должны быть верными."""
     want, lines, tables = truth.form(xml), bullets(a), truth.tables(a.text)
     spelled = lambda rows: {f"{x} (callType: `{kind}`)": x for x, kind in rows if kind} | {x: x for x, _ in rows}  # noqa: E731
@@ -41,15 +41,12 @@ def form(a: Answer, xml: str) -> dict[str, Any]:
             "реквизиты": truth.columns(tables[1], "Имя", "Типы", "Основной", "Колонки"), "списки": [r for t in tables[2:] if "Имя реквизита" in t[0] for r in truth.columns(t, "Имя реквизита", "Произвольный запрос", "Основная таблица")],
             "связи": [(n, r[0], w) for n, rows in want["связи"].items() if n in tables[0][0] for r, w in zip(truth.columns(tables[0], n), rows) if r[0] != w],
             "повтор раздела": [x for x, n in Counter(re.findall(r"^#+ .*$", a.text, re.M)).items() if n > 1], "выбрана другая": [x for x in re.findall(r"выбрана форма `(\w+)`", a.text) if x != form_name(a)],
-            "списков": re.findall(r"^Списков: (\d+)", a.text, re.M), "события": [x for x in lines if not any(x in v for v in shown.values())], "команды": sorted(n for n, v in shown.items() if v and len(v) == len(set(v)))}
+            "списков": re.findall(r"^Списков: (\d+)", a.text, re.M), "события": [x for x in lines if not any(x in v for v in shown.values())], "команды": sorted(n for n, v in shown.items() if v and v == [x for x, _ in want["команды"][n] if x in v])}
 
 
 def run(lab: Lab) -> None:
     def check(cid: str, title: str, a: Answer, got: Callable[[], Any], want: Any, table: str | None = None, param: str | None = None) -> None:
-        try:
-            diff = truth.gaps(got(), want() if callable(want) else want) if a.ok else [a.short()]
-        except Exception as exc:  # noqa: BLE001 - ответ не той формы, что ожидали
-            diff = [f"ответ не разобран: {type(exc).__name__} {exc}. {a.short(400)}"]
+        diff = truth.differs(lambda: truth.gaps(got(), want() if callable(want) else want)) if a.ok else [a.short()]
         lab.add(f"{a.tool}.whole.{cid}", title, not diff, tool=a.tool, param=param, cause="answer-wrong", sev="crit", call=a, table=table,
                 expected="ответ совпадает с эталоном целиком: ничего лишнего, повторного и пропущенного", actual="; ".join(diff[:4]))
 
@@ -57,13 +54,12 @@ def run(lab: Lab) -> None:
     a = lab.call("dump", "metadata_summary", {"kind": "configuration"}, keep=True)
     check("configuration", "Сводка конфигурации целиком", a, lambda: a.data, truth.configuration(), "Configuration.xml", "kind")
     plain: list[str] = []
-    for file in (f for f in truth.FILES if re.fullmatch(r"(Subsystems/\w+/?)+\.xml", f)):
+    for file in (f for f in truth.FILES if re.fullmatch(r"(Subsystems/\w+/?)+\.xml", f)):  # каждую сводку и каждую форму целиком сверяет sweep.py
         path = re.findall(r"Subsystems/(\w+)", file)
         name = "Подсистема." * (path == ["Администрирование"]) + ".".join(path)  # короткое имя есть и у вложенной
-        a = lab.call("dump", "metadata_summary", {"kind": "subsystem", "name": name})
-        check("subsystem." + ".".join(path), f"Сводка подсистемы {'.'.join(path)} целиком", a, lambda: {**a.data, "content": [c.replace("Bot.", "Бот.") for c in a.data["content"]] if "content" in a.data else []},
-              lambda: {**truth.subsystem(path, a.data.get("properties")), "selection": {"kind": "subsystem", "name": name}}, "XML подсистем", "name")
-        plain += [] if a.ok and isinstance(a.data, dict) and not truth.silent(a.data, truth.subsystem(path)) else [name]
+        for args in ({"kind": "subsystem", "name": name}, {"kind": "object", "object_type": "Subsystem", "name": name}):
+            a = lab.call("dump", "metadata_summary", args)
+            plain += [] if a.ok and isinstance(a.data, dict) and not truth.silent(a.data, truth.subsystem(path)) else [f"{args['kind']} {name}"]
     lab.add("metadata_summary.subsystem.properties", "У подсистемы видны её свойства", not plain, tool="metadata_summary", cause="subsystem-properties", sev="minor", call=a, table="XML подсистем",
             expected="синоним, комментарий, пояснение и включение в командный интерфейс", actual="не названы: " + ", ".join(plain))
     a = lab.call("dump", "metadata_summary", {"kind": "subsystem", "name": "Подсистема.Администрирование"})
@@ -77,11 +73,9 @@ def run(lab: Lab) -> None:
     for stand, o, forms in [("dump", o, {name or o.name: xml for name, xml in o.forms.items()}) for o in m.OBJECTS if o.forms] + [("cfe", doc, {"др_Форма": m.FORM_EXT})]:
         for name in (None, *forms) if stand in lab.stands else ():
             a = lab.call(stand, "get_form_structure", {"object_type": o.kind, "object_name": o.name, **({"form_name": name} if name else {})}, keep=True)
-            shown = name or (truth.main_form(o) if stand == "dump" else "др_Форма")
-            check(f"{stand}.{o.kind}.{o.name}.{name or 'основная'}", f"Форма {shown} объекта {o.ru} целиком", a, lambda: form(a, forms[shown]), {"форма": shown, **expected(forms[shown], [(shown, m.EXT_CONF["name"])] if stand == "cfe" else None)}, "XML форм")
-            if any(truth.form(forms[shown])["связи"]["Родитель"]):
+            if any(truth.form(forms[name or (truth.main_form(o) if stand == "dump" else "др_Форма")])["связи"]["Родитель"]):
                 nested.append(a)
-    flat = [str(a.args) for a in nested if not a.ok or "Родитель" not in truth.tables(a.text)[0][0]]
+    flat = [str(a.args) for a in nested if not a.ok or not any("Родитель" in r for t in truth.tables(a.text)[:1] for r in t[:1])]
     lab.add("get_form_structure.parents", "Видно, в какой группе лежит элемент", bool(nested) and not flat, tool="get_form_structure", cause="form-details", sev="minor", call=nested[0] if nested else None, table="XML форм",
             expected="столбец «Родитель» у каждой формы с вложенными элементами", actual="нет столбца: " + "; ".join(flat))
     for cid, args, count in (("exact", EXACT, 3), ("smart", {"query": "РассчитатьСумму"}, 1)):
@@ -94,11 +88,6 @@ def run(lab: Lab) -> None:
     a = lab.call("dump", "search_code", {"mode": "all_of", "terms": ["ПризнакОдин", "ПризнакДва", "ПризнакТри"]}, keep=True)
     check("all_of", "Поиск всех слов в методе целиком", a, lambda: [bullets(a), values(a, "Показано методов")],
           [["`ОбщийМодуль.Сложный.Модуль`, `РазныеСтроки`, строки 26–33 (`CommonModules/Сложный/Ext/Module.bsl`). Найдено 3 из 3."], ["1"]], "Индекс кода", "terms")
-    # сервер повторяет условия вызова: по ним видно, на что он ответил
-    pages = [a for a in lab.calls.values() if a.tool == "metadata_summary" and a.ok and isinstance(a.args, dict) and any(k.endswith(("_offset", "_limit")) for k in a.args)]
-    wrong = [f"{a.args}: {(a.data or {}).get('selection')}" for a in pages if truth.gaps((a.data or {}).get("selection"), a.args)]
-    lab.add("metadata_summary.whole.selection", "Сводка повторяет условия вызова", bool(pages) and not wrong, tool="metadata_summary", cause="answer-wrong", call=pages[0] if pages else None, expected="selection равен параметрам вызова",
-            actual="; ".join(wrong[:3]))
     a = lab.call("ext", "find_event_subscriptions", {"name": "ЗаказПокупателя"}, keep=True) if "ext" in lab.stands else None
     if a:
         check("extension", "Предупреждение о неучтённом расширении", a, lambda: [a.data["complete"], a.data["count"], [(w["name"], w["code"]) for w in a.data["warnings"]], all(w["name"] in w["message"] for w in a.data["warnings"])],

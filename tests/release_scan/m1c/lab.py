@@ -143,15 +143,16 @@ class Lab:
     def required(self, tool: str) -> list[str]:
         return self.schema[tool]["inputSchema"].get("required") or []
 
-    def call(self, stand: str, tool: str, args: Any = None, keep: bool = False, again: bool = False) -> Answer:
-        """Вызов на стенде. Одинаковые вызовы повторно не выполняются, если не просить again."""
+    def call(self, stand: str, tool: str, args: Any = None, keep: bool = False, again: bool = False, together: bool = False) -> Answer:
+        """Вызов на стенде. Одинаковые вызовы повторно не выполняются, если не просить again. together - вместе с другими
+        на том же стенде: чьи тогда запросы пришли в 1С, не различить, поэтому к ответу они не привязаны."""
         key = f"{stand}: {tool} {json.dumps(args, ensure_ascii=False, sort_keys=True)}"
         if key in self.calls and not again:
             return self.calls[key]
-        with self.locks[stand] if stand != "slow" else nullcontext():
+        with nullcontext() if together else self.locks[stand]:
             start = len(self.fake.log) if self.fake else 0
             raw = self.stands[stand].call(tool, args) if args is not None else self.bare(stand, tool)
-            seen = self.fake.log[start:] if self.fake else []
+            seen = self.fake.log[start:] if self.fake and not together else []
         mode = next((a.rsplit("/", 1)[1] for a in self.args[stand] if a.startswith("http://127.")), "")
         a = Answer(stand, tool, args, raw, [r for r in seen if r["mode"] == mode and r["path"] != "/version"] or [r for r in seen if r["mode"] == mode])
         with self.lock:

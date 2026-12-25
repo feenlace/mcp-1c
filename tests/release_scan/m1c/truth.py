@@ -8,7 +8,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
-from typing import Any
+from typing import Any, Callable
 
 from . import model as m
 
@@ -26,9 +26,9 @@ def tag(e: ET.Element) -> str:
     return e.tag.rsplit("}", 1)[-1]
 
 
-def node(path: str) -> ET.Element:
+def node(path: str, files: dict[str, str] = FILES) -> ET.Element:
     """Описание объекта из файла: <MetaDataObject><Catalog>…"""
-    return ET.fromstring(FILES[path].encode())[0]
+    return ET.fromstring(files[path].encode())[0]
 
 
 def part(e: ET.Element) -> tuple[str, dict[str, ET.Element], list[ET.Element]]:
@@ -58,22 +58,25 @@ def field(e: ET.Element) -> dict[str, Any]:
     return {"name": name, "types": types(props["Type"]), "synonym": Maybe(synonym(props))}
 
 
-def source(path: str) -> dict[str, str]:
-    return {"kind": "dump_xml", "path": path, "sha256": hashlib.sha256(FILES[path].encode()).hexdigest()}
+def source(path: str, files: dict[str, str] = FILES) -> dict[str, str]:
+    return {"kind": "dump_xml", "path": path, "sha256": hashlib.sha256(files[path].encode()).hexdigest()}
 
 
-def page(rows: list[dict]) -> dict[str, Any]:
-    return {"status": "ok", "offset": 0, "limit": 50, "total": len(rows), "items": rows}
+def page(rows: list, args: dict[str, Any], key: str) -> dict[str, Any]:
+    """Страница, которую просит вызов: без параметров - первые 50."""
+    start, size = args.get(f"{key}_offset") or 0, args.get(f"{key}_limit") or 50
+    return {"status": "ok", "offset": start, "limit": size, "total": len(rows), "items": rows[start:start + size]}
 
 
 # ─────────────────────────── metadata_summary ────────────────────────────────
 
-def summary(o: m.Obj) -> dict[str, Any]:
+def summary(o: m.Obj, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = args or {"kind": "object", "object_type": o.kind, "name": o.name}
     name, props, kids = part(node(o.path + ".xml"))
     of = lambda t: [k for k in kids if tag(k) == t]  # noqa: E731
     lists = {n: p for n, p in props.items() if len(p) and n not in ("Synonym", "Type")}
     out = {
-        "selection": {"kind": "object", "object_type": o.kind, "name": o.name}, "name": name, "sources": [source(o.path + ".xml")],
+        "selection": args, "name": name, "sources": [source(o.path + ".xml")],
         "properties": [{"name": "Synonym.ru", "value": o.syn}] + [{"name": n, "value": p.text or ""} for n, p in props.items() if n != "Name" and not len(p)],
         "attributes": [field(k) for k in of("Attribute")], "dimensions": [field(k) for k in of("Dimension")], "resources": [field(k) for k in of("Resource")],
         "table_parts": [{"name": part(k)[0], "synonym": Maybe(synonym(part(k)[1])), "attributes": [field(x) for x in part(k)[2]]} for k in of("TabularSection")],
@@ -91,13 +94,13 @@ def summary(o: m.Obj) -> dict[str, Any]:
         row["addressing_dimension"] = Maybe(next((p.text or "" for n, p in part(k)[1].items() if n == "AddressingDimension"), ""))
     flags["columns"] = [{"name": n, "synonym": Maybe(synonym(p)), "references": [x.text for x in p["References"]]} for n, p, _ in map(part, of("Column"))]
     flags["recalculations"] = [k.text for k in of("Recalculation")]
-    out |= {n: Maybe(rows) if rows else rows for n, rows in flags.items()}
+    out |= {n: Maybe(rows) for n, rows in flags.items()}
     if o.kind == "CommonAttribute":
-        out["common_content"] = page([{"metadata": n, "use": u} for n, u in m.COMMON_USE])
+        out["common_content"] = page([{"metadata": n, "use": u} for n, u in m.COMMON_USE], args, "common_content")
     for rel, key, rows in (("Ext/Predefined.xml", "predefined", predefined), ("Ext/Content.xml", "exchange_content", exchange)):
         if rel in o.extra:
             out["sources"].append(source(f"{o.path}/{rel}"))
-            out[key] = page(rows(ET.fromstring(o.extra[rel].encode())))
+            out[key] = page(rows(ET.fromstring(o.extra[rel].encode())), args, key)
     out.setdefault("predefined", {"status": "missing"} if o.kind in ("ChartOfAccounts", "ChartOfCalculationTypes") else {})
     return out
 
@@ -154,15 +157,19 @@ def configuration() -> dict[str, Any]:
             "sources": [source("Configuration.xml")]}
 
 
-def subsystem(path: list[str], got: Any = None) -> dict[str, Any]:
+def subsystem(path: list[str], got: Any = None, args: dict[str, Any] | None = None, files: dict[str, str] = FILES) -> dict[str, Any]:
     """Свойства подсистемы можно не показывать. Показанные идут в порядке файла, и четыре из них обязательны."""
     file = "Subsystems/" + "/Subsystems/".join(path) + ".xml"
-    name, props, kids = part(node(file))
+    name, props, kids = part(node(file, files))
     ru = "Подсистема." + ".".join(path)
     rows = [{"name": "Synonym.ru", "value": synonym(props)} if n == "Synonym" else {"name": n, "value": p.text or ""} for n, p in props.items() if n not in ("Name", "Content")]
     named = {x.get("name") for x in got or [] if isinstance(x, dict)} | {"Synonym.ru", "Comment", "IncludeInCommandInterface", "Explanation"}
-    return {"name": name, "properties": Maybe([x for x in rows if x["name"] in named]), "content": sorted(m.ru_name(x.text or "") for x in props["Content"]),
-                 "children": sorted(f"{ru}.{k.text}" for k in kids), "sources": [source(file)]}
+    content = sorted(m.ru_name(x.text or "") for x in props["Content"])
+    out = {"name": name, "properties": Maybe([x for x in rows if x["name"] in named]), "content": content, "children": sorted(f"{ru}.{k.text}" for k in kids), "sources": [source(file, files)]}
+    if args and any(k.startswith("subsystem_content_") for k in args):
+        p = page(content, args, "subsystem_content")
+        out |= {"content": p["items"], **{f"subsystem_content_{k}": p[k] for k in ("offset", "limit", "total")}}
+    return out | ({"selection": args} if args else {})
 
 
 # ─────────────────────────── подписки ─────────────────────────────────────────
@@ -245,6 +252,14 @@ def gaps(got: Any, want: Any, at: str = "") -> list[str]:
     if isinstance(got, list) and isinstance(want, list) and len(got) == len(want):
         return [x for i, (a, b) in enumerate(zip(got, want)) for x in gaps(a, b, f"{at}[{i}]")]
     return [] if type(got) is type(want) and got == want else [f"{at}: {got!r} вместо {want!r}"]
+
+
+def differs(compare: Callable[[], list[str]]) -> list[str]:
+    """Итог сверки. Ответ не той формы, что ожидали, - тоже отличие: проверка не проходит, а остальные идут дальше."""
+    try:
+        return compare()
+    except Exception as exc:  # noqa: BLE001
+        return [f"ответ не разобран: {type(exc).__name__} {exc}"]
 
 
 def silent(got: Any, want: Any, at: str = "") -> list[str]:

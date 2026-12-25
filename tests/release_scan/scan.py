@@ -93,10 +93,8 @@ def scan(binary: Path, source: Path | None, version: str, keep: bool) -> dict:
 def by_version(version: str, args: argparse.Namespace) -> dict:
     """Отчёт версии: готовый из results или новый прогон."""
     path = args.out / version / "report.json"
-    if path.is_file() and not args.fresh:
-        rep = json.loads(path.read_text(encoding="utf-8"))
-        if not report.cut(rep):  # оборванный отчёт не годится: сравнивать пришлось бы с пустотой
-            return rep
+    if path.is_file() and not args.fresh and (rep := report.read(path)) and not report.cut(rep):
+        return rep
     binary, source = release.get(version, args.cache)
     started = time.monotonic()
     rep = scan(binary, source, version, args.keep)
@@ -142,7 +140,9 @@ def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -
 def previous(args: argparse.Namespace, number: str) -> dict:
     """Отчёт версии, с которой сравниваем."""
     if args.baseline and args.baseline.endswith(".json"):
-        return json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        if rep := report.read(Path(args.baseline)):
+            return rep
+        raise release.Unavailable(f"В файле {args.baseline} нет отчёта сканера: он пустой, оборван или другого вида.")
     prev = (args.baseline or "").lstrip("v") or release.published(number or None)
     return by_version(prev, args)
 

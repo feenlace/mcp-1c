@@ -175,7 +175,7 @@ EFFECTS: list[P] = [
     P("search_code", "mode", "dump", {"query": "РассчитатьСумму"}, "exact", lambda a, b: hits(a) == [("ОбщийМодуль.РаботаСЗаказами.Модуль", 2), ("ОбщийМодуль.РаботаСЗаказами.Модуль", 12)] and total(b) == 1, "две строки; без mode — один модуль", "crit"),
     P("search_code", "terms", "dump", {"mode": "all_of"}, ["ПризнакОдин", "ПризнакДва", "ПризнакТри"], lambda a, b: "`РазныеСтроки`, строки 26–33" in a.text and "совпадений по проверенным методам выбранного состава: 1" in a.text, "один метод: РазныеСтроки", "crit"),
     P("search_code", "limit", "dump", EXACT, 1, lambda a, b: len(hits(a)) == 1 and total(a) == 3 and "offset=1" in a.text and len(hits(b)) == 3, "одна строка из трёх и совет продолжить", "crit"),
-    P("search_code", "offset", "dump", EXACT, 2, lambda a, b: hits(a) == hits(b)[2:], "третья строка"),
+    P("search_code", "offset", "dump", EXACT, 2, lambda a, b: a.ok and hits(a) == hits(b)[2:], "третья строка"),
     P("search_code", "path", "dump", EXACT, OBJ, lambda a, b: hits(a) == [("Документ.ЗаказПокупателя.МодульОбъекта", 2)], "только модуль документа"),
     P("search_code", "category", "dump", EXACT, "Документ", lambda a, b: hits(a) == [("Документ.ЗаказПокупателя.МодульОбъекта", 2)], "только документ"),
     P("search_code", "module", "dump", EXACT, "ObjectModule", lambda a, b: hits(a) == [("Документ.ЗаказПокупателя.МодульОбъекта", 2)], "только модуль объекта"),

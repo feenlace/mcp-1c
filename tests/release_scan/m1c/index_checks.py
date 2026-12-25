@@ -133,7 +133,7 @@ def methods(lab: Lab) -> None:
         end = next(i for i, x in enumerate(text, 1) if i >= start and re.search(r"КонецПроцедуры|КонецФункции|EndProcedure", x) and "|" not in x)
         lab.add(f"search_code.all_of.{name}", f"all_of: метод {name}", f"`{name}`, строки {start}–{end}" in a.text, tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected=f"{name}, строки {start}–{end}", table=T)
     a = lab.call("dump", "search_code", {"mode": "all_of", "terms": ["ЛожнаяВКомментарии", "Подождать"]})
-    lab.add("search_code.all_of.comment", "all_of не ищет в комментариях", "Найдено 2 из 2" not in a.text, tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected="полного совпадения нет: слово стоит в комментарии", table=T)
+    lab.add("search_code.all_of.comment", "all_of не ищет в комментариях", a.ok and "Найдено 2 из 2" not in a.text, tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected="полного совпадения нет: слово стоит в комментарии", table=T)
 
 
 # ─────────────────────────── показ строк ────────────────────────────────────
@@ -143,11 +143,12 @@ def display(lab: Lab) -> None:
     shown = hits(a)
     lab.add("search_code.smart.line", "smart показывает строку со словом, а не с его частью", shown == [("ОбщийМодуль.Строки.Модуль", 5)], tool="search_code", param="query", area="answer", cause="smart-line", sev="minor", call=a, expected="строка 5: «Код = 1». В строке 2 стоит «Кодировка»", table=T)
     a = lab.call("odd", "search_code", {"query": "СоседняяСтрока", "mode": "exact"})
-    lab.add("search_code.context.size", "Соседняя длинная строка не раздувает ответ", len(a.text) < 20_000, tool="search_code", area="answer", cause="long-context", sev="minor", call=a, expected="ответ короче 20 тысяч знаков", actual=f"{len(a.text)} знаков на одно совпадение", table=T)
+    lab.add("search_code.context.size", "Соседняя длинная строка не раздувает ответ", a.ok and len(a.text) < 20_000, tool="search_code", area="answer", cause="long-context", sev="minor", call=a, expected="ответ короче 20 тысяч знаков", actual=f"{len(a.text)} знаков на одно совпадение", table=T)
     big_subsystem(lab)
 
 
 BIG = 900  # ссылок в большой подсистеме: страница бывает не больше 500
+ODD_SUBSYSTEMS = [("Большая", "Большая", [f"Catalog.Справочник{i}" for i in range(BIG)], [])]
 
 
 def big_subsystem(lab: Lab) -> None:
@@ -171,13 +172,11 @@ def odd_files() -> dict[str, str]:
     """Выгрузка с необычным, но допустимым содержимым."""
     lone = "// Настройки\nКодировка = \"UTF-8\";\n\n// ниже отдельное слово\nКод = 1;\n"
     long = "СоседняяСтрока = 1;\nДанные = \"" + "A" * 200_000 + "\";\n"
-    many = [f"Catalog.Справочник{i}" for i in range(BIG)]
     objs = [m.common_module("Строки", lone), m.common_module("Длинный", long)]
-    subs = [("Большая", "Большая", many, [])]
-    out = {"Configuration.xml": m.configuration_xml(objs, subs)}
+    out = {"Configuration.xml": m.configuration_xml(objs, ODD_SUBSYSTEMS)}
     for o in objs:
         out |= m.object_files(o)
-    return out | m.subsystem_files(subs)
+    return out | m.subsystem_files(ODD_SUBSYSTEMS)
 
 
 # ─────────────────────────── правки файлов ──────────────────────────────────
@@ -293,26 +292,33 @@ def first_diff(a: str, b: str) -> str:
 def startup_edit(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
     """Файл меняют, пока индекс строится впервые: поиск должен стать доступен через несколько секунд."""
     body = m.M_ORDERS * 6
-    root = write(ws / "edit" / "dump", {**m.dump_files(), **{f"CommonModules/Мод{i}/Ext/Module.bsl": body for i in range(100)}})
+    files = {**m.dump_files(), **{f"CommonModules/Мод{i}/Ext/Module.bsl": body for i in range(100)}}
+    root = write(ws / "edit" / "dump", files)
     query = {"query": "ОкруглитьСумму", "mode": "exact"}
+    want = sum("округлитьсумму" in x.lower() for p, t in files.items() if p.endswith(".bsl") for x in lines(t))
+    kw = dict(tool="search_code", area="index", sev="crit", call={"tool": "search_code", "args": query}, table=T)
 
-    def wait(sv: Any, limit: float, want: int = 0) -> tuple[bool, float, dict]:
-        """Ждёт, пока поиск найдёт столько же строк, сколько без правок. Два одинаковых отказа совпадением не считаются."""
+    def wait(sv: Any, limit: float) -> tuple[bool, float, dict]:
+        """Ждёт, пока поиск найдёт все строки, которые есть в файлах."""
         t = time.monotonic()
-        while (n := found(r := sv.call("search_code", query))) < max(want, 1) and time.monotonic() - t < limit:
+        while (n := found(r := sv.call("search_code", query))) < want and time.monotonic() - t < limit:
             time.sleep(0.2)
-        return n == want > 0, time.monotonic() - t, r
+        return n == want, time.monotonic() - t, r
     with lab.server(binary, args(dump=root), ws / "edit" / "calm") as sv:
-        _, calm, r = wait(sv, 30)  # сколько первая сборка длится на этой машине без правок
+        fine, calm, r = wait(sv, 30)  # сколько первая сборка длится на этой машине без правок
+    lab.add("startup.calm", "После первой сборки поиск находит всё, что есть в файлах", fine, cause="answer-wrong", expected=f"с совпадениями: {want}", actual=f"через {calm:.0f} с: {r.get('text', '')[:400]}", **kw)
+    if not fine:  # без исправного поиска правка ничего не покажет
+        lab.add("startup.edit", "Правка файла во время первой сборки не отключает поиск", None, cause="startup-stall", expected="сначала должна пройти startup.calm", **kw)
+        return
     with lab.server(binary, args(dump=root), ws / "edit" / "cache") as sv:
         t = time.monotonic()
         while time.monotonic() - t < calm:  # столько длится сборка: хотя бы одна правка в неё попадёт, а вторая сборка пройдёт спокойно
             write(root, {M: m.M_COMMON + f"\n// правка во время запуска {time.monotonic()}\n"})
             time.sleep(0.02)
-        up, spent, r = wait(sv, 40, found(r))  # с последним вызовом, а он ждёт до 10 с, меньше минуты: через минуту поиск включился бы и при ошибке
+        up, spent, r = wait(sv, 40)  # с последним вызовом, а он ждёт до 10 с, меньше минуты: через минуту поиск включился бы и при ошибке
         re_dump = sv.call("reload_dump", {})
-    lab.add("startup.edit", "Правка файла во время первой сборки не отключает поиск", up, tool="search_code", area="index", sev="crit", cause="startup-stall", call={"tool": "search_code", "args": {"query": "ОкруглитьСумму", "mode": "exact"}},
-            expected="поиск через несколько секунд, как обещает сообщение, находит столько же строк, сколько без правок", actual=f"через {spent:.0f} с после последней правки: {r.get('text', '')[:400]}\nreload_dump: {re_dump['text'][:300]}", table=T, at="dump/open_index.go:150")
+    lab.add("startup.edit", "Правка файла во время первой сборки не отключает поиск", up, cause="startup-stall", expected=f"поиск через несколько секунд, как обещает сообщение, находит столько же строк, сколько без правок: {want}",
+            actual=f"через {spent:.0f} с после последней правки: {r.get('text', '')[:400]}\nreload_dump: {re_dump['text'][:300]}", at="dump/open_index.go:150", **kw)
 
 
 # ─────────────────────────── раскладки папок ────────────────────────────────
