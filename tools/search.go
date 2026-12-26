@@ -442,8 +442,11 @@ func countNoun(unit dump.SearchUnit, mode dump.SearchMode) string {
 	if unit == "" {
 		unit = dump.SearchUnitFor(mode)
 	}
-	if unit == dump.SearchUnitLines {
+	switch unit {
+	case dump.SearchUnitLines:
 		return "строк"
+	case dump.SearchUnitFragments:
+		return "фрагментов"
 	}
 	return "модулей"
 }
@@ -526,8 +529,11 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 	}
 	var b strings.Builder
 	noun := countNoun(stats.Unit, mode)
+	fragments := stats.Unit == dump.SearchUnitFragments
 
-	if stats.Unreadable > 0 {
+	if fragments {
+		b.WriteString(searchResultHeading(query, fmt.Sprintf("%s в выдаче: %d", noun, stats.Total)))
+	} else if stats.Unreadable > 0 {
 		b.WriteString(searchResultHeading(query, fmt.Sprintf(
 			"%s с совпадениями в индексе: %d, показано %d", noun, stats.Total, len(matches))))
 	} else {
@@ -573,17 +579,7 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 		return b.String()
 	}
 
-	// Does any shown module hold matching lines this answer is not showing? Asked
-	// over the matches rather than assumed from the mode, so the note below appears
-	// only where there is something further to fetch.
 	moreLinesHidden := false
-	for _, m := range matches {
-		if m.LinesMatched > 1 {
-			moreLinesHidden = true
-			break
-		}
-	}
-
 	for _, m := range matches {
 		prefix := ""
 		displayName := m.Module
@@ -604,7 +600,8 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 		// One line is shown; say how many there are when there are more. A module
 		// with a single matching line has nothing further to offer, and printing
 		// «1» for it would put a number on every row of every ordinary answer.
-		if m.LinesMatched > 1 {
+		if !fragments && m.LinesMatched > 1 {
+			moreLinesHidden = true
 			lineLabel += fmt.Sprintf(", строк с совпадениями в модуле: %d", m.LinesMatched)
 		}
 

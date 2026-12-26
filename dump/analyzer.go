@@ -1,7 +1,9 @@
 package dump
 
 import (
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/blevesearch/bleve/v2/analysis"
 	_ "github.com/blevesearch/bleve/v2/analysis/analyzer/custom"
@@ -208,6 +210,54 @@ func searchSynonyms(indexed map[string]string) map[string][]string {
 		missing[en] = append(missing[en], ru)
 	}
 	return missing
+}
+
+var (
+	synonymMapOnce   sync.Once
+	cachedSynonymMap map[string]string
+	missingSynonyms  map[string][]string
+)
+
+func initSearchSynonyms() {
+	synonymMapOnce.Do(func() {
+		cachedSynonymMap = buildSynonymMap()
+		missingSynonyms = searchSynonyms(cachedSynonymMap)
+		add := func(term, alias string) {
+			if term != "" && alias != "" && term != alias &&
+				cachedSynonymMap[term] != alias && !slices.Contains(missingSynonyms[term], alias) {
+				missingSynonyms[term] = append(missingSynonyms[term], alias)
+			}
+		}
+		addPair := func(ru, en string) {
+			ru, en = NFC(strings.ToLower(ru)), NFC(strings.ToLower(en))
+			add(ru, en)
+			add(en, ru)
+		}
+		for _, function := range bsl.BuiltinFunctions {
+			addPair(function.Name, function.NameEn)
+		}
+		// Use full names of standard object and form events.
+		for _, pair := range [][2]string{
+			{"ПередЗаписью", "BeforeWrite"},
+			{"ПриЗаписи", "OnWrite"},
+			{"ОбработкаПроведения", "Posting"},
+			{"ПриСозданииНаСервере", "OnCreateAtServer"},
+			{"ПриОткрытии", "OnOpen"},
+		} {
+			addPair(pair[0], pair[1])
+		}
+	})
+}
+
+// BSLSearchAliases returns a fresh slice of direct aliases for a full BSL term.
+// Dotted identifiers are looked up whole, just as in smart search.
+func BSLSearchAliases(term string) []string {
+	initSearchSynonyms()
+	term = NFC(strings.ToLower(term))
+	if indexed := cachedSynonymMap[term]; indexed != "" {
+		return append([]string{indexed}, missingSynonyms[term]...)
+	}
+	return slices.Clone(missingSynonyms[term])
 }
 
 // buildBSLMapping creates the Bleve index mapping for BSL module documents.

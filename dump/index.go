@@ -21,8 +21,6 @@ import (
 	stdunicode "unicode"
 
 	"github.com/blevesearch/bleve/v2"
-	"github.com/blevesearch/bleve/v2/analysis/token/lowercase"
-	"github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
 	"github.com/blevesearch/bleve/v2/search"
 	"github.com/blevesearch/bleve/v2/search/query"
 	bolt "go.etcd.io/bbolt"
@@ -459,13 +457,6 @@ func extractContext(lines []string, idx, window, first, length int) string {
 	}
 	return strings.Join(shown, "\n")
 }
-
-// synonymMapOnce ensures buildSynonymMap is called only once.
-var (
-	synonymMapOnce   sync.Once
-	cachedSynonymMap map[string]string
-	missingSynonyms  map[string][]string
-)
 
 // moduleNameSuffixes maps BSL file names to their module type suffix.
 // The lookup key is the bare file name (last path segment), so each entry
@@ -1232,7 +1223,7 @@ type SearchStats struct {
 	// 204795. A customer read the first kind of number off the header and went
 	// looking for the second kind of thing.
 	//
-	// The zero value is the empty string, which is neither unit. A caller that
+	// The zero value is the empty string, which specifies no unit. A caller that
 	// receives one (only through a SearchStats it built itself, never from a
 	// search) must resolve it with SearchUnitFor rather than assume a default,
 	// because assuming is what produced the shared label.
@@ -1241,7 +1232,7 @@ type SearchStats struct {
 
 // SearchUnit names what a search's Total counted.
 //
-// It is a string and not a bool so the zero value is neither of the two answers:
+// The empty string leaves the unit unspecified:
 // a SearchStats that nobody filled in reads as "not stated" instead of silently
 // reading as "modules", which is exactly the kind of default that let one label
 // stand over three different quantities.
@@ -1256,6 +1247,8 @@ const (
 	// and exact scan line by line and count each matching line once, however many
 	// times the query occurs within it.
 	SearchUnitLines SearchUnit = "lines"
+	// SearchUnitFragments counts fragments within the selected ranked window.
+	SearchUnitFragments SearchUnit = "fragments"
 )
 
 // SearchUnitFor is the ONE mapping from mode to unit.
@@ -3350,11 +3343,23 @@ func (idx *Index) SearchWithSelection(params SearchParams) ([]Match, SearchStats
 	return idx.SearchPageWithSelection(params, "", 0)
 }
 
+// SearchWithAllowedModuleIDs also returns all distinct module IDs selected by the
+// smart filters, from the same index state as BM25 and independently of its limit.
+func (idx *Index) SearchWithAllowedModuleIDs(params SearchParams) ([]Match, SearchStats, SearchSelection, []string, error) {
+	var selection SearchSelection
+	if params.Mode != "" && params.Mode != SearchModeSmart {
+		return nil, SearchStats{}, selection, nil, fmt.Errorf("module IDs require smart search")
+	}
+	var allowed []string
+	matches, stats, err := idx.searchWithSelection(params, "", 0, &selection, &allowed)
+	return matches, stats, selection, allowed, err
+}
+
 // SearchPageWithSelection scans a page of matching lines, optionally narrowed to
 // a dump-relative file or a directory prefix ending in a slash.
 func (idx *Index) SearchPageWithSelection(params SearchParams, path string, offset int) ([]Match, SearchStats, SearchSelection, error) {
 	var selection SearchSelection
-	matches, stats, err := idx.searchWithSelection(params, path, offset, &selection)
+	matches, stats, err := idx.searchWithSelection(params, path, offset, &selection, nil)
 	return matches, stats, selection, err
 }
 
@@ -3436,7 +3441,7 @@ func validSearchPath(path string) bool {
 	return validSearchResultPath(path)
 }
 
-func (idx *Index) searchWithSelection(params SearchParams, path string, offset int, selection *SearchSelection) ([]Match, SearchStats, error) {
+func (idx *Index) searchWithSelection(params SearchParams, path string, offset int, selection *SearchSelection, allowed *[]string) ([]Match, SearchStats, error) {
 	if path != "" && !validSearchPath(path) {
 		return nil, SearchStats{}, fmt.Errorf("path: укажите относительный путь к файлу .bsl или каталогу с завершающим / в выгрузке")
 	}
@@ -3471,7 +3476,7 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 		// The line is chosen by the query as written, where both spellings are one word.
 		written := params.Query
 		params.Query = addComposedWords(written)
-		return idx.searchSmart(params, written, selection)
+		return idx.searchSmart(params, written, selection, allowed)
 	case SearchModeRegex:
 		re, err := compileSearchRegex(params.Query)
 		if err != nil {
@@ -3608,15 +3613,12 @@ func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query
 // but it makes the answer smaller than result.Total, and a count that outruns the
 // answer silently is what turns a moved dump into "N совпадений" over an empty
 // body.
-func (idx *Index) searchSmart(params SearchParams, written string, selection *SearchSelection) ([]Match, SearchStats, error) {
-	synonymMapOnce.Do(func() {
-		cachedSynonymMap = buildSynonymMap()
-		missingSynonyms = searchSynonyms(cachedSynonymMap)
-	})
-	queryTokens := lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(params.Query)))
+func (idx *Index) searchSmart(params SearchParams, written string, selection *SearchSelection, allowed *[]string) ([]Match, SearchStats, error) {
+	initSearchSynonyms()
+	queryTokens := indexWords(params.Query)
 	expanded := false
 	for _, token := range queryTokens {
-		if len(missingSynonyms[string(token.Term)]) > 0 {
+		if len(missingSynonyms[NFC(string(token.Term))]) > 0 {
 			expanded = true
 			break
 		}
@@ -3627,7 +3629,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		var queryTerms []string
 		for _, token := range queryTokens {
 			term := string(token.Term)
-			choices := append([]string{term}, missingSynonyms[term]...)
+			choices := append([]string{term}, missingSynonyms[NFC(term)]...)
 			slices.Sort(choices)
 			queryTerms = append(queryTerms, choices...)
 		}
@@ -3675,8 +3677,14 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		req.Query = idx.filteredQuery(mq, params)
 		beforeSmartSearch()
 		result, err := idx.alias.Search(req)
-		if err == nil && result.Total == 0 {
-			scoped = len(distinctNames(idx.filterModulesLocked(params.Namespace, params.Category, params.Module)))
+		if err == nil && (allowed != nil || result.Total == 0) {
+			ids := distinctNames(idx.filterModulesLocked(params.Namespace, params.Category, params.Module))
+			if allowed != nil {
+				*allowed = ids
+			}
+			if result.Total == 0 {
+				scoped = len(ids)
+			}
 		}
 		return result, err
 	}()

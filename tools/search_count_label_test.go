@@ -262,3 +262,31 @@ func TestSearchUnitFallsBackToTheModeForLegacyCallers(t *testing.T) {
 			"noun is taken from the mode and not from what the search says it counted: %q", header)
 	}
 }
+
+func TestSearchFragmentCountInRankedResults(t *testing.T) {
+	matches := []dump.Match{
+		{Module: "ОбщийМодуль.Расчёт.Модуль", Line: 2, Context: "Скидка = 1;", LinesMatched: 2},
+		{Module: "ОбщийМодуль.Расчёт.Модуль", Line: 24, Context: "Скидка = 2;"},
+	}
+	stats := dump.SearchStats{Total: len(matches), Unit: dump.SearchUnitFragments}
+	for _, shown := range []int{2, 1} {
+		text := FormatSearchResultWithStats(matches[:shown], stats, "Скидка", dump.SearchModeSmart, nil)
+		header, _, _ := strings.Cut(text, "\n")
+		if !strings.Contains(header, "фрагментов в выдаче: 2") || strings.Contains(header, "модулей") {
+			t.Errorf("wrong ranked count: %s", header)
+		}
+		if strings.Count(text, "\n### ") != shown || !strings.Contains(text, "строка 2)") ||
+			strings.Contains(text, "строка 24)") != (shown == 2) || strings.Contains(text, "по одной строке") {
+			t.Errorf("expected %d independent fragments from one module:\n%s", shown, text)
+		}
+		if strings.Contains(text, "Показано 1 из 2 фрагментов.") != (shown == 1) ||
+			strings.Contains(text, "увеличьте limit") != (shown == 1) || strings.Contains(text, "offset") {
+			t.Errorf("wrong fragment shortfall:\n%s", text)
+		}
+	}
+	stats.Total = 0
+	empty := FormatSearchResultWithStats(nil, stats, "Скидка", dump.SearchModeSmart, nil)
+	if !strings.Contains(empty, "фрагментов в выдаче: 0") || !strings.Contains(empty, "Ничего не найдено") {
+		t.Errorf("wrong empty fragment answer:\n%s", empty)
+	}
+}
