@@ -547,19 +547,23 @@ func (idx *Index) swapGeneration(
 	// process that opened a generation at start.
 	idx.readOnly = true
 	activeCount = len(idx.names)
-	idx.mu.Unlock()
 
 	idx.contentMu.Lock()
 	for id, entry := range idx.contentByName {
 		if entry.fromFile {
 			delete(idx.contentByName, id)
+		} else if entry.methods != nil {
+			entry.methods = nil
+			idx.contentByName[id] = entry
 		}
 	}
+	idx.smartMethodBytes = 0
 	// The unreadable set describes files under the generation being retired, so it
 	// goes with it. Reload clears it as well, and that is not redundant: see
 	// Index.unreadable, and the clear at the top of Reload.
 	idx.unreadable = nil
 	idx.contentMu.Unlock()
+	idx.mu.Unlock()
 
 	return oldShards, oldReg, activeCount, nil
 }

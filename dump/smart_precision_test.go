@@ -177,11 +177,11 @@ func TestSmartRowMemoKeepsOccurrencesAndScope(t *testing.T) {
 			control := newSmartLineSelector(words, extra)
 			for _, limit := range []int{1, 128} {
 				cached := newSmartLineSelector(words, extra)
-				cached.memo = &smartRowMemo{left: limit, bytes: 32 * 1024}
+				cached.memo = newSmartRowMemo(limit, 32*1024)
 				for _, content := range append(contents, contents...) {
 					lines := splitLines(content)
-					want := control.selectLine(index, content, lines, smart, false, true)
-					got := cached.selectLine(index, content, lines, smart, false, true)
+					want := control.selectLine(index, content, lines, smart, false, true, smartContentRead{})
+					got := cached.selectLine(index, content, lines, smart, false, true, smartContentRead{})
 					if got != want {
 						t.Errorf("%q extra=%v budget=%d: memo changed result %+v, want %+v", query, extra, limit, got, want)
 					}

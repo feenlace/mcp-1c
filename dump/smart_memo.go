@@ -1,13 +1,18 @@
 package dump
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // The budget is split across the result groups and workers of one search.
 // Only pure text analysis lives here. The BSL lexer still sees every location.
 type smartRowMemo struct {
-	left, bytes int
-	ranks       map[string]*smartMemoRank
-	evidence    map[string]smartEvidence
+	left, bytes              int
+	tokenEntries, tokenBytes int
+	ranks                    map[string]*smartMemoRank
+	evidence                 map[string]smartEvidence
+	tokens                   map[string][]int
 }
 
 type smartMemoRank struct {
@@ -51,4 +56,23 @@ func (m *smartRowMemo) prepare(text string) sourceLine {
 	m.ranks[key] = rank
 	line.memo = rank
 	return *line
+}
+
+// Reserve a fraction of the existing budget for evidence on exact raw tokens.
+// Both token and row entries count against the original shared ceiling.
+func newSmartRowMemo(entries, bytes int) *smartRowMemo {
+	return &smartRowMemo{left: entries, bytes: bytes, tokenEntries: entries / 4, tokenBytes: bytes / 4}
+}
+
+func (m *smartRowMemo) rememberToken(raw string, matches []int) {
+	size := len(raw) + len(matches)*8 + 48
+	if m.tokenEntries == 0 || size > m.tokenBytes || !m.reserve(size) {
+		return
+	}
+	m.tokenEntries--
+	m.tokenBytes -= size
+	if m.tokens == nil {
+		m.tokens = make(map[string][]int)
+	}
+	m.tokens[strings.Clone(raw)] = slices.Clone(matches)
 }

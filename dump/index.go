@@ -352,6 +352,8 @@ type cachedModule struct {
 	stamp    fileStamp
 	fromFile bool
 	source   moduleFileSource
+	revision uint64
+	methods  *smartMethodIndex
 }
 
 type moduleFileSource struct {
@@ -1392,7 +1394,9 @@ type Index struct {
 	// regex/exact scans stream instead of caching (see contentForScan), so the map
 	// grows only to what was actually requested rather than to dump size. Revisit
 	// if a deployment reports resident memory tracking the corpus.
-	contentByName map[string]cachedModule
+	contentByName    map[string]cachedModule
+	contentRevision  uint64 // guarded by contentMu
+	smartMethodBytes int    // guarded by contentMu
 	// unreadable is the set of module keys whose file IS THERE and cannot be
 	// opened. It is guarded by contentMu, the same lock as contentByName, because
 	// the two are read and written in the same passes.
@@ -1562,21 +1566,26 @@ func (idx *Index) Done() <-chan struct{} {
 // Documents ingested at runtime through IndexDoc / IndexDocWithMeta have no file
 // behind them and are always served exactly as stored.
 func (idx *Index) GetContent(id string) (string, bool) {
+	read, ok := idx.readContent(id)
+	return read.entry.content, ok
+}
+
+func (idx *Index) readContent(id string) (smartContentRead, bool) {
 	if !idx.ready.Load() {
-		return "", false
+		return smartContentRead{}, false
 	}
 
 	// Defensive: normalise the lookup key to NFC so an NFD id (e.g. copy-pasted
 	// from a macOS path) resolves against the NFC-keyed maps. No-op on NFC input.
 	id = NFC(id)
 
-	source, content, found := idx.cachedContent(id)
+	source, entry, found := idx.cachedContentEntry(id)
 	if found {
-		return content, true
+		return smartContentRead{id, source.notice, entry}, true
 	}
 	path := source.path
 	if path == "" {
-		return "", false
+		return smartContentRead{}, false
 	}
 
 	// Refuse to read a path whose real location escapes the dump root — a symlink
@@ -1586,7 +1595,7 @@ func (idx *Index) GetContent(id string) (string, bool) {
 	// from a manifest written by a pre-fix binary. It runs before every disk read,
 	// including a re-read triggered by revalidation.
 	if !pathWithinRoot(idx.dir, path) {
-		return "", false
+		return smartContentRead{}, false
 	}
 
 	// Already known to be there and unopenable, so the retry pause has been spent
@@ -1606,7 +1615,7 @@ func (idx *Index) GetContent(id string) (string, bool) {
 	// because reading the cache first is the cheaper miss, not because behaviour
 	// depends on it.
 	if idx.refusedAsUnreadable(id) {
-		return "", false
+		return smartContentRead{}, false
 	}
 
 	// Sample the bytes and their revision on each attempt from the same
@@ -1616,12 +1625,18 @@ func (idx *Index) GetContent(id string) (string, bool) {
 		if readFailureSaysSomethingAboutTheFile(rerr) {
 			idx.noteUnreadable(id)
 		}
-		return "", false
+		return smartContentRead{}, false
 	}
-	return idx.publishFileContent(id, source, stripBOM(string(sampled.data)), sampled.stamp), true
+	entry = idx.publishFileContentEntry(id, source, stripBOM(string(sampled.data)), sampled.stamp)
+	return smartContentRead{id, source.notice, entry}, true
 }
 
 func (idx *Index) cachedContent(id string) (moduleFileSource, string, bool) {
+	source, entry, found := idx.cachedContentEntry(id)
+	return source, entry.content, found
+}
+
+func (idx *Index) cachedContentEntry(id string) (moduleFileSource, cachedModule, bool) {
 	idx.mu.RLock()
 	source := moduleFileSource{path: idx.pathByName[id], notice: idx.attachmentNotice}
 	idx.contentMu.RLock()
@@ -1630,36 +1645,39 @@ func (idx *Index) cachedContent(id string) (moduleFileSource, string, bool) {
 	idx.mu.RUnlock()
 	if cached {
 		if !entry.fromFile {
-			return source, entry.content, true
+			return source, entry, true
 		}
 		if source.path != "" && entry.source == source && pathWithinRoot(idx.dir, source.path) {
 			if stamp, ok := statStamp(source.path); ok && stamp == entry.stamp {
-				return source, entry.content, true
+				return source, entry, true
 			}
 		}
 	}
-	return source, "", false
+	return source, cachedModule{}, false
 }
 
 // publishFileContent prevents a read started under a previous attachment from
 // repopulating the current cache after a reload cleared it.
 func (idx *Index) publishFileContent(id string, source moduleFileSource, content string, stamp fileStamp) string {
+	return idx.publishFileContentEntry(id, source, content, stamp).content
+}
+
+func (idx *Index) publishFileContentEntry(id string, source moduleFileSource, content string, stamp fileStamp) cachedModule {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 	idx.contentMu.Lock()
 	defer idx.contentMu.Unlock()
 	entry, cached := idx.contentByName[id]
 	if cached && !entry.fromFile {
-		return entry.content
+		return entry
 	}
 	if source.path == "" || source.path != idx.pathByName[id] || source.notice != idx.attachmentNotice {
-		return content
+		return cachedModule{content: content}
 	}
 	if cached && entry.source == source && entry.stamp == stamp {
-		return entry.content
+		return entry
 	}
-	idx.contentByName[id] = cachedModule{content: content, stamp: stamp, fromFile: true, source: source}
-	return content
+	return idx.setCachedModule(id, cachedModule{content: content, stamp: stamp, fromFile: true, source: source})
 }
 
 // loadedModule holds the result of reading a single .bsl file.
@@ -2736,7 +2754,7 @@ func (idx *Index) loadBSLFiles(dir string) error {
 		// Also store absolute path for lazy-load compatibility.
 		absPath := filepath.Join(dir, filepath.FromSlash(m.relPath))
 		idx.pathByName[m.name] = absPath
-		idx.contentByName[m.name] = cachedModule{content: m.content, stamp: m.stamp, fromFile: true, source: moduleFileSource{path: absPath}}
+		idx.setCachedModule(m.name, cachedModule{content: m.content, stamp: m.stamp, fromFile: true, source: moduleFileSource{path: absPath}})
 	}
 
 	// Workers finish in nondeterministic timing order, so the resulting
@@ -3151,7 +3169,7 @@ func (idx *Index) IndexDoc(id string, content string) error {
 	// a file under the dump root, so there is no revision to revalidate against
 	// and GetContent must keep serving exactly what was ingested.
 	idx.contentMu.Lock()
-	idx.contentByName[id] = cachedModule{content: content}
+	idx.setCachedModule(id, cachedModule{content: content})
 	idx.contentMu.Unlock()
 
 	return nil
@@ -3250,7 +3268,7 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 	idx.contentMu.Lock()
 	_, inContent := idx.contentByName[id]
 	// A live document has no file revision to revalidate.
-	idx.contentByName[id] = cachedModule{content: content}
+	idx.setCachedModule(id, cachedModule{content: content})
 	idx.contentMu.Unlock()
 
 	_, inPath := idx.pathByName[id]
@@ -3757,17 +3775,17 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			selector := newSmartLineSelector(extraWords, extra)
 			if hits > 1 {
 				share := groups * workers
-				selector.memo = &smartRowMemo{left: smartMemoEntries / share, bytes: smartMemoBytes / share}
+				selector.memo = newSmartRowMemo(smartMemoEntries/share, smartMemoBytes/share)
 			}
 			for i := start; i < end; i++ {
 				hit := result.Hits[i]
-				content, ok := idx.GetContent(hit.ID)
+				read, ok := idx.readContent(hit.ID)
 				if !ok {
 					continue
 				}
-				content = stripBOM(content)
+				content := stripBOM(read.entry.content)
 				lines := splitLines(content)
-				best := selector.selectLine(idx, content, lines, smart, expanded, hits > 1)
+				best := selector.selectLine(idx, content, lines, smart, expanded, hits > 1, read)
 				match := Match{Module: hit.ID, Line: best.line, Score: hit.Score, LinesMatched: best.matches}
 				if best.line != 0 {
 					first, length := best.first, best.length
@@ -4228,7 +4246,7 @@ func (idx *Index) loadFromManifestAndDiff(cacheDir string, manifest *Manifest, u
 
 		manifest.Files[file.rel] = FileEntry{ModTime: file.stamp.modTime, Size: file.stamp.size, DocID: docID}
 		idx.contentMu.Lock()
-		idx.contentByName[docID] = cachedModule{content: file.content, stamp: file.stamp, fromFile: true, source: moduleFileSource{path: file.path}}
+		idx.setCachedModule(docID, cachedModule{content: file.content, stamp: file.stamp, fromFile: true, source: moduleFileSource{path: file.path}})
 		idx.contentMu.Unlock()
 	}
 
@@ -4555,7 +4573,7 @@ func (idx *Index) applyIncrementalUpdate(cacheDir string) error {
 		// Pre-warm content cache for recently changed files.
 		idx.contentMu.Lock()
 		if stamped {
-			idx.contentByName[docID] = cachedModule{content: content, stamp: stamp, fromFile: true, source: moduleFileSource{path: absPath}}
+			idx.setCachedModule(docID, cachedModule{content: content, stamp: stamp, fromFile: true, source: moduleFileSource{path: absPath}})
 		} else {
 			// Revision unknown, so this copy could never be revalidated: drop any
 			// cached entry and let the next read go to disk.

@@ -78,31 +78,28 @@ func (s smartLineSelector) evidence(line string, scratch []bool) smartEvidence {
 	}
 	clear(scratch)
 	e := smartEvidence{words: scratch}
+	var buffer [8]int
 	smartWordRanges(line, func(start, end int) bool {
 		raw := line[start:end]
-		key := smartTermWord(raw)
-		for _, i := range s.names[key] {
-			e.add(i, start, end)
-		}
 		if !s.extra {
-			return true
-		}
-		if parts := SplitBSLIdentifier(raw); len(parts) != 0 {
-			for _, part := range parts {
-				word := smartTermWord(part)
-				for _, i := range s.names[word] {
-					if s.words[i].expanded && s.words[i].term == word {
-						e.add(i, start, end)
-					}
-				}
-				for _, i := range s.stems[BSLWordStem(word)] {
-					e.add(i, start, end)
-				}
-			}
-		} else {
-			for _, i := range s.stems[BSLWordStem(key)] {
+			for _, i := range s.names[smartTermWord(raw)] {
 				e.add(i, start, end)
 			}
+			return true
+		}
+		var matches []int
+		var known bool
+		if s.memo != nil {
+			matches, known = s.memo.tokens[raw]
+		}
+		if !known {
+			matches = s.matchToken(raw, buffer[:0])
+			if s.memo != nil {
+				s.memo.rememberToken(raw, matches)
+			}
+		}
+		for _, i := range matches {
+			e.add(i, start, end)
 		}
 		return true
 	})
@@ -115,6 +112,27 @@ func (s smartLineSelector) evidence(line string, scratch []bool) smartEvidence {
 		s.memo.evidence[strings.Clone(line)] = known
 	}
 	return e
+}
+
+// The matches depend only on this query and the exact original spelling.
+// Evidence still takes its offsets from the current occurrence.
+func (s smartLineSelector) matchToken(raw string, matches []int) []int {
+	key := smartTermWord(raw)
+	matches = append(matches, s.names[key]...)
+	if parts := SplitBSLIdentifier(raw); len(parts) != 0 {
+		for _, part := range parts {
+			word := smartTermWord(part)
+			for _, i := range s.names[word] {
+				if s.words[i].expanded && s.words[i].term == word {
+					matches = append(matches, i)
+				}
+			}
+			matches = append(matches, s.stems[BSLWordStem(word)]...)
+		}
+	} else {
+		matches = append(matches, s.stems[BSLWordStem(key)]...)
+	}
+	return matches
 }
 
 // smartQuality compares a complete name or written phrase first, then
@@ -153,7 +171,7 @@ func smartEvidenceChoice(evidence smartEvidence, line string, n int, q smartQuer
 	return smartLineChoice{line: n, quality: quality, first: first, length: length}
 }
 
-func (s smartLineSelector) selectLine(idx *Index, content string, lines []string, q smartQuery, expanded, compareModules bool) smartLineChoice {
+func (s smartLineSelector) selectLine(idx *Index, content string, lines []string, q smartQuery, expanded, compareModules bool, read smartContentRead) smartLineChoice {
 	var best smartLineChoice
 	var source []sourceLine
 	var rows map[int]smartEvidence
@@ -215,14 +233,11 @@ func (s smartLineSelector) selectLine(idx *Index, content string, lines []string
 
 	// Only closed declarations emitted by the existing BSL parser can
 	// accumulate coverage across lines. Malformed regions use the old fallback.
-	codeEnds := make([]int, len(lines))
 	covered := make([]bool, len(s.words))
-	scanMethodLines(idx.ctx, content, MethodTerms{}, func(line, end int) {
-		codeEnds[line-1] = end
-	}, func(m MethodMatch) {
+	idx.scanSmartMethods(content, len(lines), read, func(codeEnds []int, m smartMethodRange) {
 		bestInMethod := smartLineChoice{}
 		clear(covered)
-		for line := m.StartLine; line <= m.EndLine; line++ {
+		for line := m.start; line <= m.end; line++ {
 			i := line - 1
 			if i >= len(lines) || codeEnds[i] == 0 || !s.extra && !s.mayHoldPrimary(source[i].lower) {
 				continue
@@ -241,7 +256,7 @@ func (s smartLineSelector) selectLine(idx *Index, content string, lines []string
 			if rowEvidence.end == 0 {
 				continue
 			}
-			row := smartEvidenceChoice(rowEvidence, code, line, q, line == m.StartLine)
+			row := smartEvidenceChoice(rowEvidence, code, line, q, line == m.start)
 			if slices.Compare(row.quality[:], bestInMethod.quality[:]) > 0 {
 				bestInMethod = row
 			}
@@ -249,7 +264,7 @@ func (s smartLineSelector) selectLine(idx *Index, content string, lines []string
 		if bestInMethod.line == 0 {
 			return
 		}
-		if len(s.words) == 1 && len(s.names[smartTermWord(m.Name)]) != 0 {
+		if len(s.words) == 1 && len(s.names[smartTermWord(m.name)]) != 0 {
 			bestInMethod.quality[0] = 2
 		}
 		bestInMethod.quality[1] = smartEvidence{words: covered}.count()
