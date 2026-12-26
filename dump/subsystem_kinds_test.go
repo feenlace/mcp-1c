@@ -103,6 +103,19 @@ func TestCanonicalizeContentPath_ServiceKinds(t *testing.T) {
 	}
 }
 
+func TestCanonicalizeContentPath_KindsOutsideOrphans(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"Bot.Садовник", "Бот.Садовник"},
+		{"IntegrationService.ОбменТеплиц", "СервисИнтеграции.ОбменТеплиц"},
+		{"WebSocketClient.Датчики", "WebSocketКлиент.Датчики"},
+		{"Bots.Садовник", "Bots.Садовник"},
+	} {
+		if got := canonicalizeContentPath(tc.raw); got != tc.want {
+			t.Errorf("canonicalizeContentPath(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestCanonicalizeContentPath_AlreadyRussianAppliedPrefixKept(t *testing.T) {
 	// A dump that already writes a canonical Russian applied prefix must be kept
 	// as-is (identity), not dropped or double-mapped.

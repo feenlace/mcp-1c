@@ -602,6 +602,10 @@ func ReadMetadataSummary(ctx context.Context, dir string, sel MetadataSelection)
 		return readSubsystemSummary(ctx, root, dir, prefix, sel, result, conf.child("ChildObjects"), extensionWarning)
 	}
 	if folder == "" {
+		switch kind {
+		case "ExternalDataProcessor", "ExternalReport":
+			return result, fmt.Errorf("Сводка недоступна для внешних объектов вида %s. Для объекта конфигурации укажите в object_type его вид (например, DataProcessor или Report), а в name его техническое имя.", kind)
+		}
 		return result, errors.New("В object_type укажите поддерживаемый вид объекта, например Catalog, Document или CommonModule. Не для всех видов из object_counts доступна сводка по объекту.")
 	}
 	name, nameErr := QualifiedMetadataName(sel.ObjectType, sel.Name, "name")
@@ -1112,6 +1116,13 @@ func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, pr
 		}
 		object, err := summaryObject(doc, kind)
 		if err != nil {
+			if (kind == "DataProcessor" || kind == "Report") && !doc.outsideText {
+				externalKind := "External" + kind
+				external, externalErr := summaryObject(doc, externalKind)
+				if externalErr == nil && SameName(external.child("Properties").value("Name"), name) {
+					return nil, MetadataSource{}, fmt.Errorf("В XML указан вид %s, запрошен %s. Сводка не читает внешние объекты. В name укажите техническое имя объекта конфигурации запрошенного вида.", externalKind, kind)
+				}
+			}
 			return nil, MetadataSource{}, err
 		}
 		if !SameName(object.child("Properties").value("Name"), name) {

@@ -32,6 +32,56 @@ func summarySelectionObjectXML(kind, name string) string {
 	return fmt.Sprintf(`<MetaDataObject><%s><Properties><Name>%s</Name><Comment>description</Comment></Properties></%s></MetaDataObject>`, kind, name, kind)
 }
 
+func TestMetadataSummaryIdentifiesExternalDescriptors(t *testing.T) {
+	for _, tc := range []struct{ kind, folder, other string }{
+		{"DataProcessor", "DataProcessors", "ExternalReport"},
+		{"Report", "Reports", "ExternalDataProcessor"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			root := summaryFixture(t)
+			const name = "Watering"
+			path := tc.folder + "/" + name + ".xml"
+			selection := MetadataSelection{Kind: "object", ObjectType: tc.kind, Name: name}
+			external := "External" + tc.kind
+			for _, example := range []struct {
+				label, xml string
+				identified bool
+			}{
+				{"matching", summarySelectionObjectXML(external, name), true},
+				{"other kind", summarySelectionObjectXML(tc.other, name), false},
+				{"other name", summarySelectionObjectXML(external, "Other"), false},
+				{"trailing text", summarySelectionObjectXML(external, name) + " extra", false},
+			} {
+				t.Run(example.label, func(t *testing.T) {
+					writeSummarySelectionXML(t, root, path, example.xml)
+					_, err := ReadMetadataSummary(t.Context(), root, selection)
+					if err == nil || strings.Contains(err.Error(), external) != example.identified {
+						t.Fatalf("expected refusal with external kind named = %v, got %v", example.identified, err)
+					}
+				})
+			}
+			ordinary := summarySelectionObjectXML(tc.kind, name)
+			writeSummarySelectionXML(t, root, path, ordinary)
+			summary, err := ReadMetadataSummary(t.Context(), root, selection)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertSummarySelectionSource(t, summary, name, path, ordinary)
+		})
+	}
+}
+
+func TestMetadataSummaryRefusesExplicitExternalTypes(t *testing.T) {
+	root := summaryFixture(t)
+	for _, kind := range []string{"ExternalDataProcessor", "ExternalReport"} {
+		selection := MetadataSelection{Kind: "object", ObjectType: kind, Name: "Absent"}
+		_, err := ReadMetadataSummary(t.Context(), root, selection)
+		if err == nil || !strings.Contains(err.Error(), kind) {
+			t.Errorf("expected refusal naming the requested kind %q even with no descriptor, got %v", kind, err)
+		}
+	}
+}
+
 func TestMetadataSummaryObjectCaseAndSourceSpelling(t *testing.T) {
 	for _, tc := range []struct {
 		label, query, name, path string

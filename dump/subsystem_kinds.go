@@ -156,5 +156,9 @@ func canonicalizeContentPath(raw string) string {
 	if ru, ok := ServiceKindNameRu(prefix); ok {
 		return ru + "." + name
 	}
+	switch prefix {
+	case "Bot", "IntegrationService", "WebSocketClient":
+		return CategoryNameRu(prefix) + "." + name
+	}
 	return raw
 }

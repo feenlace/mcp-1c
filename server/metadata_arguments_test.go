@@ -38,13 +38,29 @@ func TestIntegration_UnknownMetadataAndQueryArguments(t *testing.T) {
 		t.Run(tc.tool, func(t *testing.T) {
 			got, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: json.RawMessage(tc.args)})
 			var wire *jsonrpc.Error
-			if !errors.As(err, &wire) || wire.Code != jsonrpc.CodeInvalidParams || !strings.Contains(wire.Message, fmt.Sprintf("%q", tc.unknown)) {
-				t.Errorf("expected -32602 naming %q, got %+v, %v", tc.unknown, got, err)
+			want := fmt.Sprintf("неизвестный аргумент %q", tc.unknown)
+			if !errors.As(err, &wire) || wire.Code != jsonrpc.CodeInvalidParams || wire.Message != want {
+				t.Errorf("expected -32602 with %q, got %+v, %v", want, got, err)
 			}
 		})
 	}
 	if got := connections.Load(); got != 0 {
 		t.Errorf("selected a live connection %d times for invalid arguments", got)
+	}
+}
+
+func TestIntegration_UnknownQueryArgumentWithoutPreflight(t *testing.T) {
+	session, cleanup := connectSession(t, New("test", nil, nil), func() {})
+	defer cleanup()
+	const key = "лишний\"\nключ"
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "execute_query",
+		Arguments: map[string]any{"query": "SELECT 1", key: true},
+	})
+	var wire *jsonrpc.Error
+	want := fmt.Sprintf("неизвестный аргумент %q", key)
+	if !errors.As(err, &wire) || wire.Code != jsonrpc.CodeInvalidParams || wire.Message != want {
+		t.Fatalf("expected -32602 with %q, got %+v, %v", want, result, err)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/feenlace/mcp-1c/internal/jsonshape"
@@ -81,6 +82,11 @@ func clampLimit(value, defaultVal, maxVal int) int {
 //
 // Customer-facing RU: no тире.
 func argumentDecodeError(err error) error {
+	if quoted, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		if name, unquoteErr := strconv.Unquote(quoted); unquoteErr == nil {
+			return fmt.Errorf("неизвестный аргумент %q", name)
+		}
+	}
 	field, want, got, ok := jsonshape.TypeMismatch(err)
 	switch {
 	case ok && field != "" && want == "целое число" && got == "число":
