@@ -185,15 +185,17 @@ func TestSearchQualityBSLSearchAliases(t *testing.T) {
 		term string
 		want []string
 	}{
-		{"ПередЗаписью", []string{"beforewrite"}},
-		{"bEfOrEwRiTe", []string{"передзаписью"}},
-		{"ValueTableColumnCollection.Add", []string{"коллекцияколоноктаблицызначений.добавить"}},
-		{"КоллекцияКолонокТаблицыЗначений.Добавить", []string{"valuetablecolumncollection.add"}},
-		{"ValueTable.Columns.Add", []string{"таблицазначений.колонки.добавить"}},
-		{"AccumulationRecordType.Receipt", []string{"виддвижениянакопления.приход"}},
-		{"Число", []string{"number"}},
-		{"Number", []string{"число"}},
-		{"ДокументОбъект.Записать", []string{"documentobject.write"}},
+		{"ПередЗаписью", []string{"BeforeWrite"}},
+		{"bEfOrEwRiTe", []string{"ПередЗаписью"}},
+		{"ValueTableColumnCollection.Add", []string{"КоллекцияКолонокТаблицыЗначений.Добавить"}},
+		{"КоллекцияКолонокТаблицыЗначений.Добавить", []string{"ValueTableColumnCollection.Add"}},
+		{"ValueTable.Columns.Add", []string{"ТаблицаЗначений.Колонки.Добавить"}},
+		{"AccumulationRecordType.Receipt", []string{"ВидДвиженияНакопления.Приход"}},
+		{"Число", []string{"Number"}},
+		{"Number", []string{"Число"}},
+		{"ДокументОбъект.Записать", []string{"DocumentObject.Write"}},
+		{"ТаблицаЗначении\u0306.НайтиСтроки", []string{"ValueTable.FindRows"}},
+		{"Если", []string{"if"}},
 		{"ValueTableColumnCollection.Ad", nil},
 		{"ValueTableColumnCollection", nil},
 		{"", nil},
@@ -206,7 +208,7 @@ func TestSearchQualityBSLSearchAliases(t *testing.T) {
 	if len(aliases) > 0 {
 		aliases[0] = "caller edit"
 	}
-	if got := BSLSearchAliases("BeforeWrite"); !slices.Equal(got, []string{"передзаписью"}) {
+	if got := BSLSearchAliases("BeforeWrite"); !slices.Equal(got, []string{"ПередЗаписью"}) {
 		t.Errorf("caller changed shared aliases: %v", got)
 	}
 }

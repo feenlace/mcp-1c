@@ -216,12 +216,25 @@ var (
 	synonymMapOnce   sync.Once
 	cachedSynonymMap map[string]string
 	missingSynonyms  map[string][]string
+	aliasSpellings   map[string]string
 )
 
 func initSearchSynonyms() {
 	synonymMapOnce.Do(func() {
 		cachedSynonymMap = buildSynonymMap()
 		missingSynonyms = searchSynonyms(cachedSynonymMap)
+		aliasSpellings = make(map[string]string)
+		remember := func(spelling string) string {
+			key := NFC(strings.ToLower(spelling))
+			if _, present := aliasSpellings[key]; !present {
+				aliasSpellings[key] = spelling
+			}
+			return key
+		}
+		for _, pair := range codeSynonymPairs() {
+			remember(pair[0])
+			remember(pair[1])
+		}
 		add := func(term, alias string) {
 			if term != "" && alias != "" && term != alias &&
 				cachedSynonymMap[term] != alias && !slices.Contains(missingSynonyms[term], alias) {
@@ -229,7 +242,7 @@ func initSearchSynonyms() {
 			}
 		}
 		addPair := func(ru, en string) {
-			ru, en = NFC(strings.ToLower(ru)), NFC(strings.ToLower(en))
+			ru, en = remember(ru), remember(en)
 			add(ru, en)
 			add(en, ru)
 		}
@@ -250,14 +263,23 @@ func initSearchSynonyms() {
 }
 
 // BSLSearchAliases returns a fresh slice of direct aliases for a full BSL term.
-// Dotted identifiers are looked up whole, just as in smart search.
+// The lookup is case-insensitive and keeps dotted identifiers whole. The
+// returned spellings preserve case so tokenizers can find compound boundaries.
 func BSLSearchAliases(term string) []string {
 	initSearchSynonyms()
 	term = NFC(strings.ToLower(term))
+	var aliases []string
 	if indexed := cachedSynonymMap[term]; indexed != "" {
-		return append([]string{indexed}, missingSynonyms[term]...)
+		aliases = append([]string{indexed}, missingSynonyms[term]...)
+	} else {
+		aliases = slices.Clone(missingSynonyms[term])
 	}
-	return slices.Clone(missingSynonyms[term])
+	for i, alias := range aliases {
+		if spelling := aliasSpellings[alias]; spelling != "" {
+			aliases[i] = spelling
+		}
+	}
+	return aliases
 }
 
 // buildBSLMapping creates the Bleve index mapping for BSL module documents.
