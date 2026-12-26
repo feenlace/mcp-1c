@@ -170,7 +170,7 @@ func TestChooseLineSubstringIsLast(t *testing.T) {
 		{"StrLen", []string{"МояСтрДлина(1);", "MyStrLen(1);"}, 2, 1},
 		{"=", []string{"Х = 1;"}, 0, 0},
 	} {
-		if got := chooseLine(tt.lines, newSmartQuery(tt.query, false), false); got.line != tt.line || got.matched != tt.matched {
+		if got := chooseLine(smartSourceLines(tt.lines, nil), newSmartQuery(tt.query, false), false); got.line != tt.line || got.matched != tt.matched {
 			t.Errorf("%q in %q: line %d, matched %d, want %d, %d", tt.query, tt.lines, got.line, got.matched, tt.line, tt.matched)
 		}
 	}

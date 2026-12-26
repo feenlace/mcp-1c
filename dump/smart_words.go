@@ -9,9 +9,14 @@ import (
 	"github.com/blevesearch/bleve/v2/analysis"
 	"github.com/blevesearch/bleve/v2/analysis/lang/en"
 	"github.com/blevesearch/bleve/v2/analysis/lang/ru"
+	"github.com/blevesearch/segment"
 )
 
-const smartTermsField = "smart_terms"
+const (
+	smartTermsField  = "smart_terms"
+	smartMemoEntries = 4096
+	smartMemoBytes   = 256 * 1024
+)
 
 var (
 	bslRussianStemmer = ru.NewRussianStemmerFilter()
@@ -125,40 +130,84 @@ func smartComponent(word string) bool {
 	return ok && utf8.RuneCountInString(word) >= 2 && !bslStopWord(word)
 }
 
-func smartIndexedTerms(content string) string {
-	var result strings.Builder
-	seen := make(map[string]bool)
-	add := func(term string) {
-		if !seen[term] {
-			seen[term] = true
-			result.WriteString(term)
-			result.WriteByte(' ')
+// smartWordRanges uses the same segments as Bleve's Unicode tokenizer.
+// Supplementary terms only need offsets, so they skip allocating its tokens.
+func smartWordRanges(text string, yield func(start, end int) bool) {
+	segments := segment.NewWordSegmenterDirect([]byte(text))
+	start := 0
+	for segments.Segment() {
+		end := start + len(segments.Bytes())
+		if segments.Type() != segment.None && !yield(start, end) {
+			return
+		}
+		start = end
+	}
+}
+
+// A cold shard build reuses translations of repeated spellings. Limit both
+// key/term bytes and map entries so a build cannot keep the source modules.
+type smartTermMemo struct {
+	terms map[string][]string
+	bytes int
+}
+
+func (memo *smartTermMemo) forWord(raw string, terms []string) []string {
+	if memo != nil {
+		if known, ok := memo.terms[raw]; ok {
+			return known
 		}
 	}
-	words := make(map[string]bool)
-	for _, token := range tokens(content) {
-		raw := string(token.Term)
-		if words[raw] {
-			continue
-		}
-		words[raw] = true
-		parts := SplitBSLIdentifier(raw)
-		if len(parts) == 0 {
-			if stem := BSLWordStem(strings.ToLower(raw)); stem != "" {
-				add("s_" + stem)
-			}
-			continue
-		}
+	terms = terms[:0]
+	if parts := SplitBSLIdentifier(raw); len(parts) != 0 {
 		for _, part := range parts {
 			word := strings.ToLower(part)
 			if smartComponent(word) {
-				add("p_" + word)
+				terms = append(terms, "p_"+word)
 			}
 			if stem := BSLWordStem(word); stem != "" {
-				add("s_" + stem)
+				terms = append(terms, "s_"+stem)
 			}
 		}
+	} else if stem := BSLWordStem(strings.ToLower(raw)); stem != "" {
+		terms = append(terms, "s_"+stem)
 	}
+	if memo != nil && len(memo.terms) < smartMemoEntries {
+		size := len(raw)
+		for _, term := range terms {
+			size += len(term)
+		}
+		if size <= smartMemoBytes-memo.bytes {
+			if memo.terms == nil {
+				memo.terms = make(map[string][]string)
+			}
+			memo.terms[strings.Clone(raw)] = slices.Clone(terms)
+			memo.bytes += size
+		}
+	}
+	return terms
+}
+
+func (memo *smartTermMemo) indexedTerms(content string) string {
+	var result strings.Builder
+	seen := make(map[string]bool)
+	words := make(map[string]bool)
+	var scratch [8]string
+	terms := scratch[:0]
+	smartWordRanges(content, func(start, end int) bool {
+		raw := content[start:end]
+		if words[raw] {
+			return true
+		}
+		words[raw] = true
+		for _, term := range memo.forWord(raw, terms) {
+			if !seen[term] {
+				seen[term] = true
+				result.WriteString(term)
+				result.WriteByte(' ')
+			}
+		}
+		return true
+	})
 	return result.String()
 }
 

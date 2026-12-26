@@ -1345,13 +1345,17 @@ func (bslDocument) Type() string { return "module" }
 // category and module are the CALLER's rather than derived from the key, so it has
 // no moduleNameParts to pass.
 func bslDocumentFor(parts moduleNameParts, content string) bslDocument {
+	return (*smartTermMemo)(nil).document(parts, content)
+}
+
+func (memo *smartTermMemo) document(parts moduleNameParts, content string) bslDocument {
 	return bslDocument{
 		Name:       parts.name,
 		Namespace:  parts.namespace,
 		Category:   parts.category,
 		Module:     parts.module,
 		Content:    content,
-		SmartTerms: smartIndexedTerms(content),
+		SmartTerms: memo.indexedTerms(content),
 	}
 }
 
@@ -3207,7 +3211,7 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 		Category:   category,
 		Module:     module,
 		Content:    content,
-		SmartTerms: smartIndexedTerms(content),
+		SmartTerms: (*smartTermMemo)(nil).indexedTerms(content),
 	}
 
 	// Publish the live Bleve document and its filter metadata together.
@@ -3738,36 +3742,67 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		quality smartQuality
 	}
 	unreadable := 0
+	groups := 1
+	if supplemental != nil && len(supplemental.Hits) > 0 && len(result.Hits) > 0 {
+		groups = 2
+	}
 	formatHits := func(result *bleve.SearchResult, extra bool) []Match {
 		if result == nil || len(result.Hits) == 0 {
 			return nil
 		}
-		selector := newSmartLineSelector(extraWords, extra)
-		ranked := make([]rankedMatch, 0, len(result.Hits))
-		for _, hit := range result.Hits {
-			content, ok := idx.GetContent(hit.ID)
-			if !ok {
-				unreadable++
-				continue
+		hits := len(result.Hits)
+		workers := min(2, runtime.GOMAXPROCS(0), hits)
+		ranked := make([]rankedMatch, hits)
+		formatRange := func(start, end int) {
+			selector := newSmartLineSelector(extraWords, extra)
+			if hits > 1 {
+				share := groups * workers
+				selector.memo = &smartRowMemo{left: smartMemoEntries / share, bytes: smartMemoBytes / share}
 			}
-			content = stripBOM(content)
-			lines := splitLines(content)
-			best := selector.selectLine(idx, content, lines, smart, expanded, len(result.Hits) > 1)
-			match := Match{Module: hit.ID, Line: best.line, Score: hit.Score, LinesMatched: best.matches}
-			if best.line != 0 {
-				first, length := best.first, best.length
-				if !extra {
-					first, length = locateSmart(params.Query, lines[best.line-1])
+			for i := start; i < end; i++ {
+				hit := result.Hits[i]
+				content, ok := idx.GetContent(hit.ID)
+				if !ok {
+					continue
 				}
-				match.Context = extractContext(lines, best.line-1, 2, first, length)
+				content = stripBOM(content)
+				lines := splitLines(content)
+				best := selector.selectLine(idx, content, lines, smart, expanded, hits > 1)
+				match := Match{Module: hit.ID, Line: best.line, Score: hit.Score, LinesMatched: best.matches}
+				if best.line != 0 {
+					first, length := best.first, best.length
+					if !extra {
+						first, length = locateSmart(params.Query, lines[best.line-1])
+					}
+					match.Context = extractContext(lines, best.line-1, 2, first, length)
+				}
+				ranked[i] = rankedMatch{match: match, quality: best.quality}
 			}
-			ranked = append(ranked, rankedMatch{match: match, quality: best.quality})
+		}
+		if workers == 1 {
+			formatRange(0, hits)
+		} else {
+			var wg sync.WaitGroup
+			middle := (hits + 1) / 2
+			wg.Go(func() { formatRange(middle, hits) })
+			formatRange(0, middle)
+			wg.Wait()
+		}
+		// Compact in index order before the stable quality sort. Unreadable
+		// hits count toward the engine window but cannot yield a quote.
+		shown := ranked[:0]
+		for _, result := range ranked {
+			if result.match.Module == "" {
+				unreadable++
+			} else {
+				shown = append(shown, result)
+			}
 		}
 		// Bleve already orders equal-quality matches by score and document ID.
-		slices.SortStableFunc(ranked, func(a, b rankedMatch) int { return slices.Compare(b.quality[:], a.quality[:]) })
-		matches := make([]Match, len(ranked))
-		for i := range ranked {
-			matches[i] = ranked[i].match
+		slices.SortStableFunc(shown, func(a, b rankedMatch) int { return slices.Compare(b.quality[:], a.quality[:]) })
+		matches := make([]Match, len(shown))
+		for i := range shown {
+			matches[i] = shown[i].match
 		}
 		return matches
 	}

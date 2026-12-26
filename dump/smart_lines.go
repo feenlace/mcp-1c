@@ -234,6 +234,7 @@ type sourceLine struct {
 	lower  string
 	folded string
 	words  analysis.TokenStream
+	memo   *smartMemoRank
 }
 
 func newSourceLine(text string) *sourceLine {
@@ -411,15 +412,29 @@ func (l *sourceLine) substrings(query smartQuery, text func(p queryPart) spelled
 // When no part is anywhere in the module, not even inside a longer name, no line is
 // claimed: "ПередЗаписью()" is not shown as "ПередЗаписью(Отказ)". With equal set, a
 // query expanded by searchSmart, a synonym is the word itself and there is no such limit.
-func chooseLine(lines []string, query smartQuery, equal bool) smartLines {
-	source := make([]*sourceLine, len(lines))
+func smartSourceLines(lines []string, memo *smartRowMemo) []sourceLine {
+	source := make([]sourceLine, len(lines))
 	for i, text := range lines {
-		source[i] = newSourceLine(text)
+		source[i] = memo.prepare(text)
 	}
-	best := func(forms func(p queryPart) [][]string) smartLines {
+	return source
+}
+
+func chooseLine(source []sourceLine, query smartQuery, equal bool) smartLines {
+	best := func(forms func(p queryPart) [][]string, own bool) smartLines {
 		var found, written smartLines
-		for i, line := range source {
-			rank := line.rank(query, forms)
+		for i := range source {
+			line := &source[i]
+			var rank lineRank
+			if own && line.memo != nil {
+				if !line.memo.haveOwn {
+					line.memo.own = line.rank(query, forms)
+					line.memo.haveOwn = true
+				}
+				rank = line.memo.own
+			} else {
+				rank = line.rank(query, forms)
+			}
 			found.add(i+1, rank)
 			if rank[1] > 0 {
 				written.add(i+1, rank)
@@ -431,15 +446,15 @@ func chooseLine(lines []string, query smartQuery, equal bool) smartLines {
 		}
 		return found
 	}
-	own := best(func(p queryPart) [][]string { return p.own })
+	own := best(func(p queryPart) [][]string { return p.own }, true)
 	if equal || own.rank[1] > 0 {
 		return own
 	}
 
 	var substring, synonym smartLines
-	for i, line := range source {
-		substring.add(i+1, line.substrings(query, func(p queryPart) spelled { return p.lower }))
-		synonym.add(i+1, line.substrings(query, func(p queryPart) spelled { return p.synonym }))
+	for i := range source {
+		substring.add(i+1, source[i].substrings(query, func(p queryPart) spelled { return p.lower }))
+		synonym.add(i+1, source[i].substrings(query, func(p queryPart) spelled { return p.synonym }))
 	}
 	if substring.line == 0 && synonym.line == 0 {
 		return smartLines{}
@@ -447,7 +462,7 @@ func chooseLine(lines []string, query smartQuery, equal bool) smartLines {
 	if own.line != 0 {
 		return own
 	}
-	for _, found := range []smartLines{best(func(p queryPart) [][]string { return p.all }), substring} {
+	for _, found := range []smartLines{best(func(p queryPart) [][]string { return p.all }, false), substring} {
 		if found.line != 0 {
 			return found
 		}

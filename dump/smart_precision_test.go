@@ -2,6 +2,10 @@ package dump
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,6 +92,137 @@ func TestSmartAdditionalFormsRespectBoundaries(t *testing.T) {
 		}
 		if tc.line == 0 && (stats.Total != 0 || len(matches) != 0) || tc.line != 0 && (stats.Total != 1 || len(matches) != 1 || matches[0].Line != tc.line) {
 			t.Errorf("query %q: want line %d, total=%d matches=%v", tc.query, tc.line, stats.Total, matches)
+		}
+	}
+}
+
+func TestSmartIndexTermsMatchMaterializedTokenStream(t *testing.T) {
+	docs := []string{
+		"Договор договорами ДОГОВОР ПередЗаписью ОбменHTTP ValueTable.Columns.Add ",
+		"Район Раи\u0306он Ёлка Е\u0308лка Data_Store HTTPClient HTTP Пять5 Основание",
+		"Catalogs.Items.FindByCode _Имя Срок1 Сертификаты СвязанныхДокументов \xff",
+		"Процедура Процедура procedure ENDIF // Организация Организации",
+	}
+	memo := &smartTermMemo{}
+	for _, text := range append(docs, docs...) {
+		var want strings.Builder
+		seen := map[string]bool{}
+		add := func(term string) {
+			if !seen[term] {
+				seen[term] = true
+				want.WriteString(term)
+				want.WriteByte(' ')
+			}
+		}
+		for _, token := range tokens(text) {
+			raw := string(token.Term)
+			if parts := SplitBSLIdentifier(raw); len(parts) != 0 {
+				for _, part := range parts {
+					word := strings.ToLower(part)
+					if smartComponent(word) {
+						add("p_" + word)
+					}
+					if stem := BSLWordStem(word); stem != "" {
+						add("s_" + stem)
+					}
+				}
+			} else if stem := BSLWordStem(strings.ToLower(raw)); stem != "" {
+				add("s_" + stem)
+			}
+		}
+		for _, path := range []*smartTermMemo{nil, memo} {
+			if got := path.indexedTerms(text); got != want.String() {
+				t.Errorf("auxiliary terms for %q: got %q, want %q", text, got, want.String())
+			}
+		}
+	}
+}
+
+func TestSmartPrimaryPrefilterKeepsNormalizedEvidence(t *testing.T) {
+	initSearchSynonyms()
+	for _, query := range []string{"Район", "ёлка", "ЁЛКА", "ΟΣ", "МАКС", "BeforeWrite", "ОбменHTTP", "ёж"} {
+		s := newSmartLineSelector(smartExtraWords(query), false)
+		scratch := make([]bool, len(s.words))
+		for _, line := range []string{
+			"Процедура ПередЗаписью()",
+			"Раи\u0306он = ОбменHTTP(ЁЛКА);",
+			"район = 1",
+			"Е\u0308лка = 1",
+			"ОС = OΣ + ΟΣ;",
+			"Х = Максимум(1, 2);",
+			"// ёж",
+		} {
+			code := smartCodeLine(line)
+			if evidence := s.evidence(code, scratch); evidence.end != 0 && !s.mayHoldPrimary(strings.ToLower(line)) {
+				t.Errorf("query %q lost evidence in %q", query, line)
+			}
+		}
+	}
+}
+
+func TestSmartRowMemoKeepsOccurrencesAndScope(t *testing.T) {
+	initSearchSynonyms()
+	index := &Index{ctx: t.Context()}
+	contents := []string{
+		"Процедура Чужой()\n// маршрут проверка\n\tМаршрут();\nКонецПроцедуры\nПроцедура Маршрут()\n\tПроверка = Истина;\nКонецПроцедуры\n",
+		"Процедура Маршрут()\n\tПроверка = Истина;\nКонецПроцедуры\nПроцедура Чужой()\n// маршрут проверка\n\tМаршрут();\nКонецПроцедуры\n",
+		"Процедура Текст()\n\tЗначение = \"начало\n\t|Количество = Договорами;\";\nКонецПроцедуры\n",
+		"Процедура Незавершённая()\n\t|Количество = Договорами;\";\n",
+		"#Если Сервер Тогда\nПроцедура Пример()\n    Количество = Договорами;\nКонецПроцедуры\n#КонецЕсли\n// Количество = Договорами;\n",
+	}
+	for _, query := range []string{"маршрут проверка", "договорами"} {
+		smart := newSmartQuery(query, false)
+		words := smartExtraWords(query)
+		for _, extra := range []bool{false, true} {
+			control := newSmartLineSelector(words, extra)
+			for _, limit := range []int{1, 128} {
+				cached := newSmartLineSelector(words, extra)
+				cached.memo = &smartRowMemo{left: limit, bytes: 32 * 1024}
+				for _, content := range append(contents, contents...) {
+					lines := splitLines(content)
+					want := control.selectLine(index, content, lines, smart, false, true)
+					got := cached.selectLine(index, content, lines, smart, false, true)
+					if got != want {
+						t.Errorf("%q extra=%v budget=%d: memo changed result %+v, want %+v", query, extra, limit, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSmartParallelWindowsMatchSerial(t *testing.T) {
+	dir := t.TempDir()
+	cache := t.TempDir()
+	for _, name := range []string{"DirectA", "DirectB", "DirectC"} {
+		mkBSLFile(t, dir, "CommonModules/"+name+"/Ext/Module.bsl", "Процедура Срочно()\n    Сумма = Договор;\nКонецПроцедуры\n")
+	}
+	for _, name := range []string{"ExtraA", "ExtraB"} {
+		mkBSLFile(t, dir, "CommonModules/"+name+"/Ext/Module.bsl", "Процедура Согласовать()\n    Сумма = Договорами;\nКонецПроцедуры\n")
+	}
+	idx := newReadOnlyGenIndex(t, dir, cache)
+	if err := os.Remove(filepath.Join(dir, "CommonModules/DirectB/Ext/Module.bsl")); err != nil {
+		t.Fatal(err)
+	}
+	prior := runtime.GOMAXPROCS(0)
+	defer runtime.GOMAXPROCS(prior)
+	for _, limit := range []int{1, 50} {
+		params := SearchParams{Query: "Договор", Category: "ОбщийМодуль", Limit: limit}
+		runtime.GOMAXPROCS(1)
+		want, wantStats, wantSelection, wantAllowed, err := idx.SearchWithAllowedModuleIDs(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if limit == 50 && (len(want) != 4 || wantStats.Unreadable != 1 || wantSelection.SupplementalMatches() != 2 || wantStats.Total != 5) {
+			t.Fatalf("bad fixture at full window: %v, %+v, additions=%d", want, wantStats, wantSelection.SupplementalMatches())
+		}
+		runtime.GOMAXPROCS(2)
+		got, gotStats, gotSelection, gotAllowed, err := idx.SearchWithAllowedModuleIDs(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) || gotStats != wantStats || gotSelection.SupplementalMatches() != wantSelection.SupplementalMatches() || !slices.Equal(gotAllowed, wantAllowed) {
+			t.Errorf("limit=%d parallel %v %+v, want %v %+v", limit, got, gotStats, want, wantStats)
 		}
 	}
 }

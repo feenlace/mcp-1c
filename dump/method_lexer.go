@@ -68,12 +68,24 @@ func methodTokens(line string, inString *bool, tokens []methodToken) ([]methodTo
 				}
 				i += size
 			}
-			tokens = append(tokens, methodToken{start: start, end: i, word: strings.ToLower(line[start:i]), identifier: true})
+			tokens = append(tokens, methodToken{start: start, end: i, word: methodIdentifierWord(line[start:i]), identifier: true})
 		} else {
 			tokens = append(tokens, methodToken{start: start, end: i, word: line[start:i]})
 		}
 	}
 	return tokens, len(line), true
+}
+
+// Only grammar keywords need folding. Other identifiers are examined by
+// position or by their identifier bit, and can keep their original spelling.
+func methodIdentifierWord(word string) string {
+	first, _ := utf8.DecodeRuneInString(word)
+	switch unicode.ToLower(first) {
+	case 'p', 'f', 'e', 'п', 'ф', 'к', 'э':
+		return strings.ToLower(word)
+	default:
+		return word
+	}
 }
 
 type methodPhase uint8

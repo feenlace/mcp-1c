@@ -32,6 +32,7 @@ type smartLineSelector struct {
 	names map[string][]int
 	stems map[string][]int
 	extra bool
+	memo  *smartRowMemo
 }
 
 func newSmartLineSelector(words []smartExtraWord, extra bool) smartLineSelector {
@@ -54,34 +55,64 @@ func newSmartLineSelector(words []smartExtraWord, extra bool) smartLineSelector 
 	return s
 }
 
-func (s smartLineSelector) evidence(line string) smartEvidence {
-	e := smartEvidence{words: make([]bool, len(s.words))}
-	for _, token := range tokens(line) {
-		raw := string(token.Term)
+func (s smartLineSelector) mayHoldPrimary(lower string) bool {
+	// Case folding is rune-local. Only skip the expensive tokenization if
+	// the whole lowercased line is already NFC, so a decomposed spelling
+	// can never be rejected by this substring check.
+	if NFC(lower) != lower {
+		return true
+	}
+	for name := range s.names {
+		if strings.Contains(lower, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s smartLineSelector) evidence(line string, scratch []bool) smartEvidence {
+	if s.extra && s.memo != nil {
+		if known, ok := s.memo.evidence[line]; ok {
+			return known
+		}
+	}
+	clear(scratch)
+	e := smartEvidence{words: scratch}
+	smartWordRanges(line, func(start, end int) bool {
+		raw := line[start:end]
 		key := smartTermWord(raw)
 		for _, i := range s.names[key] {
-			e.add(i, token.Start, token.End)
+			e.add(i, start, end)
 		}
 		if !s.extra {
-			continue
+			return true
 		}
 		if parts := SplitBSLIdentifier(raw); len(parts) != 0 {
 			for _, part := range parts {
 				word := smartTermWord(part)
 				for _, i := range s.names[word] {
 					if s.words[i].expanded && s.words[i].term == word {
-						e.add(i, token.Start, token.End)
+						e.add(i, start, end)
 					}
 				}
 				for _, i := range s.stems[BSLWordStem(word)] {
-					e.add(i, token.Start, token.End)
+					e.add(i, start, end)
 				}
 			}
 		} else {
 			for _, i := range s.stems[BSLWordStem(key)] {
-				e.add(i, token.Start, token.End)
+				e.add(i, start, end)
 			}
 		}
+		return true
+	})
+	if s.extra && s.memo != nil && s.memo.reserve(len(line)+len(e.words)+64) {
+		if s.memo.evidence == nil {
+			s.memo.evidence = make(map[string]smartEvidence)
+		}
+		known := e
+		known.words = slices.Clone(e.words)
+		s.memo.evidence[strings.Clone(line)] = known
 	}
 	return e
 }
@@ -124,8 +155,12 @@ func smartEvidenceChoice(evidence smartEvidence, line string, n int, q smartQuer
 
 func (s smartLineSelector) selectLine(idx *Index, content string, lines []string, q smartQuery, expanded, compareModules bool) smartLineChoice {
 	var best smartLineChoice
+	var source []sourceLine
+	var rows map[int]smartEvidence
+	scratch := make([]bool, len(s.words))
 	if !s.extra {
-		old := chooseLine(lines, q, expanded)
+		source = smartSourceLines(lines, s.memo)
+		old := chooseLine(source, q, expanded)
 		if forms := q.explicitEmptyCall(); old.line != 0 && len(forms) > 0 {
 			for i, line := range lines {
 				lower := strings.ToLower(line)
@@ -156,12 +191,16 @@ func (s smartLineSelector) selectLine(idx *Index, content string, lines []string
 			return smartLineChoice{line: old.line, matches: old.matched}
 		}
 		code := smartCodeLine(lines[old.line-1])
-		best = smartEvidenceChoice(s.evidence(code), code, old.line, q, false)
+		best = smartEvidenceChoice(s.evidence(code, scratch), code, old.line, q, false)
 		best.line, best.matches = old.line, old.matched
 	} else {
+		rows = make(map[int]smartEvidence)
 		for i, text := range lines {
-			row := smartEvidenceChoice(s.evidence(text), text, i+1, q, false)
+			evidence := s.evidence(text, scratch)
+			row := smartEvidenceChoice(evidence, text, i+1, q, false)
 			if row.line != 0 {
+				evidence.words = slices.Clone(evidence.words)
+				rows[i] = evidence
 				best.matches++
 				if slices.Compare(row.quality[:], best.quality[:]) > 0 {
 					row.matches = best.matches
@@ -176,21 +215,26 @@ func (s smartLineSelector) selectLine(idx *Index, content string, lines []string
 
 	// Only closed declarations emitted by the existing BSL parser can
 	// accumulate coverage across lines. Malformed regions use the old fallback.
-	var codeEnds []int
+	codeEnds := make([]int, len(lines))
+	covered := make([]bool, len(s.words))
 	scanMethodLines(idx.ctx, content, MethodTerms{}, func(line, end int) {
-		for len(codeEnds) < line {
-			codeEnds = append(codeEnds, 0)
-		}
 		codeEnds[line-1] = end
 	}, func(m MethodMatch) {
 		bestInMethod := smartLineChoice{}
-		covered := make([]bool, len(s.words))
+		clear(covered)
 		for line := m.StartLine; line <= m.EndLine; line++ {
-			if line > len(lines) || line > len(codeEnds) || codeEnds[line-1] == 0 {
+			i := line - 1
+			if i >= len(lines) || codeEnds[i] == 0 || !s.extra && !s.mayHoldPrimary(source[i].lower) {
 				continue
 			}
-			code := lines[line-1][:min(len(lines[line-1]), codeEnds[line-1])]
-			rowEvidence := s.evidence(code)
+			text := lines[i]
+			code := text[:min(len(text), codeEnds[i])]
+			var rowEvidence smartEvidence
+			if s.extra && len(code) == len(text) {
+				rowEvidence = rows[i]
+			} else {
+				rowEvidence = s.evidence(code, scratch)
+			}
 			for i, present := range rowEvidence.words {
 				covered[i] = covered[i] || present
 			}
