@@ -538,8 +538,9 @@ def help_pages(lab: Lab) -> None:
     lab.add("bsl_syntax_help.exact", "Статья с точным именем идёт первой", first.startswith("Окр "), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected="«Окр / Round» раньше «СокрЛП / TrimAll»", table="Справка в программе")
     for part, names in (("Окр", {"Окр", "СокрЛП", "СокрЛ", "СокрП"}), ("Стр", {"СтрНайти", "СтрДлина", "СтрЗаменить", "СтрРазделить", "СтрСоединить", "СтрНачинаетсяС", "СтрЗаканчиваетсяНа"})):
         a = lab.call("dump", "bsl_syntax_help", {"query": part})
-        lost = names - set(re.findall(r"^## (\S+) / ", a.text, re.M))
-        lab.add(f"bsl_syntax_help.part.{part}", f"По части имени «{part}» находятся все известные статьи", not lost, tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected=", ".join(sorted(names)), actual="нет: " + ", ".join(sorted(lost)), table="Справка в программе")
+        titles = re.findall(r"^## (\S+) / ", a.text, re.M)
+        lost = names - set(titles)
+        lab.add(f"bsl_syntax_help.part.{part}", f"По части имени «{part}» находятся все известные статьи, каждая один раз", not lost and len(titles) == len(set(titles)), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected=", ".join(sorted(names)), actual="нет: " + ", ".join(sorted(lost)) + "; повторены: " + ", ".join(sorted({x for x in titles if titles.count(x) > 1})), table="Справка в программе")
     a = lab.call("dump", "bsl_syntax_help", {"query": BOGUS})
     lab.add("bsl_syntax_help.missing", "Нет статьи: сказано, что подборка неполная", "неполная" in a.text or "не найден" in a.text.lower(), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected="пояснение", table="Справка в программе")
 

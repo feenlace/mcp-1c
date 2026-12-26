@@ -16,6 +16,7 @@ from unittest import mock
 
 from m1c import checks, effects, index_checks, model as m, sweep, truth, whole
 from m1c.lab import Answer, Lab
+from test_stops import tail
 
 
 def spoiled(value: Any) -> Iterator[Any]:
@@ -151,7 +152,8 @@ class Whole(unittest.TestCase):
 
     def test_search_during_the_first_build(self) -> None:
         """Поиск без правок сверяется с файлами, а поиск после правок - только если без них он исправен."""
-        good, part, empty = ({"kind": "ok", "text": f"с совпадениями: {n}"} for n in (602, 601, 0))
+        rows = "".join(f"### `М{n}` (строка 1)\nФайл в выгрузке `{n}.bsl`\n" for n in range(50))
+        good, part, empty = ({"kind": "ok", "text": f"## Строк с совпадениями: {n}\n{rows * bool(n)}"} for n in (602, 601, 0))
         refusal = {"kind": "refusal", "text": "индекс не построен"}
         for calm, edited, want in ((good, good, ["pass", "pass"]), *((good, x, ["pass", "fail"]) for x in (part, empty, refusal)), *((x, x, ["fail", "skip"]) for x in (part, empty, refusal)), (empty, good, ["fail", "skip"])):
             lab, clock = Lab(None, []), iter(range(10_000))
@@ -421,9 +423,10 @@ class Sweep(unittest.TestCase):
 
     def search(self, stand: str, args: dict, rows: list[tuple[str, int]], total: int | None = None) -> dict:
         """Ответ поиска, составленный по файлам: находки rows и число в шапке."""
-        files = sweep.dumps()[stand]
-        hits = "".join(f"### `{sweep.module_name(p)}` (строка {n})\nФайл в выгрузке `{p}`\n```bsl\n{index_checks.lines(files[p])[n - 1]}\n```\n\n" for p, n in rows)
-        return {"stand": stand, "tool": "search_code", "args": args, "text": f"## Результаты поиска с совпадениями: {len(rows) if total is None else total}\n\n{hits}"}
+        files = {p: index_checks.lines(t) for p, t in sweep.dumps()[stand].items() if p.endswith(".bsl")}
+        more = lambda p: f", строк с совпадениями в модуле: {k}" if args.get("mode", "smart") == "smart" and (k := sweep.repeated(args["query"], files[p]).start) > 1 else ""  # noqa: E731
+        hits = "".join(f"### `{sweep.module_name(p)}` (строка {n}{more(p)})\nФайл в выгрузке `{p}`\n```bsl\n{files[p][n - 1]}\n```\n\n" for p, n in rows)
+        return {"stand": stand, "tool": "search_code", "args": args, "text": f"## Результаты поиска с совпадениями: {len(rows) if total is None else total}\n\n{hits}{tail(args, len(rows), len(rows) if total is None else total)}"}
 
     def test_filtered_search_is_complete(self) -> None:
         """Потерянная строка видна и при отборе, когда число в шапке уменьшено вместе с ней."""
@@ -434,6 +437,7 @@ class Sweep(unittest.TestCase):
             args = {"query": q, "mode": "exact", **more}
             self.assertFalse(self.failed(self.search("dump", args, rows)), more)
             self.assertTrue(self.failed(self.search("dump", args, rows[:1])), more)
+            self.assertTrue(self.failed({**self.search("dump", args, []), "text": "Ничего не найдено."}), more)
             self.assertFalse(self.failed(self.search("dump", {**args, "limit": 1, "offset": 1}, rows[1:], 2)), more)
         for more in ({"category": "Справочник"}, {"category": "документ"}, {"mode": "regex", "module": "МодульОбъекта"}, {"module": "МодульОбъекта"}, {"path": "Catalogs/"}, {"namespace": "ext"}):
             self.assertTrue(self.failed(self.search("dump", {"query": q, "mode": "exact", **more}, rows)), more)
@@ -441,6 +445,9 @@ class Sweep(unittest.TestCase):
 
         self.assertFalse(self.failed(self.search("dump", {"query": q, "category": "Документ"}, rows[:1])))
         self.assertTrue(self.failed(self.search("dump", {"query": q, "category": "Справочник"}, rows[:1])), "smart: модуль не проходит отбор")
+        inside, outside = self.modules("dump", "Процедура", "Документ"), self.modules("dump", "Процедура", "Справочник")
+        for second, good in ((inside[1], True), (outside[0], False)):
+            self.assertEqual(not self.failed(self.search("dump", {"query": "Процедура", "category": "Документ", "limit": 2}, [inside[0], second], len(inside))), good)
 
     def test_smart_shows_every_module_with_the_word(self) -> None:
         """Слово языка считается найденным и во втором написании."""
@@ -453,13 +460,47 @@ class Sweep(unittest.TestCase):
             self.assertTrue(self.failed(self.search("rnd", {"query": q, "limit": 500}, [x for x in rows.items() if x[0] not in only])))
             self.assertFalse(self.failed(self.search("rnd", {"query": q, "limit": 5}, [*rows.items()][:5], len(rows))))
             self.assertTrue(self.failed(self.search("rnd", {"query": q, "limit": 5}, [*rows.items()][:5], len(rows) - 1)), "число уменьшено вместе с выдачей")
-        # в части модулей «Контрагент» - только часть другого слова: такой лишний модуль в числе скрывает недостачу, виден лишь список
-        q, code = "Контрагент", {p: index_checks.lines(t) for p, t in sweep.dumps()["rnd"].items() if p.endswith(".bsl")}
-        found = [(p, next(n for n, x in enumerate(v, 1) if q.lower() in x.lower())) for p, v in code.items() if q.lower() in "\n".join(v).lower()]
-        apart = [x for x in found if any(map(index_checks.alone(q).search, code[x[0]]))]
-        self.assertLess(len(apart), len(found))
-        self.assertFalse(self.failed(self.search("rnd", {"query": q, "limit": 500}, found)))
-        self.assertTrue(self.failed(self.search("rnd", {"query": q, "limit": 500}, [x for x in found if x != apart[0]])))
+
+    def modules(self, stand: str, q: str, category: str = "") -> list[tuple[str, int]]:
+        """Модули со словом запроса и первая такая строка в каждом: верная выдача smart."""
+        code = {p: index_checks.lines(t) for p, t in sweep.dumps()[stand].items() if p.endswith(".bsl") and sweep.chosen(p, {"category": category})}
+        return [(p, n) for p, v in code.items() if (n := next((n for n, x in enumerate(v, 1) if index_checks.whole(q).search(x)), 0))]
+
+    def test_smart_shows_a_module_once(self) -> None:
+        """Второй строкой того же модуля пропажу другого не закрыть: ни при limit, ни в полной выдаче, ни вместе с числом в шапке."""
+        q, code = "Процедура", index_checks.lines(truth.FILES[self.FORM])
+        first, second = [n for n, x in enumerate(code, 1) if index_checks.whole(q).search(x)][:2]
+        for args in ({"limit": 2}, {"category": "Документ"}, {}):
+            rows = self.modules("dump", q, args.get("category", ""))
+            rows.sort(key=lambda x: x[0] != self.FORM)
+            self.assertEqual(rows[0], (self.FORM, first))
+            args, size = {"query": q, **args}, min(len(rows), args.get("limit", 50))
+            for shown, total, good in ((rows[:size], len(rows), True), ([rows[0], (self.FORM, second), *rows[2:size]], len(rows), False), ([*rows[:size - 1], (self.FORM, second)], len(rows), False), ([rows[0], (self.FORM, second), *rows[1:]], len(rows) + 1, False)):
+                with self.subTest(args=args, total=total, shown=len(shown)):
+                    self.assertEqual(not self.failed(self.search("dump", args, shown[:args.get("limit", 50)], total)), good)
+
+    def test_smart_counts_modules_and_lines(self) -> None:
+        """Число модулей в шапке и число строк в модуле не меньше и не больше, чем в файлах. Часть другого слова не в счёт."""
+        q = "Контрагент"
+        rows, code = self.modules("rnd", q), {p: index_checks.lines(t) for p, t in sweep.dumps()["rnd"].items() if p.endswith(".bsl")}
+        part = next((p, n) for p, v in code.items() if p not in dict(rows) for n, x in enumerate(v, 1) if q.lower() in x.lower())
+        ask = lambda shown, limit, total=None: self.search("rnd", {"query": q, "limit": limit}, shown, total)  # noqa: E731
+        right = ask(rows, 500)
+        self.assertFalse(self.failed(right))
+        for bad in (ask([part, *rows[1:]], 500), ask([*rows, part], 500), ask(rows[:3], 3, len(rows) + 1), ask(rows[:3], 3, len(rows) - 1),
+                    *({**right, "text": re.sub(r"(в модуле: )(\d+)", lambda x: f"{x[1]}{int(x[2]) + d}", right["text"], count=1)} for d in (1, -1)),
+                    {**right, "text": re.sub(r", строк с совпадениями в модуле: \d+", "", right["text"], count=1)}):
+            self.assertNotEqual(bad["text"], right["text"])
+            self.assertTrue(self.failed(bad))
+
+    def test_smart_finds_any_word_of_the_query(self) -> None:
+        """Из нескольких слов достаточно одного. Слово после точки программа может и не считать отдельным: такой модуль не обязателен, но и не заменяет обязательный."""
+        q = "ОкруглитьСумму СообщитьМаркерФормы"
+        rows = self.modules("dump", q)
+        must = [x for x in rows if any(index_checks.alone(w).search(r) for w in q.split() for r in index_checks.lines(truth.FILES[x[0]]))]
+        self.assertEqual((len(must), len(rows)), (2, 3))
+        for shown, good in ((rows, True), (must, True), (must[:1], False), (must[1:], False), ([x for x in rows if x != must[0]], False), ([x for x in rows if x != must[1]], False)):
+            self.assertEqual(not self.failed(self.search("dump", {"mode": "smart", "query": q}, shown)), good, shown)
 
     def test_wrong_number_of_records(self) -> None:
         for c in (c for c in self.CALLS if c["tool"] == "count_records"):
@@ -529,8 +570,88 @@ class Sweep(unittest.TestCase):
             c = {"stand": "dump", "tool": "search_code", "args": {"query": q, "mode": "exact"}, "text": f"## Результаты поиска `{q}` (строк с совпадениями: 2)\n\n{first}\n{text}"}
             self.assertEqual(not self.failed(c), right, text)
         for more, text, right in (({}, first, False), ({}, "", False), ({"limit": 1}, first, True), ({"offset": 1}, second, True), ({"offset": 2}, "", True), ({"limit": 1}, first + second, False)):    # в шапке число до деления на страницы
-            c = {"stand": "dump", "tool": "search_code", "args": {"query": q, "mode": "exact", **more}, "text": f"## Результаты поиска `{q}` (строк с совпадениями: 2)\n\n{text}"}
+            c = {"stand": "dump", "tool": "search_code", "args": {"query": q, "mode": "exact", **more}, "text": f"## Результаты поиска `{q}` (строк с совпадениями: 2)\n\n{text}\n{tail({'mode': 'exact', **more}, text.count('### '), 2)}"}
             self.assertEqual(not self.failed(c), right, (more, text))
+
+    def test_pages_are_parts_of_one_list(self) -> None:
+        """Строки первой страницы вместо второй, повтор между страницами и неверные числа под находками."""
+        ask = {"query": "Процедура", "mode": "exact", "category": "Документ"}
+        rows = [(p, n) for p, t in truth.FILES.items() if p.endswith(".bsl") and sweep.chosen(p, ask) for n, x in enumerate(index_checks.lines(t), 1) if "процедура" in x.lower()]
+        full, page = self.search("dump", ask, rows), {**ask, "limit": 2, "offset": 1}
+        for shown, good in ((rows[1:3], True), (rows[:2], False), (rows[2:4], False), ([rows[2], rows[1]], False)):
+            answer = self.search("dump", page, shown, len(rows))
+            self.assertFalse(self.failed(answer), "одна страница верна сама по себе")
+            self.assertEqual(not self.failed(full, answer), good, shown)
+        first = {**ask, "limit": 2}
+        self.assertFalse(self.failed(self.search("dump", first, rows[:2], len(rows)), self.search("dump", {**first, "offset": 2}, rows[2:4], len(rows))))
+        self.assertTrue(self.failed(self.search("dump", first, rows[:2], len(rows)), self.search("dump", {**first, "offset": 2}, rows[1:3], len(rows))), "строка есть на двух страницах")
+        for call, was, now in ((page, "выдачи 2–3 из 6", "выдачи 1–3 из 6"), (page, "выдачи 2–3 из 6", "выдачи 2–4 из 6"), (page, "выдачи 2–3 из 6", "выдачи 2–3 из 7"), (page, "поиск с offset=3", "поиск с offset=1"), (page, "поиск с offset=3", "поиск с offset=0"),
+                               (first, "Показано 2 из 6", "Показано 3 из 6"), (first, "Показано 2 из 6", "Показано 2 из 2"), (first, "Повторите тот же поиск с offset=2.", "")):
+            answer = self.search("dump", call, rows[call.get("offset", 0):][:2], len(rows))
+            self.assertIn(was, answer["text"])
+            self.assertTrue(self.failed({**answer, "text": answer["text"].replace(was, now)}), (was, now))
+        last = self.search("dump", {**ask, "limit": 4, "offset": 2}, rows[2:], len(rows))
+        self.assertFalse(self.failed(last))
+        self.assertTrue(self.failed({**last, "text": last["text"] + "Повторите тот же поиск с offset=6."}), "продолжать нечего")
+        few = self.search("dump", {"query": "Процедура", "limit": 2}, self.modules("dump", "Процедура")[:2], len(self.modules("dump", "Процедура")))
+        self.assertFalse(self.failed(few))
+        self.assertTrue(self.failed({**few, "text": few["text"].replace("Показано 2 из", "Показано 3 из")}))
+
+    def test_lines_with_the_word_are_counted(self) -> None:
+        """Число строк в модуле: своё написание, а без него второе. Слово через точку с другим программа может не считать."""
+        for q, text, right in (("ВЫБРАТЬ", ["Выбрать", "SELECT", "выбрать // select"], {2}), ("ВЫБРАТЬ", ["select", "Select 1", "Выбрать1"], {2}), ("StrFind", ["СтрНайти(А)", "Б"], {1}), ("Цена", ["Цена = 1", "Товар.Цена = Цена.Базовая", "Товар.Цена + Цена"], {2, 3}),
+                               ("Цена", ["Товар.Цена"], {1}), ("Цена Товар", ["Цена", "Товар", "Нет"], {2}), ("Цена. Товар", ["Конец. Цена.", "Цена1"], {1})):
+            self.assertEqual({*sweep.repeated(q, text)}, right, (q, text))
+
+    def test_other_forms_are_named(self) -> None:
+        """Перечень остальных форм объекта: по нему берут имя для следующего вызова."""
+        named = next(c for c in self.CALLS if c["tool"] == "get_form_structure" and c["stand"] == "dump" and c["args"].get("form_name") == "ФормаДокумента")
+        note = "другие формы: `ФормаСписка`. "
+        title, rest = named["text"].split("\n", 1)
+        text = f"{title}\n> Имя формы не задано. Из выгрузки выбрана форма `ФормаДокумента` (свойство `DefaultObjectForm`). У объекта в выгрузке есть и {note}Состав других форм из XML в ответ не включён.\n{rest}"
+        c = {**named, "args": {k: v for k, v in named["args"].items() if k != "form_name"}, "text": text}
+        self.assertFalse(self.failed(c))
+        for said in ("другие формы: `ФормаДокумента`. ", "другие формы: `ФормаСписка`, `ФормаДокумента`. ", "другие формы: `ФормаСписка`, `ФормаСписка`. ", "другие формы: . ", ""):
+            self.assertTrue(self.failed({**c, "text": c["text"].replace(note, said)}), said)
+        self.assertFalse(self.failed(named), "форма названа, перечень не нужен")
+        self.assertTrue(self.failed({**named, "text": c["text"].replace(note, "другие формы: `Чужая`. ")}))
+
+    def test_patterns_are_all_there(self) -> None:
+        """Раздел полного списка пропал, повторился или заменён соседним, хотя с selection он показан верно."""
+        names = ["Документ", "Элемент справочника", "Список", "Обработка или отчёт", "Последовательные шаги"]
+        test = next(x for x in effects.EFFECTS if x.tool == "form_patterns").test
+        say = lambda *rows: SimpleNamespace(text="# Паттерны\n\n" + "\n".join(f"## {x}\n\nтекст" for x in rows))  # noqa: E731
+        for full, good in ((names, True), ([*names, "Новый"], True), ([x for x in names if x != "Список"], False), ([*names, "Список"], False), (["Элемент справочника" if x == "Список" else x for x in names], False)):
+            self.assertEqual(test(say("Список"), say(*full)), good, full)
+        self.assertFalse(test(say("Список", "Документ"), say(*names)))
+
+    def test_help_article_twice(self) -> None:
+        """Повтор статьи с другим текстом виден, хотя все нужные на месте."""
+        names = ["СтрНайти", "СтрДлина", "СтрЗаменить", "СтрРазделить", "СтрСоединить", "СтрНачинаетсяС", "СтрЗаканчиваетсяНа", "Окр", "СокрЛП", "СокрЛ", "СокрП"]
+        for more, want in (([], "pass"), (["СтрНайти", "Окр"], "fail")):
+            lab = Lab(None, [])
+            lab.call = lambda stand, tool, args, **_: Answer(stand, tool, args, {"kind": "ok", "text": "".join(f"## {x} / X\nтекст {i}\n" for i, x in enumerate(names + more)), "ms": 0}, [])  # noqa: B023  # type: ignore[method-assign]
+            checks.help_pages(lab)
+            self.assertEqual({c["status"] for c in lab.checks if ".part." in c["id"]}, {want})
+
+    def test_two_modules_of_one_name(self) -> None:
+        """Модуль конфигурации дважды вместо модуля расширения: файлов показано столько же."""
+        module, status = "CommonModules/ОбщегоНазначения/Ext/Module.bsl", {}
+        for shown in (["cf/", "cfe/Доработки/"], ["cf/", "cf/"], ["cf/"]):
+            lab = Lab(None, [])
+            text = "".join(f"### `М` (строка 1)\nФайл в выгрузке `{x}{module}`\n" for x in shown)
+            lab.server = lambda b, a, cache: contextlib.nullcontext(SimpleNamespace(call=lambda tool, q: {"kind": "ok", "text": text}))  # noqa: B023  # type: ignore[method-assign]
+            with mock.patch.object(index_checks, "ready", lambda *a: True), tempfile.TemporaryDirectory() as tmp:
+                index_checks.layouts(lab, Path("нет"), lambda **kw: [], Path(tmp))
+            status[len(shown), len({*shown})] = next(c["status"] for c in lab.checks if c["id"] == "layout.side.both")
+        self.assertEqual(status, {(2, 2): "pass", (2, 1): "fail", (1, 1): "fail"})
+
+    def test_counted_rows_are_shown(self) -> None:
+        """Число в шапке без самих строк и строка, показанная дважды, исправным поиском не считаются."""
+        row = "### `М` (строка {})\n```bsl\nА = 1;\n```\n"    # как в 1.25.1, без пути файла
+        say = lambda n, *at: {"kind": "ok", "text": f"## Строк с совпадениями: {n}\n" + "".join(map(row.format, at))}  # noqa: E731
+        for answer, want in ((say(2, 1, 5), 2), (say(0), 0), (say(1), -1), (say(2, 1, 1), -1), (say(60, *range(50)), 60), (say(60, *range(49)), -1), ({"kind": "refusal", "text": "нет"}, -1)):
+            self.assertEqual(index_checks.found(answer), want, answer["text"][:80])
 
     def test_verdict_in_other_words(self) -> None:
         good, bad = (next(c for c in self.CALLS if c["tool"] == "validate_query" and ("ОШИБКА" in c["args"]["query"]) is x) for x in (False, True))
@@ -548,7 +669,7 @@ class Sweep(unittest.TestCase):
         for word, other in (("ВЫБРАТЬ", "select"), ("StrFind", "СтрНайти")):
             path, rows = next((p, sweep.file_lines(t)) for p, t in sweep.dumps()["rnd"].items() if p.endswith(".bsl") and other in t and word not in t)
             n = next(i for i, x in enumerate(rows) if other in x)
-            c = {"stand": "rnd", "tool": "search_code", "args": {"query": word, "limit": 1}, "text": f"## Найдено модулей с совпадениями: 90\n\n### `{sweep.module_name(path)}` (строка {n + 1})\nФайл в выгрузке `{path}`\n```bsl\n{rows[n]}\n```"}
+            c = {"stand": "rnd", "tool": "search_code", "args": {"query": word, "limit": 1}, "text": f"## Найдено модулей с совпадениями: {len(self.modules('rnd', word))}\n\n### `{sweep.module_name(path)}` (строка {n + 1}, строк с совпадениями в модуле: {sweep.repeated(word, rows).start})\nФайл в выгрузке `{path}`\n```bsl\n{rows[n]}\n```"}
             self.assertEqual(self.failed(c), set())
             self.assertTrue(self.failed({**c, "args": {"query": "НетТакогоСлова", "limit": 1}}))
 

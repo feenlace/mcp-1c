@@ -66,6 +66,11 @@ class P(NamedTuple):
     sev: str = "major"
 
 
+def parts(a) -> list[str]:
+    """Заголовки разделов."""
+    return re.findall(r"^## (.+)$", a.text, re.M)
+
+
 def hits(a) -> list[tuple[str, int]]:
     """Найденные строки: [(модуль, строка)]."""
     return [(x, int(n)) for x, n in re.findall(r"^### `([^`]*)` \(строка (\d+)", a.text, re.M)]
@@ -135,7 +140,8 @@ EFFECTS: list[P] = [
     P("find_event_subscriptions", "name", "dump", {}, "ЦеныНоменклатуры", lambda a, b: names(a.data["subscriptions"]) == ["ПередЗаписьюЦен"] and a.data["complete"] is True, "одна подписка: ПередЗаписьюЦен", "crit"),
     P("find_event_subscriptions", "object_type", "dump", {"name": "Хозрасчетный"}, "ПланСчетов", lambda a, b: a.ok and a.data["selection"]["object_type"] == "ChartOfAccounts" and b.refuses("object_type"), "вид снимает неоднозначность имени"),
 
-    P("form_patterns", "selection", "dump", {}, "list", lambda a, b: "## Список" in a.text and "## Документ" not in a.text and "## Документ" in b.text, "только раздел «Список»"),
+    P("form_patterns", "selection", "dump", {}, "list", lambda a, b: parts(a) == ["Список"] and all(parts(b).count(x) == 1 for x in ("Документ", "Элемент справочника", "Список", "Обработка или отчёт", "Последовательные шаги")),
+      "только раздел «Список», а без параметра каждый раздел один раз"),
 
     P("get_event_log", "start_date", "live", {}, "2026-03-01T00:00:00", lambda a, b: a.body["start_date"] == "2026-03-01T00:00:00" and "Начало периода: 2026-03-01T00:00:00\n" in a.text and "по умолчанию" in b.text, "дата дошла до 1С и показана", "crit"),
     P("get_event_log", "end_date", "live", {}, "2026-03-02T00:00:00", lambda a, b: a.body["end_date"] == "2026-03-02T00:00:00" and "Конец периода: 2026-03-02T00:00:00" in a.text, "дата дошла до 1С и показана", "crit"),

@@ -669,6 +669,15 @@ class Subsystems(unittest.TestCase):
             self.assertIsNone(checks.located(name, root), (name, root))
 
 
+def tail(args: dict, shown: int, total: int) -> str:
+    """Строки под находками, как их пишет программа."""
+    at, more = args.get("offset") or 0, total - (args.get("offset") or 0) - shown
+    if args.get("mode", "smart") == "smart":
+        return f"> Показано {shown} из {total} модулей. Уточните поиск или увеличьте limit.\n" * (more > 0)
+    first = f"> Позиции выдачи {at + 1}–{at + shown} из {total} строк.\n> " if at else f"> Показано {shown} из {total} строк. "
+    return (first + f"Повторите тот же поиск с offset={at + shown}. Чтобы сузить поиск, укажите path и начните с offset=0.\n" * (more > 0)) if at and shown or more > 0 else ""
+
+
 class Search(unittest.TestCase):
     """Поиск сверяется построчно: потерянная строка не прячется ни за повтором, ни за чужой строкой."""
 
@@ -681,12 +690,15 @@ class Search(unittest.TestCase):
 
         def call(stand: str, tool: str, args: dict) -> Answer:
             how, at = args.get("mode") or "smart", args.get("offset") or 0
-            fits = index_checks.suits(args["query"], "exact" if how == "smart" else how)
-            second = index_checks.alone(args["query"]).search if how == "smart" else lambda x: None    # слово языка smart находит и во втором написании
-            found = [(p, n) for p, v in rows.items() for n, x in enumerate(v, 1) if fits(x) or second(x)]
+            fits = index_checks.whole(args["query"]).search if how == "smart" else index_checks.suits(args["query"], how)
+            found = [(p, n) for p, v in rows.items() for n, x in enumerate(v, 1) if fits(x)]
+            if how == "smart":    # по одной строке из модуля
+                found = [x for i, x in enumerate(found) if not i or found[i - 1][0] != x[0]]
+            lines = lambda p: f", строк с совпадениями в модуле: {sweep.repeated(args['query'], rows[p]).start}" if how == "smart" else ""  # noqa: E731
             mine = (args["query"], how) == (query, mode)
             found = spoil(found) if mine else found
-            shown = "".join(f"\n### `{sweep.module_name(p)}` (строка {n})\nФайл в выгрузке `{p}`\n```bsl\n{rows[p][n - 1]}\n```\n" for p, n in found[at:at + args["limit"]])
+            part = found[at:at + args["limit"]]
+            shown = "".join(f"\n### `{sweep.module_name(p)}` (строка {n}{lines(p)})\nФайл в выгрузке `{p}`\n```bsl\n{rows[p][n - 1]}\n```\n" for p, n in part) + tail(args, len(part), len(found))
             lab.calls[str(args)] = Answer(stand, tool, args, {"kind": "ok", "text": f"## Результаты (строк с совпадениями: {len(found) + more * mine})\n{shown}", "ms": 1}, [])
             return lab.calls[str(args)]
 

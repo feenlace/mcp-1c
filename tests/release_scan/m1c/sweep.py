@@ -197,7 +197,8 @@ def form_of(a: Answer) -> tuple[str, str, list[tuple[str, str]] | None]:
 def formed(a: Answer) -> Any:
     if a.stand in BASE_STANDS:    # из базы приходят имя и заголовок, элементов, команд и обработчиков у поддельной 1С нет
         return {"форма": whole.form_name(a), "заголовок": re.findall(r"^\*\*Заголовок:\*\* (.*)$", a.text, re.M), "записи": re.findall(r"^\s*- .*$", a.text, re.M)}
-    return whole.form(a, form_of(a)[1])
+    names = re.findall(r"есть и другие формы: (.*?)\. ", a.text)
+    return {**whole.form(a, form_of(a)[1]), "другие формы": sorted(re.findall(r"`(\w+)`", " ".join(names)))}
 
 
 def form_by(a: Answer) -> Any:
@@ -205,7 +206,9 @@ def form_by(a: Answer) -> Any:
         d = fake_form(a.args["object_type"], short(a.args["object_type"], a.args["object_name"]))[1]
         return {"форма": d["name"], "заголовок": [d["title"]], "записи": []}
     name, xml, ext = form_of(a)
-    return {"форма": name, **whole.expected(xml, ext)}
+    forms = [] if ext else owner({"object_type": a.args["object_type"], "name": a.args["object_name"]}).forms
+    told = not a.args.get("form_name") or "другие формы" in a.text    # когда форма названа, остальные можно не перечислять
+    return {"форма": name, **whole.expected(xml, ext), "другие формы": sorted({*forms} - {name, ""}) if told else []}
 
 
 # ─────────────────────────── журнал и запросы ────────────────────────────────
@@ -304,7 +307,7 @@ def no_category(a: Answer) -> bool:
 
 # ─────────────────────────── поиск по коду ───────────────────────────────────
 
-HIT = re.compile(r"^### `([^`\n]+)` \(строка (\d+)[^\n]*\nФайл в выгрузке `([^`\n]+)`\n```bsl\n(.*?)\n```$", re.M | re.S)
+HIT = re.compile(r"^### `([^`\n]+)` \(строка (\d+)(?:, строк с совпадениями в модуле: (\d+))?[^\n]*\nФайл в выгрузке `([^`\n]+)`\n```bsl\n(.*?)\n```$", re.M | re.S)
 
 APPLICATION = {"SessionModule": "МодульСеанса", "ManagedApplicationModule": "МодульУправляемогоПриложения", "OrdinaryApplicationModule": "МодульОбычногоПриложения",
                "ExternalConnectionModule": "МодульВнешнегоСоединения"}
@@ -344,27 +347,60 @@ def same(shown: str, row: str) -> bool:
     return shown == row or len(parts) > 1 and len(row) > len(shown) and bool(re.fullmatch(".+".join(map(re.escape, parts)), row))
 
 
+def repeated(q: str, text: list[str]) -> range:
+    """Сколько строк модуля smart может назвать: со словом в своём написании, а если таких нет - во втором.
+    Строку, где слово стоит только через точку с другим, одни версии программы считают, другие нет."""
+    def count(rows: list[str]) -> int:
+        return next((n for both in (False, True) if (n := sum(map(bool, map(index_checks.whole(q, both).search, rows))))), 0)
+
+    n = count([re.sub(r"\w+(?:[.':]\w+)+", " ", x) for x in text]), count(text)
+    return range(max(1, min(n)), max(n) + 1)
+
+
+def notes(a: Answer, shown: int, total: int, pages: bool) -> list[str]:
+    """Числа под находками: какие позиции показаны, сколько из скольких и с какого offset продолжать."""
+    text, at = re.sub(r"^#.*$", "", HIT.sub("", a.text), flags=re.M), a.args.get("offset") or 0
+    right = {r"Позиции выдачи (\d+)–(\d+) из (\d+)": (at + 1, at + shown, total), r"Показано (\d+) из (\d+)": (shown, total)}
+    out = [f"сказано {x}, а верно {want}" for rx, want in right.items() for x in re.findall(rx, text) if tuple(map(int, x)) != want]
+    told, following = {int(x) for x in re.findall(r"offset=(\d+)", text)} - {0}, {at + shown} if pages and at + shown < total else set()
+    return out + ([f"продолжать с {sorted(told)}, а верно {sorted(following)}"] if told != following and (shown or told != {at}) else [])
+
+
+def shuffled(found: list[Answer]) -> list[tuple[Answer, str]]:
+    """Страницы одного запроса - части одного списка: на одной позиции во всех ответах та же строка, и на другой её нет."""
+    seen: dict[Any, Any] = {}
+    out = []
+    for a in found:
+        ask = json.dumps({k: v for k, v in a.args.items() if k not in ("limit", "offset")}, ensure_ascii=False, sort_keys=True)
+        for n, row in enumerate(index_checks.places(a.text), 1 + (a.args.get("offset") or 0)):
+            if (there := seen.setdefault((ask, n), row)) != row or (other := seen.setdefault((ask, row), n)) != n:
+                out.append((a, f"на позиции {n} строка {row}, а в другом ответе " + (f"здесь {there}" if there != row else f"она на позиции {other}")))
+    return out
+
+
 def strange(a: Answer, files: dict[str, str]) -> list[str]:
     """Чем найденное место отличается от файла: имя модуля, номер строки, текст фрагмента. Путь и фрагмент есть у каждой находки."""
     every, read = len(re.findall(r"^### ", a.text, re.M)), HIT.findall(a.text)
     out = [f"путь и фрагмент есть у {len(read)} находок из {every}"] if len(read) != every else []
-    if total := re.search(r"^## .*совпадениями: (\d+)", a.text):    # в шапке число до деления на страницы
-        due = max(0, min(a.args.get("limit") or 50, int(total[1]) - (a.args.get("offset") or 0)))
-        out += [f"в шапке {total[1]}, показано {every} вместо {due}"] if every != due else []
-    out += [f"{path}:{n}: показано {k} раза" for (path, n), k in Counter((path, n) for _, n, path, _ in read).items() if k > 1]
+    total = int(x[1]) if (x := re.search(r"^## .*совпадениями: (\d+)", a.text)) else 0    # в шапке число до деления на страницы
+    due = max(0, min(a.args.get("limit") or 50, total - (a.args.get("offset") or 0)))
+    out += [f"в шапке {total}, показано {every} вместо {due}"] if every != due else []
     q, mode = a.args.get("query") or "", a.args.get("mode") or "smart"
+    out += notes(a, every, total, mode != "smart")
     fit = None if mode == "smart" else index_checks.suits(q, mode)
+    # exact и regex показывают строки, smart - модули: второй строкой того же модуля пропажу другого не закрыть
+    out += [f"{path}{f':{n}' * bool(n)}: показано {k} раза" for (path, n), k in Counter((path, n if fit else "") for _, n, _, path, _ in read).items() if k > 1]
     code = {path: file_lines(text) for path, text in files.items() if path.endswith(".bsl") and chosen(path, a.args)}    # где искать при таких отборах
     due = {(path, n) for path, text in code.items() for n, row in enumerate(text, 1) if fit(row)} if fit else set()
-    if fit and (int(total[1]) if total else 0) != len(due):
-        out.append(f"в шапке {total[1] if total else 'числа нет'}, в файлах {len(due)}")
-    if not fit and re.fullmatch(r"\w+", q):    # одно слово: каждый модуль, где оно стоит отдельно, сосчитан и показан
-        want, shown = {path for path, text in code.items() if any(map(index_checks.alone(q).search, text))}, {path for _, _, path, _ in read}
-        if (int(total[1]) if total else 0) < len(want):
-            out.append(f"в шапке {total[1] if total else 'числа нет'}, а слово есть в {len(want)} модулях")
-        out += [f"{path}: модуль не найден" for path in sorted(want - shown)] if len(read) < (a.args.get("limit") or 50) else []
-    words = [x for w in re.findall(r"\w+", q.lower()) for x in (w, *index_checks.SAME_WORD.get(w, ()))] or [q.lower()]
-    for name, n, path, shown_code in read:
+    if fit and total != len(due):
+        out.append(f"в шапке {total}, в файлах {len(due)}")
+    has = {} if fit else {path: k for path, text in code.items() if (k := sum(map(bool, map(index_checks.whole(q).search, text))))}    # модуль и сколько в нём строк со словом
+    if not fit and re.fullmatch(r"\w+(\s+\w+)*", q):    # каждый модуль, где слово запроса стоит отдельно, сосчитан и показан
+        want = {path for path, text in code.items() for w in q.split() if any(map(index_checks.alone(w).search, text))}
+        if not len(want) <= total <= len(has):
+            out.append(f"в шапке {total}, а модулей со словом {len(want)}" + f"-{len(has)}" * (len(has) > len(want)))
+        out += [f"{path}: модуль не найден" for path in sorted(want - {path for *_, path, _ in read})] if len(read) < (a.args.get("limit") or 50) else []
+    for name, n, lines, path, shown_code in read:
         if path not in files:
             out.append(f"{path}: такого файла нет")
             continue
@@ -372,8 +408,10 @@ def strange(a: Answer, files: dict[str, str]) -> list[str]:
         row, part, n = text[int(n) - 1] if int(n) <= len(text) else "", shown_code.split("\n"), int(n)
         if path not in code:
             out.append(f"{path}: модуль не проходит отбор")
-        elif not ((path, n) in due if fit else any(w in row.lower() for w in words)):
+        elif not ((path, n) in due if fit else index_checks.whole(q).search(row)):
             out.append(f"{path}:{n}: в строке нет искомого")
+        elif not fit and int(lines or 1) not in repeated(q, text):
+            out.append(f"{path}: строк со словом {has[path]}, а сказано {lines or 1}")
         if not any(len(text[i:i + len(part)]) == len(part) and all(map(same, part, text[i:])) for i in range(max(0, n - len(part)), n)):
             out.append(f"{path}:{n}: фрагмент не совпадает с файлом")
         if name != module_name(path):
@@ -493,5 +531,6 @@ def run(lab: Lab) -> None:
     for stand, mode in sorted({(s, x) for s in ("dump", "rnd") for x in ("smart", "exact", "regex")} | set(every)):
         found = every.get((stand, mode), [])
         bad = [(a, x) for a in found for x in ([f"отказ: {a.short(120)}"] if not a.ok else (strange_methods if mode == "all_of" else strange)(a, dumps()[stand]))]
+        bad += shuffled([a for a in found if a.ok]) if mode in ("exact", "regex") else []
         lab.add(f"search_code.every.{stand}.{mode}", "Имя модуля, номер строки и фрагмент верны во всех ответах поиска", bool(found) and not bad, tool="search_code", param="query", area="index", cause="answer-wrong",
                 sev="crit", call=bad[0][0] if bad else found[0] if found else None, table="Индекс кода", expected="имя соответствует файлу, искомое стоит в названной строке, фрагмент дословный", actual="; ".join(x for _, x in bad[:4]))

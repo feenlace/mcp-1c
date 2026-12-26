@@ -51,6 +51,12 @@ def alone(word: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w.])(?:{'|'.join(map(re.escape, (word, *SAME_WORD.get(word.lower(), ()))))})(?![\w.])", re.I)
 
 
+def whole(query: str, both: bool = True) -> re.Pattern[str]:
+    """Слово запроса целиком в любом из написаний, а без both только в своём: лишь по нему smart мог выбрать модуль и строку. Часть другого слова не в счёт."""
+    words = [x for w in re.findall(r"\w+", query.lower()) for x in (w, *(SAME_WORD.get(w, ()) if both else ()))]
+    return re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, words))})(?!\w)" if words else re.escape(query), re.I)
+
+
 def modules(lab: Lab) -> None:
     """Каждый модуль находится всеми режимами и отбирается по виду, типу модуля и пути."""
     files = {p: t for p, t in m.dump_files().items() if p.endswith(".bsl")}
@@ -119,14 +125,16 @@ def astray(got: list[tuple[str, int]], want: list[tuple[str, int]]) -> list[str]
 
 COMBINED = [  # отборы вместе со страницами и во всех режимах. Ответы сверяет sweep.py
     {"mode": "exact", "query": "Процедура", "category": "Документ", "limit": 2, "offset": 1}, {"mode": "exact", "query": "Процедура", "module": "МодульФормы", "category": "Документ"},
-    {"mode": "regex", "query": "^\\s*Функция", "category": "ОбщийМодуль", "limit": 1}, {"mode": "regex", "query": "Процедура", "path": "Documents/", "module": "ObjectModule", "offset": 1},
+    {"mode": "regex", "query": "^\\s*Функция", "category": "ОбщийМодуль", "limit": 1}, {"mode": "regex", "query": "Отказ", "path": "Documents/", "module": "ObjectModule", "offset": 1},
     {"mode": "smart", "query": "Процедура", "category": "Документ"}, {"mode": "smart", "query": "Процедура", "module": "МодульМенеджера"}, {"mode": "smart", "query": "Процедура", "limit": 2},
+    {"mode": "smart", "query": "ОкруглитьСумму СообщитьМаркерФормы"},
     {"mode": "all_of", "terms": ["ПризнакОдин", "ПризнакДва"], "category": "ОбщийМодуль"}, {"mode": "all_of", "terms": ["ПризнакОдин", "ПризнакДва"], "category": "Документ"}]
 ROOTED = [("analyze_subsystems", {"action": "orphans"}), ("metadata_summary", {"kind": "configuration"}), ("get_form_structure", {"object_type": "Document", "object_name": "ЗаказПокупателя", "form_name": "ФормаДокумента"})]
 
 
 def combined(lab: Lab) -> None:
-    answers = [lab.call("dump", "search_code", x) for x in COMBINED if all(lab.has("search_code", p) for p in x)] + [lab.call("ext", "search_code", {"mode": x, "query": "Возврат", "namespace": "ext"}) for x in ("smart", "regex")]
+    whole_list = [y for x in COMBINED if x["mode"] in ("exact", "regex") and (y := {k: v for k, v in x.items() if k not in ("limit", "offset")}) != x]    # по полному списку sweep.py сверяет страницы
+    answers = [lab.call("dump", "search_code", x) for x in COMBINED + whole_list if all(lab.has("search_code", p) for p in x)] + [lab.call("ext", "search_code", {"mode": x, "query": "Возврат", "namespace": "ext"}) for x in ("smart", "regex")]
     bad = [a for a in answers if not a.ok]
     lab.add("search_code.combined", "Отборы работают вместе, со страницами и во всех режимах", not bad, tool="search_code", param="category", area="index", cause="module-filter", call=bad[0] if bad else answers[0], expected="ответ, а не отказ", table=T)
     for tool, args in ROOTED:    # расширение в подпапке extensions: постоянный стенд, его ответы целиком сверяет sweep.py
@@ -260,9 +268,9 @@ def ready(sv: Server, seconds: float = 20) -> bool:
 
 
 def found(r: dict[str, Any]) -> int:
-    """Сколько строк нашёл поиск; -1, если не ответил. Удачный ответ, в котором ничего нет, исправным поиском не считается."""
+    """Сколько строк нашёл поиск; -1, если не ответил или показал не столько разных строк, сколько сосчитал. Удачный ответ, в котором ничего нет, исправным поиском не считается."""
     n = re.search(r"с совпадениями: (\d+)", r["text"]) if r["kind"] == "ok" else None
-    return int(n[1]) if n else -1
+    return int(n[1]) if n and len(set(re.findall(r"^### `([^`]*)` \(строка (\d+)", r["text"], re.M))) == min(int(n[1]), 50) else -1    # пути файла у находок 1.25.1 ещё нет
 
 
 def snapshot(sv: Server) -> str:
@@ -330,7 +338,7 @@ def damaged_cache(lab: Lab, binary: Path, args: Any, ws: Path, root: Path) -> No
             what = f"{name} обрезан до {size if isinstance(size, int) else f'{size:.0%}'}"
             if not sv.alive or r["kind"] == "dead":
                 crashed = crashed or f"{what}: сервер завершился, код {sv.proc.poll()}\n" + (cache / "stderr.txt").read_text(encoding="utf-8", errors="replace")[:500]
-            elif found(a) != want if a["kind"] == "ok" else "--reindex" not in a["text"]:
+            elif want < 0 or found(a) != want if a["kind"] == "ok" else "--reindex" not in a["text"]:
                 silent = silent or f"{what}, целый кэш даёт строк: {want}\n{a['text'][:500]}"
         shutil.rmtree(cache, ignore_errors=True)
     lab.add("cache.crash", "Обрезанный root.bolt не роняет сервер", not crashed, crash=bool(crashed), tool="search_code", area="index", sev="crit", cause="cache-crash", call={"tool": "metadata_summary", "args": {"kind": "configuration"}},
@@ -397,7 +405,8 @@ def layouts(lab: Lab, binary: Path, args: Any, ws: Path) -> None:
                 lab.add(f"layout.{key}.extension", f"{title}: модуль расширения найден под именем расширения", "ext.Доработки." in r["text"], tool="search_code", param="namespace", area="index", cause="layout-extension", call=say("search_code", {"query": "МаркерРасширения", "mode": "exact", "namespace": "ext"}),
                         expected="модуль ext.Доработки.…", actual=r["text"][:500], table=T)
                 r = sv.call("search_code", {"query": "ОкруглитьСумму(Значение)", "mode": "exact", "category": "ОбщийМодуль"})
-                lab.add(f"layout.{key}.both", f"{title}: одноимённые модули конфигурации и расширения не слились", len(files_of(r["text"])) == 2, tool="search_code", area="index", cause="layout-extension", call=say("search_code", {"query": "ОкруглитьСумму(Значение)", "mode": "exact"}),
+                two = sorted(p for p, t in files.items() if p.endswith("CommonModules/ОбщегоНазначения/Ext/Module.bsl"))
+                lab.add(f"layout.{key}.both", f"{title}: одноимённые модули конфигурации и расширения не слились", len(two) == 2 and sorted(files_of(r["text"])) == two, tool="search_code", area="index", cause="layout-extension", call=say("search_code", {"query": "ОкруглитьСумму(Значение)", "mode": "exact"}),
                         expected="два файла: в конфигурации и в расширении", actual=r["text"][:700], table=T)
             for tool, a in ROOTED[:0 if key == "ext" else 2 if key == "side" else 3]:    # ext сверяет combined, а форму у side - проверка ниже
                 r = sv.call(tool, a)
