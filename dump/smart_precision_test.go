@@ -226,3 +226,52 @@ func TestSmartParallelWindowsMatchSerial(t *testing.T) {
 		}
 	}
 }
+
+func TestSmartCountOnlyKeepsFilteredSupplementAndCurrentOwner(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "Расширения/Precision/Documents/Direct/Ext/ObjectModule.bsl", "Договор = Скидка;\n")
+	mkBSLFile(t, dir, "Расширения/Precision/Documents/Repeated/Ext/ObjectModule.bsl", "Количество = Договорами + Скидками;\n")
+	mkBSLFile(t, dir, "Documents/Outside/Ext/ObjectModule.bsl", "Количество = Договорами + Скидками;\n")
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+
+	const liveID = "ext.Precision.Документ.Repeated.МодульОбъекта"
+	if err := idx.IndexDocWithMeta(liveID, "Итого = Договорами + Скидками;\n", "Документ", "МодульОбъекта"); err != nil {
+		t.Fatal(err)
+	}
+	for namespace, want := range map[string]int{"ext": 2, "": 3} {
+		query := SearchParams{Query: "Договор Скидка", Namespace: namespace, Category: "Документ", Limit: 10}
+		ranked, wide, selection, err := idx.SearchWithSelection(query)
+		if err != nil || wide.Total != want || len(ranked) != want || selection.SupplementalMatches() != want-1 {
+			t.Fatalf("namespace %q wide: total=%d matches=%v extra=%d err=%v", namespace, wide.Total, ranked, selection.SupplementalMatches(), err)
+		}
+		var currentOwners int
+		for _, match := range ranked {
+			if match.Module == liveID && strings.Contains(match.Context, "Итого") {
+				currentOwners++
+			}
+		}
+		if currentOwners != 1 {
+			t.Fatalf("namespace %q: want one current overlay owner, got %v", namespace, ranked)
+		}
+		query.Limit = 1
+		shown, narrow, selection, err := idx.SearchWithSelection(query)
+		if err != nil || narrow.Total != want || selection.SupplementalMatches() != 0 ||
+			!slices.Equal(shown, ranked[:1]) {
+			t.Fatalf("namespace %q count only: total=%d matches=%v extra=%d err=%v", namespace, narrow.Total, shown, selection.SupplementalMatches(), err)
+		}
+	}
+
+	const directID = "ext.Precision.Документ.Direct.МодульОбъекта"
+	if err := idx.IndexDocWithMeta(directID, "Скидка = 1;\n", "Документ", "МодульОбъекта"); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.IndexDocWithMeta("Документ.OutsideWitness.МодульОбъекта", "Договор = 1;\n", "Документ", "МодульОбъекта"); err != nil {
+		t.Fatal(err)
+	}
+	query := SearchParams{Query: "Договор Скидка", Namespace: "ext", Category: "Документ", Limit: 1}
+	shown, stats, selection, err := idx.SearchWithSelection(query)
+	if err != nil || len(shown) != 1 || shown[0].Module != directID ||
+		stats.Total != 1 || selection.SupplementalMatches() != 0 {
+		t.Fatalf("out-of-scope or replaced witness changed the count: %+v, %v, %v", stats, shown, err)
+	}
+}
