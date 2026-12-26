@@ -32,14 +32,18 @@ func (n *attachmentNotice) recordCheck(checkedAt time.Time) {
 
 // SearchSelection carries the search's attachment through response formatting.
 type SearchSelection struct {
-	notice       *attachmentNotice
-	checkedAt    *time.Time // immutable snapshot of the selected attachment
-	empty        bool
-	unsigned     bool
-	noExtensions bool // the path index is built and holds no extension module
+	notice              *attachmentNotice
+	checkedAt           *time.Time // immutable snapshot of the selected attachment
+	empty               bool
+	unsigned            bool
+	noExtensions        bool // the path index is built and holds no extension module
+	supplementalMatches int
 }
 
 func (s SearchSelection) Empty() bool { return s.empty }
+
+// SupplementalMatches counts the additional results at the end of the smart window.
+func (s SearchSelection) SupplementalMatches() int { return s.supplementalMatches }
 
 // NoExtensions reports that the searched index holds no extension module, so a
 // namespace filter selects nothing whatever the other filters are.

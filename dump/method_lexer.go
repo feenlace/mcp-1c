@@ -107,7 +107,11 @@ func methodKind(word string) (int, bool) {
 
 // scanMethods emits only independently closed declarations. A malformed
 // boundary beyond the last reliable declaration ends the scan conservatively.
-func scanMethods(ctx context.Context, content string, terms MethodTerms, emit func(MethodMatch)) (malformed bool) {
+func scanMethods(ctx context.Context, content string, terms MethodTerms, emit func(MethodMatch)) bool {
+	return scanMethodLines(ctx, content, terms, nil, emit)
+}
+
+func scanMethodLines(ctx context.Context, content string, terms MethodTerms, codeEnd func(line, end int), emit func(MethodMatch)) (malformed bool) {
 	content = stripBOM(content)
 	phase := methodOutside
 	var m MethodMatch
@@ -179,6 +183,9 @@ func scanMethods(ctx context.Context, content string, terms MethodTerms, emit fu
 		tokens, end, ok = methodTokens(line, &inString, tokens)
 		if !ok {
 			return true
+		}
+		if codeEnd != nil {
+			codeEnd(lineNo, end)
 		}
 		bodyStart := 0
 		for i, tok := range tokens {

@@ -16,7 +16,7 @@ import (
 // description says about the smart mode against what the published tool does.
 //
 // None of those clauses is decided where it is written. The tokenizer, the lower
-// casing, the synonym filter, the absence of a stemmer and the OR between the
+// casing, the synonym filter, word form matching and the OR between the
 // words of a query live in dump (analyzer.go and Index.searchSmart), and the
 // choice of mode lives in NewSearchCodeHandler, so a change in either could make
 // the published sentence false without touching a line of it. The test therefore
@@ -28,9 +28,6 @@ import (
 // smart a hit of its own for that query, and a smart that fell back to a substring
 // scan whenever it found nothing would then never be exercised.
 func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
-	// otherForm has the length of splitWord and a different last letter, so a
-	// stemmer that drops one final letter maps both to one term. truncated is the
-	// start of splitWord, which a prefix match would accept.
 	const (
 		chainWord  = "Номенклатура"
 		chain      = "Справочники.Номенклатура.НайтиПоКоду"
@@ -45,7 +42,8 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 	for _, quoted := range []string{
 		"хотя бы одно слово запроса или его BSL-синоним",
 		"Регистр не важен",
-		"словоформа должна совпасть",
+		"может находить другие формы русских слов",
+		"Для поиска по части слова выбери exact",
 		"смысл фразы он не ищет",
 		"Точка между двумя буквами русского или латинского алфавита слово не делит",
 		"модуль, где " + chainWord + " стоит только внутри имён вроде " + chain,
@@ -168,13 +166,19 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 		t.Errorf("smart misses the upper-case query %q, so «Регистр не важен» is false. Found: %v",
 			strings.ToUpper(splitWord), got)
 	}
-	if got := smart(otherForm); len(got) != 0 {
-		t.Errorf("smart finds %v through %q, so «словоформа должна совпасть» is false",
-			got, otherForm)
+	for _, args := range []map[string]any{
+		{"query": otherForm, "mode": "smart"},
+		{"query": otherForm},
+	} {
+		if got := call(args); !slices.Equal(got, []string{"Подчерк", "Цифра"}) {
+			t.Errorf("%v: want both modules containing %q, got %v", args, splitWord, got)
+		}
+	}
+	if got := call(map[string]any{"query": otherForm, "mode": "exact"}); len(got) != 0 {
+		t.Errorf("exact matched %q through a different word form: %v", otherForm, got)
 	}
 	if got := smart(truncated); len(got) != 0 {
-		t.Errorf("smart finds %v through the truncated %q, so «словоформа должна совпасть» is false",
-			got, truncated)
+		t.Errorf("smart matched the truncated %q as a complete word: %v", truncated, got)
 	}
 	if got := smart(splitWord + " Отсутствующее"); !slices.Contains(got, "Цифра") {
 		t.Errorf("smart misses a module that holds one of two query words, so «хотя бы одно "+

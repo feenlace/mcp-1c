@@ -340,7 +340,11 @@ const (
 	// their full relative paths.
 	// v11: standalone forms and colliding BSL paths have distinct DocIDs.
 	// v12: cache admission binds document IDs to effective extension ownership.
-	dumpIndexSchemaVersion = 12
+	// v13: supplementary code-search terms are indexed separately from content.
+	dumpIndexSchemaVersion = 13
+
+	// IndexSchemaVersion is the stamp used by readers and writers of this index.
+	IndexSchemaVersion = dumpIndexSchemaVersion
 
 	// zapSegmentVersion is the scorch zap segment format version used by every
 	// build path (buildShardOffline / buildIndexBuilder forceSegmentVersion) and

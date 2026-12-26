@@ -160,6 +160,24 @@ type smartQuery struct {
 	whole spelled // the query as a whole, see spaced
 }
 
+func (q smartQuery) hasCodePunctuation() bool {
+	return slices.ContainsFunc(q.parts, func(p queryPart) bool {
+		return strings.ContainsAny(p.text, "()[]{}=&;#")
+	})
+}
+
+// explicitEmptyCall is the literal empty argument list of one complete name.
+func (q smartQuery) explicitEmptyCall() []string {
+	if len(q.parts) != 1 {
+		return nil
+	}
+	p := q.parts[0]
+	if len(p.words) != 1 || p.words[0].Start != 0 || p.text[p.words[0].End:] != "()" {
+		return nil
+	}
+	return p.all[0]
+}
+
 // newSmartQuery splits a query. With equal set, a synonym counts as the word itself, the
 // way searchSmart ranks a query it has expanded. A part that repeats another one adds
 // nothing.

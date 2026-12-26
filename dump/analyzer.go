@@ -328,6 +328,19 @@ func buildBSLMapping() *mapping.IndexMappingImpl {
 	contentField.IncludeInAll = false
 	contentField.IncludeTermVectors = false
 
+	// The application emits only the supplementary terms, already normalized.
+	smartField := mapping.NewTextFieldMapping()
+	if err := im.AddCustomAnalyzer(smartTermsField, map[string]any{
+		"type": "custom", "tokenizer": "unicode",
+	}); err != nil {
+		panic("failed to register supplementary smart analyzer: " + err.Error())
+	}
+	smartField.Analyzer = smartTermsField
+	smartField.Store = false
+	smartField.DocValues = false
+	smartField.IncludeInAll = false
+	smartField.IncludeTermVectors = false
+
 	// Document mapping for BSL modules.
 	docMapping := mapping.NewDocumentMapping()
 	docMapping.AddFieldMappingsAt("name", nameField)
@@ -335,6 +348,7 @@ func buildBSLMapping() *mapping.IndexMappingImpl {
 	docMapping.AddFieldMappingsAt("category", categoryField)
 	docMapping.AddFieldMappingsAt("module", moduleField)
 	docMapping.AddFieldMappingsAt("content", contentField)
+	docMapping.AddFieldMappingsAt(smartTermsField, smartField)
 
 	im.AddDocumentMapping("module", docMapping)
 	im.DefaultMapping.Enabled = false

@@ -1311,12 +1311,13 @@ const (
 // («Фильтр по типу метаданных») and that cannot express "common modules that live
 // in extensions" at all.
 type bslDocument struct {
-	Name      string  `json:"name"`
-	Namespace string  `json:"namespace"`
-	Category  string  `json:"category"`
-	Module    string  `json:"module"`
-	Content   string  `json:"content"`
-	Overlay   *string `json:"live_overlay"` // set only when indexing into memory
+	Name       string  `json:"name"`
+	Namespace  string  `json:"namespace"`
+	Category   string  `json:"category"`
+	Module     string  `json:"module"`
+	Content    string  `json:"content"`
+	SmartTerms string  `json:"smart_terms"`
+	Overlay    *string `json:"live_overlay"` // set only when indexing into memory
 }
 
 func (bslDocument) Type() string { return "module" }
@@ -1345,11 +1346,12 @@ func (bslDocument) Type() string { return "module" }
 // no moduleNameParts to pass.
 func bslDocumentFor(parts moduleNameParts, content string) bslDocument {
 	return bslDocument{
-		Name:      parts.name,
-		Namespace: parts.namespace,
-		Category:  parts.category,
-		Module:    parts.module,
-		Content:   content,
+		Name:       parts.name,
+		Namespace:  parts.namespace,
+		Category:   parts.category,
+		Module:     parts.module,
+		Content:    content,
+		SmartTerms: smartIndexedTerms(content),
 	}
 }
 
@@ -3200,11 +3202,12 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 	category, module = NFC(category), NFC(module)
 	namespace, _, _, _ := splitModuleKey(id)
 	doc := bslDocument{
-		Name:      id,
-		Namespace: namespace,
-		Category:  category,
-		Module:    module,
-		Content:   content,
+		Name:       id,
+		Namespace:  namespace,
+		Category:   category,
+		Module:     module,
+		Content:    content,
+		SmartTerms: smartIndexedTerms(content),
 	}
 
 	// Publish the live Bleve document and its filter metadata together.
@@ -3551,7 +3554,7 @@ func keywordFilter(field, filter string, stored []string) query.Query {
 // out by ID, and the query becomes a BooleanQuery. A must-not clause adds
 // nothing to the score, so the ranking stays the content's.
 func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query {
-	if params.Namespace == "" && params.Category == "" && params.Module == "" {
+	if params.Namespace == "" && params.Category == "" && params.Module == "" && len(idx.overlayMeta) == 0 {
 		return mq
 	}
 	queries := []query.Query{mq}
@@ -3583,7 +3586,7 @@ func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query
 	if len(others) > 0 {
 		obsolete = append(obsolete, bleve.NewDocIDQuery(others))
 	}
-	if len(idx.overlayMeta) > 0 && (params.Category != "" || params.Module != "") {
+	if len(idx.overlayMeta) > 0 {
 		liveIDs := make([]string, 0, len(idx.overlayMeta))
 		for id := range idx.overlayMeta {
 			liveIDs = append(liveIDs, id)
@@ -3669,7 +3672,13 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	// the values always describe the generation searched: a reload that changes
 	// how a kind is stored (Documents/ to Document/) cannot leave the query
 	// asking the new shards for the old spelling and answering with a false zero.
+	smart := newSmartQuery(written, expanded)
 	scoped := 0
+	var extraWords []smartExtraWord
+	if !smart.hasCodePunctuation() {
+		extraWords = smartExtraWords(written)
+	}
+	var supplemental *bleve.SearchResult
 	result, err := func() (*bleve.SearchResult, error) {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
@@ -3677,12 +3686,23 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		req.Query = idx.filteredQuery(mq, params)
 		beforeSmartSearch()
 		result, err := idx.alias.Search(req)
-		if err == nil && (allowed != nil || result.Total == 0) {
+		if err != nil {
+			return result, err
+		}
+		supplemental, err = idx.supplementSmart(extraWords, result, mq, req, params)
+		if err != nil {
+			return nil, err
+		}
+		total := result.Total
+		if supplemental != nil {
+			total += supplemental.Total
+		}
+		if allowed != nil || total == 0 {
 			ids := distinctNames(idx.filterModulesLocked(params.Namespace, params.Category, params.Module))
 			if allowed != nil {
 				*allowed = ids
 			}
-			if result.Total == 0 {
+			if total == 0 {
 				scoped = len(ids)
 			}
 		}
@@ -3713,65 +3733,55 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
 	}
 
-	query := newSmartQuery(written, expanded)
-	var matches []Match
+	type rankedMatch struct {
+		match   Match
+		quality smartQuality
+	}
 	unreadable := 0
-	for _, hit := range result.Hits {
-		content, ok := idx.GetContent(hit.ID)
-		if !ok {
-			// The index still counts this hit but its module can no longer be
-			// read, so nothing about it can be shown. Dropping it is correct;
-			// dropping it WITHOUT a trace is what lets the count outrun the body.
-			unreadable++
-			continue
+	formatHits := func(result *bleve.SearchResult, extra bool) []Match {
+		if result == nil || len(result.Hits) == 0 {
+			return nil
 		}
-		lines := splitLines(content)
-
-		// Rank each line by how much of the query it holds and in what way. Pick the
-		// line with the highest rank; on ties, prefer the first occurrence.
-		//
-		// The same pass counts how many lines carry the query at all. That number
-		// is what turns "here is a line from this module" into "here is one of N",
-		// and it is free here: the loop already visits every line and already knows
-		// whether this one matched. Computing it anywhere else would mean reading
-		// the module a second time.
-		best := chooseLine(lines, query, expanded)
-		lineNum, linesMatched := best.line, best.matched
-
-		if lineNum == 0 {
-			// No line of the current file carries a query token or a synonym of
-			// one, so there is nothing to point at. Report the module without a
-			// line and without quoted source: claiming line 1 and pasting the head
-			// of the file would present code that does not contain the match as if
-			// it did.
-			//
-			// This is a routine outcome on an untouched dump, not only after an
-			// edit: Bleve analyses the query with the BSL analyzer while the loop
-			// above scans for the raw strings.Fields tokens, so a query carrying
-			// punctuation ("ПередЗаписью()") matches the document yet matches no
-			// line verbatim. Dropping the hit would therefore lose genuine results,
-			// which is why it is kept and reported honestly instead.
-			matches = append(matches, Match{
-				Module: hit.ID,
-				Line:   0,
-				Score:  hit.Score,
-			})
-			continue
+		selector := newSmartLineSelector(extraWords, extra)
+		ranked := make([]rankedMatch, 0, len(result.Hits))
+		for _, hit := range result.Hits {
+			content, ok := idx.GetContent(hit.ID)
+			if !ok {
+				unreadable++
+				continue
+			}
+			content = stripBOM(content)
+			lines := splitLines(content)
+			best := selector.selectLine(idx, content, lines, smart, expanded, len(result.Hits) > 1)
+			match := Match{Module: hit.ID, Line: best.line, Score: hit.Score, LinesMatched: best.matches}
+			if best.line != 0 {
+				first, length := best.first, best.length
+				if !extra {
+					first, length = locateSmart(params.Query, lines[best.line-1])
+				}
+				match.Context = extractContext(lines, best.line-1, 2, first, length)
+			}
+			ranked = append(ranked, rankedMatch{match: match, quality: best.quality})
 		}
-
-		first, length := locateSmart(params.Query, lines[lineNum-1])
-		ctx := extractContext(lines, lineNum-1, 2, first, length)
-		matches = append(matches, Match{
-			Module:       hit.ID,
-			Line:         lineNum,
-			Context:      ctx,
-			Score:        hit.Score,
-			LinesMatched: linesMatched,
-		})
+		// Bleve already orders equal-quality matches by score and document ID.
+		slices.SortStableFunc(ranked, func(a, b rankedMatch) int { return slices.Compare(b.quality[:], a.quality[:]) })
+		matches := make([]Match, len(ranked))
+		for i := range ranked {
+			matches[i] = ranked[i].match
+		}
+		return matches
+	}
+	matches := formatHits(result, false)
+	total := result.Total
+	if supplemental != nil {
+		total += supplemental.Total
+		additional := formatHits(supplemental, true)
+		selection.supplementalMatches = len(additional)
+		matches = append(matches, additional...)
 	}
 
 	return matches, SearchStats{
-		Total:         int(result.Total),
+		Total:         int(total),
 		Unreadable:    unreadable,
 		Unit:          SearchUnitModules,
 		ScopedModules: scoped,
