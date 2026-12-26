@@ -1,0 +1,23 @@
+name: Tests
+
+# Запускается вручную: тесты Go и тесты сканера на выбранной ветке.
+# При выпуске те же тесты обязательны, см. release.yml и release-scan.yml.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+          cache: true
+      - run: go test ./...
+      - name: Test the release scanner
+        run: python3 -m unittest discover tests/release_scan

@@ -1,0 +1,82 @@
+name: Release scan
+
+# Один и тот же прогон для двух случаев: выпуск вызывает его до публикации
+# (release.yml), а вручную он строит карту любой версии. Карта прикладывается
+# к прогону и тогда, когда нашлась поломка.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Проверить версию (X.Y.Z), пусто - последнюю"
+        required: false
+        type: string
+      baseline:
+        description: "Сравнить с версией (X.Y.Z), пусто - с предыдущей"
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      artifact:
+        description: "Артефакт этого же прогона с программой mcp-1c-linux-amd64"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the build
+        if: inputs.artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: build
+
+      - name: Test the scanner
+        run: python3 -m unittest discover tests/release_scan
+
+      - name: Scan
+        shell: bash
+        env:
+          ARTIFACT: ${{ inputs.artifact }}
+          RELEASE: ${{ inputs.release }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          args=(--out scan)
+          if [ -n "$ARTIFACT" ]; then
+            chmod +x build/mcp-1c-linux-amd64
+            args+=(--binary build/mcp-1c-linux-amd64 --source .)
+          elif [ -n "$RELEASE" ]; then
+            args+=(--release "$RELEASE")
+          fi
+          if [ -n "$BASELINE" ]; then
+            args+=(--baseline "$BASELINE")
+          fi
+          code=0
+          python3 tests/release_scan/scan.py "${args[@]}" 2>&1 | tee scan.log || code=$?
+          # Замечания касаются только карты и разбора исходников.
+          sed -n 's/^Замечание: /::warning::/p' scan.log
+          # Разрешает выпуск только 0. Код 3, неполное сравнение, тоже останавливает.
+          exit "$code"
+
+      - name: Show the summary
+        if: always()
+        shell: bash
+        run: |
+          [ ! -f scan.log ] || { echo '```text'; cat scan.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the map
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-map
+          path: scan
+          if-no-files-found: ignore
+          overwrite: true
