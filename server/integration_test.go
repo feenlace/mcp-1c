@@ -750,6 +750,37 @@ func TestIntegration_FindEventSubscriptions(t *testing.T) {
 	checkSuccess(true)
 }
 
+func TestIntegration_FindEventSubscriptionsExternalDescriptorRecovery(t *testing.T) {
+	root := t.TempDir()
+	mkBSL(t, root, "Configuration.xml", `<Configuration><Properties><Name>Fixture</Name></Properties><ChildObjects><Report>Watering</Report></ChildObjects></Configuration>`)
+	const descriptor = "Reports/Watering.xml"
+	mkBSL(t, root, descriptor, `<ExternalReport><Properties><Name>Watering</Name></Properties></ExternalReport>`)
+	session, cleanup := connectSession(t, NewWithOptions("test", nil, nil, Options{SourceRoot: root}), func() {})
+	defer cleanup()
+	call := func(wantError bool) string {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name:      "find_event_subscriptions",
+			Arguments: map[string]string{"object_type": "Report", "name": "Watering"},
+		})
+		if err != nil || result == nil || result.IsError != wantError || len(result.Content) != 1 {
+			t.Fatalf("expected IsError=%v, got %+v, %v", wantError, result, err)
+		}
+		return result.Content[0].(*mcp.TextContent).Text
+	}
+	refusal := call(true)
+	if !strings.Contains(refusal, "В XML указан вид ExternalReport, запрошен Report.") ||
+		!strings.Contains(refusal, "Проверьте, что XML-файл соответствует выбранному объекту конфигурации.") ||
+		strings.Contains(refusal, "Сводка") || strings.Contains(refusal, "В name укажите") {
+		t.Fatalf("expected a shared reason identifying the mismatched XML, got %q", refusal)
+	}
+	mkBSL(t, root, descriptor, `<Report><Properties><Name>Watering</Name></Properties></Report>`)
+	recovered := call(false)
+	if !strings.Contains(recovered, `"complete": true`) || !strings.Contains(recovered, `"count": 0`) || !strings.Contains(recovered, descriptor) {
+		t.Fatalf("expected a complete result after replacing the descriptor, got %q", recovered)
+	}
+}
+
 func TestIntegration_MetadataTree(t *testing.T) {
 	session, cleanup := setupIntegration(t)
 	defer cleanup()

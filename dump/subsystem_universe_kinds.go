@@ -116,12 +116,10 @@ var universeServiceKinds = []universeKind{
 //     состав подсистемы). It is pure localization with 0 occurrences across all indexed
 //     real vendor configs; enumerating it would emit a false orphan for EVERY language.
 //
-// DOCUMENTED UNCERTAIN OMISSION (left OUT, and deliberately NOT added to serviceKindEnToRu
-// so it is neither enumerated nor mapped): IntegrationService
-// (8.3.21+). It has n=0 in the indexed public configs and BSL collection
-// and .ПолноеИмя() prefix are all unvalidated, so it stays out pending real-config
-// confirmation. If a future serviceKindEnToRu ever gains it, the classification invariant
-// forces an explicit include/exclude decision rather than a silent gap.
+// IntegrationService is omitted from the orphans universe and serviceKindEnToRu.
+// canonicalizeContentPath translates its prefix separately for subsystem content.
+// The BSL collection and live .ПолноеИмя() prefix remain unverified. Adding the
+// kind to serviceKindEnToRu requires an explicit universe classification.
 var nonUniverseServiceKinds = map[string]string{
 	"Subsystem": "the container itself, not a member object",
 	"Language":  "документально не входит в состав подсистемы (pure localization; 0 occurrences in real configs; enumerating it would emit a false orphan per language)",

@@ -1120,7 +1120,7 @@ func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, pr
 				externalKind := "External" + kind
 				external, externalErr := summaryObject(doc, externalKind)
 				if externalErr == nil && SameName(external.child("Properties").value("Name"), name) {
-					return nil, MetadataSource{}, fmt.Errorf("В XML указан вид %s, запрошен %s. Сводка не читает внешние объекты. В name укажите техническое имя объекта конфигурации запрошенного вида.", externalKind, kind)
+					return nil, MetadataSource{}, fmt.Errorf("В XML указан вид %s, запрошен %s. Чтение внешних объектов не поддерживается. Проверьте, что XML-файл соответствует выбранному объекту конфигурации.", externalKind, kind)
 				}
 			}
 			return nil, MetadataSource{}, err
