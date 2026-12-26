@@ -190,3 +190,34 @@ func TestSearchCodePage113SmartLimitAndRetirement(t *testing.T) {
 		t.Fatal("retired generation recommends continuation")
 	}
 }
+
+func TestExecuteSearchCodePreservesSelectionAndReportsIncomplete(t *testing.T) {
+	dir := t.TempDir()
+	const kept = "Documents/Alpha/Ext/ManagerModule.bsl"
+	const lost = "Documents/Zulu/Ext/ManagerModule.bsl"
+	mkBSL(t, dir, kept, "Needle\nNeedle")
+	mkBSL(t, dir, lost, "Needle")
+	idx := openSearchIndex(t, dir)
+	if err := os.Remove(filepath.Join(dir, lost)); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ExecuteSearchCode(t.Context(), idx, json.RawMessage(`{"query":"Needle","mode":"exact","offset":1.0}`), SearchCodeOptions{
+		DisplayQuery: func(string) string { return "Probe label" },
+		DisplayMatch: func(string) MatchDisplay { return MatchDisplay{Prefix: "[Probe] ", DisplayName: "Visible module"} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Incomplete || result.Stats.Unscanned != 1 || result.Stats.Unreadable != 0 ||
+		result.Stats.Total != 2 || result.Shown != 1 || result.Mode != dump.SearchModeExact {
+		t.Fatalf("unexpected selected result: %+v", result)
+	}
+	for _, want := range []string{"Probe label", "Visible module", "[Probe]", "(строка 2)", kept} {
+		if !strings.Contains(result.Text, want) {
+			t.Errorf("missing %q in result", want)
+		}
+	}
+	if strings.Contains(result.Text, lost) || strings.Contains(result.Text, "(строка 1)") {
+		t.Fatal("presentation changed the selected page")
+	}
+}

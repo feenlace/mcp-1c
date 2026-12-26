@@ -2,7 +2,6 @@ package dump
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -30,7 +29,7 @@ func scheduleRootMatches(doc *summaryXML) bool {
 	return doc.name == "JobSchedule" && doc.space == scheduleNamespace
 }
 
-func readSummarySchedule(ctx context.Context, root *os.Root, descriptor MetadataSource, cached *summarySidecarSource, result *MetadataSummary) error {
+func readSummarySchedule(ctx context.Context, root dumpReadRoot, descriptor MetadataSource, cached *summarySidecarSource, result *MetadataSummary) error {
 	finish := func(status, detail string) error {
 		if err := ctx.Err(); err != nil {
 			return err

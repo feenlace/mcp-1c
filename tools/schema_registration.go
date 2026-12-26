@@ -18,8 +18,12 @@ import (
 )
 
 const schemaRegistrationFormat = "mcp-1c-schema-registration-v1"
-const schemaMaxBytes = 4 << 20
-const schemaManifestMaxBytes = 1 << 20
+
+// SchemaRegistrationMaxXSDBytes bounds the read of a supplied XSD.
+const SchemaRegistrationMaxXSDBytes = 4 << 20
+
+// SchemaRegistrationMaxManifestBytes bounds the manifest read and rewrite.
+const SchemaRegistrationMaxManifestBytes = 1 << 20
 
 type SchemaRegistrationRequest struct {
 	XSDPath        string `json:"xsd_path"`
@@ -111,36 +115,21 @@ func recognizeXSD(ctx context.Context, data []byte) error {
 // URLs are opaque declarations: no network, imports or schema validation are performed.
 func RegisterSchema(ctx context.Context, projectRoot string, input SchemaRegistrationRequest) (SchemaRegistrationResult, error) {
 	var result SchemaRegistrationResult
-	if !localPath(input.XSDPath) {
-		return result, localPathError("xsd_path", input.XSDPath)
-	}
-	if !localPath(input.ManifestPath) {
-		return result, localPathError("manifest_path", input.ManifestPath)
-	}
-	if input.XSDPath == input.ManifestPath {
-		return result, errors.New("xsd_path and manifest_path must be distinct")
-	}
-	if strings.TrimSpace(input.Version) == "" || !schemaText(input.Version, 256) || !schemaText(input.SourceURL, 2048) {
-		return result, errors.New("supply a nonempty schema version and bounded provenance text")
-	}
-	if input.ExpectedSHA256 != "" && !schemaHash(input.ExpectedSHA256) {
-		return result, errors.New("expected_sha256 must be a SHA-256 hex digest")
+	if err := ValidateSchemaRegistrationRequest(input); err != nil {
+		return result, err
 	}
 	root, err := openLocalRoot(projectRoot)
 	if err != nil {
 		return result, err
 	}
 	defer root.Close()
-	data, err := localRead(ctx, root, input.XSDPath, schemaMaxBytes)
+	data, err := localRead(ctx, root, input.XSDPath, SchemaRegistrationMaxXSDBytes)
 	if err != nil {
 		return result, err
 	}
-	if err := recognizeXSD(ctx, data); err != nil {
+	entry, err := PrepareSchemaRegistration(ctx, input, data)
+	if err != nil {
 		return result, err
-	}
-	hash := localHash(data)
-	if input.ExpectedSHA256 != "" && !strings.EqualFold(input.ExpectedSHA256, hash) {
-		return result, errors.New("XSD hash mismatch; reread the selected file before registering")
 	}
 	st, err := localStat(root, input.ManifestPath, true)
 	if err != nil {
@@ -162,7 +151,6 @@ func RegisterSchema(ctx context.Context, projectRoot string, input SchemaRegistr
 			root.Remove(lockPath)
 		}
 	}()
-	manifest := schemaManifest{Format: schemaRegistrationFormat, Schemas: []SchemaRegistration{}}
 	var original []byte
 	// Reread after acquiring the lock, so concurrent calls cannot overwrite a completed registration.
 	st, err = localStat(root, input.ManifestPath, true)
@@ -170,51 +158,18 @@ func RegisterSchema(ctx context.Context, projectRoot string, input SchemaRegistr
 		return result, err
 	}
 	if st != nil {
-		original, err = localRead(ctx, root, input.ManifestPath, schemaManifestMaxBytes)
+		original, err = localRead(ctx, root, input.ManifestPath, SchemaRegistrationMaxManifestBytes)
 		if err != nil {
 			return result, err
 		}
-		if err := localDecode(original, &manifest); err != nil || manifest.Format != schemaRegistrationFormat || manifest.Schemas == nil || len(manifest.Schemas) > 512 {
-			return result, errors.New("existing schema manifest is malformed or unsupported; preserve it and select a new manifest path")
-		}
 	}
-	seen := map[string]bool{}
-	index := -1
-	for i, entry := range manifest.Schemas {
-		if !localPath(entry.XSDPath) || seen[entry.XSDPath] || strings.TrimSpace(entry.Version) == "" || !schemaText(entry.Version, 256) || !schemaText(entry.SourceURL, 2048) || !schemaHash(entry.SHA256) || entry.Size < 0 || entry.Size > schemaMaxBytes {
-			return result, errors.New("existing schema manifest has invalid or conflicting records; preserve it and resolve the conflict")
-		}
-		seen[entry.XSDPath] = true
-		if entry.XSDPath == input.XSDPath {
-			index = i
-		}
-	}
-	entry := SchemaRegistration{XSDPath: input.XSDPath, Version: input.Version, SourceURL: input.SourceURL, SHA256: hash, Size: int64(len(data))}
-	result = SchemaRegistrationResult{Schema: entry, ManifestPath: input.ManifestPath, Status: "registered"}
-	if index >= 0 {
-		if manifest.Schemas[index] == entry {
-			result.Status = "unchanged"
-			result.ManifestSHA256 = localHash(original)
-			return result, nil
-		}
-		manifest.Schemas[index] = entry
-		result.Status = "updated"
-	} else {
-		if len(manifest.Schemas) >= 512 {
-			return result, errors.New("schema manifest record limit reached")
-		}
-		manifest.Schemas = append(manifest.Schemas, entry)
-	}
-	sort.Slice(manifest.Schemas, func(i, j int) bool { return manifest.Schemas[i].XSDPath < manifest.Schemas[j].XSDPath })
-	updated, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
+	result, updated, err := PrepareSchemaManifest(input, entry, original, st != nil)
+	if err != nil || result.Status == "unchanged" {
 		return result, err
 	}
-	updated = append(updated, '\n')
-	if len(updated) > schemaManifestMaxBytes {
-		return result, errors.New("schema manifest size limit reached")
-	}
-	currentXSD, err := localRead(ctx, root, input.XSDPath, schemaMaxBytes)
+	publishedHash := result.ManifestSHA256
+	result.ManifestSHA256 = ""
+	currentXSD, err := localRead(ctx, root, input.XSDPath, SchemaRegistrationMaxXSDBytes)
 	if err != nil || !bytes.Equal(currentXSD, data) {
 		return result, errors.New("XSD changed before registration; retry with its current hash")
 	}
@@ -231,8 +186,90 @@ func RegisterSchema(ctx context.Context, projectRoot string, input SchemaRegistr
 			return result, err
 		}
 	}
-	result.ManifestSHA256 = localHash(updated)
+	result.ManifestSHA256 = publishedHash
 	return result, nil
+}
+
+// ValidateSchemaRegistrationRequest checks typed fields before files are read.
+func ValidateSchemaRegistrationRequest(input SchemaRegistrationRequest) error {
+	if !localPath(input.XSDPath) {
+		return localPathError("xsd_path", input.XSDPath)
+	}
+	if !localPath(input.ManifestPath) {
+		return localPathError("manifest_path", input.ManifestPath)
+	}
+	if input.XSDPath == input.ManifestPath {
+		return errors.New("xsd_path and manifest_path must be distinct")
+	}
+	if strings.TrimSpace(input.Version) == "" || !schemaText(input.Version, 256) || !schemaText(input.SourceURL, 2048) {
+		return errors.New("supply a nonempty schema version and bounded provenance text")
+	}
+	if input.ExpectedSHA256 != "" && !schemaHash(input.ExpectedSHA256) {
+		return errors.New("expected_sha256 must be a SHA-256 hex digest")
+	}
+	return nil
+}
+
+// PrepareSchemaRegistration checks the format and the supplied digest, then
+// records the provenance from the original bytes. It does not read other files.
+func PrepareSchemaRegistration(ctx context.Context, input SchemaRegistrationRequest, data []byte) (SchemaRegistration, error) {
+	if err := recognizeXSD(ctx, data); err != nil {
+		return SchemaRegistration{}, err
+	}
+	hash := localHash(data)
+	if input.ExpectedSHA256 != "" && !strings.EqualFold(input.ExpectedSHA256, hash) {
+		return SchemaRegistration{}, errors.New("XSD hash mismatch; reread the selected file before registering")
+	}
+	return SchemaRegistration{XSDPath: input.XSDPath, Version: input.Version, SourceURL: input.SourceURL, SHA256: hash, Size: int64(len(data))}, nil
+}
+
+// PrepareSchemaManifest computes the response and next manifest from the
+// caller's locked view. For unchanged data the next manifest is nil. A new
+// hash describes the prepared bytes until the caller has committed them.
+func PrepareSchemaManifest(input SchemaRegistrationRequest, entryToRegister SchemaRegistration, original []byte, exists bool) (SchemaRegistrationResult, []byte, error) {
+	manifest := schemaManifest{Format: schemaRegistrationFormat, Schemas: []SchemaRegistration{}}
+	if exists {
+		if err := localDecode(original, &manifest); err != nil || manifest.Format != schemaRegistrationFormat || manifest.Schemas == nil || len(manifest.Schemas) > 512 {
+			return SchemaRegistrationResult{}, nil, errors.New("existing schema manifest is malformed or unsupported; preserve it and select a new manifest path")
+		}
+	}
+	seen := map[string]bool{}
+	index := -1
+	for i, entry := range manifest.Schemas {
+		if !localPath(entry.XSDPath) || seen[entry.XSDPath] || strings.TrimSpace(entry.Version) == "" || !schemaText(entry.Version, 256) || !schemaText(entry.SourceURL, 2048) || !schemaHash(entry.SHA256) || entry.Size < 0 || entry.Size > SchemaRegistrationMaxXSDBytes {
+			return SchemaRegistrationResult{}, nil, errors.New("existing schema manifest has invalid or conflicting records; preserve it and resolve the conflict")
+		}
+		seen[entry.XSDPath] = true
+		if entry.XSDPath == entryToRegister.XSDPath {
+			index = i
+		}
+	}
+	result := SchemaRegistrationResult{Schema: entryToRegister, ManifestPath: input.ManifestPath, Status: "registered"}
+	if index >= 0 {
+		if manifest.Schemas[index] == entryToRegister {
+			result.Status = "unchanged"
+			result.ManifestSHA256 = localHash(original)
+			return result, nil, nil
+		}
+		manifest.Schemas[index] = entryToRegister
+		result.Status = "updated"
+	} else {
+		if len(manifest.Schemas) >= 512 {
+			return result, nil, errors.New("schema manifest record limit reached")
+		}
+		manifest.Schemas = append(manifest.Schemas, entryToRegister)
+	}
+	sort.Slice(manifest.Schemas, func(i, j int) bool { return manifest.Schemas[i].XSDPath < manifest.Schemas[j].XSDPath })
+	updated, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return result, nil, err
+	}
+	updated = append(updated, '\n')
+	if len(updated) > SchemaRegistrationMaxManifestBytes {
+		return result, nil, errors.New("schema manifest size limit reached")
+	}
+	result.ManifestSHA256 = localHash(updated)
+	return result, updated, nil
 }
 
 func replaceSchemaManifest(ctx context.Context, root *os.Root, path string, original, updated []byte, mode os.FileMode) (string, error) {
@@ -244,7 +281,7 @@ func replaceSchemaManifest(ctx context.Context, root *os.Root, path string, orig
 	if err := root.Chmod(stage, mode); err != nil {
 		return "", errors.New("cannot preserve manifest permissions")
 	}
-	current, err := localRead(ctx, root, path, schemaManifestMaxBytes)
+	current, err := localRead(ctx, root, path, SchemaRegistrationMaxManifestBytes)
 	if err != nil || !bytes.Equal(current, original) {
 		return "", errors.New("manifest changed before commit; no update applied")
 	}
@@ -256,7 +293,7 @@ func replaceSchemaManifest(ctx context.Context, root *os.Root, path string, orig
 	if err := root.Rename(path, backup); err != nil {
 		return "", errors.New("cannot preserve original manifest; no update applied")
 	}
-	moved, readErr := localRead(context.WithoutCancel(ctx), root, backup, schemaManifestMaxBytes)
+	moved, readErr := localRead(context.WithoutCancel(ctx), root, backup, SchemaRegistrationMaxManifestBytes)
 	if readErr != nil || !bytes.Equal(moved, original) || ctx.Err() != nil {
 		if root.Link(backup, path) == nil {
 			root.Remove(backup)
@@ -279,10 +316,9 @@ func SchemaRegistrationTool() *mcp.Tool {
 }
 
 func NewSchemaRegistrationHandler(root string) mcp.ToolHandler {
-	known := schemaArguments(SchemaRegistrationTool())
 	return WithToolErrors("Регистрация схемы не выполнена", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var input SchemaRegistrationRequest
-		if err := localArguments(req.Params.Arguments, known, &input); err != nil {
+		input, err := ParseSchemaRegistrationRequest(req.Params.Arguments)
+		if err != nil {
 			return nil, InvalidParams(err)
 		}
 		result, err := RegisterSchema(ctx, root, input)
@@ -295,4 +331,11 @@ func NewSchemaRegistrationHandler(root string) mcp.ToolHandler {
 		data, _ := json.MarshalIndent(result, "", "  ")
 		return textResult(string(data)), nil
 	})
+}
+
+// ParseSchemaRegistrationRequest reads the exact local XSD argument contract.
+func ParseSchemaRegistrationRequest(raw json.RawMessage) (SchemaRegistrationRequest, error) {
+	var input SchemaRegistrationRequest
+	err := localArguments(raw, schemaArguments(SchemaRegistrationTool()), &input)
+	return input, err
 }

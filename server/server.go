@@ -29,6 +29,7 @@ type Options struct {
 	Initialized    func(context.Context, *mcp.InitializedRequest)
 	Logger         *slog.Logger
 	RegisteredTool func(string)
+	AllowTool      func(string) bool // Optional filter applied before publishing a tool.
 }
 
 func New(version string, onecClient *onec.Client, dumpIndex *dump.Index) *mcp.Server {
@@ -56,6 +57,9 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 		&mcp.ServerOptions{Instructions: instructions.Text, InitializedHandler: opts.Initialized, Logger: opts.Logger},
 	)
 	register := func(tool *mcp.Tool, handler mcp.ToolHandler) {
+		if !opts.allowsTool(tool.Name) {
+			return
+		}
 		if opts.AcquireDump != nil || opts.Offline || opts.LiveConnection != nil || opts.LiveClient != nil {
 			if check := tools.ArgumentCheckBeforeConnection(tool.Name); check != nil {
 				route := handler
@@ -104,7 +108,7 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 	}))
 	register(tools.QueryTool(), bind(tools.NewQueryHandler))
 	if dumpIndex != nil {
-		addDumpTools(s, opts.AcquireDump, initial)
+		opts.addDumpTools(s, initial)
 	}
 
 	register(tools.FormStructureTool(), bound(func(src DumpSource) mcp.ToolHandler {
@@ -175,9 +179,11 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 		})
 	}))
 	bslHelp := tools.BSLHelpTool()
-	mcp.AddTool(s, bslHelp, tools.HandleBSLHelp)
-	if opts.RegisteredTool != nil {
-		opts.RegisteredTool(bslHelp.Name)
+	if opts.allowsTool(bslHelp.Name) {
+		mcp.AddTool(s, bslHelp, tools.HandleBSLHelp)
+		if opts.RegisteredTool != nil {
+			opts.RegisteredTool(bslHelp.Name)
+		}
 	}
 	prompts.RegisterAll(s)
 	return s

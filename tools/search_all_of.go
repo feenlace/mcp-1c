@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/feenlace/mcp-1c/dump"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Keep the legacy query decoder and its null/duplicate semantics, while
@@ -55,11 +54,13 @@ func decodeMethodTerms(raw json.RawMessage) (dump.MethodTerms, error) {
 	return dump.PrepareMethodTerms(terms)
 }
 
-func searchAllOf(ctx context.Context, index *dump.Index, terms dump.MethodTerms, params dump.SearchParams) (*mcp.CallToolResult, error) {
+func searchAllOf(ctx context.Context, index *dump.Index, terms dump.MethodTerms, params dump.SearchParams, opts SearchCodeOptions) (*SearchCodeResult, error) {
 	r, err := index.SearchMethods(ctx, terms, params)
 	if err != nil {
 		return nil, err
 	}
+	result := &SearchCodeResult{Mode: "all_of", Incomplete: r.Incomplete()}
+
 	var shown []dump.Match
 	for _, m := range r.Matches {
 		shown = append(shown, dump.Match{Module: m.Module})
@@ -73,7 +74,8 @@ func searchAllOf(ctx context.Context, index *dump.Index, terms dump.MethodTerms,
 		return nil, err
 	}
 	if freshness == dump.SearchRetired {
-		return textResult(searchFreshnessNotice(freshness)), nil
+		result.Freshness, result.Text = freshness, opts.freshnessNotice(freshness)
+		return result, nil
 	}
 	var b strings.Builder
 	if r.Selection.Empty() {
@@ -100,7 +102,11 @@ func searchAllOf(ctx context.Context, index *dump.Index, terms dump.MethodTerms,
 		}
 		fmt.Fprintf(&b, "Показано методов: %d.\n", len(r.Matches))
 		for _, m := range r.Matches {
-			fmt.Fprintf(&b, "- %s, %s, строки %d–%d", inlineCode(m.Module), inlineCode(m.Name), m.StartLine, m.EndLine)
+			display := MatchDisplay{DisplayName: m.Module}
+			if opts.DisplayMatch != nil {
+				display = opts.DisplayMatch(m.Module)
+			}
+			fmt.Fprintf(&b, "- %s%s, %s, строки %d–%d", display.Prefix, inlineCode(display.DisplayName), inlineCode(m.Name), m.StartLine, m.EndLine)
 			if path := paths[m.Module]; path != "" {
 				fmt.Fprintf(&b, " (%s)", inlineCode(path))
 			}
@@ -119,7 +125,8 @@ func searchAllOf(ctx context.Context, index *dump.Index, terms dump.MethodTerms,
 		return nil, err
 	}
 	if freshness == dump.SearchRetired {
-		return textResult(searchFreshnessNotice(freshness)), nil
+		result.Freshness, result.Text = freshness, opts.freshnessNotice(freshness)
+		return result, nil
 	}
 	if freshness == dump.SearchCurrent && !r.Selection.Empty() && !r.Incomplete() && r.Full == 0 && r.Partial == 0 {
 		age, known := r.Selection.CheckAge()
@@ -128,9 +135,9 @@ func searchAllOf(ctx context.Context, index *dump.Index, terms dump.MethodTerms,
 	if freshness == dump.SearchRefreshing || freshness == dump.SearchStale {
 		b.WriteString("Ответ предварительный, по известному составу выгрузки. Повторите поиск после обновления индекса.\n")
 	}
-	result := textResult(b.String())
-	if notice := searchFreshnessNotice(freshness); notice != "" {
-		result = prependNotice(result, notice)
+	result.Freshness, result.Shown, result.Text = freshness, len(r.Matches), b.String()
+	if notice := opts.freshnessNotice(freshness); notice != "" {
+		result.Text = noticedBody(result.Text, notice, false)
 	}
 	return result, nil
 }

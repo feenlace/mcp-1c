@@ -217,9 +217,43 @@ const queryReferenceShapeAdvice = "ссылка должна иметь ровн
 const queryReferenceUpgradeAdvice = "Проверьте поддержку типизированных ссылок и include_references. Обновите HTTP-обработчик целиком до версии из этой сборки, включая его вспомогательные функции."
 const queryReferenceEPFUpgradeAdvice = "Проверьте соответствие внешней обработки этой сборке. Откройте обновлённый MCPConnector.epf и заново выполните штатное сопряжение."
 
+type paidQueryAdvice struct {
+	response    string
+	upgrade     string
+	conditional string
+}
+
+func paidQueryAdviceFor(source onec.BaseSource) paidQueryAdvice {
+	switch source {
+	case onec.BasePaidHTTP:
+		return paidQueryAdvice{
+			response:    "Ответ MCP_HTTPService",
+			upgrade:     "Попросите администратора 1С обновить MCP_HTTPService на месте из этой сборки, сохранив данные и настройки защиты.",
+			conditional: "Если запрос использует ссылки, проверьте, поддерживает ли установленный MCP_HTTPService типизированные ссылки и include_references.",
+		}
+	case onec.BasePaidPolling:
+		return paidQueryAdvice{
+			response:    "Ответ через опрос 1С",
+			upgrade:     "Обновите MCP_Polling на месте. Если опрос настроен вручную, заново выполните --export-polling и замените модуль целиком, сохранив настройки подключения и защиты.",
+			conditional: "Если запрос использует ссылки, проверьте, поддерживает ли модуль опроса типизированные ссылки и include_references.",
+		}
+	case onec.BasePaidProxy:
+		return paidQueryAdvice{
+			response:    "Ответ через прокси",
+			upgrade:     "Уточните у оператора прокси, поддерживает ли подключённый обработчик 1С этот формат запроса.",
+			conditional: "Если запрос использует ссылки, уточните у оператора прокси, поддерживает ли обработчик 1С типизированные ссылки и include_references.",
+		}
+	default:
+		return paidQueryAdvice{}
+	}
+}
+
 func queryReferenceAdvice(source onec.BaseSource) string {
 	if source == onec.BaseEPF {
 		return queryReferenceEPFUpgradeAdvice
+	}
+	if paid := paidQueryAdviceFor(source); paid.upgrade != "" {
+		return paid.upgrade
 	}
 	return queryReferenceUpgradeAdvice
 }
@@ -235,6 +269,8 @@ func queryDateArrayAdvice(source onec.BaseSource) string {
 	upgrade := "Проверьте, что установлено HTTP-расширение 0.4.13 с поддержкой date_array. При ручной установке обновите HTTP-обработчик целиком, включая общие функции и /version."
 	if source == onec.BaseEPF {
 		upgrade = queryReferenceEPFUpgradeAdvice
+	} else if paid := paidQueryAdviceFor(source); paid.upgrade != "" {
+		upgrade = paid.upgrade
 	}
 	return upgrade + " " + queryDateArrayScalarAdvice
 }
@@ -396,6 +432,8 @@ func validateQueryReferences(result *queryResponse, include bool, source onec.Ba
 	response := "HTTP-ответ"
 	if source == onec.BaseEPF {
 		response = "Ответ внешней обработки EPF"
+	} else if paid := paidQueryAdviceFor(source); paid.response != "" {
+		response = paid.response
 	}
 	advice := queryReferenceAdvice(source)
 	if len(result.References) == 0 || bytes.Equal(result.References, []byte("null")) {

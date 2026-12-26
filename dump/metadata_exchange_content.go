@@ -3,7 +3,6 @@ package dump
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -43,7 +42,7 @@ func exchangeContentRootMatches(doc *summaryXML) bool {
 	return doc.name == "ExchangePlanContent" && doc.space == exchangeContentNamespace
 }
 
-func readSummaryExchangeContent(ctx context.Context, root *os.Root, descriptor MetadataSource, cached *summarySidecarSource, sel MetadataSelection, result *MetadataSummary) error {
+func readSummaryExchangeContent(ctx context.Context, root dumpReadRoot, descriptor MetadataSource, cached *summarySidecarSource, sel MetadataSelection, result *MetadataSummary) error {
 	finish := func(status, detail string) error {
 		if err := ctx.Err(); err != nil {
 			return err

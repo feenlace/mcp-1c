@@ -28,7 +28,7 @@ func summarySynonymMatches(query, content string) bool {
 	return strings.EqualFold(query, norm.NFC.String(strings.TrimSpace(content)))
 }
 
-func summaryObjectSynonymHint(ctx context.Context, root *os.Root, prefix, folder, kind, input string, declarations *summaryXML, cause error, extensionWarning string) error {
+func summaryObjectSynonymHint(ctx context.Context, root dumpReadRoot, prefix, folder, kind, input string, declarations *summaryXML, cause error, extensionWarning string) error {
 	query := summarySynonymQuery(input)
 	if query == "" {
 		return summarySelectionFailure(cause, extensionWarning)
@@ -129,7 +129,7 @@ func summaryObjectSynonymHint(ctx context.Context, root *os.Root, prefix, folder
 	return summarySynonymHint(cause, matches, incomplete, extensionWarning)
 }
 
-func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix string, subs []Subsystem, warnings []string, name string, declarations *summaryXML, extensionWarning string) error {
+func summarySubsystemSynonymHint(ctx context.Context, root dumpReadRoot, prefix string, subs []Subsystem, warnings []string, name string, declarations *summaryXML, extensionWarning string) error {
 	cause := errSubsystemNotFound
 	query := summarySynonymQuery(name)
 	if query == "" || strings.HasPrefix(query, "Подсистема.") {
@@ -235,7 +235,7 @@ func summarySubsystemsMissing(nodes []Subsystem, declared []string) bool {
 	return false
 }
 
-func summarySubsystemSynonymListing(root *os.Root) func(string, string) ([]os.DirEntry, error) {
+func summarySubsystemSynonymListing(root dumpReadRoot) func(string, string) ([]os.DirEntry, error) {
 	type listing struct {
 		entries map[string][]os.DirEntry
 		err     error

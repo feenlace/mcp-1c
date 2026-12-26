@@ -38,6 +38,9 @@ const (
 	BaseEnvironment
 	BaseFlag
 	BaseEPF
+	BasePaidHTTP
+	BasePaidPolling
+	BasePaidProxy
 )
 
 // Client is an HTTP client for communicating with 1C:Enterprise.

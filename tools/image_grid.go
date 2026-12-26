@@ -15,7 +15,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const gridMaxBytes = 16 << 20
+// ImageGridMaxInputBytes bounds the PNG/JPEG read before decoding.
+const ImageGridMaxInputBytes = 16 << 20
 const gridMaxPixels = 16 << 20
 const gridMaxOutputBytes = 64 << 20
 const gridMarginX, gridMarginY = 24, 12
@@ -48,17 +49,8 @@ type ImageGridResult struct {
 // JPEG orientation is stored-pixel order: EXIF rotation is not applied or preserved.
 func CreateImageGrid(ctx context.Context, projectRoot string, input ImageGridRequest) (ImageGridResult, error) {
 	var result ImageGridResult
-	if !localPath(input.InputPath) {
-		return result, localPathError("input_path", input.InputPath)
-	}
-	if !localPath(input.OutputPath) {
-		return result, localPathError("output_path", input.OutputPath)
-	}
-	if input.InputPath == input.OutputPath {
-		return result, errors.New("input_path and output_path must be distinct")
-	}
-	if input.Spacing < 16 || input.Spacing > 8192 {
-		return result, errors.New("spacing must be an integer from 16 through 8192 pixels")
+	if err := ValidateImageGridRequest(input); err != nil {
+		return result, err
 	}
 	root, err := openLocalRoot(projectRoot)
 	if err != nil {
@@ -72,38 +64,76 @@ func CreateImageGrid(ctx context.Context, projectRoot string, input ImageGridReq
 	if output != nil {
 		return result, errors.New("output already exists; select a new PNG path")
 	}
-	data, err := localRead(ctx, root, input.InputPath, gridMaxBytes)
+	data, err := localRead(ctx, root, input.InputPath, ImageGridMaxInputBytes)
 	if err != nil {
 		return result, err
 	}
+	result, png, err := RenderImageGrid(ctx, input, data)
+	if err != nil {
+		return ImageGridResult{}, err
+	}
+	if err := localCreate(ctx, root, input.OutputPath, png); err != nil {
+		return ImageGridResult{}, err
+	}
+	return result, nil
+}
+
+// ValidateImageGridRequest checks the typed parameters before files are read.
+func ValidateImageGridRequest(input ImageGridRequest) error {
+	if !localPath(input.InputPath) {
+		return localPathError("input_path", input.InputPath)
+	}
+	if !localPath(input.OutputPath) {
+		return localPathError("output_path", input.OutputPath)
+	}
+	if input.InputPath == input.OutputPath {
+		return errors.New("input_path and output_path must be distinct")
+	}
+	return validateGridSpacing(input.Spacing)
+}
+
+func validateGridSpacing(spacing int) error {
+	if spacing < 16 || spacing > 8192 {
+		return errors.New("spacing must be an integer from 16 through 8192 pixels")
+	}
+	return nil
+}
+
+// RenderImageGrid calculates the PNG and its receipt from bytes already read
+// within ImageGridMaxInputBytes. The caller publishes the PNG.
+func RenderImageGrid(ctx context.Context, input ImageGridRequest, data []byte) (ImageGridResult, []byte, error) {
+	var result ImageGridResult
+	if err := validateGridSpacing(input.Spacing); err != nil {
+		return result, nil, err
+	}
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || (format != "png" && format != "jpeg") {
-		return result, errors.New("input must be a decodable PNG or JPEG")
+		return result, nil, errors.New("input must be a decodable PNG or JPEG")
 	}
 	w, h := config.Width, config.Height
 	if w <= 0 || h <= 0 || w > 8192 || h > 8192 || int64(w)*int64(h) > gridMaxPixels {
-		return result, errors.New("image exceeds 8192 per dimension or 16 megapixels")
+		return result, nil, errors.New("image exceeds 8192 per dimension or 16 megapixels")
 	}
 	cols, rows := (w-1)/input.Spacing+1, (h-1)/input.Spacing+1
 	if cols+rows > 1024 {
-		return result, errors.New("grid exceeds 1024 total numbered lines; increase spacing")
+		return result, nil, errors.New("grid exceeds 1024 total numbered lines; increase spacing")
 	}
 	outW, outH := w+2*gridMarginX, h+2*gridMarginY
 	if outW > 8240 || outH > 8216 || int64(outW)*int64(outH) > 17<<20 {
-		return result, errors.New("grid output dimensions exceed the supported limit")
+		return result, nil, errors.New("grid output dimensions exceed the supported limit")
 	}
 	if err := ctx.Err(); err != nil {
-		return result, err
+		return result, nil, err
 	}
 	source, decodedFormat, err := image.Decode(bytes.NewReader(data))
 	if err != nil || decodedFormat != format {
-		return result, errors.New("image decoding failed")
+		return result, nil, errors.New("image decoding failed")
 	}
 	if source.Bounds().Dx() != w || source.Bounds().Dy() != h {
-		return result, errors.New("image dimensions changed during decoding")
+		return result, nil, errors.New("image dimensions changed during decoding")
 	}
 	if err := ctx.Err(); err != nil {
-		return result, err
+		return result, nil, err
 	}
 	canvas := image.NewRGBA(image.Rect(0, 0, outW, outH))
 	draw.Draw(canvas, canvas.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
@@ -112,7 +142,7 @@ func CreateImageGrid(ctx context.Context, projectRoot string, input ImageGridReq
 	line := image.NewUniform(color.RGBA{R: 220, G: 30, B: 30, A: 255})
 	for col := 0; col < cols; col++ {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return result, nil, err
 		}
 		x := gridMarginX + col*input.Spacing
 		draw.Draw(canvas, image.Rect(x, gridMarginY, x+1, gridMarginY+h), line, image.Point{}, draw.Src)
@@ -121,7 +151,7 @@ func CreateImageGrid(ctx context.Context, projectRoot string, input ImageGridReq
 	}
 	for row := 0; row < rows; row++ {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return result, nil, err
 		}
 		y := gridMarginY + row*input.Spacing
 		draw.Draw(canvas, image.Rect(gridMarginX, y, gridMarginX+w, y+1), line, image.Point{}, draw.Src)
@@ -130,16 +160,13 @@ func CreateImageGrid(ctx context.Context, projectRoot string, input ImageGridReq
 	}
 	var encoded bytes.Buffer
 	if err := png.Encode(&gridOutput{ctx: ctx, target: &encoded}, canvas); err != nil {
-		return result, errors.New("PNG encoding cancelled or exceeded its output limit")
+		return result, nil, errors.New("PNG encoding cancelled or exceeded its output limit")
 	}
 	if err := ctx.Err(); err != nil {
-		return result, err
-	}
-	if err := localCreate(ctx, root, input.OutputPath, encoded.Bytes()); err != nil {
-		return result, err
+		return result, nil, err
 	}
 	result = ImageGridResult{InputPath: input.InputPath, OutputPath: input.OutputPath, InputSHA256: localHash(data), OutputSHA256: localHash(encoded.Bytes()), InputWidth: w, InputHeight: h, Width: outW, Height: outH, Spacing: input.Spacing, Columns: cols, Rows: rows, OriginX: gridMarginX, OriginY: gridMarginY, InputFormat: format, Orientation: "stored_pixels_no_exif_rotation"}
-	return result, nil
+	return result, encoded.Bytes(), nil
 }
 
 type gridOutput struct {
@@ -177,17 +204,11 @@ func ImageGridTool() *mcp.Tool {
 }
 
 func NewImageGridHandler(root string) mcp.ToolHandler {
-	known := schemaArguments(ImageGridTool())
 	return WithToolErrors("Сетка изображения не получена", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var input ImageGridRequest
-		decoded := struct {
-			*ImageGridRequest
-			Spacing jsonSpacing `json:"spacing"`
-		}{ImageGridRequest: &input}
-		if err := localArguments(req.Params.Arguments, known, &decoded); err != nil {
+		input, err := ParseImageGridRequest(req.Params.Arguments)
+		if err != nil {
 			return nil, InvalidParams(err)
 		}
-		input.Spacing = int(decoded.Spacing)
 		result, err := CreateImageGrid(ctx, root, input)
 		if err != nil {
 			return nil, err
@@ -195,4 +216,18 @@ func NewImageGridHandler(root string) mcp.ToolHandler {
 		data, _ := json.MarshalIndent(result, "", "  ")
 		return textResult(string(data)), nil
 	})
+}
+
+// ParseImageGridRequest reads the exact local image-grid argument contract.
+func ParseImageGridRequest(raw json.RawMessage) (ImageGridRequest, error) {
+	var input ImageGridRequest
+	decoded := struct {
+		*ImageGridRequest
+		Spacing jsonSpacing `json:"spacing"`
+	}{ImageGridRequest: &input}
+	if err := localArguments(raw, schemaArguments(ImageGridTool()), &decoded); err != nil {
+		return input, err
+	}
+	input.Spacing = int(decoded.Spacing)
+	return input, nil
 }

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"os"
 	"sort"
 	"strings"
 
@@ -55,7 +56,15 @@ func DumpSubsystemForestFunc(dumpDir string) onec.SubsystemForestFunc {
 	}
 	return func(ctx context.Context) (forest onec.SubsystemForest, err error) {
 		defer recoverToDumpError(&err)
-		return buildDumpForest(ctx, dumpDir)
+		if err := ctx.Err(); err != nil {
+			return onec.SubsystemForest{}, err
+		}
+		root, err := dump.OpenSubsystemRoot(dumpDir)
+		if err != nil || root == nil {
+			return onec.SubsystemForest{}, err
+		}
+		defer root.Close()
+		return buildDumpForest(ctx, root, nil)
 	}
 }
 
@@ -78,7 +87,7 @@ func DumpObjectStructFunc(dumpDir string) onec.SubsystemStructFunc {
 		if perr != nil {
 			return onec.ObjectStructure{}, true, perr
 		}
-		return resolveDumpSubsystemStruct(convertDumpNodes(subs), objectName, warnings)
+		return LookupDumpSubsystem(subs, objectName, warnings)
 	}
 }
 
@@ -88,8 +97,8 @@ func DumpObjectStructFunc(dumpDir string) onec.SubsystemStructFunc {
 // threaded into Warnings); the universe comes from the applied-kind enumerator. A
 // missing Subsystems/ yields an empty tree (no error); an unreadable / empty
 // universe yields empty AllObjects, which computeOrphans reports honestly.
-func buildDumpForest(ctx context.Context, dumpDir string) (onec.SubsystemForest, error) {
-	subs, warnings, err := dump.ParseAllSubsystemsCtx(ctx, dumpDir)
+func buildDumpForest(ctx context.Context, root *os.Root, read *dump.ReadObservation) (onec.SubsystemForest, error) {
+	subs, warnings, err := dump.ParseAllSubsystemsAtRoot(ctx, root, read)
 	if err != nil {
 		return onec.SubsystemForest{}, err
 	}
@@ -98,9 +107,9 @@ func buildDumpForest(ctx context.Context, dumpDir string) (onec.SubsystemForest,
 	// partial dump, or a universe folder-name error) instead of silently under-reporting
 	// that kind's orphans. Coverage warnings merge with the tree-parse warnings into the
 	// single forest.Warnings channel.
-	allObjects, coverage := dump.EnumerateUniverseObjects(dumpDir, subs)
+	allObjects, coverage := dump.EnumerateUniverseObjectsAtRoot(root, subs, read)
 	warnings = append(warnings, coverage...)
-	if names := dump.UnaccountedExtensionNames(dumpDir); len(names) != 0 {
+	if names := dump.UnaccountedExtensionNamesAtRoot(root, read); len(names) != 0 {
 		warnings = append(warnings, dump.UnaccountedExtensionsWarning(names))
 	}
 	return onec.SubsystemForest{
@@ -127,6 +136,12 @@ func convertDumpNodes(subs []dump.Subsystem) []onec.SubsystemNode {
 		})
 	}
 	return out
+}
+
+// LookupDumpSubsystem resolves a subsystem in a tree returned by the dump parser.
+func LookupDumpSubsystem(subs []dump.Subsystem, name string, warnings []string) (obj onec.ObjectStructure, handled bool, err error) {
+	defer recoverToStructError(&obj, &handled, &err)
+	return resolveDumpSubsystemStruct(convertDumpNodes(subs), name, warnings)
 }
 
 // resolveDumpSubsystemStruct resolves an object_structure(Subsystem) request against

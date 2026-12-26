@@ -207,119 +207,166 @@ func decodeKnownArguments(raw json.RawMessage, known map[string]json.RawMessage,
 // notice while the served generation is unprotected. search_code IS the index, so
 // this is the surface where that state has to be visible; see index_notice.go.
 func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
-	known := schemaArguments(SearchCodeTool())
 	return withIndexProtectionNotice(index, WithToolErrors(headingSearch, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var input searchCodeInput
-		// A misspelled filter must be refused: dropped in silence, it turns a
-		// filtered search into a search over the whole dump.
-		if err := decodeKnownArguments(req.Params.Arguments, known, &input); err != nil {
-			return nil, InvalidParams(err)
+		var response *mcp.CallToolResult
+		result, err := ExecuteSearchCode(ctx, index, req.Params.Arguments, SearchCodeOptions{})
+		if err == nil {
+			response = textResult(result.Text)
 		}
-		var path string
-		var offset JSONInteger
-		if input.Path != nil {
-			if err := json.Unmarshal(input.Path, &path); err != nil || string(input.Path) == "null" {
-				return nil, InvalidParams(fmt.Errorf("аргумент path должен быть: строка"))
-			}
-			if path == "" {
-				return nil, fmt.Errorf("path: укажите непустой путь")
-			}
-		}
-		if input.Offset != nil {
-			if string(input.Offset) == "null" {
-				return nil, InvalidParams(fmt.Errorf("аргумент offset должен быть: целое число"))
-			}
-			if err := offset.unmarshalJSON(input.Offset, "offset"); err != nil {
-				return nil, InvalidParams(argumentDecodeError(err))
-			}
-		}
-		if (input.Path != nil || input.Offset != nil) && input.Mode != "exact" && input.Mode != "regex" {
-			return nil, fmt.Errorf("path и offset доступны только в режимах exact и regex")
-		}
-		terms, err := validateSearchTerms(req.Params.Arguments, input)
-		if err != nil {
-			return nil, err
-		}
+		return response, err
+	}))
+}
 
-		limit := clampLimit(int(input.Limit), defaultSearchLimit, maxSearchLimit)
-		var mode dump.SearchMode
-		switch input.Mode {
-		case "regex":
-			mode = dump.SearchModeRegex
-		case "exact":
-			mode = dump.SearchModeExact
-		case "all_of":
-		case "smart", "":
-			mode = dump.SearchModeSmart
-		default:
-			return nil, fmt.Errorf("unknown mode: %q (allowed: smart, regex, exact, all_of)", input.Mode)
-		}
+// SearchCodeOptions allows presentation changes without changing the query,
+// selected modules, paths or limits.
+type SearchCodeOptions struct {
+	DisplayMatch  MatchDisplayFunc
+	DisplayQuery  func(string) string
+	RetiredNotice string // Optional caller-specific message for a retired index.
+}
 
-		// A namespace outside the declared enum is REFUSED rather than filtered
-		// with. The filter selects by exact term, so an unrecognised value selects
-		// nothing and would come back as «Ничего не найдено» — a sentence about the
-		// configuration, answering a question that was never asked. Refusing says
-		// which value was not understood, which is the difference between an empty
-		// configuration and a misspelled filter.
-		if input.Namespace != "" && input.Namespace != extNamespaceValue {
-			return nil, fmt.Errorf("unknown namespace: %q (allowed: %s)", input.Namespace, extNamespaceValue)
-		}
+// SearchCodeResult exposes the same rendered answer as search_code and the
+// measurements needed by callers that require a complete read.
+type SearchCodeResult struct {
+	Text       string
+	Mode       dump.SearchMode
+	Stats      dump.SearchStats // Counts from smart, exact and regex.
+	Shown      int
+	Freshness  dump.SearchFreshness
+	Incomplete bool
+}
 
-		if err := waitForInitialIndex(ctx, index); err != nil {
-			return nil, err
-		}
-		params := dump.SearchParams{
-			Query:     input.Query,
-			Namespace: input.Namespace,
-			Category:  input.Category,
-			Module:    input.Module,
-			Mode:      mode,
-			Limit:     limit,
-		}
-		if input.Mode == "all_of" {
-			return searchAllOf(ctx, index, terms, params)
-		}
-		matches, stats, selection, err := index.SearchPageWithSelection(params, path, int(offset))
-		if err != nil {
-			return nil, fmt.Errorf("search: %w", err)
-		}
+func (opts SearchCodeOptions) freshnessNotice(freshness dump.SearchFreshness) string {
+	if freshness == dump.SearchRetired && opts.RetiredNotice != "" {
+		return opts.RetiredNotice
+	}
+	return searchFreshnessNotice(freshness)
+}
 
-		paths := index.SearchResultPaths(selection, matches)
-		var freshness dump.SearchFreshness
+// ExecuteSearchCode runs the search_code contract against the caller's index.
+// It returns typed protocol errors and operational errors for the caller's
+// tool wrapper. The caller owns index-protection notices.
+func ExecuteSearchCode(ctx context.Context, index *dump.Index, raw json.RawMessage, opts SearchCodeOptions) (*SearchCodeResult, error) {
+	known := schemaArguments(SearchCodeTool())
+	var input searchCodeInput
+	// A misspelled filter must be refused: dropped in silence, it turns a
+	// filtered search into a search over the whole dump.
+	if err := decodeKnownArguments(raw, known, &input); err != nil {
+		return nil, InvalidParams(err)
+	}
+	var path string
+	var offset JSONInteger
+	if input.Path != nil {
+		if err := json.Unmarshal(input.Path, &path); err != nil || string(input.Path) == "null" {
+			return nil, InvalidParams(fmt.Errorf("аргумент path должен быть: строка"))
+		}
+		if path == "" {
+			return nil, fmt.Errorf("path: укажите непустой путь")
+		}
+	}
+	if input.Offset != nil {
+		if string(input.Offset) == "null" {
+			return nil, InvalidParams(fmt.Errorf("аргумент offset должен быть: целое число"))
+		}
+		if err := offset.unmarshalJSON(input.Offset, "offset"); err != nil {
+			return nil, InvalidParams(argumentDecodeError(err))
+		}
+	}
+	if (input.Path != nil || input.Offset != nil) && input.Mode != "exact" && input.Mode != "regex" {
+		return nil, fmt.Errorf("path и offset доступны только в режимах exact и regex")
+	}
+	terms, err := validateSearchTerms(raw, input)
+	if err != nil {
+		return nil, err
+	}
+
+	limit := clampLimit(int(input.Limit), defaultSearchLimit, maxSearchLimit)
+	var mode dump.SearchMode
+	switch input.Mode {
+	case "regex":
+		mode = dump.SearchModeRegex
+	case "exact":
+		mode = dump.SearchModeExact
+	case "all_of":
+	case "smart", "":
+		mode = dump.SearchModeSmart
+	default:
+		return nil, fmt.Errorf("unknown mode: %q (allowed: smart, regex, exact, all_of)", input.Mode)
+	}
+
+	// A namespace outside the declared enum is REFUSED rather than filtered
+	// with. The filter selects by exact term, so an unrecognised value selects
+	// nothing and would come back as «Ничего не найдено» — a sentence about the
+	// configuration, answering a question that was never asked. Refusing says
+	// which value was not understood, which is the difference between an empty
+	// configuration and a misspelled filter.
+	if input.Namespace != "" && input.Namespace != extNamespaceValue {
+		return nil, fmt.Errorf("unknown namespace: %q (allowed: %s)", input.Namespace, extNamespaceValue)
+	}
+
+	if err := waitForInitialIndex(ctx, index); err != nil {
+		return nil, err
+	}
+	params := dump.SearchParams{
+		Query:     input.Query,
+		Namespace: input.Namespace,
+		Category:  input.Category,
+		Module:    input.Module,
+		Mode:      mode,
+		Limit:     limit,
+	}
+	if input.Mode == "all_of" {
+		return searchAllOf(ctx, index, terms, params, opts)
+	}
+	matches, stats, selection, err := index.SearchPageWithSelection(params, path, int(offset))
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("search: %w", err)
+	}
+	query := input.Query
+	if opts.DisplayQuery != nil {
+		query = opts.DisplayQuery(query)
+	}
+
+	paths := index.SearchResultPaths(selection, matches)
+	var freshness dump.SearchFreshness
+	if mode != dump.SearchModeSmart {
+		freshness = index.SearchSelectionFreshness(selection)
+		if freshness == dump.SearchRetired {
+			paths = nil
+		}
+	}
+	body := emptyIndexMessage
+	if stats.Total != 0 || !selection.Empty() {
+		page := searchPageOutput{limit: limit, offset: int(offset), filtered: path != "", noExtensions: input.Namespace != "" && selection.NoExtensions(), freshness: freshness}
+		body = formatSearchResultWithPaths(matches, stats, query, mode, opts.DisplayMatch, paths, &page)
 		if mode != dump.SearchModeSmart {
 			freshness = index.SearchSelectionFreshness(selection)
-			if freshness == dump.SearchRetired {
-				paths = nil
-			}
-		}
-		body := emptyIndexMessage
-		if stats.Total != 0 || !selection.Empty() {
-			page := searchPageOutput{limit: limit, offset: int(offset), filtered: path != "", noExtensions: input.Namespace != "" && selection.NoExtensions(), freshness: freshness}
-			body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths, &page)
-			if mode != dump.SearchModeSmart {
-				freshness = index.SearchSelectionFreshness(selection)
-				if freshness != page.freshness {
-					page.freshness = freshness
-					if freshness == dump.SearchRetired {
-						paths = nil
-					}
-					body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths, &page)
+			if freshness != page.freshness {
+				page.freshness = freshness
+				if freshness == dump.SearchRetired {
+					paths = nil
 				}
+				body = formatSearchResultWithPaths(matches, stats, query, mode, opts.DisplayMatch, paths, &page)
 			}
 		}
-		if mode == dump.SearchModeSmart {
-			freshness = selection.Freshness()
-		}
-		if freshness == dump.SearchCurrent && !selection.Empty() && stats.Total == 0 && len(matches) == 0 && stats.Unreadable == 0 && stats.Unscanned == 0 {
-			age, known := selection.CheckAge()
-			body += "\n" + searchCheckHint(age, known)
-		}
-		result := textResult(body)
-		if notice := searchFreshnessNotice(freshness); notice != "" {
-			result = prependNotice(result, notice)
-		}
-		return result, nil
-	}))
+	}
+	if mode == dump.SearchModeSmart {
+		freshness = selection.Freshness()
+	}
+	if freshness == dump.SearchCurrent && !selection.Empty() && stats.Total == 0 && len(matches) == 0 && stats.Unreadable == 0 && stats.Unscanned == 0 {
+		age, known := selection.CheckAge()
+		body += "\n" + searchCheckHint(age, known)
+	}
+	if notice := opts.freshnessNotice(freshness); notice != "" {
+		body = noticedBody(body, notice, false)
+	}
+	return &SearchCodeResult{
+		Text: body, Mode: mode, Stats: stats, Shown: len(matches),
+		Freshness: freshness, Incomplete: stats.Unreadable != 0 || stats.Unscanned != 0,
+	}, nil
 }
 
 func searchCheckHint(age time.Duration, known bool) string {

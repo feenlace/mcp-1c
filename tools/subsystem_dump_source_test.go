@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
 )
 
@@ -476,12 +477,23 @@ func TestContainingDumpExistence(t *testing.T) {
 	dumpWrite(t, dir, subBody("Sales", "Catalog.Prices"), "Subsystems", "Sales.xml")
 	dumpWrite(t, dir, applObj("Goods"), "Catalogs", "Goods.xml")
 	dumpWrite(t, dir, applObj("Prices"), "Catalogs", "Prices.xml")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
 	h := NewAnalyzeSubsystemsHandlerWithSources(nil, nil, dir)
 	call := func(obj string) string {
 		t.Helper()
-		out, err := runHandlerText(t, h, "analyze_subsystems", map[string]any{"action": "containing", "object": obj})
+		args := map[string]any{"action": "containing", "object": obj}
+		out, err := runHandlerText(t, h, "analyze_subsystems", args)
 		if err != nil {
 			t.Fatal(err)
+		}
+		var read dump.ReadObservation
+		pinned, err := runHandlerText(t, NewAnalyzeSubsystemsHandlerAtRoot(root, &read), "analyze_subsystems", args)
+		if err != nil || pinned != out || !read.Current(t.Context(), root) {
+			t.Fatalf("selected source differs for %q: %v\n%s\n%s", obj, err, pinned, out)
 		}
 		return out
 	}
@@ -528,7 +540,9 @@ func TestContainingIncompleteForestDoesNotAssertAbsence(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := computeContainingWithDump(context.Background(), tc.forest, tc.object, "", dir)
+			out, err := computeContainingWithSource(context.Background(), tc.forest, tc.object, "", func(kind, name string) bool {
+				return dump.SubsystemObjectAbsent(t.Context(), dir, kind, name, tc.forest.AllObjects)
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

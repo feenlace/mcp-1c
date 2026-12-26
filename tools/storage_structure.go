@@ -44,6 +44,15 @@ func StorageStructureTool() *mcp.Tool {
 // (GET /storage/<type>/<name>). There is no offline path: the table numbers are
 // assigned by the platform per infobase and are not in a configuration dump.
 func NewStorageStructureHandler(client *onec.Client) mcp.ToolHandler {
+	return NewStorageStructureHandlerWithErrorMapper(client, nil)
+}
+
+// NewStorageStructureHandlerWithErrorMapper can translate a typed live error
+// before the common MCP error wrapper renders it.
+func NewStorageStructureHandlerWithErrorMapper(client *onec.Client, mapError func(error) error) mcp.ToolHandler {
+	if mapError == nil {
+		mapError = func(err error) error { return fmt.Errorf("fetching storage structure from 1C: %w", err) }
+	}
 	return WithToolErrors(headingStorage, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input objectInput
 		if err := decodeToolArguments(req.Params.Arguments, &input); err != nil {
@@ -55,7 +64,7 @@ func NewStorageStructureHandler(client *onec.Client) mcp.ToolHandler {
 		// The kind and the name go as get_object_structure sends them.
 		st, err := client.GetStorageStructure(ctx, dump.CanonicalKind(input.ObjectType), dump.NFC(input.ObjectName))
 		if err != nil {
-			return nil, fmt.Errorf("fetching storage structure from 1C: %w", err)
+			return nil, mapError(err)
 		}
 
 		return textResult(FormatStorageStructure(st)), nil
