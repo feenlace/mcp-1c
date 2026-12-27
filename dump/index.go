@@ -3751,9 +3751,9 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	}
 
 	type renderedMatch struct {
-		match    Match
-		original string
-		quality  smartQuality
+		match   Match
+		window  lexicalWindow
+		quality smartQuality
 	}
 	unreadable, groups := 0, 0
 	for _, result := range ranked.groups {
@@ -3802,7 +3802,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 					best = selector.classLine(lines, smart, expanded, compare, smartClass(class), ranked, layout)
 				}
 				match := Match{Module: hit.ID, Line: best.line, Score: hit.Score, LinesMatched: best.matches}
-				var original string
+				var window lexicalWindow
 				if best.line != 0 {
 					first, length := best.first, best.length
 					if smartClass(class) == smartDirect {
@@ -3810,13 +3810,14 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 					}
 					match.Context = extractContext(lines, best.line-1, 2, first, length)
 					if parsed != nil || smartWindowMayCrossMethod(lines, best.line) {
-						visible := smartContext(lines, best.line, match.Context, layout())
+						visible, contextStart := smartContext(lines, best.line, match.Context, layout())
 						if visible != match.Context {
-							original, match.Context = match.Context, visible
+							window = lexicalWindow{context: match.Context, start: contextStart}
+							match.Context = visible
 						}
 					}
 				}
-				shown[i] = renderedMatch{match: match, original: original, quality: best.quality}
+				shown[i] = renderedMatch{match: match, window: window, quality: best.quality}
 			}
 		}
 		if workers == 1 {
@@ -3837,8 +3838,8 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 				unreadable++
 				continue
 			}
-			if result.original != "" {
-				selection.rememberLexicalWindow(result.match.Module, result.original)
+			if result.window.start != 0 {
+				selection.rememberLexicalWindow(result.match.Module, result.window)
 			}
 			if smartClass(class) == smartSupplemental {
 				selection.supplementalMatches++

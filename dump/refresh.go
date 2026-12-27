@@ -40,7 +40,12 @@ type SearchSelection struct {
 	noExtensions        bool // the path index is built and holds no extension module
 	supplementalMatches int
 	protectedMatches    int
-	lexicalWindows      *map[string]string
+	lexicalWindows      *map[string]lexicalWindow
+}
+
+type lexicalWindow struct {
+	context string
+	start   int
 }
 
 func (s SearchSelection) Empty() bool { return s.empty }
@@ -51,12 +56,21 @@ func (s SearchSelection) SupplementalMatches() int { return s.supplementalMatche
 // ProtectedMatches counts the confirmed phrase/declaration prefix shown by smart.
 func (s SearchSelection) ProtectedMatches() int { return s.protectedMatches }
 
-func (s *SearchSelection) rememberLexicalWindow(id, context string) {
+func (s *SearchSelection) rememberLexicalWindow(id string, window lexicalWindow) {
 	if s.lexicalWindows == nil {
-		windows := make(map[string]string)
+		windows := make(map[string]lexicalWindow)
 		s.lexicalWindows = &windows
 	}
-	(*s.lexicalWindows)[id] = context
+	(*s.lexicalWindows)[id] = window
+}
+
+// ClippedContextStart returns the first source line of a smart match's clipped
+// context. It returns zero when the usual context window was kept.
+func (s SearchSelection) ClippedContextStart(module string) int {
+	if s.lexicalWindows == nil {
+		return 0
+	}
+	return (*s.lexicalWindows)[module].start
 }
 
 // LexicalVerificationMatches supplies the complete former window to the
@@ -71,7 +85,7 @@ func (s SearchSelection) LexicalVerificationMatches(matches []Match) []Match {
 			if restored == nil {
 				restored = slices.Clone(matches)
 			}
-			restored[i].Context = original
+			restored[i].Context = original.context
 		}
 	}
 	if restored != nil {

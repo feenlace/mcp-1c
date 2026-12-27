@@ -85,7 +85,7 @@ func (s smartLineSelector) coverageLine(lines []string, q smartQuery, layout *sm
 	return choice
 }
 
-func smartContext(lines []string, chosen int, original string, layout *smartMethodIndex) string {
+func smartContext(lines []string, chosen int, original string, layout *smartMethodIndex) (string, int) {
 	first, last := max(1, chosen-2), min(len(lines), chosen+2)
 	start, end := first, last
 	for _, method := range layout.methods {
@@ -101,10 +101,10 @@ func smartContext(lines []string, chosen int, original string, layout *smartMeth
 		break
 	}
 	if start == first && end == last {
-		return original
+		return original, start
 	}
 	clipped := strings.Split(original, "\n")
-	return strings.Join(clipped[start-first:end-first+1], "\n")
+	return strings.Join(clipped[start-first:end-first+1], "\n"), start
 }
 
 // If the old window contains no boundary words, no confirmed method can clip it.

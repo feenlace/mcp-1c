@@ -2,7 +2,9 @@ package dump
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -199,6 +201,9 @@ func TestSmartRelevanceVerificationWindow(t *testing.T) {
 	if verification[0].Context != "КонецПроцедуры\n"+expected || matches[0].Context != expected {
 		t.Fatalf("verification=%q, visible=%q", verification[0].Context, matches[0].Context)
 	}
+	if start := selection.ClippedContextStart(matches[0].Module); start != 4 {
+		t.Fatalf("clipped context starts at %d, want 4 for line 5", start)
+	}
 	var visited []string
 	WalkConfirmedMethods(t.Context(), code+"Функция Готово()\nКонецФункции\nФункция БезКонца()", func(name string, function bool, first, last int) {
 		if function {
@@ -208,6 +213,63 @@ func TestSmartRelevanceVerificationWindow(t *testing.T) {
 	})
 	if !slices.Equal(visited, []string{"Сосед", "Маршрут", "Готово()"}) {
 		t.Fatal(visited)
+	}
+}
+
+func TestSmartClippedContextStartsFollowShownModules(t *testing.T) {
+	dir := t.TempDir()
+	const left = "ОбщийМодуль.Left.Модуль"
+	const right = "ОбщийМодуль.Right.Модуль"
+	const full = "ОбщийМодуль.Full.Модуль"
+	const unlocatable = "ОбщийМодуль.Unlocatable.Модуль"
+	const removed = "ОбщийМодуль.Removed.Модуль"
+	const leftVisible = "Процедура Другая()\nДоговор = 1; // Договор.\n\nДоговор = 1; // Договор."
+	const rightVisible = "Процедура Договор()\nКонецПроцедуры"
+	const fullVisible = "// начало\n// выше\nДоговор = 1; // Договор.\n// ниже\n// конец"
+	mkBSLFile(t, dir, "CommonModules/Left/Ext/Module.bsl",
+		"Процедура Сосед()\nСоседняяСтрока();\nКонецПроцедуры // СкрытаяЛеваяСтрока\n"+leftVisible+"\nКонецПроцедуры")
+	mkBSLFile(t, dir, "CommonModules/Right/Ext/Module.bsl",
+		rightVisible+"\n// Договор. СкрытаяПраваяСтрока\n"+strings.Repeat("// Остальной код метода здесь не показывается\n", 12))
+	mkBSLFile(t, dir, "CommonModules/Full/Ext/Module.bsl", fullVisible)
+	mkBSLFile(t, dir, "CommonModules/Unlocatable/Ext/Module.bsl", "Договор = 1;")
+	const removedFile = "CommonModules/Removed/Ext/Module.bsl"
+	mkBSLFile(t, dir, removedFile, fullVisible)
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	if err := os.Remove(filepath.Join(dir, removedFile)); err != nil {
+		t.Fatal(err)
+	}
+	// A dotted query leaves the direct class to its within-class row ranking.
+	matches, stats, selection, err := idx.SearchWithSelection(SearchParams{Query: "Договор.", Limit: 50})
+	if err != nil || len(matches) != 4 || stats.Total != 5 || stats.Unreadable != 1 || selection.ProtectedMatches() != 0 || selection.SupplementalMatches() != 0 {
+		t.Fatalf("direct matches=%+v stats=%+v err=%v", matches, stats, err)
+	}
+	if matches[0].Module != right || matches[0].Score >= matches[1].Score {
+		t.Fatalf("expected the closed declaration to move ahead of a higher-score module: %+v", matches)
+	}
+	want := map[string]struct {
+		line, start   int
+		visible, full string
+	}{
+		left:        {5, 4, leftVisible, "КонецПроцедуры // СкрытаяЛеваяСтрока\n" + leftVisible},
+		right:       {1, 1, rightVisible, rightVisible + "\n// Договор. СкрытаяПраваяСтрока"},
+		full:        {3, 0, fullVisible, fullVisible},
+		unlocatable: {},
+	}
+	verification := selection.LexicalVerificationMatches(matches)
+	for i, m := range matches {
+		expected, ok := want[m.Module]
+		start := selection.ClippedContextStart(m.Module)
+		if !ok || m.Line != expected.line || start != expected.start || m.Context != expected.visible || verification[i].Context != expected.full {
+			t.Fatalf("%s: line=%d start=%d, visible=%q, verification=%q", m.Module, m.Line, start, m.Context, verification[i].Context)
+		}
+		delete(want, m.Module)
+	}
+	if len(want) != 0 || selection.ClippedContextStart(removed) != 0 || (SearchSelection{}).ClippedContextStart(right) != 0 {
+		t.Fatal("an omitted or unknown module obtained a clipped context")
+	}
+	payload, err := json.Marshal(matches)
+	if err != nil || strings.Contains(string(payload), "Скрытая") || strings.Contains(string(payload), "ContextStart") {
+		t.Fatalf("public match JSON exposes verification or positioning metadata: %s (%v)", payload, err)
 	}
 }
 
