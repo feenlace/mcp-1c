@@ -56,7 +56,7 @@ func TestSmartRankedPostingClasses(t *testing.T) {
 		"ext": {1.495042617134386, 0.81401662380379058, 1.1188414415834222, 1.4192507130412675, 1.1571487179715239},
 	}
 	for _, filter := range []SearchParams{{}, {Namespace: "ext", Category: "Документ", Module: "МодульОбъекта"}} {
-		o, err := idx.searchSmartRequest(idx.filteredQuery(original, filter), 10, order)
+		o, err := idx.searchSmartRequest(idx.smartFilter(filter)(original), 10, order)
 		if err != nil || o.Total != 3 {
 			t.Fatalf("direct count: %#v %v", o, err)
 		}

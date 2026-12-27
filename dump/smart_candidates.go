@@ -81,8 +81,9 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 	phrase, declaration := smartPositionQueries(written)
 	out := smartRankedSearch{phrase: phrase, declaration: declaration}
 	remaining := params.Limit
+	filter := idx.smartFilter(params)
 	run := func(class smartClass, source query.Query, include smartPostingFilter, excludes []smartPostingFilter, grouped []string) error {
-		q := idx.filteredQuery(source, params)
+		q := filter(source)
 		q = smartQueryWithPostings(q, include, excludes, grouped)
 		result, err := idx.searchSmartRequest(q, remaining, order)
 		if err != nil {
@@ -129,7 +130,7 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 	if err := run(smartDirect, original, smartPostingFilter{}, excludes, nil); err != nil {
 		return out, err
 	}
-	terms, err := idx.smartCoverage(words, out.direct, params)
+	terms, err := idx.smartCoverage(words, out.direct, filter)
 	if err != nil || len(terms) == 0 {
 		return out, err
 	}
@@ -174,7 +175,7 @@ func smartAnyTerm(terms []query.Query) query.Query {
 	return bleve.NewDisjunctionQuery(terms...)
 }
 
-func (idx *Index) smartCoverage(words []smartExtraWord, direct uint64, params SearchParams) ([]string, error) {
+func (idx *Index) smartCoverage(words []smartExtraWord, direct uint64, filter func(query.Query) query.Query) ([]string, error) {
 	stems := make(map[string]int)
 	for _, word := range words {
 		if !word.expanded {
@@ -194,7 +195,7 @@ func (idx *Index) smartCoverage(words []smartExtraWord, direct uint64, params Se
 			(len(words) != 1 || len(BSLSearchAliases(word.term)) != 0 || direct == 0) {
 			stem = ""
 			if direct != 0 {
-				witness := idx.filteredQuery(smartTerm("content", word.term), params)
+				witness := filter(smartTerm("content", word.term))
 				attested, err := idx.searchSmartRequest(witness, 0, nil)
 				if err != nil {
 					return nil, err

@@ -194,7 +194,8 @@ func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expand
 	}
 	scratch := make([]bool, len(s.words))
 	code := smartCodeLine(lines[old.line-1])
-	best = smartEvidenceChoice(s.evidence(code, scratch), code, old.line, q, false)
+	baseEvidence := s.evidence(code, scratch)
+	best = smartEvidenceChoice(baseEvidence, code, old.line, q, false)
 	best.line, best.matches = old.line, old.matched
 	if !compareModules && best.matches == 1 || len(s.words) == 0 {
 		return best
@@ -202,7 +203,8 @@ func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expand
 
 	// Only closed declarations emitted by the existing BSL parser can
 	// accumulate coverage across lines. Malformed regions use the old fallback.
-	covered := make([]bool, len(s.words))
+	work := make([]bool, 2*len(s.words))
+	covered, replayScratch := work[:len(s.words)], work[len(s.words):]
 	parsed := layout()
 	for _, method := range parsed.methods {
 		bestInMethod := smartLineChoice{}
@@ -213,7 +215,12 @@ func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expand
 				continue
 			}
 			text := lines[i][:parsed.codeEnds[i]]
-			evidence := s.evidence(text, scratch)
+			evidence := baseEvidence
+			// Both views are prefixes of the same original row. A multiline
+			// string can change the parser's effective end on that row.
+			if line != old.line || len(text) != len(code) {
+				evidence = s.evidence(text, replayScratch)
+			}
 			for j, present := range evidence.words {
 				covered[j] = covered[j] || present
 			}

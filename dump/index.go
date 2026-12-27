@@ -3562,68 +3562,76 @@ func keywordFilter(field, filter string, stored []string) query.Query {
 	return bleve.NewDisjunctionQuery(disjuncts...)
 }
 
-// filteredQuery returns the content query mq narrowed by the namespace,
-// category and module filters of params, as a conjunction: each filter is its
-// own field, so they intersect rather than compete for one slot. It reads the
-// path index, so the caller holds idx.mu.
+// smartFilter prepares the filter values once for this search. The caller
+// holds idx.mu until all queries have run. Each call to the returned function
+// builds fresh clauses for the namespace, category, module, and exclusions.
 //
 // A stored value can be shared by modules the filter selects and modules it
 // does not (a caller's name beside a type of the same spelling): those are cut
 // out by ID, and the query becomes a BooleanQuery. A must-not clause adds
 // nothing to the score, so the ranking stays the content's.
-func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query {
+func (idx *Index) smartFilter(params SearchParams) func(query.Query) query.Query {
 	if params.Namespace == "" && params.Category == "" && params.Module == "" && len(idx.overlayMeta) == 0 {
-		return mq
-	}
-	queries := []query.Query{mq}
-	if params.Namespace != "" {
-		tq := bleve.NewTermQuery(params.Namespace)
-		tq.SetField("namespace")
-		queries = append(queries, tq)
+		return func(mq query.Query) query.Query { return mq }
 	}
 	pi := idx.pathIndex
 	categories, moduleTypes, others := pi.fullTextFilter(params.Category, params.Module)
 	if pi != nil && (params.Category != "" && len(categories) == 0 || params.Module != "" && len(moduleTypes) == 0) {
-		return bleve.NewMatchNoneQuery()
+		return func(query.Query) query.Query { return bleve.NewMatchNoneQuery() }
 	}
-	if params.Category != "" {
-		queries = append(queries, keywordFilter("category", params.Category, categories))
+
+	var moduleIDs []string
+	moduleByID := slices.Contains(moduleTypes, "")
+	if moduleByID {
+		// A root-level file can have no module keyword in v12.
+		moduleIDs = pi.FilterDocIDs("", params.Module)
 	}
-	if params.Module != "" {
-		if slices.Contains(moduleTypes, "") {
-			// A root-level file can have no module keyword in v12.
-			ids := bleve.NewDocIDQuery(pi.FilterDocIDs("", params.Module))
-			ids.SetBoost(0)
-			queries = append(queries, ids)
-		} else {
-			queries = append(queries, keywordFilter("module", params.Module, moduleTypes))
+	liveIDs := make([]string, 0, len(idx.overlayMeta))
+	for id := range idx.overlayMeta {
+		liveIDs = append(liveIDs, id)
+	}
+
+	return func(mq query.Query) query.Query {
+		queries := []query.Query{mq}
+		if params.Namespace != "" {
+			tq := bleve.NewTermQuery(params.Namespace)
+			tq.SetField("namespace")
+			queries = append(queries, tq)
 		}
-	}
-	q := bleve.NewConjunctionQuery(queries...)
-	var obsolete []query.Query
-	if len(others) > 0 {
-		obsolete = append(obsolete, bleve.NewDocIDQuery(others))
-	}
-	if len(idx.overlayMeta) > 0 {
-		liveIDs := make([]string, 0, len(idx.overlayMeta))
-		for id := range idx.overlayMeta {
-			liveIDs = append(liveIDs, id)
+		if params.Category != "" {
+			queries = append(queries, keywordFilter("category", params.Category, categories))
 		}
-		// A file shard can still hold a copy after DeleteDoc and re-ingest.
-		stale := bleve.NewBooleanQuery()
-		stale.AddMust(bleve.NewDocIDQuery(liveIDs))
-		live := bleve.NewTermQuery(liveOverlayTerm)
-		live.SetField(liveOverlayField)
-		stale.AddMustNot(live)
-		obsolete = append(obsolete, stale)
+		if params.Module != "" {
+			if moduleByID {
+				ids := bleve.NewDocIDQuery(moduleIDs)
+				ids.SetBoost(0)
+				queries = append(queries, ids)
+			} else {
+				queries = append(queries, keywordFilter("module", params.Module, moduleTypes))
+			}
+		}
+		q := bleve.NewConjunctionQuery(queries...)
+		var obsolete []query.Query
+		if len(others) > 0 {
+			obsolete = append(obsolete, bleve.NewDocIDQuery(others))
+		}
+		if len(liveIDs) > 0 {
+			// A file shard can still hold a copy after DeleteDoc and re-ingest.
+			stale := bleve.NewBooleanQuery()
+			stale.AddMust(bleve.NewDocIDQuery(liveIDs))
+			live := bleve.NewTermQuery(liveOverlayTerm)
+			live.SetField(liveOverlayField)
+			stale.AddMustNot(live)
+			obsolete = append(obsolete, stale)
+		}
+		if len(obsolete) == 0 {
+			return q
+		}
+		bq := bleve.NewBooleanQuery()
+		bq.AddMust(q)
+		bq.AddMustNot(obsolete...)
+		return bq
 	}
-	if len(obsolete) == 0 {
-		return q
-	}
-	bq := bleve.NewBooleanQuery()
-	bq.AddMust(q)
-	bq.AddMustNot(obsolete...)
-	return bq
 }
 
 // searchSmart performs full-text search via Bleve with its default TF-IDF scores.
