@@ -2,6 +2,7 @@ package dump
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,7 +38,7 @@ func TestSmartChoosesMethodOverMention(t *testing.T) {
 		if err != nil || stats.Total != 1 || len(matches) != 1 {
 			t.Fatalf("%q: total=%d matches=%v err=%v", query, stats.Total, matches, err)
 		}
-		if matches[0].Line != 6 || !strings.Contains(matches[0].Context, "\nПроцедура Маршрут()\n") {
+		if matches[0].Line != 6 || !strings.HasPrefix(matches[0].Context, "Процедура Маршрут()\n") || strings.Count(matches[0].Context, "КонецПроцедуры") != 1 {
 			t.Errorf("%q: want definition on line 6, got %+v", query, matches[0])
 		}
 	}
@@ -105,15 +106,8 @@ func TestSmartIndexTermsMatchMaterializedTokenStream(t *testing.T) {
 	}
 	memo := &smartTermMemo{}
 	for _, text := range append(docs, docs...) {
-		var want strings.Builder
-		seen := map[string]bool{}
-		add := func(term string) {
-			if !seen[term] {
-				seen[term] = true
-				want.WriteString(term)
-				want.WriteByte(' ')
-			}
-		}
+		want := map[string]bool{}
+		add := func(term string) { want[term] = true }
 		for _, token := range tokens(text) {
 			raw := string(token.Term)
 			if parts := SplitBSLIdentifier(raw); len(parts) != 0 {
@@ -131,8 +125,16 @@ func TestSmartIndexTermsMatchMaterializedTokenStream(t *testing.T) {
 			}
 		}
 		for _, path := range []*smartTermMemo{nil, memo} {
-			if got := path.indexedTerms(text); got != want.String() {
-				t.Errorf("auxiliary terms for %q: got %q, want %q", text, got, want.String())
+			got := map[string]bool{}
+			for _, group := range path.indexedTerms(text) {
+				for _, term := range strings.Fields(group) {
+					if strings.HasPrefix(term, "p_") || strings.HasPrefix(term, "s_") {
+						got[term] = true
+					}
+				}
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("auxiliary term union for %q: got %v, want %v", text, got, want)
 			}
 		}
 	}
@@ -141,7 +143,7 @@ func TestSmartIndexTermsMatchMaterializedTokenStream(t *testing.T) {
 func TestSmartPrimaryPrefilterKeepsNormalizedEvidence(t *testing.T) {
 	initSearchSynonyms()
 	for _, query := range []string{"Район", "ёлка", "ЁЛКА", "ΟΣ", "МАКС", "BeforeWrite", "ОбменHTTP", "ёж"} {
-		s := newSmartLineSelector(smartExtraWords(query), false)
+		s := newSmartLineSelector(smartExtraWords(query), nil)
 		scratch := make([]bool, len(s.words))
 		for _, line := range []string{
 			"Процедура ПередЗаписью()",
@@ -174,14 +176,23 @@ func TestSmartRowMemoKeepsOccurrencesAndScope(t *testing.T) {
 		smart := newSmartQuery(query, false)
 		words := smartExtraWords(query)
 		for _, extra := range []bool{false, true} {
-			control := newSmartLineSelector(words, extra)
+			var coverage []string
+			class := smartDirect
+			if extra {
+				class = smartSupplemental
+				for _, word := range words {
+					coverage = append(coverage, "s_"+word.stem)
+				}
+			}
+			control := newSmartLineSelector(words, coverage)
 			for _, limit := range []int{1, 128} {
-				cached := newSmartLineSelector(words, extra)
+				cached := newSmartLineSelector(words, coverage)
 				cached.memo = newSmartRowMemo(limit, 32*1024)
 				for _, content := range append(contents, contents...) {
 					lines := splitLines(content)
-					want := control.selectLine(index, content, lines, smart, false, true, smartContentRead{})
-					got := cached.selectLine(index, content, lines, smart, false, true, smartContentRead{})
+					layout := func() *smartMethodIndex { return index.scanSmartMethods(content, len(lines), smartContentRead{}) }
+					want := control.classLine(lines, smart, false, true, class, smartRankedSearch{}, layout)
+					got := cached.classLine(lines, smart, false, true, class, smartRankedSearch{}, layout)
 					if got != want {
 						t.Errorf("%q extra=%v budget=%d: memo changed result %+v, want %+v", query, extra, limit, got, want)
 					}

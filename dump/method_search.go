@@ -87,7 +87,17 @@ type MethodMatch struct {
 	Module, Name       string
 	StartLine, EndLine int
 	offset             int
+	nameLine, nameByte int
+	kind               int
 	mask               uint16
+}
+
+// WalkConfirmedMethods visits closed methods in source order using the same
+// parser as method search. Earlier closed ranges survive malformed later text.
+func WalkConfirmedMethods(ctx context.Context, content string, visit func(name string, function bool, first, last int)) {
+	scanMethods(ctx, content, MethodTerms{}, func(method MethodMatch) {
+		visit(method.Name, method.kind == 2, method.StartLine, method.EndLine)
+	})
 }
 
 func (m MethodMatch) Found() int { return bits.OnesCount16(m.mask) }

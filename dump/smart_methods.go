@@ -28,18 +28,18 @@ func (e smartEvidence) count() int {
 }
 
 type smartLineSelector struct {
-	words []smartExtraWord
-	names map[string][]int
-	stems map[string][]int
-	extra bool
-	memo  *smartRowMemo
+	words    []smartExtraWord
+	names    map[string][]int
+	memo     *smartRowMemo
+	coverage []string
 }
 
-func newSmartLineSelector(words []smartExtraWord, extra bool) smartLineSelector {
-	s := smartLineSelector{words: words, names: make(map[string][]int), extra: extra}
-	if extra {
-		s.stems = make(map[string][]int)
+func newSmartLineSelector(words []smartExtraWord, coverage []string) smartLineSelector {
+	s := smartLineSelector{words: words, coverage: coverage}
+	if len(coverage) != 0 {
+		return s
 	}
+	s.names = make(map[string][]int)
 	for i, word := range words {
 		_, spellings := spellings(word.term, writtenForms{word.term: []string{word.term}})
 		for _, spelling := range spellings {
@@ -47,9 +47,6 @@ func newSmartLineSelector(words []smartExtraWord, extra bool) smartLineSelector 
 			if !slices.Contains(s.names[key], i) {
 				s.names[key] = append(s.names[key], i)
 			}
-		}
-		if extra && word.stem != "" {
-			s.stems[word.stem] = append(s.stems[word.stem], i)
 		}
 	}
 	return s
@@ -71,7 +68,7 @@ func (s smartLineSelector) mayHoldPrimary(lower string) bool {
 }
 
 func (s smartLineSelector) evidence(line string, scratch []bool) smartEvidence {
-	if s.extra && s.memo != nil {
+	if len(s.coverage) != 0 && s.memo != nil {
 		if known, ok := s.memo.evidence[line]; ok {
 			return known
 		}
@@ -81,7 +78,7 @@ func (s smartLineSelector) evidence(line string, scratch []bool) smartEvidence {
 	var buffer [8]int
 	smartWordRanges(line, func(start, end int) bool {
 		raw := line[start:end]
-		if !s.extra {
+		if len(s.coverage) == 0 {
 			for _, i := range s.names[smartTermWord(raw)] {
 				e.add(i, start, end)
 			}
@@ -103,7 +100,7 @@ func (s smartLineSelector) evidence(line string, scratch []bool) smartEvidence {
 		}
 		return true
 	})
-	if s.extra && s.memo != nil && s.memo.reserve(len(line)+len(e.words)+64) {
+	if len(s.coverage) != 0 && s.memo != nil && s.memo.reserve(len(line)+len(e.words)+64) {
 		if s.memo.evidence == nil {
 			s.memo.evidence = make(map[string]smartEvidence)
 		}
@@ -117,20 +114,11 @@ func (s smartLineSelector) evidence(line string, scratch []bool) smartEvidence {
 // The matches depend only on this query and the exact original spelling.
 // Evidence still takes its offsets from the current occurrence.
 func (s smartLineSelector) matchToken(raw string, matches []int) []int {
-	key := smartTermWord(raw)
-	matches = append(matches, s.names[key]...)
-	if parts := SplitBSLIdentifier(raw); len(parts) != 0 {
-		for _, part := range parts {
-			word := smartTermWord(part)
-			for _, i := range s.names[word] {
-				if s.words[i].expanded && s.words[i].term == word {
-					matches = append(matches, i)
-				}
-			}
-			matches = append(matches, s.stems[BSLWordStem(word)]...)
+	var scratch [8]string
+	for _, term := range (*smartTermMemo)(nil).forWord(raw, scratch[:0]) {
+		if i := slices.Index(s.coverage, term); i >= 0 {
+			matches = append(matches, i)
 		}
-	} else {
-		matches = append(matches, s.stems[BSLWordStem(key)]...)
 	}
 	return matches
 }
@@ -171,100 +159,76 @@ func smartEvidenceChoice(evidence smartEvidence, line string, n int, q smartQuer
 	return smartLineChoice{line: n, quality: quality, first: first, length: length}
 }
 
-func (s smartLineSelector) selectLine(idx *Index, content string, lines []string, q smartQuery, expanded, compareModules bool, read smartContentRead) smartLineChoice {
+func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expanded, compareModules bool, layout func() *smartMethodIndex) smartLineChoice {
 	var best smartLineChoice
-	var source []sourceLine
-	var rows map[int]smartEvidence
-	scratch := make([]bool, len(s.words))
-	if !s.extra {
-		source = smartSourceLines(lines, s.memo)
-		old := chooseLine(source, q, expanded)
-		if forms := q.explicitEmptyCall(); old.line != 0 && len(forms) > 0 {
-			for i, line := range lines {
-				lower := strings.ToLower(line)
-				for _, form := range forms {
-					if standsApart(lower, spelled{text: form + "()"}) {
-						if best.line == 0 {
-							best.line = i + 1
-						}
-						best.matches++
-						break
+	source := smartSourceLines(lines, s.memo)
+	old := chooseLine(source, q, expanded)
+	if forms := q.explicitEmptyCall(); old.line != 0 && len(forms) > 0 {
+		for i, line := range lines {
+			lower := strings.ToLower(line)
+			for _, form := range forms {
+				if standsApart(lower, spelled{text: form + "()"}) {
+					if best.line == 0 {
+						best.line = i + 1
 					}
+					best.matches++
+					break
 				}
 			}
-			if best.line != 0 {
+		}
+		if best.line != 0 {
+			return best
+		}
+		// A different argument list in an actual call still shows usage of
+		// the name. A declaration with a different signature does not.
+		inString := false
+		parts, _, _ := methodTokens(lines[old.line-1], &inString, nil)
+		if len(parts) != 0 {
+			if kind, closing := methodKind(parts[0].word); kind != 0 && !closing {
 				return best
-			}
-			// A different argument list in an actual call still shows usage of
-			// the name. A declaration with a different signature does not.
-			inString := false
-			parts, _, _ := methodTokens(lines[old.line-1], &inString, nil)
-			if len(parts) != 0 {
-				if kind, closing := methodKind(parts[0].word); kind != 0 && !closing {
-					return best
-				}
-			}
-		}
-		if old.line == 0 || q.hasCodePunctuation() {
-			return smartLineChoice{line: old.line, matches: old.matched}
-		}
-		code := smartCodeLine(lines[old.line-1])
-		best = smartEvidenceChoice(s.evidence(code, scratch), code, old.line, q, false)
-		best.line, best.matches = old.line, old.matched
-	} else {
-		rows = make(map[int]smartEvidence)
-		for i, text := range lines {
-			evidence := s.evidence(text, scratch)
-			row := smartEvidenceChoice(evidence, text, i+1, q, false)
-			if row.line != 0 {
-				evidence.words = slices.Clone(evidence.words)
-				rows[i] = evidence
-				best.matches++
-				if slices.Compare(row.quality[:], best.quality[:]) > 0 {
-					row.matches = best.matches
-					best = row
-				}
 			}
 		}
 	}
-	if best.line == 0 || !compareModules && best.matches == 1 || len(s.words) == 0 {
+	if old.line == 0 || q.hasCodePunctuation() {
+		return smartLineChoice{line: old.line, matches: old.matched}
+	}
+	scratch := make([]bool, len(s.words))
+	code := smartCodeLine(lines[old.line-1])
+	best = smartEvidenceChoice(s.evidence(code, scratch), code, old.line, q, false)
+	best.line, best.matches = old.line, old.matched
+	if !compareModules && best.matches == 1 || len(s.words) == 0 {
 		return best
 	}
 
 	// Only closed declarations emitted by the existing BSL parser can
 	// accumulate coverage across lines. Malformed regions use the old fallback.
 	covered := make([]bool, len(s.words))
-	idx.scanSmartMethods(content, len(lines), read, func(codeEnds []int, m smartMethodRange) {
+	parsed := layout()
+	for _, method := range parsed.methods {
 		bestInMethod := smartLineChoice{}
 		clear(covered)
-		for line := m.start; line <= m.end; line++ {
+		for line := method.start; line <= method.end; line++ {
 			i := line - 1
-			if i >= len(lines) || codeEnds[i] == 0 || !s.extra && !s.mayHoldPrimary(source[i].lower) {
+			if parsed.codeEnds[i] == 0 || !s.mayHoldPrimary(source[i].lower) {
 				continue
 			}
-			text := lines[i]
-			code := text[:min(len(text), codeEnds[i])]
-			var rowEvidence smartEvidence
-			if s.extra && len(code) == len(text) {
-				rowEvidence = rows[i]
-			} else {
-				rowEvidence = s.evidence(code, scratch)
+			text := lines[i][:parsed.codeEnds[i]]
+			evidence := s.evidence(text, scratch)
+			for j, present := range evidence.words {
+				covered[j] = covered[j] || present
 			}
-			for i, present := range rowEvidence.words {
-				covered[i] = covered[i] || present
-			}
-			if rowEvidence.end == 0 {
+			if evidence.end == 0 {
 				continue
 			}
-			row := smartEvidenceChoice(rowEvidence, code, line, q, line == m.start)
+			row := smartEvidenceChoice(evidence, text, line, q, line == method.start)
 			if slices.Compare(row.quality[:], bestInMethod.quality[:]) > 0 {
 				bestInMethod = row
 			}
 		}
 		if bestInMethod.line == 0 {
-			return
+			continue
 		}
-		if len(s.words) == 1 && len(s.names[smartTermWord(m.name)]) != 0 {
+		if len(s.words) == 1 && len(s.names[smartTermWord(method.name)]) != 0 {
 			bestInMethod.quality[0] = 2
 		}
 		bestInMethod.quality[1] = smartEvidence{words: covered}.count()
@@ -273,6 +237,6 @@ func (s smartLineSelector) selectLine(idx *Index, content string, lines []string
 			bestInMethod.matches = best.matches
 			best = bestInMethod
 		}
-	})
+	}
 	return best
 }

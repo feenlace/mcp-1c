@@ -1313,13 +1313,13 @@ const (
 // («Фильтр по типу метаданных») and that cannot express "common modules that live
 // in extensions" at all.
 type bslDocument struct {
-	Name       string  `json:"name"`
-	Namespace  string  `json:"namespace"`
-	Category   string  `json:"category"`
-	Module     string  `json:"module"`
-	Content    string  `json:"content"`
-	SmartTerms string  `json:"smart_terms"`
-	Overlay    *string `json:"live_overlay"` // set only when indexing into memory
+	Name       string   `json:"name"`
+	Namespace  string   `json:"namespace"`
+	Category   string   `json:"category"`
+	Module     string   `json:"module"`
+	Content    string   `json:"content"`
+	SmartTerms []string `json:"smart_terms"`
+	Overlay    *string  `json:"live_overlay"` // set only when indexing into memory
 }
 
 func (bslDocument) Type() string { return "module" }
@@ -1343,9 +1343,7 @@ func (bslDocument) Type() string { return "module" }
 //
 //	/usr/bin/grep -rnE "^[[:space:]]*doc := bslDocumentFor\(" --include='*.go' .
 //
-// IndexDocWithMeta is deliberately not among them and builds its own literal: its
-// category and module are the CALLER's rather than derived from the key, so it has
-// no moduleNameParts to pass.
+// IndexDocWithMeta supplies the caller's category and module type in these slots.
 func bslDocumentFor(parts moduleNameParts, content string) bslDocument {
 	return (*smartTermMemo)(nil).document(parts, content)
 }
@@ -3223,14 +3221,7 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 	// index keeps beside them, so a filter compares them in one form.
 	category, module = NFC(category), NFC(module)
 	namespace, _, _, _ := splitModuleKey(id)
-	doc := bslDocument{
-		Name:       id,
-		Namespace:  namespace,
-		Category:   category,
-		Module:     module,
-		Content:    content,
-		SmartTerms: (*smartTermMemo)(nil).indexedTerms(content),
-	}
+	doc := bslDocumentFor(moduleNameParts{name: id, namespace: namespace, category: category, module: module}, content)
 
 	// Publish the live Bleve document and its filter metadata together.
 	idx.mu.Lock()
@@ -3630,7 +3621,7 @@ func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query
 	return bq
 }
 
-// searchSmart performs full-text BM25 search via Bleve.
+// searchSmart performs full-text search via Bleve with its default TF-IDF scores.
 //
 // The hits Bleve returns are re-read through GetContent, which refuses to serve
 // a module whose file has changed or vanished since it was indexed. Every hit
@@ -3650,7 +3641,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	}
 	queryText := params.Query
 	if expanded {
-		// One ordered query gives both spellings the same BM25 scoring on old indexes.
+		// One ordered query gives both spellings the same scoring on old indexes.
 		var queryTerms []string
 		for _, token := range queryTokens {
 			term := string(token.Term)
@@ -3663,7 +3654,6 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	mq := bleve.NewMatchQuery(queryText)
 	mq.SetField("content")
 	mq.Analyzer = analyzerBSL
-	req := bleve.NewSearchRequestOptions(mq, params.Limit, 0, false)
 
 	// THE TIE-BREAK IS ASKED FOR, not left to the engine's internal numbering.
 	//
@@ -3684,7 +3674,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	// no stored field and no extra read — SortDocID.Value returns the DocumentMatch's
 	// own ID, RequiresFields is empty and RequiresScoring is false — so the sort is
 	// paid out of data the collector already holds.
-	req.Sort = search.SortOrder{
+	order := search.SortOrder{
 		&search.SortScore{Desc: true},
 		&search.SortDocID{Desc: false},
 	}
@@ -3700,35 +3690,27 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	if !smart.hasCodePunctuation() {
 		extraWords = smartExtraWords(written)
 	}
-	var supplemental *bleve.SearchResult
-	result, err := func() (*bleve.SearchResult, error) {
+	var ranked smartRankedSearch
+	err := func() error {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
 		*selection = idx.searchSelectionLocked()
-		req.Query = idx.filteredQuery(mq, params)
 		beforeSmartSearch()
-		result, err := idx.alias.Search(req)
+		var err error
+		ranked, err = idx.smartRanks(params, mq, order, extraWords, written)
 		if err != nil {
-			return result, err
+			return err
 		}
-		supplemental, err = idx.supplementSmart(extraWords, result, mq, req, params)
-		if err != nil {
-			return nil, err
-		}
-		total := result.Total
-		if supplemental != nil {
-			total += supplemental.Total
-		}
-		if allowed != nil || total == 0 {
+		if allowed != nil || ranked.total == 0 {
 			ids := distinctNames(idx.filterModulesLocked(params.Namespace, params.Category, params.Module))
 			if allowed != nil {
 				*allowed = ids
 			}
-			if total == 0 {
+			if ranked.total == 0 {
 				scoped = len(ids)
 			}
 		}
-		return result, err
+		return nil
 	}()
 	if err != nil {
 		// AN INDEX WITH NOTHING IN IT IS NOT A FAILED SEARCH. bleve refuses to search
@@ -3755,24 +3737,33 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
 	}
 
-	type rankedMatch struct {
-		match   Match
-		quality smartQuality
+	type renderedMatch struct {
+		match    Match
+		original string
+		quality  smartQuality
 	}
-	unreadable := 0
-	groups := 1
-	if supplemental != nil && len(supplemental.Hits) > 0 && len(result.Hits) > 0 {
-		groups = 2
+	unreadable, groups := 0, 0
+	for _, result := range ranked.groups {
+		if result != nil && len(result.Hits) != 0 {
+			groups++
+		}
 	}
-	formatHits := func(result *bleve.SearchResult, extra bool) []Match {
+	var matches []Match
+	protected := true
+	for class, result := range ranked.groups {
 		if result == nil || len(result.Hits) == 0 {
-			return nil
+			continue
 		}
 		hits := len(result.Hits)
 		workers := min(2, runtime.GOMAXPROCS(0), hits)
-		ranked := make([]rankedMatch, hits)
+		shown := make([]renderedMatch, hits)
 		formatRange := func(start, end int) {
-			selector := newSmartLineSelector(extraWords, extra)
+			extra := smartClass(class) == smartSupplemental
+			var coverage []string
+			if extra {
+				coverage = ranked.coverage
+			}
+			selector := newSmartLineSelector(extraWords, coverage)
 			if hits > 1 {
 				share := groups * workers
 				selector.memo = newSmartRowMemo(smartMemoEntries/share, smartMemoBytes/share)
@@ -3785,16 +3776,34 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 				}
 				content := stripBOM(read.entry.content)
 				lines := splitLines(content)
-				best := selector.selectLine(idx, content, lines, smart, expanded, hits > 1, read)
+				var parsed *smartMethodIndex
+				layout := func() *smartMethodIndex {
+					if parsed == nil {
+						parsed = idx.scanSmartMethods(content, len(lines), read)
+					}
+					return parsed
+				}
+				var best smartLineChoice
+				if read.notice == selection.notice {
+					compare := ranked.declaration != "" || len(ranked.phrase) != 0 || hits > 1
+					best = selector.classLine(lines, smart, expanded, compare, smartClass(class), ranked, layout)
+				}
 				match := Match{Module: hit.ID, Line: best.line, Score: hit.Score, LinesMatched: best.matches}
+				var original string
 				if best.line != 0 {
 					first, length := best.first, best.length
-					if !extra {
+					if smartClass(class) == smartDirect {
 						first, length = locateSmart(params.Query, lines[best.line-1])
 					}
 					match.Context = extractContext(lines, best.line-1, 2, first, length)
+					if parsed != nil || smartWindowMayCrossMethod(lines, best.line) {
+						visible := smartContext(lines, best.line, match.Context, layout())
+						if visible != match.Context {
+							original, match.Context = match.Context, visible
+						}
+					}
 				}
-				ranked[i] = rankedMatch{match: match, quality: best.quality}
+				shown[i] = renderedMatch{match: match, original: original, quality: best.quality}
 			}
 		}
 		if workers == 1 {
@@ -3806,35 +3815,31 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			formatRange(0, middle)
 			wg.Wait()
 		}
-		// Compact in index order before the stable quality sort. Unreadable
-		// hits count toward the engine window but cannot yield a quote.
-		shown := ranked[:0]
-		for _, result := range ranked {
+		if ranked.declaration == "" && len(ranked.phrase) == 0 && smartClass(class) == smartDirect {
+			// Keep the previous direct path for qualified or syntactic requests.
+			slices.SortStableFunc(shown, func(a, b renderedMatch) int { return slices.Compare(b.quality[:], a.quality[:]) })
+		}
+		for _, result := range shown {
 			if result.match.Module == "" {
 				unreadable++
-			} else {
-				shown = append(shown, result)
+				continue
 			}
+			if result.original != "" {
+				selection.rememberLexicalWindow(result.match.Module, result.original)
+			}
+			if smartClass(class) == smartSupplemental {
+				selection.supplementalMatches++
+			}
+			protected = protected && smartClass(class) < smartDirect && result.match.Line != 0
+			if protected {
+				selection.protectedMatches++
+			}
+			matches = append(matches, result.match)
 		}
-		// Bleve already orders equal-quality matches by score and document ID.
-		slices.SortStableFunc(shown, func(a, b rankedMatch) int { return slices.Compare(b.quality[:], a.quality[:]) })
-		matches := make([]Match, len(shown))
-		for i := range shown {
-			matches[i] = shown[i].match
-		}
-		return matches
-	}
-	matches := formatHits(result, false)
-	total := result.Total
-	if supplemental != nil {
-		total += supplemental.Total
-		additional := formatHits(supplemental, true)
-		selection.supplementalMatches = len(additional)
-		matches = append(matches, additional...)
 	}
 
 	return matches, SearchStats{
-		Total:         int(total),
+		Total:         int(ranked.total),
 		Unreadable:    unreadable,
 		Unit:          SearchUnitModules,
 		ScopedModules: scoped,

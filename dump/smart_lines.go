@@ -18,6 +18,7 @@ type smartLines struct {
 	line    int // 1-based, the first line with the highest rank; 0 when none matched
 	rank    lineRank
 	matched int
+	counted bool
 }
 
 // lineRank says how well a line fits a smart query. An earlier number decides, a later
@@ -421,6 +422,10 @@ func smartSourceLines(lines []string, memo *smartRowMemo) []sourceLine {
 }
 
 func chooseLine(source []sourceLine, query smartQuery, equal bool) smartLines {
+	return chooseLineCounting(source, query, equal, 0)
+}
+
+func chooseLineCounting(source []sourceLine, query smartQuery, equal bool, row int) smartLines {
 	best := func(forms func(p queryPart) [][]string, own bool) smartLines {
 		var found, written smartLines
 		for i := range source {
@@ -436,8 +441,12 @@ func chooseLine(source []sourceLine, query smartQuery, equal bool) smartLines {
 				rank = line.rank(query, forms)
 			}
 			found.add(i+1, rank)
+			if i+1 == row {
+				found.counted = rank != (lineRank{})
+			}
 			if rank[1] > 0 {
 				written.add(i+1, rank)
+				written.counted = written.counted || i+1 == row
 			}
 		}
 		if found.rank[1] > 0 {
@@ -453,8 +462,14 @@ func chooseLine(source []sourceLine, query smartQuery, equal bool) smartLines {
 
 	var substring, synonym smartLines
 	for i := range source {
-		substring.add(i+1, source[i].substrings(query, func(p queryPart) spelled { return p.lower }))
-		synonym.add(i+1, source[i].substrings(query, func(p queryPart) spelled { return p.synonym }))
+		part := source[i].substrings(query, func(p queryPart) spelled { return p.lower })
+		alias := source[i].substrings(query, func(p queryPart) spelled { return p.synonym })
+		substring.add(i+1, part)
+		synonym.add(i+1, alias)
+		if i+1 == row {
+			substring.counted = part != (lineRank{})
+			synonym.counted = alias != (lineRank{})
+		}
 	}
 	if substring.line == 0 && synonym.line == 0 {
 		return smartLines{}

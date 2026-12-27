@@ -341,7 +341,7 @@ const (
 	// v11: standalone forms and colliding BSL paths have distinct DocIDs.
 	// v12: cache admission binds document IDs to effective extension ownership.
 	// v13: supplementary code-search terms are indexed separately from content.
-	dumpIndexSchemaVersion = 13
+	dumpIndexSchemaVersion = 14
 
 	// IndexSchemaVersion is the stamp used by readers and writers of this index.
 	IndexSchemaVersion = dumpIndexSchemaVersion

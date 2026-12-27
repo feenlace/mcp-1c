@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 )
@@ -38,12 +39,46 @@ type SearchSelection struct {
 	unsigned            bool
 	noExtensions        bool // the path index is built and holds no extension module
 	supplementalMatches int
+	protectedMatches    int
+	lexicalWindows      *map[string]string
 }
 
 func (s SearchSelection) Empty() bool { return s.empty }
 
 // SupplementalMatches counts the additional results at the end of the smart window.
 func (s SearchSelection) SupplementalMatches() int { return s.supplementalMatches }
+
+// ProtectedMatches counts the confirmed phrase/declaration prefix shown by smart.
+func (s SearchSelection) ProtectedMatches() int { return s.protectedMatches }
+
+func (s *SearchSelection) rememberLexicalWindow(id, context string) {
+	if s.lexicalWindows == nil {
+		windows := make(map[string]string)
+		s.lexicalWindows = &windows
+	}
+	(*s.lexicalWindows)[id] = context
+}
+
+// LexicalVerificationMatches supplies the complete former window to the
+// prepared-search verification path. The displayed matches stay untouched.
+func (s SearchSelection) LexicalVerificationMatches(matches []Match) []Match {
+	if s.lexicalWindows == nil {
+		return matches
+	}
+	var restored []Match
+	for i, m := range matches {
+		if original, ok := (*s.lexicalWindows)[m.Module]; ok {
+			if restored == nil {
+				restored = slices.Clone(matches)
+			}
+			restored[i].Context = original
+		}
+	}
+	if restored != nil {
+		return restored
+	}
+	return matches
+}
 
 // NoExtensions reports that the searched index holds no extension module, so a
 // namespace filter selects nothing whatever the other filters are.

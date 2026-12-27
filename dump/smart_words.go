@@ -187,30 +187,6 @@ func (memo *smartTermMemo) forWord(raw string, terms []string) []string {
 	return terms
 }
 
-func (memo *smartTermMemo) indexedTerms(content string) string {
-	var result strings.Builder
-	seen := make(map[string]bool)
-	words := make(map[string]bool)
-	var scratch [8]string
-	terms := scratch[:0]
-	smartWordRanges(content, func(start, end int) bool {
-		raw := content[start:end]
-		if words[raw] {
-			return true
-		}
-		words[raw] = true
-		for _, term := range memo.forWord(raw, terms) {
-			if !seen[term] {
-				seen[term] = true
-				result.WriteString(term)
-				result.WriteByte(' ')
-			}
-		}
-		return true
-	})
-	return result.String()
-}
-
 type smartExtraWord struct {
 	term     string
 	stem     string

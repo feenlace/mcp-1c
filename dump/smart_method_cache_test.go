@@ -62,11 +62,8 @@ func TestSmartMethodCacheMalformedCancellationAndBudget(t *testing.T) {
 		entry := idx.setCachedModule("a", cachedModule{content: text})
 		return smartContentRead{id: "a", entry: entry}
 	}
-	collect := func(content string, read smartContentRead) (got []smartMethodRange) {
-		idx.scanSmartMethods(content, len(splitLines(content)), read, func(_ []int, method smartMethodRange) {
-			got = append(got, method)
-		})
-		return got
+	collect := func(content string, read smartContentRead) []smartMethodRange {
+		return idx.scanSmartMethods(content, len(splitLines(content)), read).methods
 	}
 
 	read := save(broken)
@@ -115,10 +112,7 @@ func TestSmartMethodCacheDoesNotCrossOverlayReplacementOrReload(t *testing.T) {
 	}
 	parse := func() smartContentRead {
 		t.Helper()
-		var matches int
-		idx.scanSmartMethods(source, len(splitLines(source)), read(), func(_ []int, _ smartMethodRange) {
-			matches++
-		})
+		matches := len(idx.scanSmartMethods(source, len(splitLines(source)), read()).methods)
 		got := read()
 		if matches != 1 || got.entry.methods == nil {
 			t.Fatalf("overlay parse not retained: %d", matches)

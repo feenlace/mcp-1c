@@ -233,7 +233,7 @@ func scanMethodLines(ctx context.Context, content string, terms MethodTerms, cod
 					}
 					kind = tokenKind
 					methodBranchDepth = len(branches)
-					m = MethodMatch{StartLine: lineNo, offset: tok.start}
+					m = MethodMatch{StartLine: lineNo, offset: tok.start, kind: kind}
 					phase = methodName
 				} else if word == "&" {
 					phase = annotationName
@@ -270,6 +270,7 @@ func scanMethodLines(ctx context.Context, content string, terms MethodTerms, cod
 					return true
 				}
 				m.Name = strings.Clone(line[tok.start:tok.end])
+				m.nameLine, m.nameByte = lineNo, tok.start
 				phase = methodOpenParams
 			case methodOpenParams:
 				if word != "(" {

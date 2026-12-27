@@ -9,6 +9,7 @@ import (
 	_ "github.com/blevesearch/bleve/v2/analysis/analyzer/custom"
 	_ "github.com/blevesearch/bleve/v2/analysis/token/lowercase"
 	_ "github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
+	_ "github.com/blevesearch/bleve/v2/analysis/tokenizer/whitespace"
 	"github.com/blevesearch/bleve/v2/mapping"
 	"github.com/blevesearch/bleve/v2/registry"
 
@@ -331,7 +332,7 @@ func buildBSLMapping() *mapping.IndexMappingImpl {
 	// The application emits only the supplementary terms, already normalized.
 	smartField := mapping.NewTextFieldMapping()
 	if err := im.AddCustomAnalyzer(smartTermsField, map[string]any{
-		"type": "custom", "tokenizer": "unicode",
+		"type": "custom", "tokenizer": "whitespace",
 	}); err != nil {
 		panic("failed to register supplementary smart analyzer: " + err.Error())
 	}
@@ -339,7 +340,7 @@ func buildBSLMapping() *mapping.IndexMappingImpl {
 	smartField.Store = false
 	smartField.DocValues = false
 	smartField.IncludeInAll = false
-	smartField.IncludeTermVectors = false
+	smartField.IncludeTermVectors = true
 
 	// Document mapping for BSL modules.
 	docMapping := mapping.NewDocumentMapping()
