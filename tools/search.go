@@ -31,13 +31,11 @@ func SearchCodeTool() *mcp.Tool {
 		Title:       "Поиск по коду модулей",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Полнотекстовый поиск по коду всех модулей конфигурации 1С. " +
-			"Поддерживает четыре режима: smart (полнотекстовый с ранжированием BM25, " +
-			"по умолчанию), regex (регулярные выражения), exact (точная подстрока), all_of (все признаки в одном методе). " +
+			"По умолчанию smart ищет по словам. Для регулярного выражения выберите regex, для точной подстроки — exact, для поиска всех признаков в одном методе — all_of. " +
 			"Фильтрация по типу метаданных (category), типу модуля (module) и " +
 			"пространству имён (namespace: 'ext' отбирает только модули расширений). " +
 			"Только для явно заданных exact и regex: path ограничивает поиск файлом или каталогом выгрузки, offset пропускает совпавшие строки. " +
-			"BSL-синонимы: поиск по английским именам находит русские и наоборот " +
-			"(StrFind -> СтрНайти, Procedure -> Процедура). " +
+			"В smart учитываются синонимы BSL в обоих направлениях (StrFind и СтрНайти, Procedure и Процедура). " +
 			"Если в query или terms буква й или ё записана с отдельным надстрочным знаком, поиск учитывает и запись одним символом. Обратного преобразования нет. " +
 			"В regex это правило действует только для буквальных пар вне классов символов и без квантификатора у знака. " +
 			"В all_of вместо query передайте в terms от 2 до 16 строк по 1–256 символов. Нужно хотя бы два разных признака. При подсчёте не учитываются регистр и способ записи й и ё. " +
@@ -46,8 +44,11 @@ func SearchCodeTool() *mcp.Tool {
 			"Работает по локальной выгрузке конфигурации (DumpConfigToFiles). " +
 			"Если для совпадения удалось однозначно определить файл, под именем модуля указан путь относительно каталога --dump с разделителем «/» (в all_of путь указан рядом с диапазоном строк метода). " +
 			"Строка отрывка длиннее 500 символов обрезается, на месте пропуска указано число пропущенных символов. " +
-			"В режиме smart приоритет имеют модули, где встречается хотя бы одно слово запроса или его BSL-синоним. " +
-			"Регистр не важен. Режим может находить другие формы русских слов, но смысл фразы он не ищет. Для поиска по части слова выбери exact. " +
+			"В smart достаточно, чтобы в модуле встретилось хотя бы одно слово запроса или его BSL-синоним. Комментарии тоже участвуют в поиске. " +
+			"Первой идёт точная фраза в коде или строковом литерале в пределах одной строки. Затем идут объявления методов, если запрос повторяет все части имени в том же порядке. " +
+			"При поиске по полному имени метода первым идёт его объявление. Внутри каждой группы модули ранжируются по TF-IDF. " +
+			"Дополнительно smart ищет целые части составных имён, например Скидка в ДоговорСкидка и Договор_Скидка. " +
+			"Регистр не важен. Режим может находить другие формы русских и английских слов от четырёх букв, но смысл фразы он не ищет. Для поиска по части слова выбери exact. " +
 			"Точка между двумя буквами русского или латинского алфавита слово не делит: модуль, где Номенклатура стоит только внутри имён вроде Справочники.Номенклатура.НайтиПоКоду, по запросу Номенклатура этот режим не находит, а такие вхождения находит режим exact.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
@@ -90,7 +91,7 @@ func SearchCodeTool() *mcp.Tool {
 				"mode": {
 					"type": "string",
 					"enum": ["smart", "regex", "exact", "all_of"],
-					"description": "Режим поиска. smart — полнотекстовый с BM25-ранжированием и поддержкой BSL-синонимов (по умолчанию). regex — регулярное выражение. exact — точная подстрока. all_of — все буквальные признаки в теле одного метода, вместо query используется terms."
+					"description": "Режим поиска. smart (по умолчанию) ищет по словам и синонимам BSL, ранжирует модули по типу совпадения и TF-IDF внутри группы. regex — регулярное выражение. exact — точная подстрока. all_of — все буквальные признаки в теле одного метода, вместо query используется terms."
 				}
 			},
 			"if": {"required": ["mode"], "properties": {"mode": {"const": "all_of"}}},
@@ -453,7 +454,7 @@ func countNoun(unit dump.SearchUnit, mode dump.SearchMode) string {
 
 // smartOneLinePerModuleNote is the route to the results smart cannot give.
 //
-// Smart is a BM25 ranking over DOCUMENTS: it selects modules and this formatter
+// Smart ranks modules by match class and TF-IDF. This formatter
 // shows one line from each. That is why a customer searching «Процедура» saw line
 // numbers that never went past twenty. They were first occurrences, and the
 // definition he wanted, on line 1198 of a module whose first hit is on line 199,
@@ -605,7 +606,7 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 			lineLabel += fmt.Sprintf(", строк с совпадениями в модуле: %d", m.LinesMatched)
 		}
 
-		// NO BM25 SCORE IS PRINTED, and the reason is the row SHAPE rather than the
+		// NO SCORE IS PRINTED, and the reason is the row SHAPE rather than the
 		// number's usefulness.
 		//
 		// It used to be appended under `mode == smart && m.Score > 0`. Score is
@@ -623,9 +624,8 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 		// Gating on the whole set's provenance instead would only move the same
 		// conditionality from the row up to the answer.
 		//
-		// What is lost is a raw BM25 value: unnormalised, incomparable between two
-		// queries, and on no scale a reader can act on. The ranking it expressed is
-		// still in the answer, as the ORDER of the rows, which is now deterministic.
+		// Scores are only comparable within a match class for the same query.
+		// The order of the rows conveys the overall ranking.
 		b.WriteString(searchHitHeading(prefix, displayName, lineLabel))
 		if path := paths[m.Module]; path != "" {
 			b.WriteString("Файл в выгрузке " + inlineCode(path) + "\n")

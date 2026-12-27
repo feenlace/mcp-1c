@@ -42,7 +42,11 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 	for _, quoted := range []string{
 		"хотя бы одно слово запроса или его BSL-синоним",
 		"Регистр не важен",
-		"может находить другие формы русских слов",
+		"может находить другие формы русских и английских слов",
+		"целые части составных имён",
+		"точная фраза в коде или строковом литерале",
+		"все части имени в том же порядке",
+		"Комментарии тоже участвуют в поиске",
 		"Для поиска по части слова выбери exact",
 		"смысл фразы он не ищет",
 		"Точка между двумя буквами русского или латинского алфавита слово не делит",
@@ -84,6 +88,12 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 		"Латиница":    "X = " + latinChain + "(1);\n",
 		"Цифра":       "Х = Т1." + splitWord + ";\n",
 		"Подчерк":     "Х = Мой_." + splitWord + ";\n",
+		"Доставка":    "РасчётСкидки = 0;\n",
+		"Литерал":     "Текст = \"Договор Скидка\";\n",
+		"Заметка":     "// Договор Скидка\n// Передача Файлов\n",
+		"Объявление":  "Процедура ДоговорСкидка()\nКонецПроцедуры\n",
+		"Вызов":       "ДоговорСкидка();\n",
+		"Составное":   "Процедура Передача_Файлов()\nShipment = 0;\nКонецПроцедуры\n",
 		"Синоним":     "Процедура Проверить()\nКонецПроцедуры\n",
 	}
 	dir := t.TempDir()
@@ -129,6 +139,27 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 	smart := func(query string) []string {
 		t.Helper()
 		return call(map[string]any{"query": query, "mode": "smart"})
+	}
+
+	for query, first := range map[string]string{
+		"Договор Скидка":  "Литерал",
+		"ДоговорСкидка":   "Объявление",
+		"Передача Файлов": "Составное",
+	} {
+		if got := call(map[string]any{"query": query, "limit": 1}); !slices.Equal(got, []string{first}) {
+			t.Errorf("%q: want %s first, got %v", query, first, got)
+		}
+	}
+	if got := smart("Договор Скидка"); !slices.Contains(got, "Заметка") {
+		t.Errorf("smart dropped the comment: %v", got)
+	}
+	if got := smart("Скидка"); !slices.Contains(got, "Доставка") {
+		t.Errorf("smart missed Скидка in РасчётСкидки: %v", got)
+	}
+	for _, query := range []string{"Файлов", "shipments"} {
+		if got := smart(query); !slices.Contains(got, "Составное") {
+			t.Errorf("smart missed %q in Составное: %v", query, got)
+		}
 	}
 
 	// CONTROL FIRST: exact reads every chain, so the module names are recognised in
