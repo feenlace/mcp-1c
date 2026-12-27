@@ -2,16 +2,21 @@ package dump
 
 import (
 	"context"
+	"encoding/binary"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
 )
 
 const (
-	smartPhrasePrefix = "f_"
-	smartPhraseBreak  = "f:"
-	smartNamePrefix   = "n_"
-	smartPartsPrefix  = "d_"
+	smartPhrasePrefix   = "f_"
+	smartPairPrefix     = "b_"
+	smartExactField     = "smart_exact"
+	smartPositionsField = "smart_positions"
+	smartNormPadding    = "#"
+	smartNamePrefix     = "n_"
+	smartPartsPrefix    = "d_"
 )
 
 // A region is a closed BSL method or a physical row outside a closed method.
@@ -82,34 +87,41 @@ func onlySmartSpace(text string) bool {
 	return strings.IndexFunc(text, func(r rune) bool { return !unicode.IsSpace(r) }) < 0
 }
 
-func writeSmartPhraseTerms(out *strings.Builder, line string, started *bool) {
+// A series is delivered only when it has a neighbor separated by whitespace.
+// The same boundaries are used for each adjacent pair and the full sequence.
+func visitSmartPhraseSeries(line string, scratch []string, visit func([]string)) []string {
+	series := scratch[:0]
 	previousStart, previousEnd := 0, 0
-	continued := false
 	smartPhraseRuns(line, func(start, end int) bool {
-		connected := previousEnd != 0 && onlySmartSpace(line[previousEnd:start])
-		if connected {
-			if !continued {
-				if *started {
-					out.WriteString(smartPhraseBreak)
-					out.WriteByte(' ')
-				}
-				*started = true
-				out.WriteString(smartPhrasePrefix)
-				out.WriteString(strings.ToLower(line[previousStart:previousEnd]))
-				out.WriteByte(' ')
+		if previousEnd != 0 && onlySmartSpace(line[previousEnd:start]) {
+			if len(series) == 0 {
+				series = append(series, strings.ToLower(line[previousStart:previousEnd]))
 			}
-			out.WriteString(smartPhrasePrefix)
-			out.WriteString(strings.ToLower(line[start:end]))
-			out.WriteByte(' ')
+			series = append(series, strings.ToLower(line[start:end]))
+		} else if len(series) != 0 {
+			visit(series)
+			series = series[:0]
 		}
 		previousStart, previousEnd = start, end
-		continued = connected
 		return true
 	})
+	if len(series) != 0 {
+		visit(series)
+	}
+	return series[:0]
+}
+
+type smartIndexedFields struct {
+	terms, exact, positions string
+}
+
+func appendSmartTerm(b *strings.Builder, term string) {
+	b.WriteString(term)
+	b.WriteByte(' ')
 }
 
 // Both the ordinary builder and the live overlay supply these same values.
-func (memo *smartTermMemo) indexedTerms(content string) []string {
+func (memo *smartTermMemo) indexedSmartFields(content string) smartIndexedFields {
 	lines := splitLines(stripBOM(content))
 	codeEnds := make([]int, len(lines))
 	var methods []smartMethodRange
@@ -118,46 +130,121 @@ func (memo *smartTermMemo) indexedTerms(content string) []string {
 	}, func(m MethodMatch) {
 		methods = append(methods, smartRange(m))
 	})
-	var result []string
-	seen := make(map[string]bool)
-	words := make(map[string]bool)
-	var scratch [8]string
+
+	var terms, exact strings.Builder
+	seen, words, admitted := make(map[string]bool), make(map[string]bool), make(map[string]bool)
+	groups, phraseWords := make(map[string]bool), make(map[string]bool)
+	var blocks []map[string]uint64
+	var regions int
+	seriesKeys := make(map[string]bool)
+	var phrases [][]string
+	var wordScratch [8]string
+	var phraseScratch []string
+	allow := func(term string) {
+		if !admitted[term] {
+			admitted[term] = true
+			appendSmartTerm(&exact, term)
+		}
+	}
 	visitSmartRegions(len(lines), methods, func(first, last int, method smartMethodRange) {
 		clear(seen)
 		clear(words)
-		var group strings.Builder
-		var hasPhrase bool
 		if method.name != "" {
-			group.WriteString(smartNamePrefix + strings.ToLower(method.name))
-			group.WriteByte(' ')
+			allow(smartNamePrefix + strings.ToLower(method.name))
+			appendSmartTerm(&terms, smartNormPadding)
 			if parts := smartDeclarationParts(method.name); parts != "" {
-				group.WriteString(parts)
-				group.WriteByte(' ')
+				appendSmartTerm(&terms, parts)
 			}
 		}
+		hasPhrase := false
 		for i := first - 1; i < last; i++ {
 			line := lines[i]
 			smartWordRanges(line, func(start, end int) bool {
 				raw := line[start:end]
 				if !words[raw] {
 					words[raw] = true
-					for _, term := range memo.forWord(raw, scratch[:0]) {
+					for _, term := range memo.forWord(raw, wordScratch[:0]) {
 						if !seen[term] {
 							seen[term] = true
-							group.WriteString(term)
-							group.WriteByte(' ')
+							appendSmartTerm(&terms, term)
 						}
 					}
 				}
 				return true
 			})
-			writeSmartPhraseTerms(&group, line[:codeEnds[i]], &hasPhrase)
+			phraseScratch = visitSmartPhraseSeries(line[:codeEnds[i]], phraseScratch, func(series []string) {
+				if hasPhrase {
+					appendSmartTerm(&terms, smartNormPadding)
+				}
+				hasPhrase = true
+				for j := 1; j < len(series); j++ {
+					allow(smartPairPrefix + series[j-1] + ":" + series[j])
+				}
+				if len(series) == 2 {
+					appendSmartTerm(&terms, smartNormPadding)
+					appendSmartTerm(&terms, smartNormPadding)
+					return
+				}
+				for j, word := range series {
+					term := smartPhrasePrefix + word
+					appendSmartTerm(&terms, term)
+					phraseWords[term] = true
+					series[j] = term
+				}
+				key := strings.Join(series, " ")
+				if !seriesKeys[key] {
+					seriesKeys[key] = true
+					phrases = append(phrases, slices.Clone(series))
+				}
+			})
 		}
-		if group.Len() != 0 {
-			result = append(result, group.String())
+		if len(seen) == 0 {
+			return
 		}
+		if regions%64 == 0 {
+			blocks = append(blocks, make(map[string]uint64))
+		}
+		block := blocks[len(blocks)-1]
+		bit := uint64(1) << (regions % 64)
+		for term := range seen {
+			groups[term] = true
+			block[term] |= bit
+		}
+		regions++
 	})
-	return result
+	positions := encodeSmartPositions(groups, phraseWords, blocks, phrases)
+	return smartIndexedFields{terms.String(), exact.String(), string(positions)}
+}
+
+func smartTermNumbers(words map[string]bool) map[string]uint64 {
+	sorted := slices.Sorted(maps.Keys(words))
+	numbers := make(map[string]uint64, len(sorted))
+	for i, word := range sorted {
+		numbers[word] = uint64(i)
+	}
+	return numbers
+}
+
+func encodeSmartPositions(groups, phraseWords map[string]bool, blocks []map[string]uint64, phrases [][]string) []byte {
+	groupNumbers, phraseNumbers := smartTermNumbers(groups), smartTermNumbers(phraseWords)
+	data := binary.AppendUvarint(nil, uint64(len(groups)))
+	data = binary.AppendUvarint(data, uint64(len(phraseWords)))
+	data = binary.AppendUvarint(data, uint64(len(blocks)))
+	for _, block := range blocks {
+		data = binary.AppendUvarint(data, uint64(len(block)))
+		for _, term := range slices.Sorted(maps.Keys(block)) {
+			data = binary.AppendUvarint(data, groupNumbers[term])
+			data = binary.AppendUvarint(data, block[term])
+		}
+	}
+	data = binary.AppendUvarint(data, uint64(len(phrases)))
+	for _, phrase := range phrases {
+		data = binary.AppendUvarint(data, uint64(len(phrase)))
+		for _, term := range phrase {
+			data = binary.AppendUvarint(data, phraseNumbers[term])
+		}
+	}
+	return data
 }
 
 // The original word order and repetitions are needed before smartExtraWords

@@ -328,6 +328,7 @@ func buildBSLMapping() *mapping.IndexMappingImpl {
 	contentField.Store = false
 	contentField.IncludeInAll = false
 	contentField.IncludeTermVectors = false
+	contentField.DocValues = false
 
 	// The application emits only the supplementary terms, already normalized.
 	smartField := mapping.NewTextFieldMapping()
@@ -338,9 +339,17 @@ func buildBSLMapping() *mapping.IndexMappingImpl {
 	}
 	smartField.Analyzer = smartTermsField
 	smartField.Store = false
-	smartField.DocValues = false
+	smartField.DocValues = true
 	smartField.IncludeInAll = false
-	smartField.IncludeTermVectors = true
+	smartField.IncludeTermVectors = false
+
+	exactField := *smartField
+	exactField.DocValues = false
+	exactField.SkipFreqNorm = true
+	positionsField := *smartField
+	positionsField.Index = false
+	positionsField.Store = true
+	positionsField.DocValues = false
 
 	// Document mapping for BSL modules.
 	docMapping := mapping.NewDocumentMapping()
@@ -350,6 +359,8 @@ func buildBSLMapping() *mapping.IndexMappingImpl {
 	docMapping.AddFieldMappingsAt("module", moduleField)
 	docMapping.AddFieldMappingsAt("content", contentField)
 	docMapping.AddFieldMappingsAt(smartTermsField, smartField)
+	docMapping.AddFieldMappingsAt(smartExactField, &exactField)
+	docMapping.AddFieldMappingsAt(smartPositionsField, &positionsField)
 
 	im.AddDocumentMapping("module", docMapping)
 	im.DefaultMapping.Enabled = false

@@ -3,7 +3,6 @@ package dump
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/blevesearch/bleve/v2"
 	"github.com/blevesearch/bleve/v2/mapping"
@@ -14,39 +13,45 @@ import (
 
 // A class returns the score-source match itself. Admission and exclusion are
 // unscored streams from the same reader and run before the collector counts.
+type smartPostingFilter struct {
+	query  query.Query
+	phrase [][]string
+}
+
 type smartPostingQuery struct {
 	source  query.Query
-	include query.Query
-	exclude []query.Query
+	include smartPostingFilter
+	exclude []smartPostingFilter
 	grouped []string
 }
 
 func (q smartPostingQuery) Searcher(ctx context.Context, reader index.IndexReader, m mapping.IndexMapping, options search.SearcherOptions) (search.Searcher, error) {
-	options.IncludeTermVectors = options.IncludeTermVectors || len(q.grouped) > 1
 	source, err := q.source.Searcher(ctx, reader, m, options)
 	if err != nil {
 		return nil, err
 	}
-	s := &smartPostingSearcher{Searcher: source, terms: q.grouped}
+	s := &smartPostingSearcher{Searcher: source, terms: q.grouped, proof: smartProofReader{reader: reader}}
 	control := search.SearcherOptions{Score: bleve.ScoreNone}
-	if q.include != nil {
-		s.required.searcher, err = q.include.Searcher(ctx, reader, m, control)
+	if q.include.query != nil {
+		s.required.searcher, err = q.include.query.Searcher(ctx, reader, m, control)
+		s.required.phrase = q.include.phrase
 		if err != nil {
 			return nil, errors.Join(err, s.Close())
 		}
 	}
 	for _, exclusion := range q.exclude {
-		child, err := exclusion.Searcher(ctx, reader, m, control)
+		child, err := exclusion.query.Searcher(ctx, reader, m, control)
 		if err != nil {
 			return nil, errors.Join(err, s.Close())
 		}
-		s.excluded = append(s.excluded, smartPostingCursor{searcher: child})
+		s.excluded = append(s.excluded, smartPostingCursor{searcher: child, phrase: exclusion.phrase})
 	}
 	return s, nil
 }
 
 type smartPostingCursor struct {
 	searcher search.Searcher
+	phrase   [][]string
 	current  *search.DocumentMatch
 	done     bool
 }
@@ -84,6 +89,7 @@ type smartPostingSearcher struct {
 	required smartPostingCursor
 	excluded []smartPostingCursor
 	terms    []string
+	proof    smartProofReader
 	pool     *search.DocumentMatchPool
 }
 
@@ -116,14 +122,30 @@ func (s *smartPostingSearcher) admit(ctx *search.SearchContext, hit *search.Docu
 			}
 		}
 		rejected := false
-		for i := range s.excluded {
-			cursor := &s.excluded[i]
-			if err = cursor.seek(ctx, hit.IndexInternalID); err != nil {
+		if len(s.required.phrase) != 0 {
+			var exact bool
+			exact, err = s.proof.matches(hit.IndexInternalID, nil, s.required.phrase)
+			if err != nil {
 				break
 			}
-			if cursor.current != nil && cursor.current.IndexInternalID.Compare(hit.IndexInternalID) == 0 {
+			rejected = !exact
+		}
+		if !rejected {
+			for i := range s.excluded {
+				cursor := &s.excluded[i]
+				if err = cursor.seek(ctx, hit.IndexInternalID); err != nil {
+					break
+				}
+				if cursor.current == nil || cursor.current.IndexInternalID.Compare(hit.IndexInternalID) != 0 {
+					continue
+				}
 				rejected = true
-				break
+				if len(cursor.phrase) != 0 {
+					rejected, err = s.proof.matches(hit.IndexInternalID, nil, cursor.phrase)
+				}
+				if err != nil || rejected {
+					break
+				}
 			}
 		}
 		if err != nil {
@@ -131,7 +153,7 @@ func (s *smartPostingSearcher) admit(ctx *search.SearchContext, hit *search.Docu
 		}
 		if !rejected && len(s.terms) > 1 {
 			var covered bool
-			covered, err = smartGroupCovers(hit.FieldTermLocations, s.terms)
+			covered, err = s.proof.matches(hit.IndexInternalID, s.terms, nil)
 			if err != nil {
 				break
 			}
@@ -166,39 +188,4 @@ func (s *smartPostingSearcher) DocumentMatchPoolSize() int {
 		size += 1 + cursor.searcher.DocumentMatchPoolSize()
 	}
 	return size
-}
-
-func smartGroupCovers(locations []search.FieldTermLocation, terms []string) (bool, error) {
-	for _, term := range terms {
-		found := false
-		for _, loc := range locations {
-			if loc.Field == smartTermsField && loc.Term == term {
-				if len(loc.Location.ArrayPositions) != 1 {
-					return false, fmt.Errorf("smart search term has no unique BSL region")
-				}
-				found = true
-			}
-		}
-		if !found {
-			return false, fmt.Errorf("smart search term has no BSL locations")
-		}
-	}
-	for _, first := range locations {
-		if first.Field != smartTermsField || first.Term != terms[0] {
-			continue
-		}
-		covered := 1
-		for _, term := range terms[1:] {
-			for _, loc := range locations {
-				if loc.Field == smartTermsField && loc.Term == term && first.Location.ArrayPositions.Equals(loc.Location.ArrayPositions) {
-					covered++
-					break
-				}
-			}
-		}
-		if covered == len(terms) {
-			return true, nil
-		}
-	}
-	return false, nil
 }

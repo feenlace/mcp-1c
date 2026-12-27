@@ -1313,13 +1313,15 @@ const (
 // («Фильтр по типу метаданных») and that cannot express "common modules that live
 // in extensions" at all.
 type bslDocument struct {
-	Name       string   `json:"name"`
-	Namespace  string   `json:"namespace"`
-	Category   string   `json:"category"`
-	Module     string   `json:"module"`
-	Content    string   `json:"content"`
-	SmartTerms []string `json:"smart_terms"`
-	Overlay    *string  `json:"live_overlay"` // set only when indexing into memory
+	Name           string  `json:"name"`
+	Namespace      string  `json:"namespace"`
+	Category       string  `json:"category"`
+	Module         string  `json:"module"`
+	Content        string  `json:"content"`
+	SmartTerms     string  `json:"smart_terms"`
+	SmartExact     string  `json:"smart_exact"`
+	SmartPositions string  `json:"smart_positions"`
+	Overlay        *string `json:"live_overlay"` // set only when indexing into memory
 }
 
 func (bslDocument) Type() string { return "module" }
@@ -1349,13 +1351,16 @@ func bslDocumentFor(parts moduleNameParts, content string) bslDocument {
 }
 
 func (memo *smartTermMemo) document(parts moduleNameParts, content string) bslDocument {
+	smart := memo.indexedSmartFields(content)
 	return bslDocument{
-		Name:       parts.name,
-		Namespace:  parts.namespace,
-		Category:   parts.category,
-		Module:     parts.module,
-		Content:    content,
-		SmartTerms: memo.indexedTerms(content),
+		Name:           parts.name,
+		Namespace:      parts.namespace,
+		Category:       parts.category,
+		Module:         parts.module,
+		Content:        content,
+		SmartTerms:     smart.terms,
+		SmartExact:     smart.exact,
+		SmartPositions: smart.positions,
 	}
 }
 

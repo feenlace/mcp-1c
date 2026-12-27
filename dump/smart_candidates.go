@@ -68,8 +68,8 @@ func (idx *Index) searchSmartRequest(q query.Query, size int, order search.SortO
 	return result, nil
 }
 
-func smartQueryWithPostings(source, include query.Query, exclude []query.Query, grouped []string) query.Query {
-	if include == nil && len(exclude) == 0 && len(grouped) <= 1 {
+func smartQueryWithPostings(source query.Query, include smartPostingFilter, exclude []smartPostingFilter, grouped []string) query.Query {
+	if include.query == nil && len(exclude) == 0 && len(grouped) <= 1 {
 		return source
 	}
 	return smartPostingQuery{source: source, include: include, exclude: exclude, grouped: grouped}
@@ -81,7 +81,7 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 	phrase, declaration := smartPositionQueries(written)
 	out := smartRankedSearch{phrase: phrase, declaration: declaration}
 	remaining := params.Limit
-	run := func(class smartClass, source, include query.Query, excludes []query.Query, grouped []string) error {
+	run := func(class smartClass, source query.Query, include smartPostingFilter, excludes []smartPostingFilter, grouped []string) error {
 		q := idx.filteredQuery(source, params)
 		q = smartQueryWithPostings(q, include, excludes, grouped)
 		result, err := idx.searchSmartRequest(q, remaining, order)
@@ -97,16 +97,9 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 		}
 		return nil
 	}
-	var excludes []query.Query
+	var excludes []smartPostingFilter
 	if len(phrase) != 0 {
-		terms := make([][]string, len(phrase))
-		for i, options := range phrase {
-			terms[i] = make([]string, len(options))
-			for j, word := range options {
-				terms[i][j] = smartPhrasePrefix + word
-			}
-		}
-		literal := query.NewMultiPhraseQuery(terms, smartTermsField)
+		literal := smartLiteralFilter(phrase)
 		if err := run(smartLiteral, original, literal, nil, nil); err != nil {
 			return out, err
 		}
@@ -114,14 +107,18 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 			excludes = append(excludes, literal)
 		}
 	}
-	var declared query.Query
+	var declared smartPostingFilter
 	if declaration != "" {
-		declared = smartTerm(smartTermsField, declaration)
+		field := smartTermsField
+		if strings.HasPrefix(declaration, smartNamePrefix) {
+			field = smartExactField
+		}
+		declared.query = smartTerm(field, declaration)
 		if err := run(smartDirectDeclaration, original, declared, excludes, nil); err != nil {
 			return out, err
 		}
 		if strings.HasPrefix(declaration, smartPartsPrefix) {
-			if err := run(smartOtherDeclaration, declared, nil, []query.Query{original}, nil); err != nil {
+			if err := run(smartOtherDeclaration, declared.query, smartPostingFilter{}, []smartPostingFilter{{query: original}}, nil); err != nil {
 				return out, err
 			}
 		}
@@ -129,7 +126,7 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 			excludes = append(excludes, declared)
 		}
 	}
-	if err := run(smartDirect, original, nil, excludes, nil); err != nil {
+	if err := run(smartDirect, original, smartPostingFilter{}, excludes, nil); err != nil {
 		return out, err
 	}
 	terms, err := idx.smartCoverage(words, out.direct, params)
@@ -141,12 +138,40 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 	for i, term := range terms {
 		coverage[i] = smartTerm(smartTermsField, term)
 	}
-	excludes = []query.Query{original}
+	excludes = []smartPostingFilter{{query: original}}
 	if group := out.groups[smartOtherDeclaration]; group != nil && group.Total != 0 {
 		excludes = append(excludes, declared)
 	}
-	err = run(smartSupplemental, bleve.NewConjunctionQuery(coverage...), nil, excludes, terms)
+	err = run(smartSupplemental, bleve.NewConjunctionQuery(coverage...), smartPostingFilter{}, excludes, terms)
 	return out, err
+}
+
+func smartLiteralFilter(phrase [][]string) smartPostingFilter {
+	if len(phrase) == 2 {
+		var pairs []query.Query
+		for _, first := range phrase[0] {
+			for _, second := range phrase[1] {
+				pairs = append(pairs, smartTerm(smartExactField, smartPairPrefix+first+":"+second))
+			}
+		}
+		return smartPostingFilter{query: smartAnyTerm(pairs)}
+	}
+	words := make([]query.Query, len(phrase))
+	for i, options := range phrase {
+		terms := make([]query.Query, 0, len(options))
+		for _, word := range options {
+			terms = append(terms, smartTerm(smartTermsField, smartPhrasePrefix+word))
+		}
+		words[i] = smartAnyTerm(terms)
+	}
+	return smartPostingFilter{query: bleve.NewConjunctionQuery(words...), phrase: phrase}
+}
+
+func smartAnyTerm(terms []query.Query) query.Query {
+	if len(terms) == 1 {
+		return terms[0]
+	}
+	return bleve.NewDisjunctionQuery(terms...)
 }
 
 func (idx *Index) smartCoverage(words []smartExtraWord, direct uint64, params SearchParams) ([]string, error) {

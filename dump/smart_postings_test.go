@@ -50,6 +50,11 @@ func TestSmartRankedPostingClasses(t *testing.T) {
 	order := search.SortOrder{&search.SortScore{Desc: true}, &search.SortDocID{Desc: false}}
 	terms := smartExtraWords(written)
 	want := []string{literal, declared, compound, direct, joint}
+	// Captured on the same two offline shards and file inventory on C4.
+	wantScore := map[string][5]float64{
+		"":    {0.99381390866436725, 0.1183386650920745, 0.40572282196943033, 0.86245755984127914, 0.31855825937663468},
+		"ext": {1.495042617134386, 0.81401662380379058, 1.1188414415834222, 1.4192507130412675, 1.1571487179715239},
+	}
 	for _, filter := range []SearchParams{{}, {Namespace: "ext", Category: "Документ", Module: "МодульОбъекта"}} {
 		o, err := idx.searchSmartRequest(idx.filteredQuery(original, filter), 10, order)
 		if err != nil || o.Total != 3 {
@@ -76,6 +81,9 @@ func TestSmartRankedPostingClasses(t *testing.T) {
 				if len(group.Hits) != 0 {
 					hit := group.Hits[0]
 					ids = append(ids, hit.ID)
+					if hit.Score != wantScore[filter.Namespace][class] {
+						t.Errorf("class=%d id=%s: rank %.17g != C4 %.17g", class, hit.ID, hit.Score, wantScore[filter.Namespace][class])
+					}
 					if score, ok := scores[hit.ID]; ok && hit.Score != score {
 						t.Errorf("class=%d id=%s: rank %.17g != original score %.17g", class, hit.ID, hit.Score, score)
 					}
@@ -86,46 +94,44 @@ func TestSmartRankedPostingClasses(t *testing.T) {
 			}
 		}
 	}
-	// Use the runtime field dictionary and term vectors from real read-only
-	// shards, including position zero and a term in another array element.
-	positionTerm := smartTerm(smartTermsField, "s_договор")
-	request := bleve.NewSearchRequestOptions(positionTerm, 20, 0, false)
-	request.IncludeLocations = true
-	positions, err := idx.alias.Search(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var matchingGroups int
-	for _, hit := range positions.Hits {
-		locations := hit.Locations[smartTermsField]["s_договор"]
-		for _, loc := range locations {
-			if len(loc.ArrayPositions) != 1 || loc.Pos == 0 {
-				t.Fatal(hit.ID, loc)
+	// The native reader returns the historical frequencies without positions.
+	var postingCount, frequency uint64
+	for _, shard := range []bleve.Index{first, second} {
+		native, err := shard.Advanced()
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader, err := native.Reader()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		postings, err := reader.TermFieldReader(t.Context(), []byte("s_договор"), smartTermsField, true, true, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer postings.Close()
+		for {
+			hit, err := postings.Next(nil)
+			if err != nil {
+				t.Fatal(err)
 			}
-			matchingGroups++
+			if hit == nil {
+				break
+			}
+			if len(hit.Vectors) != 0 {
+				t.Fatal("compact score field carries term vectors")
+			}
+			postingCount++
+			frequency += hit.Freq
 		}
 	}
-	if matchingGroups < 2 {
-		t.Fatalf("actual group positions=%d", matchingGroups)
+	if postingCount != 6 || frequency != 7 {
+		t.Fatalf("historical stem postings=%d freq=%d", postingCount, frequency)
 	}
-	groups, regionTerms, phrasePositions := 0, 0, 0
-	for _, doc := range documents {
-		values := (*smartTermMemo)(nil).indexedTerms(doc)
-		groups += len(values)
-		for _, value := range values {
-			for _, term := range strings.Fields(value) {
-				if strings.HasPrefix(term, smartPhrasePrefix) {
-					phrasePositions++
-				} else if term != smartPhraseBreak {
-					regionTerms++
-				}
-			}
-		}
-	}
-	t.Logf("shards=2 smart_fields=1 group_values=%d region_terms=%d phrase_positions=%d witnessed_group_vectors=%d counts=1,1,1,1,1", groups, regionTerms, phrasePositions, matchingGroups)
 	boom := errors.New("synthetic posting failure")
 	for _, create := range []bool{false, true} {
-		q := smartPostingQuery{source: original, include: errPostingQuery{Query: original, err: boom, create: create}}
+		q := smartPostingQuery{source: original, include: smartPostingFilter{query: errPostingQuery{Query: original, err: boom, create: create}}}
 		result, err := idx.searchSmartRequest(q, 1, order)
 		if !errors.Is(err, boom) || result != nil {
 			t.Fatalf("create=%t: did not surface shard failure: %v / %v", create, result, err)

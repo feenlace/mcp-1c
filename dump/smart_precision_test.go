@@ -126,11 +126,9 @@ func TestSmartIndexTermsMatchMaterializedTokenStream(t *testing.T) {
 		}
 		for _, path := range []*smartTermMemo{nil, memo} {
 			got := map[string]bool{}
-			for _, group := range path.indexedTerms(text) {
-				for _, term := range strings.Fields(group) {
-					if strings.HasPrefix(term, "p_") || strings.HasPrefix(term, "s_") {
-						got[term] = true
-					}
+			for _, term := range strings.Fields(path.indexedSmartFields(text).terms) {
+				if strings.HasPrefix(term, "p_") || strings.HasPrefix(term, "s_") {
+					got[term] = true
 				}
 			}
 			if !maps.Equal(got, want) {
