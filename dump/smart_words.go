@@ -133,7 +133,11 @@ func smartComponent(word string) bool {
 // smartWordRanges uses the same segments as Bleve's Unicode tokenizer.
 // Supplementary terms only need offsets, so they skip allocating its tokens.
 func smartWordRanges(text string, yield func(start, end int) bool) {
-	segments := segment.NewWordSegmenterDirect([]byte(text))
+	smartWordByteRanges([]byte(text), yield)
+}
+
+func smartWordByteRanges(text []byte, yield func(start, end int) bool) {
+	segments := segment.NewWordSegmenterDirect(text)
 	start := 0
 	for segments.Segment() {
 		end := start + len(segments.Bytes())

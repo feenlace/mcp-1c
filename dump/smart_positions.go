@@ -132,7 +132,8 @@ func (memo *smartTermMemo) indexedSmartFields(content string) smartIndexedFields
 	})
 
 	var terms, exact strings.Builder
-	seen, words, admitted := make(map[string]bool), make(map[string]bool), make(map[string]bool)
+	seen, words, names := make(map[string]bool), make(map[string]bool), make(map[string]bool)
+	pairs := make(map[[2]string]bool)
 	groups, phraseWords := make(map[string]bool), make(map[string]bool)
 	var blocks []map[string]uint64
 	var regions int
@@ -140,17 +141,17 @@ func (memo *smartTermMemo) indexedSmartFields(content string) smartIndexedFields
 	var phrases [][]string
 	var wordScratch [8]string
 	var phraseScratch []string
-	allow := func(term string) {
-		if !admitted[term] {
-			admitted[term] = true
-			appendSmartTerm(&exact, term)
-		}
-	}
+	var lineBytes []byte
 	visitSmartRegions(len(lines), methods, func(first, last int, method smartMethodRange) {
 		clear(seen)
 		clear(words)
 		if method.name != "" {
-			allow(smartNamePrefix + strings.ToLower(method.name))
+			name := strings.ToLower(method.name)
+			if !names[name] {
+				names[name] = true
+				exact.WriteString(smartNamePrefix)
+				appendSmartTerm(&exact, name)
+			}
 			appendSmartTerm(&terms, smartNormPadding)
 			if parts := smartDeclarationParts(method.name); parts != "" {
 				appendSmartTerm(&terms, parts)
@@ -159,7 +160,8 @@ func (memo *smartTermMemo) indexedSmartFields(content string) smartIndexedFields
 		hasPhrase := false
 		for i := first - 1; i < last; i++ {
 			line := lines[i]
-			smartWordRanges(line, func(start, end int) bool {
+			lineBytes = append(lineBytes[:0], line...)
+			smartWordByteRanges(lineBytes, func(start, end int) bool {
 				raw := line[start:end]
 				if !words[raw] {
 					words[raw] = true
@@ -178,18 +180,24 @@ func (memo *smartTermMemo) indexedSmartFields(content string) smartIndexedFields
 				}
 				hasPhrase = true
 				for j := 1; j < len(series); j++ {
-					allow(smartPairPrefix + series[j-1] + ":" + series[j])
+					pair := [2]string{series[j-1], series[j]}
+					if !pairs[pair] {
+						pairs[pair] = true
+						exact.WriteString(smartPairPrefix)
+						exact.WriteString(pair[0])
+						exact.WriteByte(':')
+						appendSmartTerm(&exact, pair[1])
+					}
 				}
 				if len(series) == 2 {
 					appendSmartTerm(&terms, smartNormPadding)
 					appendSmartTerm(&terms, smartNormPadding)
 					return
 				}
-				for j, word := range series {
-					term := smartPhrasePrefix + word
-					appendSmartTerm(&terms, term)
-					phraseWords[term] = true
-					series[j] = term
+				for _, word := range series {
+					terms.WriteString(smartPhrasePrefix)
+					appendSmartTerm(&terms, word)
+					phraseWords[word] = true
 				}
 				key := strings.Join(series, " ")
 				if !seriesKeys[key] {
@@ -216,8 +224,7 @@ func (memo *smartTermMemo) indexedSmartFields(content string) smartIndexedFields
 	return smartIndexedFields{terms.String(), exact.String(), string(positions)}
 }
 
-func smartTermNumbers(words map[string]bool) map[string]uint64 {
-	sorted := slices.Sorted(maps.Keys(words))
+func smartTermNumbers(sorted []string) map[string]uint64 {
 	numbers := make(map[string]uint64, len(sorted))
 	for i, word := range sorted {
 		numbers[word] = uint64(i)
@@ -226,13 +233,22 @@ func smartTermNumbers(words map[string]bool) map[string]uint64 {
 }
 
 func encodeSmartPositions(groups, phraseWords map[string]bool, blocks []map[string]uint64, phrases [][]string) []byte {
-	groupNumbers, phraseNumbers := smartTermNumbers(groups), smartTermNumbers(phraseWords)
+	groupTerms := slices.Sorted(maps.Keys(groups))
+	groupNumbers := smartTermNumbers(groupTerms)
+	// The identical prefix on all phrase terms leaves their byte order unchanged.
+	phraseNumbers := smartTermNumbers(slices.Sorted(maps.Keys(phraseWords)))
 	data := binary.AppendUvarint(nil, uint64(len(groups)))
 	data = binary.AppendUvarint(data, uint64(len(phraseWords)))
 	data = binary.AppendUvarint(data, uint64(len(blocks)))
 	for _, block := range blocks {
 		data = binary.AppendUvarint(data, uint64(len(block)))
-		for _, term := range slices.Sorted(maps.Keys(block)) {
+		blockTerms := groupTerms
+		// A block contains only vocabulary terms. If it contains all of them,
+		// its ordered key list is the vocabulary's ordered key list.
+		if len(block) != len(groupTerms) {
+			blockTerms = slices.Sorted(maps.Keys(block))
+		}
+		for _, term := range blockTerms {
 			data = binary.AppendUvarint(data, groupNumbers[term])
 			data = binary.AppendUvarint(data, block[term])
 		}
