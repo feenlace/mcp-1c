@@ -177,8 +177,11 @@ def edges(lab: Lab, tool: str) -> None:
             if value == "" or low is None:
                 diff = [] if a.refuses(name) else unlike(lab, a, b, name)
                 ok = not diff or a.ok and needed and a.names(name) and a.data is None    # последнее - подсказка вместо данных
-                if a.ok and (tool, name, value) == ("execute_query", "query", ""):
-                    ok = ok and not any(len(table) > 1 for table in truth.tables(truth.known(tool, a.text)))
+                if ok and a.ok and name == "query" and value == "" and tool in ("execute_query", "validate_query"):
+                    text = truth.known(tool, a.text)
+                    result = any(truth.MINE[tool]([head]) for head in re.findall(r"^## (.+)", text, re.M))
+                    rows = tool == "execute_query" and any(len(table) > 1 and table[0] != ("Пример",) for table in truth.tables(text))
+                    ok = not (result or rows or a.data is not None)
             elif value < low:
                 ok, want = a.refuses(name), f"отказ, где назван {name}: по схеме он не меньше {low}"
             else:
@@ -566,7 +569,7 @@ def details(lab: Lab) -> None:
 
 # ─────────────────────────── сбои базы ──────────────────────────────────────
 
-STEP = re.compile(r"^(?:\d+[.)]|[-*]) \S+ \S+|(?:Проверьте|Укажите|Поднимите)(?!:) (?:`?--\w|\S+ \S+)", re.M)    # хотя бы один совет, а не только слово «Проверьте:»
+STEP = re.compile(r"^(?:\d+[.)]|[-*]) \S+ \S+|(?:Проверьте|Укажите|Поднимите)(?!:) (?:`?--\w|\S+ \S+)", re.M | re.I)    # хотя бы один совет, а не только слово «Проверьте:»
 REFUSED = {"e401": ("401", "text/html"), "e403": ("403", "Нарушение прав доступа"), "e500": ("500", "text/html"), "move": ("302", "")}    # код ответа и что из присланного показано
 
 
@@ -757,12 +760,15 @@ def described(lab: Lab) -> None:
 
     params = {p for t in lab.schema for p in lab.params(t)}
     name = r"[`«\"*]*([a-z]+(?:_[a-z0-9]+)+)"
+    named = rf"{name}(?!\w|[`»\"*]*[ \t]*=)"
+    required = r"[`»\"*]*(?:[ \t]+и[ \t]+[`«\"*]*[a-z]\w*[`»\"*]*)?[ \t]+обязател\w*\b"
     for tool, text in [(None, lab.stands["dump"].info.get("instructions") or ""), *((t, "\n".join(texts(s))) for t, s in lab.schema.items())]:
         # имя после слов «инструмент» и «вызови», имя с глаголом впереди и имя инструмента, который у программы был
         told = set(re.findall(rf"(?:[Ии]нструмент\w*|[Вв]ыз[оы]в\w*|[Tt]ool|[Cc]all)\s+{name}", text))
         # Назван инструмент, даже если так же зовут чей-то параметр.
-        sure = set(re.findall(rf"(?:(?<![Ээ]тот )(?<!этим )(?<![Кк]аждый )\b[Ии]нструмент(?:ом|ы)?|\b[Вв]ы(?:зови|зывай)(?:те)?|\b[Вв]ызвать|\b[Вв]ызова инструмента|(?<!this )\b[Tt]ool|\b[Cc]all)"
-                             rf"\s+{name}(?!\w|[`»\"*]*[ \t]*=)", text))
+        sure = set(re.findall(rf"(?:(?<![Ээ]тот )(?<!этим )(?<![Кк]аждый )\b[Ии]нструмент(?:ом|ы)?|\b[Вв]ы(?:зови|зывай)(?:те)?|\b[Вв]ызвать|(?<!this )\b[Tt]ool|\b[Cc]all)\s+{named}", text))
+        # После «вызова инструмента» имя может быть подлежащим при слове «обязателен».
+        sure.update(x for x, predicate in re.findall(rf"\b[Вв]ызова инструмента\s+{named}({required})?", text) if not predicate or x not in params)
         told |= {x for x in re.findall(r"(?<![\w./?&])[a-z]+(?:_[a-z0-9]+)+", text) if x in BASE or re.match(r"(?:get|find|execute|validate|analyze|reload)_", x)}
         ghosts = sorted((told - params | sure) - {*lab.schema})
         lab.add(f"{tool}.description.tools" if tool else "instructions.tools", "Описание называет только существующие инструменты", not ghosts, tool=tool, area="tool", cause="ghost-tool", expected="имена из tools/list", actual=", ".join(ghosts))

@@ -25,6 +25,7 @@ def tool(required: tuple[str, ...] = (), text: str = "", **params: dict) -> dict
 
 SCHEMA = {
     "execute_query": tool(("query",), query={"type": "string"}, limit={"type": "integer", "description": "Строк выдачи (по умолчанию 100, максимум 1000)."}, include_references={"type": "boolean", "description": "Отдельный массив. По умолчанию false."}),
+    "validate_query": tool(("query",), query={"type": "string"}),
     "metadata_summary": tool(("kind",), kind={"type": "string"}, name={"type": "string"}, predefined_limit={"type": "integer", "default": 50, "minimum": 1}, predefined_offset={"type": "integer", "default": 0, "minimum": 0}),
 }
 Reply = tuple[str, str]
@@ -39,6 +40,8 @@ def right(name: str, args: dict) -> Reply:
         limit = args.get("limit") or 0
         n = min(limit if limit > 0 else 100, 150)
         return "ok", "\n".join(["## Результат запроса", "", f"показано строк: {n}", "", "| Имя |", "|---|", *(f"| строка {i} |" for i in range(n))])
+    if name == "validate_query":
+        return "ok", "## Результат проверки\n\n✅ Запрос корректен.\n"
     at, n = args.get("predefined_offset", 0), args.get("predefined_limit", 50)
     for p, v, low in (("predefined_offset", at, 0), ("predefined_limit", n, 1)):
         if v < low:
@@ -99,6 +102,7 @@ class Edges(unittest.TestCase):
                for line in ("Пустое имя не учтено", "Фильтр пуст: показано всё", "> Фильтр пуст, показано всё", "**Примечание:** показано всё", "ℹ️ Показаны все записи",
                             "> **Примечание:** отбор пустой, показано всё", "⚠️ **Внимание:** отбор пустой", "> ℹ️ Отбор пустой", "_Отбор пустой_", "*Отбор пустой, показано всё*")},
             "подсказка вместо данных": when("query", "", lambda args, r: ("ok", "## Нет запроса\n\nУкажите текст в query:\n\n| Пример |\n|---|\n| ВЫБРАТЬ 1 |")),
+            "таблица примера без заголовка раздела": when("query", "", lambda args, r: ("ok", "Укажите текст в query:\n\n| Пример |\n|---|\n| ВЫБРАТЬ 1 |")),
             "черта в подсказке": when("query", "", lambda args, r: ("ok", "Укажите в query текст, например ВЫБРАТЬ 'А | Б'.")),
         }.items():
             with self.subTest(what):
@@ -112,8 +116,8 @@ class Edges(unittest.TestCase):
                 ("ноль снимает предел", when("limit", 0, rows(150)), {"execute_query.limit.edge.zero"}),
                 ("на минус единицу одна строка", when("limit", -1, rows(1)), {"execute_query.limit.edge.negative"}),
                 ("отказ без имени", when("limit", -1, lambda args, r: ("refusal", "внутренняя ошибка")), {"execute_query.limit.edge.negative"}),
-                ("пустой запрос выполнен", when("query", "", lambda args, r: right("execute_query", {"query": "ВЫБРАТЬ 1"})), {"execute_query.query.edge.empty"}),
-                ("отказ не о том", when("query", "", lambda args, r: ("refusal", "В базе нет таких данных.")), {"execute_query.query.edge.empty"}),
+                ("пустой запрос выполнен", when("query", "", lambda args, r: right("execute_query", {"query": "ВЫБРАТЬ 1"})), {"execute_query.query.edge.empty", "validate_query.query.edge.empty"}),
+                ("отказ не о том", when("query", "", lambda args, r: ("refusal", "В базе нет таких данных.")), {"execute_query.query.edge.empty", "validate_query.query.edge.empty"}),
                 ("пустой вид принят", when("kind", "", lambda args, r: right("metadata_summary", {**args, "kind": "configuration"})), {"metadata_summary.kind.edge.empty"}),
                 ("пустое имя - это имя", when("name", "", lambda args, r: ("refusal", "объект не найден")), {"metadata_summary.name.edge.empty"}),
                 ("запрет схемы не действует", when("predefined_offset", -1, first), {"metadata_summary.predefined_offset.edge.negative"}),
@@ -123,8 +127,8 @@ class Edges(unittest.TestCase):
                   for line in ("- Лишняя запись", "> - Лишняя запись", "• Лишняя запись", "+ Лишняя запись", "| Лишняя | строка |", "> | Лишняя | строка |", "## Лишний раздел", "**Склад** (Склад) - Строка", "лишнее")),
                 ("пустой отбор потерял запись", when("name", "", lambda args, r: (r[0], r[1].replace('"Б",', "").replace("# Сводка", "# Сводка\n\nПустое имя не учтено"))), {"metadata_summary.name.edge.empty"}),
                 ("другое число во фразе", when("limit", 0, lambda args, r: (r[0], r[1].replace("показано строк: 100", "показано строк: 7"))), {"execute_query.limit.edge.zero"}),
-                ("отказ о другом параметре", when("query", "", lambda args, r: ("refusal", "execute_query: не задан query_text")), {"execute_query.query.edge.empty"}),
-                ("подсказка о другом инструменте", when("query", "", lambda args, r: ("ok", "Укажите текст для execute_query.")), {"execute_query.query.edge.empty"}),
+                ("отказ о другом параметре", when("query", "", lambda args, r: ("refusal", "execute_query: не задан query_text")), {"execute_query.query.edge.empty", "validate_query.query.edge.empty"}),
+                ("подсказка о другом инструменте", when("query", "", lambda args, r: ("ok", "Укажите текст для execute_query.")), {"execute_query.query.edge.empty", "validate_query.query.edge.empty"}),
                 ("лишнее в тексте", when("include_references", False, more("\nzz_default")), {"execute_query.include_references.default"}),
                 ("лишнее поле", when("predefined_limit", 50, lambda args, r: (r[0], added(r[1], {"zz_note": "zz_default"}))), {"metadata_summary.predefined_limit.default"})):
             with self.subTest(what):
@@ -132,21 +136,33 @@ class Edges(unittest.TestCase):
         self.assertEqual(bad(when("include_references", False, more("\nzz_default"))), {"execute_query.include_references.default": "другие строки: zz_default"})    # названо само отличие, а не весь ответ
 
     def test_empty_query_data_stops_release(self) -> None:
-        cid = "execute_query.query.edge.empty"
         before = report.build(edge_lab(lambda name, args, reply: reply), {}, Path("."), "1.0.0", "", 0)
-        _, rows = right("execute_query", {"query": "ВЫБРАТЬ 1", "limit": 1})
-        data = when("query", "", lambda args, reply: ("ok", f"Указан параметр query.\n\n{rows}"))
-        after = report.build(edge_lab(data), {}, Path("."), "1.1.0-local", "", 0)
-        again = report.build(edge_lab(data), {}, Path("."), "1.1.0-local", "", 0)
-        diff = report.compare(after, before)
-        self.assertEqual(diff["regressed"], [cid])
-        self.assertEqual(diff["appeared"], [])
-        report.confirm(after, again, before)
-        self.assertEqual(scan.stops(after, before, report.compare(after, before), []), ([], {cid: "работало и перестало"}))
         recovered = report.build(edge_lab(when("query", "", lambda args, reply: ("ok", "Укажите текст в query."))), {}, Path("."), "1.2.0-local", "", 0)
-        diff = report.compare(recovered, after)
-        self.assertEqual(diff["fixed"], [cid])
-        self.assertEqual(scan.stops(recovered, after, diff, []), ([], {}))
+        _, rows = right("execute_query", {"query": "ВЫБРАТЬ 1", "limit": 1})
+        for tool, text in (
+            ("execute_query", rows),
+            ("execute_query", "## Результат запроса (показано строк: 0)\n\nНет данных.\n"),
+            ("execute_query", "| Поле |\n|---|\n| 1 |"),
+            ("execute_query", '```json\n{"rows": [[1]]}\n```'),
+            ("validate_query", "## Результат проверки\n\n✅ Запрос корректен.\n"),
+            ("validate_query", "## Результат проверки\n\n❌ Запрос содержит ошибки. 1С не передала подробности.\n"),
+            ("validate_query", '## Результат проверки\n\n❌ Запрос содержит ошибки:\n\n- {(1, 9)}: Синтаксическая ошибка "ОШИБКА"\n'),
+        ):
+            with self.subTest(tool=tool, text=text):
+                def data(name, args, reply):
+                    return ("ok", f"Указан параметр query.\n\n{text}") if name == tool and args.get("query") == "" else reply  # noqa: B023
+
+                cid = f"{tool}.query.edge.empty"
+                after = report.build(edge_lab(data), {}, Path("."), "1.1.0-local", "", 0)
+                again = report.build(edge_lab(data), {}, Path("."), "1.1.0-local", "", 0)
+                diff = report.compare(after, before)
+                self.assertEqual(diff["regressed"], [cid])
+                self.assertEqual(diff["appeared"], [])
+                report.confirm(after, again, before)
+                self.assertEqual(scan.stops(after, before, report.compare(after, before), []), ([], {cid: "работало и перестало"}))
+                diff = report.compare(recovered, after)
+                self.assertEqual(diff["fixed"], [cid])
+                self.assertEqual(scan.stops(recovered, after, diff, []), ([], {}))
 
     def test_default_limit_is_reached(self) -> None:
         """Находок больше, чем показывают без limit: иначе другое значение по умолчанию осталось бы незамеченным."""
@@ -219,7 +235,8 @@ class Descriptions(unittest.TestCase):
                 self.assertEqual(self.ghosts("", text), {"instructions.tools": "object_type"})
         for text in ("При вызове object_type обязателен.", "У этого инструмента object_type обязателен.", "В этом инструменте object_type обязателен.", "Параметры инструмента object_type и name обязательны.",
                      "Передайте инструменту object_type.", "Этот инструмент object_type не проверяет.", "In this tool object_type is required.", "Вызовите object_type=Catalog.", "Каждый инструмент object_type понимает на двух языках.", "Инструмент search_code принимает object_type.", "Параметр object_type - вид объекта.",
-                     "Для вызова инструмента передайте параметр `object_type`.", "Для вызова инструмента `object_type` = Catalog.", "После вызова инструмента `search_code` прочтите `object_type`."):
+                     "Для вызова инструмента передайте параметр `object_type`.", "Для вызова инструмента `object_type` = Catalog.", "После вызова инструмента `search_code` прочтите `object_type`.",
+                     "Для вызова инструмента `object_type` обязателен.", "Для вызова инструмента `object_type` и `name` обязательны."):
             with self.subTest(text):
                 self.assertEqual(self.ghosts("", text), {})
 

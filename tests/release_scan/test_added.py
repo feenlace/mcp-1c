@@ -432,6 +432,14 @@ class Refusals(unittest.TestCase):
         for advice, ok in (("Проверьте --base.", True), ("Проверьте `--base`.", True), ("Укажите --base", True), ("Проверьте.", False), ("Проверьте:", False), ("Проверьте адрес.", False), ("Проверьте --", False)):
             self.assertEqual(self.faults("e401", empty + advice + "\n"), set() if ok else {"отказ"}, advice)
 
+    def test_incomplete_json_advice(self) -> None:
+        message = "Ответ 1С пустой или оборван."
+        advice = "Повторите вызов, затем проверьте адрес HTTP-сервиса 1С и прокси."
+        for mode in ("cut", "empty"):
+            for text, want in ((f"{message} {advice}", set()), (f"{message} {advice.upper()}", set()), (message, {"отказ"})):
+                with self.subTest(mode=mode, text=text):
+                    self.assertEqual(self.faults(mode, text), want)
+
     def test_language_of_refusals_to_empty_values(self) -> None:
         """Отказ на пустой отбор приходит после остальных вызовов, и его язык тоже проверяется."""
         for text, want in (("filter must not be empty", "fail"), ("filter не может быть пустым", "pass")):
