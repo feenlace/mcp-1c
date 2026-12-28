@@ -481,19 +481,34 @@ func IsMetadataObjectKind(name string) bool {
 // QualifiedMetadataName strips one known kind from a technical name.
 // Subsystem paths and names without a single identifier after the dot are left intact.
 func QualifiedMetadataName(objectType, name, argument string) (string, error) {
+	if objectType == "" {
+		return name, nil
+	}
+	_, short, err := ResolveQualifiedMetadataName(objectType, name, argument)
+	return short, err
+}
+
+// ResolveQualifiedMetadataName also infers the kind if objectType is omitted.
+func ResolveQualifiedMetadataName(objectType, name, argument string) (string, string, error) {
 	prefix, short, qualified := strings.Cut(NFC(name), ".")
 	if !qualified || prefix != strings.TrimSpace(prefix) || !summaryIdentifier(short) {
-		return name, nil
+		return objectType, name, nil
+	}
+	prefixKind, prefixKnown := summaryKindOf(prefix)
+	if !prefixKnown {
+		return objectType, name, nil
+	}
+	if objectType == "" && prefixKind.element != "Subsystem" {
+		return prefixKind.element, short, nil
 	}
 	kind, known := summaryKindOf(objectType)
-	prefixKind, prefixKnown := summaryKindOf(prefix)
-	if !known || !prefixKnown || kind.element == "Subsystem" {
-		return name, nil
+	if !known || kind.element == "Subsystem" {
+		return objectType, name, nil
 	}
 	if kind != prefixKind {
-		return name, fmt.Errorf("Вид объекта в %s не совпадает с object_type. Проверьте вид или укажите техническое имя без префикса", argument)
+		return objectType, name, fmt.Errorf("Вид объекта в %s не совпадает с object_type. Проверьте вид или укажите техническое имя без префикса", argument)
 	}
-	return short, nil
+	return objectType, short, nil
 }
 
 // ReadMetadataSummary reads only declared XML through a confined root; no index or live client is used.
@@ -984,11 +999,11 @@ func summaryFixedDir(root *os.Root, parent, name string, entries []os.DirEntry) 
 	return "", errMetadataSource
 }
 
-func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (primary, legacy []string, err error) {
+func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (primary, legacy, objectDirs []string, err error) {
 	prefix = filepath.Join(prefix, ".")
 	layout, err := readDir(prefix)
 	if err != nil {
-		return nil, nil, errMetadataLayout
+		return nil, nil, nil, errMetadataLayout
 	}
 	folders := []string{folder}
 	if kind != folder {
@@ -997,18 +1012,18 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 	filename := name + ".xml"
 	for _, folderName := range folders {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		parent, err := summaryFixedDir(root, prefix, folderName, layout)
 		if err != nil {
-			return nil, nil, errMetadataLayout
+			return nil, nil, nil, errMetadataLayout
 		}
 		if parent == "" {
 			continue
 		}
 		entries, err := readDir(parent)
 		if err != nil {
-			return nil, nil, errMetadataLayout
+			return nil, nil, nil, errMetadataLayout
 		}
 		for _, entry := range entries {
 			if SameName(entry.Name(), filename) {
@@ -1021,23 +1036,24 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 				if entry.Type().IsRegular() {
 					continue
 				}
-				return nil, nil, errMetadataSource
+				return nil, nil, nil, errMetadataSource
 			}
 			objectDir := filepath.Join(parent, entry.Name())
+			objectDirs = append(objectDirs, objectDir)
 			children, err := readDir(objectDir)
 			if err != nil {
-				return nil, nil, errMetadataSource
+				return nil, nil, nil, errMetadataSource
 			}
 			ext, err := summaryFixedDir(root, objectDir, "Ext", children)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if ext == "" {
 				continue
 			}
 			files, err := readDir(ext)
 			if err != nil {
-				return nil, nil, errMetadataSource
+				return nil, nil, nil, errMetadataSource
 			}
 			for _, file := range files {
 				if SameName(file.Name(), filename) {
@@ -1046,7 +1062,7 @@ func summaryObjectPaths(ctx context.Context, root *os.Root, prefix, folder, kind
 			}
 		}
 	}
-	return primary, legacy, nil
+	return primary, legacy, objectDirs, nil
 }
 
 func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folder, kind, name string) (*summaryXML, MetadataSource, error) {
@@ -1056,10 +1072,14 @@ func readSummarySelectedObject(ctx context.Context, root *os.Root, prefix, folde
 }
 
 func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, prefix, folder, kind, name string, readDir func(string) ([]os.DirEntry, error)) (*summaryXML, MetadataSource, error) {
-	primary, legacy, err := summaryObjectPaths(ctx, root, prefix, folder, kind, name, readDir)
+	primary, legacy, _, err := summaryObjectPaths(ctx, root, prefix, folder, kind, name, readDir)
 	if err != nil {
 		return nil, MetadataSource{}, err
 	}
+	return readSummarySelectedObjectPaths(ctx, root, kind, name, primary, legacy)
+}
+
+func readSummarySelectedObjectPaths(ctx context.Context, root *os.Root, kind, name string, primary, legacy []string) (*summaryXML, MetadataSource, error) {
 	if len(primary) > 1 {
 		return nil, MetadataSource{}, errMetadataMatch
 	}
@@ -1140,6 +1160,33 @@ func readSummarySelectedObjectWithListing(ctx context.Context, root *os.Root, pr
 	return selected, source, nil
 }
 
+// HasMissingSubsystemDeclarations checks the tree against the declarations in
+// the selected dump. Roots without Configuration.xml can still declare children.
+func HasMissingSubsystemDeclarations(ctx context.Context, dumpDir string, subs []Subsystem) bool {
+	if dumpDirIsNonDir(dumpDir) {
+		return true
+	}
+	root, err := os.OpenRoot(dumpDir)
+	if err != nil {
+		return true
+	}
+	defer root.Close()
+
+	var declarations *summaryXML
+	if _, err := root.Lstat("Configuration.xml"); !errors.Is(err, os.ErrNotExist) {
+		conf, _, err := summaryRead(ctx, root, "Configuration.xml")
+		if err != nil {
+			return true
+		}
+		conf, err = summaryObject(conf, "Configuration")
+		if err != nil {
+			return true
+		}
+		declarations = conf.child("ChildObjects")
+	}
+	return summarySubsystemTreeMissing(subs, summarySubsystemNames(declarations))
+}
+
 func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string, sel MetadataSelection, result MetadataSummary, declarations *summaryXML, extensionWarning string) (MetadataSummary, error) {
 	subs, warnings, err := ParseAllSubsystemsCtx(ctx, filepath.Join(dir, prefix))
 	if err != nil {
@@ -1172,13 +1219,26 @@ func readSubsystemSummary(ctx context.Context, root *os.Root, dir, prefix string
 		same = func(s Subsystem) bool { return SubsystemPathIs(s.Path, sel.Name) }
 		walk(subs, short, "")
 	}
+	incomplete := len(warnings) != 0
+	if len(matches) == 0 {
+		incomplete = incomplete || summarySubsystemTreeMissing(subs, summarySubsystemNames(declarations))
+		if !incomplete {
+			same = func(s Subsystem) bool {
+				if short {
+					return SameName(s.Name, sel.Name)
+				}
+				return SubsystemPathIsFold(s.Path, sel.Name)
+			}
+			walk(subs, short, "")
+		}
+	}
 	if len(matches) == 0 {
 		for _, warning := range warnings {
 			if strings.HasSuffix(warning, ": "+ambiguousSubsystemDirectory) {
 				return result, errSubsystemSummarySource
 			}
 		}
-		return result, summarySubsystemSynonymHint(ctx, root, prefix, subs, warnings, sel.Name, declarations, extensionWarning)
+		return result, summarySubsystemSynonymHint(ctx, root, prefix, subs, warnings, sel.Name, extensionWarning, incomplete)
 	}
 	if len(matches) > 1 {
 		message := "Значению name соответствует несколько подсистем. Сверьте полный путь нужной подсистемы с XML-выгрузкой."

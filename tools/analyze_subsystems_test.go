@@ -189,9 +189,6 @@ func TestComputeContaining_ObjectTypeDisambiguation(t *testing.T) {
 	mustContain(t, en, "## Справочник.Валюты")
 	mustNotContain(t, en, "## РегистрСведений.Валюты")
 
-	// Unknown object_type must not wipe results (safe fallback keeps all matches).
-	fallback := computeContaining(forest, "Валюты", "НетТакогоВида")
-	mustContain(t, fallback, "## Справочник.Валюты", "## РегистрСведений.Валюты")
 }
 
 // TestComputeContaining_CaseInsensitive (bug #4) proves a short-name query in a
@@ -636,5 +633,32 @@ func TestAnalyzeSubsystemsHandler_KindSpellingsOnAnEnglishBase(t *testing.T) {
 		out := containing("Partners", objectType)
 		mustContain(t, out, "(1)", "## CommonModule.Partners")
 		mustNotContain(t, out, "Catalog.Partners")
+	}
+}
+
+func TestComputeContaining_ExplicitType(t *testing.T) {
+	forest := sampleForest()
+	for _, tc := range []struct {
+		object, kind, want string
+		error              bool
+	}{
+		{"Контрагенты", "Документ", "Существование объекта в конфигурации не проверено", false},
+		{"Контрагенты", "НетТакогоВида", "unknown object_type", true},
+		{"Контрагенты", "Configuration", "unknown object_type", true},
+		{"Контрагенты", "Конфигурация", "unknown object_type", true},
+		{"Справочник.Контрагенты", "Документ", "conflicts", true},
+		{"Catalog.Контрагенты", "справочник", "## Справочник.Контрагенты", false},
+		{"Контрагенты", "Catalogs", "## Справочник.Контрагенты", false},
+	} {
+		out, err := computeContainingWithDump(context.Background(), forest, tc.object, tc.kind, "")
+		if tc.error {
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%q / %q: error = %v", tc.object, tc.kind, err)
+			}
+		} else if err != nil {
+			t.Errorf("%q / %q: %v", tc.object, tc.kind, err)
+		} else {
+			mustContain(t, out, tc.want)
+		}
 	}
 }

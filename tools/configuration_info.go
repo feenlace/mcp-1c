@@ -13,8 +13,8 @@ import (
 // ConfigurationInfoTool returns the MCP tool definition for get_configuration_info.
 func ConfigurationInfoTool() *mcp.Tool {
 	return &mcp.Tool{
-		Name:  "get_configuration_info",
-		Title: "Информация о конфигурации",
+		Name:        "get_configuration_info",
+		Title:       "Информация о конфигурации",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Получить общую информацию о базе 1С: название конфигурации, версия, поставщик, платформа, режим работы. " +
 			"Используй, когда нужно знать, с какой конфигурацией и версией платформы идёт работа.",
@@ -30,6 +30,9 @@ func NewConfigurationInfoHandler(client *onec.Client) mcp.ToolHandler {
 			return nil, fmt.Errorf("fetching configuration info from 1C: %w", err)
 		}
 
+		if strings.TrimSpace(info.Name) == "" {
+			return nil, fmt.Errorf("Ответ 1С неполный: отсутствует имя конфигурации. Повторите вызов. Если ошибка повторится, проверьте настройки подключения к 1С.")
+		}
 		return textResult(formatConfigurationInfo(&info)), nil
 	})
 }

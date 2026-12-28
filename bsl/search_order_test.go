@@ -77,3 +77,32 @@ func TestSearchPutsTheNamedFunctionFirst(t *testing.T) {
 		t.Fatal("control failed: no exact match moves ahead of a partial match")
 	}
 }
+
+func TestSearchHelpExactOrPartial(t *testing.T) {
+	for _, tc := range []struct{ query, want string }{
+		{"Log", "Log"},
+		{"Format", "Формат"},
+		{"Catalogs.FindByCode", "СправочникМенеджер.НайтиПоКоду"},
+	} {
+		got := SearchHelp(tc.query)
+		if len(got) != 1 || got[0].Name != tc.want {
+			t.Errorf("SearchHelp(%q) = %v, want only %q", tc.query, got, tc.want)
+		}
+	}
+	if got, want := SearchHelp("Стр"), Search("Стр"); len(got) < 2 || !slices.Equal(got, want) {
+		t.Errorf("partial fallback differs: got %d, want %d", len(got), len(want))
+	}
+	for _, names := range searchIndex {
+		for _, query := range names {
+			var want []Function
+			for i, group := range searchIndex {
+				if slices.Contains(group, query) {
+					want = append(want, BuiltinFunctions[i])
+				}
+			}
+			if got := SearchHelp(query); !slices.Equal(got, want) {
+				t.Errorf("exact %q: got %d, want %d", query, len(got), len(want))
+			}
+		}
+	}
+}

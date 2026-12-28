@@ -429,8 +429,8 @@ func TestInstructionsMetadataSummaryIsOneLinePerCategory(t *testing.T) {
 // a single entry to bsl/functions.go turns this red, which is the rot the text
 // would otherwise carry silently.
 func TestInstructionsBSLNumbersAreDerived(t *testing.T) {
-	all := len(bsl.Search(""))
-	str := len(bsl.Search("Стр"))
+	all := len(bsl.SearchHelp(""))
+	str := len(bsl.SearchHelp("Стр"))
 
 	// PREMISES, all three from the corpus rather than from a document.
 	if all != len(bsl.BuiltinFunctions) {
@@ -443,7 +443,7 @@ func TestInstructionsBSLNumbersAreDerived(t *testing.T) {
 	if str <= 1 {
 		t.Fatalf("«Стр» matches %d entries; the sentence exists to say it matches many", str)
 	}
-	if n := len(bsl.Search("ZZZQQQ")); n != 0 {
+	if n := len(bsl.SearchHelp("ZZZQQQ")); n != 0 {
 		t.Fatalf("premise failed: a nonsense query matched %d entries, so Search returns everything "+
 			"regardless and the counts measure nothing", n)
 	}

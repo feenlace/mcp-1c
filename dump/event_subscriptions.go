@@ -91,6 +91,12 @@ func ReadEventSubscriptions(ctx context.Context, dir string, sel EventSubscripti
 		}
 		sel.Name, recalculation, _ = strings.Cut(sel.Name, ".")
 		sel.ObjectType = "CalculationRegister"
+	default:
+		var err error
+		sel.ObjectType, sel.Name, err = ResolveQualifiedMetadataName(sel.ObjectType, sel.Name, "name")
+		if err != nil {
+			return result, err
+		}
 	}
 	if !summaryIdentifier(sel.Name) {
 		return result, errors.New("передайте name с именем объекта метаданных из выгрузки")

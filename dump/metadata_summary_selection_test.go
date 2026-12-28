@@ -261,6 +261,7 @@ func TestMetadataSummarySubsystemCanonicalAlternatives(t *testing.T) {
 	for _, tc := range []struct{ name, want string }{
 		{"Absent", errSubsystemNotFound.Error()},
 		{"Administration", ambiguous + choose + parentName + ", " + childName},
+		{"administration", ambiguous + choose + parentName + ", " + childName},
 		{"Repeated", ambiguous},
 		{"Shadowed", ambiguous + choose + "Подсистема.Shadowed"},
 		{"Подсистема.Operations.Shadowed", ambiguous},
@@ -288,7 +289,7 @@ func TestMetadataSummarySubsystemCanonicalAlternatives(t *testing.T) {
 	if got, err := selectSubsystem("Подсистема.Shadowed"); err != nil || got.Name != "Shadowed" {
 		t.Fatalf("unshadowed alternative returned %q, %v", got.Name, err)
 	}
-	if got, err := selectSubsystem("Main"); err != nil || got.Name != "Main" {
+	if got, err := selectSubsystem("main"); err != nil || got.Name != "Main" {
 		t.Fatalf("unique short name returned %q, %v", got.Name, err)
 	}
 }

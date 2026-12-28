@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/feenlace/mcp-1c/onec"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"io"
 	"log/slog"
 	"net/http"
@@ -84,6 +85,162 @@ func TestPassportOfflineMakesZeroClientCalls(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("offline made %d calls", calls)
+	}
+}
+
+func TestPassportOfflineHiddenXMLFields(t *testing.T) {
+	const preamble = "Незаполненные значения недоступны."
+	const version = "Версия конфигурации (`configuration_version`) указана в выгрузке, но скрыта в паспорте."
+	const vendor = "Поставщик (`vendor`) указан в выгрузке, но скрыт в паспорте."
+	for _, tc := range []struct {
+		name, properties, notice, version, vendor string
+		hidden                                    []string
+	}{
+		{"five_components", `<Version>11.5.12.73.4</Version><Vendor>ООО "Ромашка"</Vendor>`, version, "", `ООО "Ромашка"`, []string{"11.5.12.73.4"}},
+		{"underscore", `<Version>3.0.150.25_1</Version><Vendor>ИП Иванов (ivanov.ru)</Vendor>`, version, "", "ИП Иванов (ivanov.ru)", []string{"3.0.150.25_1"}},
+		{"qualifier_and_equals", `<Version>3.0.150.25 (доработанная)</Version><Vendor>=СофтСервис=</Vendor>`, version + " " + vendor, "", "", []string{"3.0.150.25 (доработанная)", "=СофтСервис="}},
+		{"prefix_and_slash", `<Version>КОРП 3.0.1</Version><Vendor>ООО Рога/Копыта</Vendor>`, version + " " + vendor, "", "", []string{"КОРП 3.0.1", "ООО Рога/Копыта"}},
+		{"vendor_only", `<Version>3.0.150.25</Version><Vendor>/synthetic/vendor-only</Vendor>`, vendor, "3.0.150.25", "", []string{"/synthetic/vendor-only", "vendor-only"}},
+		{"absent", "", preamble, "", "", nil},
+		{"empty", `<Version/><Vendor/>`, preamble, "", "", nil},
+		{"whitespace", "<Version> \n </Version><Vendor> \t </Vendor>", preamble, "", "", nil},
+		{"ordinary", `<Version>3.0.150.25</Version><Vendor>Vendor</Vendor>`, preamble, "3.0.150.25", "Vendor", nil},
+		{"opaque_suffix", `<Version>V3.0.150.25+synthetic.opaque</Version><Vendor>Vendor</Vendor>`, preamble, "3.0.150.25", "Vendor", []string{"synthetic.opaque"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "Configuration.xml")
+			writeXML := func(xml string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(xml), 0600); err != nil {
+					t.Fatal("could not write configuration fixture")
+				}
+			}
+			logs := captureSlog(t)
+			pc := PassportContext{Mode: ModeOffline, SourceRoot: root, Edition: "Community"}
+			var observed EnvironmentPassport
+			var observedCalls int
+			handler := NewObservedEnvironmentPassportHandler(nil, pc, func(_ context.Context, _ *mcp.CallToolRequest, _ *onec.Client, p EnvironmentPassport) {
+				observed, observedCalls = p, observedCalls+1
+			})
+			check := func(notice string, want EnvironmentPassport, forbidden []string) {
+				t.Helper()
+				before := observedCalls
+				res, err := drive(t, handler, `{}`)
+				if err != nil || res == nil || res.IsError || len(res.Content) != 1 {
+					t.Fatal("expected one successful passport content item")
+				}
+				body := resultText(t, res)
+				beforeJSON, after, split := strings.Cut(body, "\n\n```json\n")
+				payload, fence := strings.CutSuffix(after, "\n```")
+				var parsed EnvironmentPassport
+				if !split || !fence || strings.Count(body, "\n```") != 2 || json.Unmarshal([]byte(payload), &parsed) != nil || parsed != want {
+					t.Fatal("passport JSON or source status changed")
+				}
+				var fields map[string]json.RawMessage
+				if json.Unmarshal([]byte(payload), &fields) != nil {
+					t.Fatal("could not read JSON fields")
+				}
+				if want.ConfigurationVersion == "" && fields["configuration_version"] != nil || want.Vendor == "" && fields["vendor"] != nil {
+					t.Fatal("a suppressed field was present in JSON")
+				}
+				if observedCalls != before+1 || observed != want {
+					t.Fatal("structured observation changed")
+				}
+				for _, hidden := range forbidden {
+					if strings.Contains(body, hidden) || strings.Contains(fmt.Sprint(observed, *logs), hidden) {
+						t.Fatal("suppressed XML content reached response, observer or log")
+					}
+				}
+				if beforeJSON != "# Паспорт среды\n\n"+notice+" Статус относится к указанному источнику." {
+					t.Errorf("unexpected passport preamble for valid JSON (want %q)", notice)
+				}
+			}
+			want := EnvironmentPassport{Edition: "Community", Transport: "offline", ConfigurationName: "OfflineFixture", ConfigurationVersion: tc.version, Vendor: tc.vendor, ConfigurationStatus: PassportFieldStatus{Source: "dump_xml", Status: "available"}, VersionStatus: PassportFieldStatus{Source: "offline", Status: "unavailable", ActionCode: "check_declared_source_or_connection"}}
+			broken := want
+			broken.ConfigurationName, broken.ConfigurationVersion, broken.Vendor = "", "", ""
+			broken.ConfigurationStatus = PassportFieldStatus{Source: "dump_xml", Status: "unavailable", ActionCode: "check_declared_source_or_connection"}
+			if tc.name == "qualifier_and_equals" {
+				check(preamble, broken, nil)
+			}
+			writeXML(`<MetaDataObject><Configuration><Properties><Name>OfflineFixture</Name>` + tc.properties + `</Properties><ChildObjects/></Configuration></MetaDataObject>`)
+			check(tc.notice, want, tc.hidden)
+			if tc.name == "qualifier_and_equals" {
+				writeXML(`<MetaDataObject><Configuration><Properties><Vendor>=broken-xml-fixture=</Vendor>`)
+				check(preamble, broken, []string{"broken-xml-fixture"})
+				writeXML(`<MetaDataObject><Configuration><Properties><Name>OfflineFixture</Name><Version>3.0.150.25</Version><Vendor>Vendor</Vendor></Properties><ChildObjects/></Configuration></MetaDataObject>`)
+				want.ConfigurationVersion, want.Vendor = "3.0.150.25", "Vendor"
+				check(preamble, want, tc.hidden)
+			}
+		})
+	}
+}
+
+func TestPassportLiveSuppressionRemainsIndistinguishable(t *testing.T) {
+	const password = "4.5.6"
+	const prefix = "# Паспорт среды\n\nНезаполненные значения недоступны. Статус относится к указанному источнику.\n\n```json\n"
+	var baseline string
+	for _, tc := range []struct {
+		name, configName, version, vendor, wantVersion, wantVendor string
+		versionHTTP                                                int
+	}{
+		{"missing", "LiveFixture", "", "", "", "", 200},
+		{"invalid_without_match", "LiveFixture", "opaque-version", "/opaque-vendor", "", "", 200},
+		{"invalid_with_match", "LiveFixture", "opaque-version-" + password, "/opaque-vendor-" + password, "", "", 200},
+		{"valid_with_match", "LiveFixture", password, "Vendor " + password, "", "", 200},
+		{"visible", "LiveFixture", "1.2.3", "Visible Vendor", "1.2.3", "Visible Vendor", 200},
+		{"version_denied", "LiveFixture", "1.2.3", "Visible Vendor", "1.2.3", "Visible Vendor", 403},
+		{"missing_name", "", "1.2.3", "Visible Vendor", "1.2.3", "Visible Vendor", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureSlog(t)
+			conf, err := json.Marshal(onec.ConfigurationInfo{Name: tc.configName, Version: tc.version, Vendor: tc.vendor})
+			if err != nil {
+				t.Fatal("could not encode fixture")
+			}
+			client := onec.NewClient("http://fixture.invalid/hs/mcp-1c", "fixture", password, onec.WithPublicationScope())
+			client.HTTPClient.Transport = passportRoundTrip(func(req *http.Request) (*http.Response, error) {
+				status, body := tc.versionHTTP, `{"version":"0.4.11"}`
+				if status != 200 {
+					body = `{"error":"opaque-version-` + password + `"}`
+				}
+				if strings.HasSuffix(req.URL.Path, "/configuration") {
+					status, body = 200, string(conf)
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			var observed EnvironmentPassport
+			handler := NewObservedEnvironmentPassportHandler(client, PassportContext{Mode: ModeLive, Transport: "http"}, func(_ context.Context, _ *mcp.CallToolRequest, _ *onec.Client, p EnvironmentPassport) {
+				observed = p
+			})
+			result, err := drive(t, handler, `{}`)
+			if err != nil || result == nil || result.IsError || len(result.Content) != 1 {
+				t.Fatal("expected one successful passport content item")
+			}
+			body := resultText(t, result)
+			want := EnvironmentPassport{Transport: "http", ConfigurationName: tc.configName, ConfigurationVersion: tc.wantVersion, Vendor: tc.wantVendor, ExtensionVersion: "0.4.11", ConfigurationStatus: PassportFieldStatus{Source: "live_configuration", Status: "available"}, VersionStatus: PassportFieldStatus{Source: "live_extension", Status: "available"}}
+			if tc.versionHTTP == 403 {
+				want.ExtensionVersion = ""
+				want.VersionStatus = PassportFieldStatus{Source: "live_extension", Status: "denied", ActionCode: "check_current_read_rights"}
+			}
+			if tc.configName == "" {
+				want.ConfigurationStatus = PassportFieldStatus{Source: "live_configuration", Status: "unavailable", ActionCode: "check_declared_source_or_connection"}
+			}
+			if body != prefix+readableJSON(want)+"\n```" || observed != want {
+				t.Fatal("live public content or observer payload changed")
+			}
+			if tc.name == "missing" {
+				baseline = body
+			} else if tc.wantVersion == "" && body != baseline {
+				t.Fatal("live suppression became distinguishable from missing fields")
+			}
+			captured := body + fmt.Sprint(observed, *logs)
+			for _, forbidden := range []string{password, "opaque-version", "opaque-vendor", "скрыт"} {
+				if strings.Contains(captured, forbidden) {
+					t.Fatal("live response, observation or diagnostics disclosed a suppressed field")
+				}
+			}
+		})
 	}
 }
 

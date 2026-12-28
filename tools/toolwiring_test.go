@@ -103,12 +103,17 @@ type operationalSite struct {
 func operationalSites() []operationalSite {
 	const oops = "Поле не найдено \"Номенклатура\""
 	return []operationalSite{
+		{name: "configuration missing name", site: `configuration_info.go "отсутствует имя конфигурации"`, build: func(t *testing.T) mcp.ToolHandler { return NewConfigurationInfoHandler(envelope1C(t, 200, oops)) }, args: `{}`, heading: headingConfigInfo, wants: []string{"отсутствует имя конфигурации"}},
+		{name: "events missing", site: `eventlog.go "отсутствует список events"`, build: func(t *testing.T) mcp.ToolHandler { return NewEventLogHandler(envelope1C(t, 200, oops)) }, args: `{}`, heading: headingEventLog, wants: []string{"отсутствует список events"}},
+		{name: "query columns missing", site: `query.go "отсутствует список columns"`, build: func(t *testing.T) mcp.ToolHandler { return NewQueryHandler(envelope1C(t, 200, oops)) }, args: `{"query":"SELECT 1"}`, heading: headingQuery, wants: []string{"отсутствует список columns"}},
+		{name: "help manifest missing", site: `help_add.go "Укажите manifest_path"`, build: func(t *testing.T) mcp.ToolHandler { return NewHelpAddHandler("", nil) }, args: `{"mode":"patch","language":"ru","expected_source_sha256":"x"}`, heading: "Добавление справки не выполнено", wants: []string{"manifest_path"}},
+		{name: "help digest missing", site: `help_add.go "Укажите expected_source_sha256"`, build: func(t *testing.T) mcp.ToolHandler { return NewHelpAddHandler("", nil) }, args: `{"mode":"patch","language":"ru","manifest_path":"x.xml"}`, heading: "Добавление справки не выполнено", wants: []string{"expected_source_sha256"}},
 		{name: "patterns selection refusal", site: `form_patterns.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewFormPatternsHandler() }, args: `{"selection":"unknown"}`, heading: "Паттерны компоновки форм не получены", wants: []string{"selection must be"}},
 		{name: "schema operation refusal", site: `schema_registration.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewSchemaRegistrationHandler("") }, args: `{"xsd_path":"own.xsd","version":"v1","manifest_path":"schemas.json"}`, heading: "Регистрация схемы не выполнена", wants: []string{"project directory"}},
 		{name: "grid operation refusal", site: `image_grid.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewImageGridHandler("") }, args: `{"input_path":"own.png","output_path":"grid.png","spacing":16}`, heading: "Сетка изображения не получена", wants: []string{"project directory"}},
 		{name: "help mode refusal", site: `help_add.go "mode must be"`, build: func(t *testing.T) mcp.ToolHandler { return NewHelpAddHandler("", nil) }, args: `{}`, heading: "Добавление справки не выполнено", wants: []string{"mode must be"}},
 		{name: "help artifact refusal", site: `help_add.go "requires a selected"`, build: func(t *testing.T) mcp.ToolHandler { return NewHelpAddHandler("", nil) }, args: `{"mode":"patch_and_check"}`, heading: "Добавление справки не выполнено", wants: []string{"artifact_path"}},
-		{name: "help source refusal", site: `help_add.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewHelpAddHandler("", nil) }, args: `{"mode":"patch","language":"ru"}`, heading: "Добавление справки не выполнено", wants: []string{"project source directory"}},
+		{name: "help source refusal", site: `help_add.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewHelpAddHandler("", nil) }, args: `{"mode":"patch","language":"ru","manifest_path":"x.xml","expected_source_sha256":"x"}`, heading: "Добавление справки не выполнено", wants: []string{"project source directory"}},
 		{name: "count operation refusal", site: `record_count.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewRecordCountHandler(nil) }, args: `{}`, heading: "Количество доступных записей не получено", wants: []string{"Catalog"}},
 		{name: "metadata summary kind required", site: `metadata_summary.go "В kind укажите"`, build: func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, args: `{}`, heading: "Сводка XML метаданных не получена", wants: []string{"В kind укажите"}},
 		{name: "metadata summary source failure", site: `metadata_summary.go "return nil, err"`, build: func(t *testing.T) mcp.ToolHandler { return NewMetadataSummaryHandler("") }, args: `{"kind":"configuration"}`, heading: "Сводка XML метаданных не получена", wants: []string{"--dump", "--project-root", "Configuration.xml", "перезапустите"}},
@@ -164,6 +169,12 @@ func operationalSites() []operationalSite {
 			build:   func(t *testing.T) mcp.ToolHandler { return NewStorageStructureHandler(envelope1C(t, 500, oops)) },
 			args:    `{"object_type":"Catalog"}`,
 			heading: headingStorage, wants: []string{"object_type and object_name are required"},
+		},
+		{
+			name: "storage_structure conflicting kinds", site: `storage_structure.go "return nil, err"`,
+			build:   func(t *testing.T) mcp.ToolHandler { return NewStorageStructureHandler(nil) },
+			args:    `{"object_type":"Document","object_name":"Catalog.Номенклатура"}`,
+			heading: headingStorage, wants: []string{"не совпадает с object_type"},
 		},
 		{
 			name: "storage_structure fetch", site: `storage_structure.go "fetching storage structure from 1C"`,

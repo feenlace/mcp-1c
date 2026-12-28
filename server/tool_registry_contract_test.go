@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/feenlace/mcp-1c/dump"
 	"github.com/feenlace/mcp-1c/onec"
@@ -203,10 +204,36 @@ func listToolNames(t *testing.T, session *mcp.ClientSession) []string {
 		t.Fatalf("the tool listing is paginated (cursor %q), so this enumeration is partial", res.NextCursor)
 	}
 	var names []string
+	var largestName string
+	var largestDescription int
 	for _, tool := range res.Tools {
 		names = append(names, tool.Name)
+		descriptionLength := utf8.RuneCountInString(tool.Description)
+		if descriptionLength > 4096 {
+			t.Errorf("tool %s description has %d Unicode characters, maximum is 4096", tool.Name, descriptionLength)
+		}
+		if descriptionLength > largestDescription {
+			largestName, largestDescription = tool.Name, descriptionLength
+		}
 	}
+	t.Logf("listed %d tool descriptions, longest is %s at %d Unicode characters", len(res.Tools), largestName, largestDescription)
 	return names
+}
+
+func TestToolDescriptionLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		index *dump.Index
+	}{
+		{name: "without dump"},
+		{name: "with dump", index: dump.NewServePlaceholder(t.TempDir())},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, cleanup := connectSession(t, New("description-limit", nil, tc.index), func() {})
+			defer cleanup()
+			listToolNames(t, session)
+		})
+	}
 }
 
 // TestToolRegistryContract is the registry guard.

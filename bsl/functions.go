@@ -1953,6 +1953,15 @@ func init() {
 // Search finds articles by name (Russian or English), case-insensitive, in
 // corpus order with exact name matches first. Each article is returned once.
 func Search(query string) []Function {
+	return search(query, false)
+}
+
+// SearchHelp returns exact names and aliases when available, otherwise partial matches.
+func SearchHelp(query string) []Function {
+	return search(query, true)
+}
+
+func search(query string, exactOnly bool) []Function {
 	queryLower := strings.ToLower(query)
 	var results []Function
 	named := 0
@@ -1972,6 +1981,9 @@ func Search(query string) []Function {
 			results[named] = BuiltinFunctions[i]
 			named++
 		}
+	}
+	if exactOnly && named > 0 {
+		return results[:named]
 	}
 	return results
 }

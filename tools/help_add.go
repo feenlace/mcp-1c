@@ -63,6 +63,12 @@ func NewHelpAddHandler(root string, config *HelpCheckConfig) mcp.ToolHandler {
 		if input.Mode == "patch_and_check" && input.ArtifactPath == "" {
 			return nil, errors.New("patch_and_check requires a selected new artifact_path")
 		}
+		if input.ManifestPath == "" {
+			return nil, errors.New("Укажите manifest_path: относительный путь к основному XML объекта.")
+		}
+		if input.ExpectedSourceSHA256 == "" {
+			return nil, errors.New("Укажите expected_source_sha256: хеш исходников объекта до изменения.")
+		}
 		patch, err := dump.PatchHelp(ctx, root, input.HelpPatchRequest)
 		result := HelpAddResult{Patch: patch, Check: nativecheck.ExternalCheckResult{NativeCheckStatus: "NOT_RUN", UIOpenStatus: "NOT_RUN", Stage: "source_patch", ReasonCode: "source_only"}}
 		failed := err != nil

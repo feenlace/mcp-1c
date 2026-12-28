@@ -192,6 +192,12 @@ func newFormStructureHandler(client *onec.Client, dumpDir string, offline bool) 
 				objectType := dump.CanonicalKind(input.ObjectType)
 				endpoint := fmt.Sprintf("/form/%s/%s", objectType, url.PathEscape(dump.NFC(input.ObjectName)))
 				httpErr = client.Get(ctx, endpoint, &form)
+				if httpErr == nil && strings.TrimSpace(form.Name) == "" {
+					httpErr = errors.New("Ответ 1С неполный: отсутствует имя формы. Повторите вызов. Если ошибка повторится, проверьте настройки подключения к 1С.")
+				}
+				if httpErr != nil {
+					form = onec.FormStructure{}
+				}
 				httpErr = withEPFMetadataRemedy(httpErr, client.BaseSource(), objectType, remedyEPFFormKind, false)
 			}
 		}
@@ -882,6 +888,7 @@ const (
 	dumpReasonTooLarge
 	dumpReasonExtensionUnresolved
 	dumpReasonBinaryForm
+	dumpReasonNoOwnForms
 )
 
 // dumpLegReasonCode is the machine-readable half of the vocabulary.
@@ -894,6 +901,7 @@ var dumpLegReasonCode = map[dumpLegReason]string{
 	dumpReasonTooLarge:            "too_large",
 	dumpReasonExtensionUnresolved: "extension_unresolved",
 	dumpReasonBinaryForm:          "binary_form",
+	dumpReasonNoOwnForms:          "no_own_forms",
 }
 
 const binaryFormDetails = "Её состав хранится в `Form.bin`. Инструмент читает только `Form.xml`."
@@ -931,6 +939,7 @@ var dumpLegReasonText = map[dumpLegReason]string{
 		strings.Join(dump.FormKindNames(), ", ") + ". Подходят английские и русские названия в единственном и множественном числе, регистр букв значения не имеет.",
 	dumpReasonNotFound: "в выгрузке не найден файл Form.xml для формы этого объекта. Проверьте имя " +
 		"объекта и полноту выгрузки конфигурации, указанной в `--dump`.",
+	dumpReasonNoOwnForms: "объект найден в XML-выгрузке, собственных форм у него нет.",
 	dumpReasonNotRegular: "файл формы в выгрузке не является обычным файлом и прочитан не был. " +
 		"Проверьте, что выгрузка не содержит ссылок вместо файлов.",
 	dumpReasonUnreadable: "прочитать форму из выгрузки не удалось. Проверьте права на каталог " +
@@ -1028,6 +1037,8 @@ func classifyDumpLegFailure(err error) dumpLegReason {
 		return dumpReasonTooLarge
 	case errors.Is(err, errBinaryForm):
 		return dumpReasonBinaryForm
+	case errors.Is(err, errNoOwnFormsInDump):
+		return dumpReasonNoOwnForms
 	case errors.Is(err, errFormNotInDump), errors.Is(err, errNoFormsInDump):
 		return dumpReasonNotFound
 	default:
@@ -1037,7 +1048,8 @@ func classifyDumpLegFailure(err error) dumpLegReason {
 
 var errBinaryForm = errors.New("form stored in Form.bin")
 
-var errNoFormsInDump = errors.New("no forms for this object in the dump")
+var errNoFormsInDump = errors.New("no form files found in the dump")
+var errNoOwnFormsInDump = errors.New("object has no own forms in the dump")
 
 // errFormNotInDump marks the one formFromDump failure that belongs to the
 // caller rather than to the dump: they named a form the object does not have.
@@ -1128,6 +1140,13 @@ func formFromDump(ctx context.Context, dumpDir, objectType, objectName, formName
 	if len(formFiles) == 0 {
 		if files.HasBinaryForm {
 			return nil, dumpFormRead{}, nil, errBinaryForm
+		}
+		noOwnForms := files.ConfirmsNoOwnForms(ctx, objectType, objectName)
+		if err := ctx.Err(); err != nil {
+			return nil, dumpFormRead{}, nil, err
+		}
+		if noOwnForms {
+			return nil, dumpFormRead{}, nil, errNoOwnFormsInDump
 		}
 		return nil, dumpFormRead{}, nil, fmt.Errorf("%w: %s.%s", errNoFormsInDump, objectType, objectName)
 	}

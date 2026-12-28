@@ -27,6 +27,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/feenlace/mcp-1c/dump"
+	"github.com/feenlace/mcp-1c/internal/profile"
+	"github.com/feenlace/mcp-1c/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -418,9 +421,9 @@ type runtimeClientView struct {
 }
 
 type runtimeServiceView struct {
-	Endpoint, Source string
-	Ready            bool
-	EPF              struct {
+	Endpoint, Source    string
+	Ready, CheckCurrent bool
+	EPF                 struct {
 		Ready, Paired, Blocked bool
 		Port                   int
 	}
@@ -669,6 +672,134 @@ func TestConfigureBuiltRuntime(t *testing.T) {
 	}
 	e.waitClientFromFirstRead(t, "Claude Code", 0, 0, true)
 	t.Logf("passed scoped target selection, 2s/40s timeout, 1/2 MiB size, 8s draft probe and 31s MCP invocation")
+}
+
+func TestConfigureBuiltOfflinePassport(t *testing.T) {
+	binary := os.Getenv("MCP_1C_TEST_BINARY")
+	if binary == "" || runtime.GOOS == "windows" {
+		t.Skip("set MCP_1C_TEST_BINARY to run the built editor with an isolated Unix home")
+	}
+	const xmlVersion = "3.0.150.25 (доработанная)"
+	const xmlVendor = "=СофтСервис="
+	root := t.TempDir()
+	xml := `<MetaDataObject><Configuration><Properties><Name>OfflineFixture</Name><Version>` + xmlVersion + `</Version><Vendor>` + xmlVendor + `</Vendor></Properties><ChildObjects/></Configuration></MetaDataObject>`
+	if err := os.WriteFile(filepath.Join(root, "Configuration.xml"), []byte(xml), 0600); err != nil {
+		t.Fatal("could not write configuration fixture")
+	}
+	var upstreamCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/configuration":
+			io.WriteString(w, `{"name":"Live Fixture","version":"1.2.3","vendor":"Live Vendor"}`)
+		case "/version":
+			io.WriteString(w, `{"version":"0.4.11"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	e := startRuntimeEditor(t, binary, t.TempDir())
+	e.save(t, upstream.URL, 0, 3, 2, http.StatusOK)
+	state := e.overview(t)
+	if !state.Ready || state.Endpoint == "" || state.Applied.Revision == 0 {
+		t.Fatal("saved profile was not ready")
+	}
+	type dumpResponse struct {
+		Error   string
+		Started bool
+		Dump    struct {
+			Source, Token string
+			Busy          bool
+			Choice        profile.DumpSettings
+			Active        dump.DumpSource
+			Operation     *struct {
+				ID, Error string
+				Running   bool
+			}
+		}
+	}
+	dumpRequest := func(name string, fields url.Values) dumpResponse {
+		t.Helper()
+		code, body := e.request(t, name, "", fields)
+		var result dumpResponse
+		if code != http.StatusOK || json.Unmarshal(body, &result) != nil || result.Error != "" {
+			t.Fatalf("%s did not succeed (HTTP %d)", name, code)
+		}
+		return result
+	}
+	initial := dumpRequest("dump-state", nil).Dump
+	apply := dumpRequest("dump-action", url.Values{
+		"action": {"apply"}, "mode": {"offline"}, "path": {root}, "command": {initial.Token},
+		"revision": {strconv.FormatInt(initial.Choice.Revision, 10)}, "deep-scan": {strconv.Itoa(initial.Choice.DeepScan)},
+	})
+	if !apply.Started {
+		t.Fatal("offline dump operation did not start")
+	}
+	deadline := time.Now().Add(runtimeEditorTimeout)
+	for {
+		current := dumpRequest("dump-state", nil).Dump
+		if current.Operation == nil || current.Operation.ID != initial.Token || current.Operation.Error != "" {
+			t.Fatal("offline dump operation was lost or failed")
+		}
+		if !current.Busy && !current.Operation.Running {
+			if current.Source != "offline" || current.Active.Root != root || !current.Active.XML {
+				t.Fatal("completed operation did not select the XML dump")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("offline dump operation did not complete")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	session := runtimeConnect(t, &mcp.StreamableClientTransport{Endpoint: state.Endpoint, DisableStandaloneSSE: true}, "codex")
+	readPassport := func() (string, tools.EnvironmentPassport) {
+		t.Helper()
+		text, failed, err := runtimeTool(t.Context(), session, "environment_passport", map[string]any{})
+		before, after, split := strings.Cut(text, "\n\n```json\n")
+		data, fence := strings.CutSuffix(after, "\n```")
+		var passport tools.EnvironmentPassport
+		if err != nil || failed || !split || !fence || json.Unmarshal([]byte(data), &passport) != nil {
+			t.Fatal("runtime did not return a readable passport")
+		}
+		if strings.Contains(text, xmlVersion) || strings.Contains(text, xmlVendor) {
+			t.Fatal("runtime disclosed a hidden XML value")
+		}
+		return before, passport
+	}
+	beforeCalls := upstreamCalls.Load()
+	preamble, offline := readPassport()
+	const heading = "# Паспорт среды\n\n"
+	const sourceNotice = " Статус относится к указанному источнику."
+	if preamble != heading+"Версия конфигурации (`configuration_version`) указана в выгрузке, но скрыта в паспорте. Поставщик (`vendor`) указан в выгрузке, но скрыт в паспорте."+sourceNotice ||
+		offline.Transport != "offline" || offline.ConfigurationName != "OfflineFixture" || offline.ConfigurationVersion != "" || offline.Vendor != "" ||
+		offline.ConfigurationStatus.Source != "dump_xml" || offline.ConfigurationStatus.Status != "available" ||
+		offline.VersionStatus.Source != "offline" || offline.VersionStatus.Status != "unavailable" || upstreamCalls.Load() != beforeCalls {
+		t.Fatal("offline passport did not report the hidden fields from the selected XML")
+	}
+	if overview := e.overview(t); overview.Source != "offline" || overview.CheckCurrent || e.waitClient(t, "Codex", 1, 0).Passport != "" {
+		t.Fatal("offline passport was reported as a successful live check")
+	}
+	current := dumpRequest("dump-state", nil).Dump
+	live := dumpRequest("dump-action", url.Values{
+		"action": {"use-live"}, "mode": {"http"}, "command": {current.Token},
+		"revision": {strconv.FormatInt(current.Choice.Revision, 10)}, "saved-revision": {strconv.FormatInt(state.Applied.Revision, 10)},
+	}).Dump
+	if live.Source != "http" {
+		t.Fatal("HTTP profile was not selected")
+	}
+	preamble, online := readPassport()
+	if preamble != heading+"Незаполненные значения недоступны."+sourceNotice || online.Transport != "http" ||
+		online.ConfigurationName != "Live Fixture" || online.ConfigurationVersion != "1.2.3" || online.Vendor != "Live Vendor" || online.ExtensionVersion != "0.4.11" ||
+		online.ConfigurationStatus.Source != "live_configuration" || online.ConfigurationStatus.Status != "available" ||
+		online.VersionStatus.Source != "live_extension" || online.VersionStatus.Status != "available" {
+		t.Fatal("existing session did not return a live passport without XML notices")
+	}
+	if e.waitClient(t, "Codex", 1, 0).Passport == "" {
+		t.Fatal("client overview did not record the successful live passport")
+	}
 }
 
 func TestConfigureBuiltDirectEntryAcrossExistingOwners(t *testing.T) {

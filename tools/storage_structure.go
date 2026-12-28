@@ -31,10 +31,10 @@ func StorageStructureTool() *mcp.Tool {
 				},
 				"object_name": {
 					"type": "string",
-					"description": "Имя объекта метаданных, например Номенклатура"
+					"description": "Имя объекта метаданных, например Номенклатура или Справочник.Номенклатура. Для короткого имени укажите object_type."
 				}
 			},
-			"required": ["object_type", "object_name"]
+			"required": ["object_name"]
 		}`),
 	}
 }
@@ -49,11 +49,15 @@ func NewStorageStructureHandler(client *onec.Client) mcp.ToolHandler {
 		if err := decodeToolArguments(req.Params.Arguments, &input); err != nil {
 			return nil, InvalidParams(err)
 		}
-		if input.ObjectType == "" || input.ObjectName == "" {
+		kind, name, err := dump.ResolveQualifiedMetadataName(input.ObjectType, input.ObjectName, "object_name")
+		if err != nil {
+			return nil, err
+		}
+		if kind == "" || name == "" {
 			return nil, fmt.Errorf("object_type and object_name are required")
 		}
 		// The kind and the name go as get_object_structure sends them.
-		st, err := client.GetStorageStructure(ctx, dump.CanonicalKind(input.ObjectType), dump.NFC(input.ObjectName))
+		st, err := client.GetStorageStructure(ctx, dump.CanonicalKind(kind), dump.NFC(name))
 		if err != nil {
 			return nil, fmt.Errorf("fetching storage structure from 1C: %w", err)
 		}

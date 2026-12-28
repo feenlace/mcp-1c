@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/feenlace/mcp-1c/onec"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // ---- dump fixture helpers (Hierarchical / Root shape) ----
@@ -293,11 +294,30 @@ func TestDumpObjectStructHandlerMatchesDecomposedXML(t *testing.T) {
 	root := t.TempDir()
 	dumpWrite(t, root, subBody(name, "Document.GateUnicodeWitness"), "Subsystems", "Район.xml")
 	h := NewObjectStructureHandlerWithSource(nil, DumpObjectStructFunc(root))
-	for _, input := range []string{name, "Подсистема." + name, "Район"} {
+	for _, input := range []string{name, "Подсистема." + name, "Район", "район", "подсистема.РАЙОН"} {
 		out, err := runHandlerText(t, h, "get_object_structure", map[string]any{"object_type": "Subsystem", "object_name": input})
 		if err != nil || !strings.Contains(out, "Документ.GateUnicodeWitness") {
 			t.Errorf("subsystem XML with decomposed name, input %q: %s (%v)", input, out, err)
 		}
+	}
+}
+
+func TestDumpObjectStructFunc_SubsystemExactNameBeforeFold(t *testing.T) {
+	dir := t.TempDir()
+	for branch, leaf := range map[string]string{"Продажи": "Склад", "Закупки": "склад"} {
+		dumpWrite(t, dir, subBody(branch), "Subsystems", branch+".xml")
+		dumpWrite(t, dir, subBody(leaf), "Subsystems", branch, "Subsystems", leaf+".xml")
+	}
+	selectSubsystem := DumpObjectStructFunc(dir)
+	for _, name := range []string{"Склад", "подсистема.продажи.подсистема.СКЛАД"} {
+		obj, handled, err := selectSubsystem(t.Context(), "Subsystem", name)
+		if !handled || err != nil || obj.Name != "Склад" || len(obj.Ambiguous) != 0 {
+			t.Errorf("selection %q = %+v, %v", name, obj, err)
+		}
+	}
+	obj, handled, err := selectSubsystem(t.Context(), "Subsystem", "СКЛАД")
+	if !handled || err != nil || obj.Name != "" || len(obj.Ambiguous) != 2 {
+		t.Errorf("ambiguous selection = %+v, %v", obj, err)
 	}
 }
 
@@ -534,6 +554,52 @@ func TestContainingIncompleteForestDoesNotAssertAbsence(t *testing.T) {
 			}
 			mustContain(t, out, tc.want)
 			mustNotContain(t, out, "Объекта с таким именем в конфигурации нет")
+		})
+	}
+}
+
+func TestDumpSubsystems_IncompleteDeclarationsPreventFold(t *testing.T) {
+	for _, nested := range []bool{false, true} {
+		name := "top"
+		if nested {
+			name = "nested"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			declared := "<Subsystem>Склад</Subsystem><Subsystem>B</Subsystem>"
+			if nested {
+				declared = "<Subsystem>A</Subsystem><Subsystem>B</Subsystem>"
+				a := strings.Replace(subBody("A"), "</Subsystem>", "<ChildObjects><Subsystem>Склад</Subsystem></ChildObjects></Subsystem>", 1)
+				dumpWrite(t, root, a, "Subsystems", "A.xml")
+			}
+			config := `<MetaDataObject><Configuration><Properties><Name>Fixture</Name></Properties><ChildObjects>` + declared + `</ChildObjects></Configuration></MetaDataObject>`
+			dumpWrite(t, root, config, "Configuration.xml")
+			dumpWrite(t, root, subBody("B"), "Subsystems", "B.xml")
+			dumpWrite(t, root, subBody("склад", "Document.Witness"), "Subsystems", "B", "Subsystems", "склад.xml")
+			selectStructure := NewObjectStructureHandlerWithSource(nil, DumpObjectStructFunc(root))
+			selectSummary := NewMetadataSummaryHandler(root)
+			for _, sel := range []struct {
+				tool    string
+				handler mcp.ToolHandler
+				args    func(string) map[string]any
+			}{
+				{"get_object_structure", selectStructure, func(n string) map[string]any { return map[string]any{"object_type": "Subsystem", "object_name": n} }},
+				{"metadata_summary", selectSummary, func(n string) map[string]any { return map[string]any{"kind": "subsystem", "name": n} }},
+			} {
+				for _, input := range []string{"Склад", "подсистема.b.подсистема.СКЛАД"} {
+					out, err := runHandlerText(t, sel.handler, sel.tool, sel.args(input))
+					if err == nil {
+						t.Errorf("%s matched %q in an incomplete dump: %s", sel.tool, input, out)
+					}
+				}
+				for _, input := range []string{"склад", "B.склад", "Подсистема.B.склад"} {
+					out, err := runHandlerText(t, sel.handler, sel.tool, sel.args(input))
+					if err != nil {
+						t.Fatal(err)
+					}
+					mustContain(t, out, "Witness")
+				}
+			}
 		})
 	}
 }

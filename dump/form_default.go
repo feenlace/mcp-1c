@@ -7,6 +7,85 @@ import (
 	"strings"
 )
 
+// ConfirmsNoOwnForms reports whether the selected dump explicitly describes a
+// matching object without own forms. Empty form search results alone are inconclusive.
+func (f FormFiles) ConfirmsNoOwnForms(ctx context.Context, objectType, objectName string) bool {
+	kind, known := summaryKindOf(objectType)
+	if !f.singleSource || f.HasBinaryForm || !known || kind.element == "CommonForm" || !summaryIdentifier(NFC(objectName)) || dumpDirIsNonDir(f.dumpDir) {
+		return false
+	}
+	root, err := os.OpenRoot(f.dumpDir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	primary, legacy, objectDirs, err := summaryObjectPaths(ctx, root, "", kind.folder, kind.element, objectName, func(dir string) ([]os.DirEntry, error) {
+		return readDirInRoot(root, dir)
+	})
+	if err != nil {
+		return false
+	}
+	object, _, err := readSummarySelectedObjectPaths(ctx, root, kind.element, objectName, primary, legacy)
+	if err != nil || object.outsideText || strings.TrimSpace(object.text) != "" {
+		return false
+	}
+	var childLists int
+	for _, element := range object.children {
+		if element.name != "ChildObjects" {
+			continue
+		}
+		childLists++
+		if strings.TrimSpace(element.text) != "" {
+			return false
+		}
+		for _, child := range element.children {
+			if strings.EqualFold(child.name, "Form") {
+				return false
+			}
+		}
+	}
+	if childLists != 1 {
+		return false
+	}
+	props := object.child("Properties")
+	if len(props.child("Name").children) != 0 {
+		return false
+	}
+	belonging := props.child("ObjectBelonging")
+	if belonging != nil {
+		if len(belonging.children) != 0 || strings.TrimSpace(belonging.text) != "Own" {
+			return false
+		}
+	} else if f.extensionName != "" {
+		return false
+	}
+	for _, property := range props.children {
+		name := strings.ToLower(property.name)
+		if strings.HasPrefix(name, "default") && strings.HasSuffix(name, "form") &&
+			(len(property.children) != 0 || strings.TrimSpace(property.text) != "") {
+			return false
+		}
+	}
+
+	// A descriptor may be in a different supported directory than the object XML.
+	for _, dir := range objectDirs {
+		entries, err := readDirInRoot(root, dir)
+		if err != nil {
+			return false
+		}
+		for _, entry := range entries {
+			if !SameName(entry.Name(), "Forms") {
+				continue
+			}
+			forms, err := readDirInRoot(root, filepath.Join(dir, entry.Name()))
+			if err != nil || len(forms) != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // DefaultFormChoice associates a discovered form with its first metadata default.
 type DefaultFormChoice struct {
 	Name     string

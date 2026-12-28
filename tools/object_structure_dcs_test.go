@@ -149,6 +149,8 @@ func TestObjectStructureDCSReadStatus(t *testing.T) {
 		name, fields, want string
 	}{
 		{"empty", `"dcs":{"dataSets":[]}`, "В основной схеме компоновки данных нет наборов данных."},
+		{"absent", `"dcsStatus":"absent"`, "Основная схема компоновки данных в отчёте отсутствует."},
+		{"absent with DCS", `"dcsStatus":"absent","dcs":{"dataSets":[{"name":"Present","kind":"query","query":"ВЫБРАТЬ 1"}]}`, "### Набор данных `Present`"},
 		{"unavailable", `"dcsStatus":"unavailable"`, "Не удалось прочитать основную схему компоновки данных."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,14 +168,12 @@ func TestObjectStructureDCSReadStatus(t *testing.T) {
 
 func TestObjectStructureWithoutDCSIsUnchanged(t *testing.T) {
 	const want = "# `Отчет3` (`Учёт запасов`)\n\n## Реквизиты\n- **Склад** (Место хранения) — СправочникСсылка.Склады\n\n## Табличные части\n\n### Запасы\n- **Количество** (Количество) — Число\n"
-	for _, optional := range []string{"", `,"dcsStatus":"absent"`} {
-		body := `{
-			"name":"Отчет3","synonym":"Учёт запасов",
-			"attributes":[{"name":"Склад","synonym":"Место хранения","type":"СправочникСсылка.Склады"}],
-			"tabularParts":[{"name":"Запасы","attributes":[{"name":"Количество","synonym":"Количество","type":"Число"}]}]` + optional + `}`
-		text := callObjectStructure(t, "Report", "Отчет3", "/object/Report/Отчет3", body)
-		if text != want {
-			t.Fatalf("structure changed:\n got %q\nwant %q", text, want)
-		}
+	body := `{
+		"name":"Отчет3","synonym":"Учёт запасов",
+		"attributes":[{"name":"Склад","synonym":"Место хранения","type":"СправочникСсылка.Склады"}],
+		"tabularParts":[{"name":"Запасы","attributes":[{"name":"Количество","synonym":"Количество","type":"Число"}]}]}`
+	text := callObjectStructure(t, "Report", "Отчет3", "/object/Report/Отчет3", body)
+	if text != want {
+		t.Fatalf("structure changed:\n got %q\nwant %q", text, want)
 	}
 }

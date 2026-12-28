@@ -118,6 +118,11 @@ func classifyPassportError(source string, err error) PassportFieldStatus {
 // ReadEnvironmentPassport discards upstream errors before returning. Its error chain never retains a URL, body or credentials.
 // Offline mode performs zero client calls, even when a client is supplied.
 func ReadEnvironmentPassport(ctx context.Context, client *onec.Client, pc PassportContext) (EnvironmentPassport, error) {
+	p, _, err := readEnvironmentPassport(ctx, client, pc)
+	return p, err
+}
+
+func readEnvironmentPassport(ctx context.Context, client *onec.Client, pc PassportContext) (EnvironmentPassport, string, error) {
 	p := EnvironmentPassport{ProductVersion: safePassportVersion(pc.ProductVersion), ConfigurationStatus: passportStatus("live_configuration", "unavailable"), VersionStatus: passportStatus("live_extension", "unavailable")}
 	switch pc.Edition {
 	case "Community", "Advanced", "Professional", "Pro":
@@ -137,19 +142,26 @@ func ReadEnvironmentPassport(ctx context.Context, client *onec.Client, pc Passpo
 		summary, err := dump.ReadMetadataSummary(ctx, pc.SourceRoot, dump.MetadataSelection{Kind: "configuration"})
 		if err != nil {
 			p.ConfigurationStatus = classifyPassportError("dump_xml", err)
-			return p, nil
+			return p, "", nil
 		}
 		p.ConfigurationName = passportText(summary.Name)
 		p.ConfigurationVersion = safePassportVersion(summary.Version)
 		p.Vendor = passportText(summary.Vendor)
 		p.ConfigurationStatus = passportStatus("dump_xml", "available")
-		return p, nil
+		var notices []string
+		if summary.Version != "" && p.ConfigurationVersion == "" {
+			notices = append(notices, "Версия конфигурации (`configuration_version`) указана в выгрузке, но скрыта в паспорте.")
+		}
+		if summary.Vendor != "" && p.Vendor == "" {
+			notices = append(notices, "Поставщик (`vendor`) указан в выгрузке, но скрыт в паспорте.")
+		}
+		return p, strings.Join(notices, " "), nil
 	}
 	if pc.Mode != ModeLive {
-		return p, errors.New("passport mode must be live or offline")
+		return p, "", errors.New("passport mode must be live or offline")
 	}
 	if client == nil {
-		return p, nil
+		return p, "", nil
 	}
 	var conf onec.ConfigurationInfo
 	if err := client.Get(ctx, "/configuration", &conf); err != nil {
@@ -196,7 +208,7 @@ func ReadEnvironmentPassport(ctx context.Context, client *onec.Client, pc Passpo
 			p.VersionStatus = passportStatus("live_extension", "available")
 		}
 	}
-	return p, nil
+	return p, "", nil
 }
 func EnvironmentPassportTool() *mcp.Tool {
 	return &mcp.Tool{Name: "environment_passport", Title: "Безопасный паспорт среды", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, Description: "Краткий паспорт выбранной среды: конфигурация, версия платформы, расширения или EPF-коннектора, редакция и явно объявленный транспорт. Без адресов, учётных данных, лицензий и сведений о машине. Каждый источник имеет отдельный статус; offline читает только XML.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)}
@@ -208,13 +220,16 @@ func NewEnvironmentPassportHandler(client *onec.Client, pc PassportContext) mcp.
 // NewObservedEnvironmentPassportHandler reports the structured passport to the service that ran it.
 func NewObservedEnvironmentPassportHandler(client *onec.Client, pc PassportContext, observe func(context.Context, *mcp.CallToolRequest, *onec.Client, EnvironmentPassport)) mcp.ToolHandler {
 	return WithToolErrors("Паспорт среды не получен", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		p, err := ReadEnvironmentPassport(ctx, client, pc)
+		p, notice, err := readEnvironmentPassport(ctx, client, pc)
 		if err != nil {
 			return nil, err
 		}
 		if observe != nil {
 			observe(ctx, req, client, p)
 		}
-		return textResult("# Паспорт среды\n\nНезаполненные значения недоступны. Статус относится к указанному источнику.\n\n```json\n" + readableJSON(p) + "\n```"), nil
+		if notice == "" {
+			notice = "Незаполненные значения недоступны."
+		}
+		return textResult("# Паспорт среды\n\n" + notice + " Статус относится к указанному источнику.\n\n```json\n" + readableJSON(p) + "\n```"), nil
 	})
 }
