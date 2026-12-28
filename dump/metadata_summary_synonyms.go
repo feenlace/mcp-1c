@@ -129,7 +129,7 @@ func summaryObjectSynonymHint(ctx context.Context, root *os.Root, prefix, folder
 	return summarySynonymHint(cause, matches, incomplete, extensionWarning)
 }
 
-func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix string, subs []Subsystem, warnings []string, name string, declarations *summaryXML, extensionWarning string) error {
+func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix string, subs []Subsystem, warnings []string, name, extensionWarning string, incomplete bool) error {
 	cause := errSubsystemNotFound
 	query := summarySynonymQuery(name)
 	if query == "" || strings.HasPrefix(query, "Подсистема.") {
@@ -142,15 +142,6 @@ func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix stri
 	}
 	counts := map[string]int{}
 	var candidates []Subsystem
-	var topNames []string
-	if declarations != nil {
-		for _, child := range declarations.children {
-			if name := strings.TrimSpace(child.text); child.name == "Subsystem" && name != "" {
-				topNames = append(topNames, name)
-			}
-		}
-	}
-	incomplete := len(warnings) != 0 || summarySubsystemsMissing(subs, topNames)
 	var walk func([]Subsystem, bool, string)
 	walk = func(nodes []Subsystem, validAncestors bool, parentSource string) {
 		for _, s := range nodes {
@@ -166,7 +157,6 @@ func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix stri
 				counts[short]++
 			}
 			valid := validAncestors && summaryIdentifier(short)
-			incomplete = incomplete || summarySubsystemsMissing(s.Children, s.declaredChildren)
 			for _, synonym := range s.synonyms {
 				if summarySynonymMatches(query, synonym.Content) {
 					if valid {
@@ -217,6 +207,31 @@ func summarySubsystemSynonymHint(ctx context.Context, root *os.Root, prefix stri
 	}
 	sort.Strings(matches)
 	return summarySynonymHint(cause, matches, incomplete, extensionWarning)
+}
+
+func summarySubsystemNames(declarations *summaryXML) []string {
+	if declarations == nil {
+		return nil
+	}
+	var names []string
+	for _, child := range declarations.children {
+		if name := strings.TrimSpace(child.text); child.name == "Subsystem" && name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func summarySubsystemTreeMissing(nodes []Subsystem, declared []string) bool {
+	if summarySubsystemsMissing(nodes, declared) {
+		return true
+	}
+	for _, node := range nodes {
+		if summarySubsystemTreeMissing(node.Children, node.declaredChildren) {
+			return true
+		}
+	}
+	return false
 }
 
 func summarySubsystemsMissing(nodes []Subsystem, declared []string) bool {

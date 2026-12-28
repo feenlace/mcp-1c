@@ -78,7 +78,9 @@ func DumpObjectStructFunc(dumpDir string) onec.SubsystemStructFunc {
 		if perr != nil {
 			return onec.ObjectStructure{}, true, perr
 		}
-		return resolveDumpSubsystemStruct(convertDumpNodes(subs), objectName, warnings)
+		return resolveDumpSubsystemStruct(convertDumpNodes(subs), objectName, warnings, func() bool {
+			return !dump.HasMissingSubsystemDeclarations(ctx, dumpDir, subs)
+		})
 	}
 }
 
@@ -132,10 +134,8 @@ func convertDumpNodes(subs []dump.Subsystem) []onec.SubsystemNode {
 // resolveDumpSubsystemStruct resolves an object_structure(Subsystem) request against
 // the converted tree, mirroring the live /object/Subsystem contract:
 //
-//   - objectName contains "." -> exact FullName match, then the same path spelled
-//     another way (dump.SubsystemPathIs).
-//   - otherwise               -> every node whose short Name equals objectName,
-//     searched recursively.
+// It tries exact names, then exact alternate spellings of a full path, then
+// ignores case if the parsed tree is complete.
 //
 // Exactly one match -> that subsystem's structure; more than one -> Ambiguous
 // (sorted full paths); zero -> a "не найдена в дампе" error, EXCEPT when the parse
@@ -143,7 +143,7 @@ func convertDumpNodes(subs []dump.Subsystem) []onec.SubsystemNode {
 // surfaced instead of masquerading as a clean 404 (the requested subsystem may be
 // the one that failed to parse). handled is always true: the offline path owns the
 // Subsystem type end to end.
-func resolveDumpSubsystemStruct(nodes []onec.SubsystemNode, objectName string, warnings []string) (onec.ObjectStructure, bool, error) {
+func resolveDumpSubsystemStruct(nodes []onec.SubsystemNode, objectName string, warnings []string, canFold func() bool) (onec.ObjectStructure, bool, error) {
 	objectName = dump.NFC(objectName)
 	byPath := strings.Contains(objectName, ".")
 
@@ -166,6 +166,15 @@ func resolveDumpSubsystemStruct(nodes []onec.SubsystemNode, objectName string, w
 	walk(nodes)
 	if len(matches) == 0 && byPath {
 		same = func(n onec.SubsystemNode) bool { return dump.SubsystemPathIs(n.FullName, objectName) }
+		walk(nodes)
+	}
+	if len(matches) == 0 && len(warnings) == 0 && canFold() {
+		same = func(n onec.SubsystemNode) bool {
+			if byPath {
+				return dump.SubsystemPathIsFold(n.FullName, objectName)
+			}
+			return dump.SameName(n.Name, objectName)
+		}
 		walk(nodes)
 	}
 

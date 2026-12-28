@@ -111,10 +111,7 @@ func TestMetadataSummarySubsystemUnicodeSources(t *testing.T) {
 		body := "<MetaDataObject>" + xml(parent, xml(childNFD, "")) + "</MetaDataObject>"
 		write(t, root, rel, body)
 		selectSource(t, root, rel, body, childNFD, "Подсистема."+parent+"."+childNFD)
-		_, err := ReadMetadataSummary(context.Background(), root, MetadataSelection{Kind: "subsystem", Name: strings.ToLower(child)})
-		if err == nil || !errors.Is(err, errSubsystemNotFound) {
-			t.Errorf("selection should retain exact case, got %v", err)
-		}
+		selectSource(t, root, rel, body, strings.ToLower(child), "подсистема."+strings.ToUpper(parent)+".подсистема."+strings.ToUpper(child))
 	})
 	t.Run("separate aliases are ambiguous", func(t *testing.T) {
 		root := t.TempDir()

@@ -106,8 +106,17 @@ func subsystemFullName(names []string) string {
 // name of 1C. What is a name in such a path is known, so a subsystem may be named
 // Подсистема itself. name is composed (NFC).
 func SubsystemPathIs(path, name string) bool {
+	return subsystemPathMatches(path, name, func(a, b string) bool { return a == b })
+}
+
+// SubsystemPathIsFold matches any accepted spelling of a full path without regard to case.
+func SubsystemPathIsFold(path, name string) bool {
+	return SameName(path, name) || subsystemPathMatches(path, name, SameName)
+}
+
+func subsystemPathMatches(path, name string, equal func(string, string) bool) bool {
 	names := strings.TrimPrefix(NFC(path), subsystemKind+".")
-	return name == names || name == subsystemFullName(strings.Split(names, "."))
+	return equal(name, names) || equal(name, subsystemFullName(strings.Split(names, ".")))
 }
 
 // SubsystemFullNames returns the full names of 1C that a subsystem path can stand for,

@@ -59,11 +59,11 @@ const (
 	wantCensusFiles = 16
 
 	// wantSites counts every (nil, err) return in a handler.
-	wantSites = 86
+	wantSites = 92
 
 	// Only protocol failures carry a JSON-RPC code. Operational failures are tool results.
 	wantProtocolSites    = 26
-	wantOperationalSites = 60
+	wantOperationalSites = 66
 
 	// wantToolHandlerFuncs is every top-level func in the package returning
 	// mcp.ToolHandler, INCLUDING the two wrappers that are not constructors. It is
@@ -87,7 +87,7 @@ const (
 // in BOTH directions, so a site drifting from one constructor to another while
 // the totals stay put is still a failure.
 var wantPerConstructor = map[string]siteClasses{
-	"NewHelpAddHandler":                       {protocol: 1, operational: 3},
+	"NewHelpAddHandler":                       {protocol: 1, operational: 5},
 	"NewFormPatternsHandler":                  {protocol: 1, operational: 1},
 	"NewSchemaRegistrationHandler":            {protocol: 1, operational: 1},
 	"NewImageGridHandler":                     {protocol: 1, operational: 1},
@@ -96,15 +96,15 @@ var wantPerConstructor = map[string]siteClasses{
 	"NewFindEventSubscriptionsHandler":        {protocol: 1, operational: 1},
 	"NewObservedEnvironmentPassportHandler":   {protocol: 0, operational: 1},
 	"NewAnalyzeSubsystemsHandlerWithSources":  {protocol: 2, operational: 5},
-	"NewConfigurationInfoHandler":             {protocol: 0, operational: 1},
-	"NewEventLogHandler":                      {protocol: 1, operational: 5},
+	"NewConfigurationInfoHandler":             {protocol: 0, operational: 2},
+	"NewEventLogHandler":                      {protocol: 1, operational: 6},
 	"newFormStructureHandler":                 {protocol: 1, operational: 7},
 	"NewMetadataHandler":                      {protocol: 1, operational: 1},
 	"NewObjectStructureHandlerWithConnection": {protocol: 2, operational: 7},
-	"NewQueryHandler":                         {protocol: 6, operational: 9},
+	"NewQueryHandler":                         {protocol: 6, operational: 10},
 	"NewObservedReloadDumpHandler":            {protocol: 0, operational: 2},
 	"NewSearchCodeHandler":                    {protocol: 4, operational: 7},
-	"NewStorageStructureHandler":              {protocol: 1, operational: 2},
+	"NewStorageStructureHandler":              {protocol: 1, operational: 3},
 	"NewValidateQueryHandler":                 {protocol: 1, operational: 3},
 }
 

@@ -193,6 +193,10 @@ func NewQueryHandler(client *onec.Client) mcp.ToolHandler {
 			return nil, fmt.Errorf("executing query in 1C: %w", err)
 		}
 
+		if result.Columns == nil {
+			return nil, errors.New("Ответ 1С неполный: отсутствует список columns. Повторите вызов. Если ошибка повторится, проверьте настройки подключения к 1С.")
+		}
+
 		if dateArrays > 0 && !bytes.Equal(bytes.TrimSpace(result.DateArraysApplied), strconv.AppendInt(nil, int64(dateArrays), 10)) {
 			return nil, errors.New("Обработчик 1С не подтвердил применение всех массивов дат date_array. Результат запроса не показан. " +
 				queryDateArrayAdvice(client.BaseSource()))

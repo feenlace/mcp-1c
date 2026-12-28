@@ -14,7 +14,7 @@ func FindEventSubscriptionsTool() *mcp.Tool {
 		Title:       "Подписки на события по объекту",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Найти в выбранной XML-выгрузке подписки на события объекта. Раскрывает определяемые типы и наборы по виду объекта. Учитывает источники-объекты, наборы записей, менеджеры значений констант и менеджеры объекта. Возвращает событие, обработчик и основания совпадения. При сбое отдельной подписки возможен частичный результат (complete=false, warnings). На выгрузке расширения complete всегда false: подписок основной конфигурации в ней нет. Для проверки полноты используйте complete=true. Индекс кода и подключение к базе не требуются.",
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"Имя объекта метаданных в XML. Для перерасчёта РегистрРасчета.Перерасчет."},"object_type":{"type":"string","description":"Вид объекта, например Document, Документ или InformationRegister. Укажите его, если у нескольких объектов одинаковое имя."}},"required":["name"]}`),
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"Имя объекта метаданных, например ЗаказПокупателя или Документ.ЗаказПокупателя. Для перерасчёта РегистрРасчета.Перерасчет."},"object_type":{"type":"string","description":"Вид объекта, например Document, Документ или InformationRegister. Для короткого имени укажите его, если у нескольких объектов одинаковое имя."}},"required":["name"]}`),
 	}
 }
 

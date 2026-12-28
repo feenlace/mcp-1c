@@ -623,14 +623,25 @@ class Sweep(unittest.TestCase):
             self.assertEqual(test(say("Список"), say(*full)), good, full)
         self.assertFalse(test(say("Список", "Документ"), say(*names)))
 
-    def test_help_article_twice(self) -> None:
-        """Повтор статьи с другим текстом виден, хотя все нужные на месте."""
-        names = ["СтрНайти", "СтрДлина", "СтрЗаменить", "СтрРазделить", "СтрСоединить", "СтрНачинаетсяС", "СтрЗаканчиваетсяНа", "Окр", "СокрЛП", "СокрЛ", "СокрП"]
-        for more, want in (([], "pass"), (["СтрНайти", "Окр"], "fail")):
-            lab = Lab(None, [])
-            lab.call = lambda stand, tool, args, **_: Answer(stand, tool, args, {"kind": "ok", "text": "".join(f"## {x} / X\nтекст {i}\n" for i, x in enumerate(names + more)), "ms": 0}, [])  # noqa: B023  # type: ignore[method-assign]
-            checks.help_pages(lab)
-            self.assertEqual({c["status"] for c in lab.checks if ".part." in c["id"]}, {want})
+    def test_help_exact_and_partial(self) -> None:
+        partial = ["СтрНайти", "СтрДлина", "СтрЗаменить", "СтрРазделить", "СтрСоединить", "СтрНачинаетсяС", "СтрЗаканчиваетсяНа"]
+        for exact, names, expected in (
+            (["Окр / Round"], partial, ("pass", "pass")),
+            (["Окр / Round", "СокрЛП / TrimAll"], partial, ("fail", "pass")),
+            (["Окр / Round"], [*partial, "СтрНайти"], ("pass", "fail")),
+        ):
+            with self.subTest(expected=expected):
+                lab = Lab(None, [])
+
+                def reply(stand, tool, args, **_):
+                    pages = exact if args["query"] == "Окр" else [f"{name} / X" for name in names] if args["query"] == "Стр" else []
+                    text = "".join(f"## {title}\nтекст {i}\n" for i, title in enumerate(pages))
+                    return Answer(stand, tool, args, {"kind": "ok", "text": text, "ms": 0}, [])
+
+                lab.call = reply  # type: ignore[method-assign]
+                checks.help_pages(lab)
+                got = {row["id"]: row["status"] for row in lab.checks}
+                self.assertEqual((got["bsl_syntax_help.exact"], got["bsl_syntax_help.part.Стр"]), expected)
 
     def test_two_modules_of_one_name(self) -> None:
         """Модуль конфигурации дважды вместо модуля расширения: файлов показано столько же."""

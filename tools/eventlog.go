@@ -126,7 +126,7 @@ func decodeEventLogInput(data []byte, out *onec.EventLogRequest) error {
 		switch name {
 		case "start_date", "end_date", "level", "event", "user", "limit":
 		default:
-			return fmt.Errorf("unsupported event log property: %q", name)
+			return fmt.Errorf("json: unknown field %q", name)
 		}
 		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return fmt.Errorf("event log property %q must not be null", name)
@@ -204,6 +204,9 @@ func NewEventLogHandler(client *onec.Client) mcp.ToolHandler {
 			return nil, fmt.Errorf("reading event log from 1C: %w", err)
 		}
 
+		if result.Events == nil {
+			return nil, errors.New("Ответ 1С неполный: отсутствует список events. Повторите вызов. Если ошибка повторится, проверьте настройки подключения к 1С.")
+		}
 		return textResult(formatEventLog(&result, body.Limit)), nil
 	})
 }

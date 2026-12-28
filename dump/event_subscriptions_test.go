@@ -186,6 +186,15 @@ func TestEventSubscriptions(t *testing.T) {
 	if !reflect.DeepEqual(got.DefinedTypeSources, wantGraph) {
 		t.Errorf("defined type edges %v, want %v", got.DefinedTypeSources, wantGraph)
 	}
+	for _, selection := range []EventSubscriptionSelection{
+		{Name: "Документ.Orders", ObjectType: "Document"},
+		{Name: "Document.Orders"},
+	} {
+		qualified, err := ReadEventSubscriptions(t.Context(), root, selection)
+		if err != nil || !reflect.DeepEqual(qualified, got) {
+			t.Errorf("qualified selection %+v differs from bare name: %+v, %v", selection, qualified, err)
+		}
+	}
 	for _, tc := range []struct {
 		name, kind, sub string
 		matches         int
@@ -209,6 +218,8 @@ func TestEventSubscriptions(t *testing.T) {
 		{"Orders", "", "неоднозначное объявление"},
 		{"Ghost", "Document", "не объявлен"},
 		{"Orders", "DocumentManager", "неподдерживаемый object_type"},
+		{"Документ.Orders", "Catalog", "не совпадает с object_type"},
+		{"Document.Orders.Other", "Document", "передайте name"},
 	} {
 		_, err := ReadEventSubscriptions(t.Context(), root, EventSubscriptionSelection{Name: tc.name, ObjectType: tc.kind})
 		if err == nil || !strings.Contains(err.Error(), tc.err) {
@@ -566,7 +577,7 @@ func TestEventSubscriptionsCommonLayoutFailure(t *testing.T) {
 					if err := os.Rename(filepath.Join(dir, actual), filepath.Join(dir, folder)); err != nil {
 						t.Fatal(err)
 					}
-					_, _, err := summaryObjectPaths(t.Context(), root, ".", "DefinedTypes", "DefinedType", "A", func(rel string) ([]os.DirEntry, error) {
+					_, _, _, err := summaryObjectPaths(t.Context(), root, ".", "DefinedTypes", "DefinedType", "A", func(rel string) ([]os.DirEntry, error) {
 						if rel == "." {
 							return entries, nil
 						}

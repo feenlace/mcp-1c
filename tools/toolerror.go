@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"unicode/utf8"
@@ -1032,7 +1033,9 @@ func renderFailure(heading string, err error) string {
 		p.add(lineGeneric)
 		addQuoted(&p, captionCause, errText(err))
 		var decode *onec.DecodeError
-		if errors.As(err, &decode) && decode.StartsWithMarkup {
+		if errors.As(err, &decode) && (errors.Is(decode.Err, io.EOF) || errors.Is(decode.Err, io.ErrUnexpectedEOF)) {
+			p.connectionAdvice(decode.Source, "Ответ 1С пустой или оборван. Повторите вызов, затем проверьте адрес HTTP-сервиса 1С и прокси.")
+		} else if errors.As(err, &decode) && decode.StartsWithMarkup {
 			p.connectionAdvice(decode.Source, "Вместо JSON могла прийти страница HTML. Проверьте, что адрес ведёт к HTTP-сервису 1С, например https://server/base/hs/mcp-1c. Проверьте также перенаправления на страницу входа или веб-клиент.")
 		}
 	}

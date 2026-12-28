@@ -90,13 +90,19 @@ func validateCountRequest(r RecordCountRequest) error {
 }
 
 // countJSONFields enforces wire spelling before Go's case-insensitive struct decoder.
-func countJSONFields(data []byte, allowed ...string) (map[string]json.RawMessage, error) {
+func countJSONFields(data []byte, path string, allowed ...string) (map[string]json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
+		if e, ok := err.(*json.UnmarshalTypeError); ok && path != "" {
+			e.Field = path
+		}
 		return nil, err
 	}
 	if fields == nil {
-		return nil, fmt.Errorf("count input must be a JSON object")
+		if path == "" {
+			return nil, fmt.Errorf("count input must be a JSON object")
+		}
+		return nil, fmt.Errorf("аргумент %q должен быть объектом, а не null", path)
 	}
 	for key := range fields {
 		accepted := false
@@ -107,7 +113,10 @@ func countJSONFields(data []byte, allowed ...string) (map[string]json.RawMessage
 			}
 		}
 		if !accepted {
-			return nil, fmt.Errorf("unsupported count property: %q", key)
+			if path != "" {
+				key = path + "." + key
+			}
+			return nil, fmt.Errorf("json: unknown field %q", key)
 		}
 	}
 	return fields, nil
@@ -115,22 +124,22 @@ func countJSONFields(data []byte, allowed ...string) (map[string]json.RawMessage
 
 // UnmarshalJSON refuses unsupported spelling and null filters rather than silently dropping them.
 func (r *RecordCountRequest) UnmarshalJSON(data []byte) error {
-	fields, err := countJSONFields(data, "object_type", "object_name", "period", "organization")
+	fields, err := countJSONFields(data, "", "object_type", "object_name", "period", "organization")
 	if err != nil {
 		return err
 	}
 	if raw, ok := fields["period"]; ok {
-		if _, err := countJSONFields(raw, "field", "start", "end"); err != nil {
+		if _, err := countJSONFields(raw, "period", "field", "start", "end"); err != nil {
 			return err
 		}
 	}
 	if raw, ok := fields["organization"]; ok {
-		organization, err := countJSONFields(raw, "field", "reference")
+		organization, err := countJSONFields(raw, "organization", "field", "reference")
 		if err != nil {
 			return err
 		}
 		if raw, ok := organization["reference"]; ok {
-			if _, err := countJSONFields(raw, "catalog_name", "uuid"); err != nil {
+			if _, err := countJSONFields(raw, "organization.reference", "catalog_name", "uuid"); err != nil {
 				return err
 			}
 		}

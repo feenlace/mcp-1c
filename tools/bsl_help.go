@@ -34,7 +34,7 @@ func HandleBSLHelp(_ context.Context, _ *mcp.CallToolRequest, input BSLHelpInput
 	if name == "" {
 		return textResult("Укажите в query название функции, например СтрНайти или StrFind."), nil, nil
 	}
-	results := bsl.Search(name)
+	results := bsl.SearchHelp(name)
 
 	if len(results) == 0 {
 		return textResult(fmt.Sprintf("Запись %q не найдена в подборке BSL. Подборка неполная, отсутствие записи не означает отсутствие функции в платформе.", name)), nil, nil

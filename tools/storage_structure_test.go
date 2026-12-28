@@ -112,6 +112,20 @@ func TestStorageStructureHandler_NoTables(t *testing.T) {
 	}
 }
 
+func TestStorageStructureHandler_QualifiedName(t *testing.T) {
+	client := storageMockServer(t)
+	for _, args := range []string{
+		`{"object_type":"Catalog","object_name":"Справочник.Номенклатура"}`,
+		`{"object_name":"Catalog.Номенклатура"}`,
+	} {
+		result, err := callStorage(t, client, args)
+		if err != nil || result == nil || result.IsError {
+			t.Fatalf("%s: expected the catalog from the mock route, got %+v, %v", args, result, err)
+		}
+		mustContain(t, resultText(t, result), "Справочник.Номенклатура", "_Reference441")
+	}
+}
+
 func TestStorageStructureHandler_RequiresBothArguments(t *testing.T) {
 	for _, args := range []string{`{}`, `{"object_type":"Catalog"}`, `{"object_name":"Номенклатура"}`} {
 		result, err := callStorage(t, storageMockServer(t), args)
@@ -158,8 +172,8 @@ func TestStorageStructureTool(t *testing.T) {
 	if err := json.Unmarshal(raw, &schema); err != nil {
 		t.Fatalf("schema is not JSON: %v", err)
 	}
-	if len(schema.Required) != 2 {
-		t.Errorf("expected object_type and object_name to be required, got %v", schema.Required)
+	if len(schema.Required) != 1 || schema.Required[0] != "object_name" {
+		t.Errorf("expected object_name to be required, got %v", schema.Required)
 	}
 }
 
@@ -176,6 +190,8 @@ func TestStorageStructureHandler_RejectsRouteInjection(t *testing.T) {
 		{"Catalog", "../Номенклатура"}, {"Catalog", "Номенклатура/Другая"},
 		{"Catalog", "Номенклатура%23ignored"}, {"Catalog", "Номенклатура\n"},
 		{"Catalog", "1Номенклатура"}, {"Catalog/Document", "Номенклатура"},
+		{"Catalog", "Справочник.Номенклатура?ignored=1"}, {"Document", "Catalog.Номенклатура"},
+		{"", "Catalog.Номенклатура.Форма"},
 		{"Unknown", "Номенклатура"},
 	} {
 		t.Run(input[0]+"/"+input[1], func(t *testing.T) {

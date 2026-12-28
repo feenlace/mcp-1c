@@ -169,6 +169,45 @@ func TestNewFormStructureHandler_FormNotChosenAnywhere(t *testing.T) {
 	}
 }
 
+func TestOfflineFormStructure_ConfirmsObjectWithoutOwnForms(t *testing.T) {
+	const catalog = `<MetaDataObject><Catalog><Properties><Name>Склады</Name></Properties>`
+	const end = `</Catalog></MetaDataObject>`
+	for _, tc := range []struct {
+		name, objectXML, formPath string
+		want                      dumpLegReason
+	}{
+		{"confirmed", catalog + `<ChildObjects/>` + end, "", dumpReasonNoOwnForms},
+		{"missing object", "", "", dumpReasonNotFound},
+		{"missing declarations", catalog + end, "", dumpReasonNotFound},
+		{"broken object XML", catalog + `<ChildObjects/>`, "", dumpReasonNotFound},
+		{"nested object name", strings.Replace(catalog, "</Name>", "<Extra/></Name>", 1) + `<ChildObjects/>` + end, "", dumpReasonNotFound},
+		{"nested default form", strings.Replace(catalog, "</Properties>", "<DefaultListForm><Extra/></DefaultListForm></Properties>", 1) + `<ChildObjects/>` + end, "", dumpReasonNotFound},
+		{"unknown belonging", strings.Replace(catalog, "</Properties>", "<ObjectBelonging>Unknown</ObjectBelonging></Properties>", 1) + `<ChildObjects/>` + end, "", dumpReasonNotFound},
+		{"wrong object identity", strings.Replace(catalog, "Склады", "Другой", 1) + `<ChildObjects/>` + end, "", dumpReasonNotFound},
+		{"missing declared form", catalog + `<ChildObjects><Form>ФормаСписка</Form></ChildObjects>` + end, "", dumpReasonNotFound},
+		{"missing default form", strings.Replace(catalog, `</Properties>`, `<DefaultListForm>Catalog.Склады.Form.ФормаСписка</DefaultListForm></Properties>`, 1) + `<ChildObjects/>` + end, "", dumpReasonNotFound},
+		{"form descriptor only", catalog + `<ChildObjects/>` + end, "ФормаСписка.xml", dumpReasonNotFound},
+		{"binary form", catalog + `<ChildObjects/>` + end, "ФормаСписка/Ext/Form.bin", dumpReasonBinaryForm},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.objectXML != "" {
+				dumpWrite(t, root, tc.objectXML, "Catalogs", "Склады.xml")
+			}
+			if tc.formPath != "" {
+				dumpWrite(t, root, "fixture", "Catalogs", "Склады", "Forms", filepath.FromSlash(tc.formPath))
+			}
+			handler := NewOfflineFormStructureHandler(root)
+			result, err := handler(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
+				Name:      "get_form_structure",
+				Arguments: []byte(`{"object_type":"Catalog","object_name":"склады"}`),
+			}})
+			text := failureText(t, result, err)
+			mustContain(t, text, "`"+tc.want.code()+"`", tc.want.explanation(""))
+		})
+	}
+}
+
 // TestFormRemedy_NamesNoToolRegisteredInThisEdition is a guard on the text, and
 // the reason is not style.
 //
@@ -286,6 +325,7 @@ func TestDumpLegReasonsAreAClosedSet(t *testing.T) {
 		dumpReasonTooLarge:            "too_large",
 		dumpReasonExtensionUnresolved: "extension_unresolved",
 		dumpReasonBinaryForm:          "binary_form",
+		dumpReasonNoOwnForms:          "no_own_forms",
 	}
 	if len(dumpLegReasonText) != len(want) {
 		t.Fatalf("the reason set holds %d values, want %d. It is closed by design: "+
@@ -332,6 +372,7 @@ func TestClassifyDumpLegFailure_MapsEveryCause(t *testing.T) {
 		// which is why that code's text names all three.
 		{"a name carrying a NUL", fmt.Errorf("wrapped: %w", dump.ErrFormObjectNameRejected), dumpReasonTraversalRefused},
 		{"form not present in the dump", &formNotInDumpError{requested: "Ф", available: "А, Б"}, dumpReasonNotFound},
+		{"object without own forms", errNoOwnFormsInDump, dumpReasonNoOwnForms},
 		{"anything else", errors.New("что то ещё"), dumpReasonUnreadable},
 	}
 	for _, tc := range cases {
@@ -561,5 +602,42 @@ func TestFormRemedy_PairedEPFWithLocalXML(t *testing.T) {
 				t.Errorf("shortened EPF message lost its explanation: %s", note)
 			}
 		}
+	}
+}
+
+func TestOfflineFormStructure_AbsenceNeedsCompleteObject(t *testing.T) {
+	const catalog = `<MetaDataObject><Catalog><Properties><Name>Склады</Name>`
+	const end = `</Properties><ChildObjects/></Catalog></MetaDataObject>`
+	for _, tc := range []struct {
+		name, belonging           string
+		extension, alternateForms bool
+		want                      dumpLegReason
+	}{
+		{"standalone adopted extension", "Adopted", true, false, dumpReasonNotFound},
+		{"standalone extension without belonging", "", true, false, dumpReasonNotFound},
+		{"own object in extension", "Own", true, false, dumpReasonNoOwnForms},
+		{"adopted without manifest", "Adopted", false, false, dumpReasonNotFound},
+		{"descriptor in alternate catalog folder", "", false, true, dumpReasonNotFound},
+		{"uncontradicted legacy object", "", false, false, dumpReasonNoOwnForms},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.extension {
+				dumpWrite(t, root, `<MetaDataObject><Configuration><Properties><ObjectBelonging>Adopted</ObjectBelonging><Name>Extension</Name></Properties></Configuration></MetaDataObject>`, "Configuration.xml")
+			}
+			belonging := ""
+			if tc.belonging != "" {
+				belonging = "<ObjectBelonging>" + tc.belonging + "</ObjectBelonging>"
+			}
+			dumpWrite(t, root, catalog+belonging+end, "Catalog", "Склады", "Ext", "Склады.xml")
+			if tc.alternateForms {
+				dumpWrite(t, root, "fixture", "Catalogs", "склады", "Forms", "ФормаСписка.xml")
+			}
+			handler := NewOfflineFormStructureHandler(root)
+			result, err := handler(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
+				Name: "get_form_structure", Arguments: []byte(`{"object_type":"Catalog","object_name":"Склады"}`),
+			}})
+			mustContain(t, failureText(t, result, err), "`"+tc.want.code()+"`")
+		})
 	}
 }

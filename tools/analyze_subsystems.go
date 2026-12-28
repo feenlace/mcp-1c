@@ -42,7 +42,7 @@ func AnalyzeSubsystemsTool() *mcp.Tool {
 				},
 				"object_type": {
 					"type": "string",
-					"description": "Необязательное уточнение для action=containing при неоднозначном коротком имени: вид метаданных по-русски или по-английски, в единственном или множественном числе (Справочник, Справочники, Документ, РегистрСведений, Catalog, Catalogs, Document, InformationRegister). Регистр не важен."
+					"description": "Необязательный фильтр для action=containing: вид метаданных по-русски или по-английски, в единственном или множественном числе (Справочник, Справочники, Документ, РегистрСведений, Catalog, Catalogs, Document, InformationRegister). Регистр не важен."
 				},
 				"cross_branch_only": {
 					"type": "boolean",
@@ -230,9 +230,7 @@ func fullNameKey(full string) string {
 // filterByType keeps only full names whose kind prefix names the same kind as
 // objectType (kindKey), so a Russian prefix and an English kind name, singular
 // or plural, select against a Russian or an English (ScriptVariant = English)
-// full name alike. Best-effort convenience: it only ever NARROWS an
-// already-matched candidate set, and computeContaining ignores the filter when
-// it excludes everything.
+// full name alike.
 func filterByType(candidates []string, objectType string) []string {
 	raw := strings.TrimSpace(objectType)
 	if raw == "" {
@@ -357,7 +355,7 @@ func computeOrphans(forest onec.SubsystemForest) string {
 // computeContaining lists the subsystems that directly contain the given object.
 // The object may be a full name (exact match) or a short name (last segment); an
 // ambiguous short name matches every object sharing that segment and all are
-// listed. object_type optionally disambiguates an ambiguous short name.
+// listed. object_type filters matching names by kind.
 func computeContaining(forest onec.SubsystemForest, object, objectType string) string {
 	out, _ := computeContainingWithDump(context.Background(), forest, object, objectType, "")
 	return out
@@ -366,6 +364,15 @@ func computeContaining(forest onec.SubsystemForest, object, objectType string) s
 func computeContainingWithDump(ctx context.Context, forest onec.SubsystemForest, object, objectType, dumpDir string) (out string, err error) {
 	defer recoverToDumpError(&err)
 
+	objectType = strings.TrimSpace(objectType)
+	if objectType != "" {
+		if !dump.IsMetadataObjectKind(objectType) {
+			return "", fmt.Errorf("unknown object_type: %q", objectType)
+		}
+		if kind, _, full := strings.Cut(strings.TrimSpace(object), "."); full && kindKey(kind) != kindKey(objectType) {
+			return "", fmt.Errorf("object kind %q conflicts with object_type %q", kind, objectType)
+		}
+	}
 	membership := flattenForest(forest)
 
 	// Case-insensitive matching (bug #4): fold case on both the query and the
@@ -390,12 +397,8 @@ func computeContainingWithDump(ctx context.Context, forest onec.SubsystemForest,
 				matched = append(matched, full)
 			}
 		}
-		if objectType != "" && len(matched) > 1 {
-			if f := filterByType(matched, objectType); len(f) > 0 {
-				matched = f
-			}
-		}
 	}
+	matched = filterByType(matched, objectType)
 	sort.Strings(matched)
 
 	total := 0

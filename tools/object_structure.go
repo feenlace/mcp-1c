@@ -342,7 +342,7 @@ func formatObjectStructurePage(obj *onec.ObjectStructure, page subsystemContentP
 }
 
 func writeDCS(b *strings.Builder, obj *onec.ObjectStructure) {
-	if obj.DCS == nil && obj.DCSStatus != "unavailable" {
+	if obj.DCS == nil && obj.DCSStatus != "unavailable" && obj.DCSStatus != "absent" {
 		return
 	}
 	if !strings.HasSuffix(b.String(), "\n\n") {
@@ -351,6 +351,10 @@ func writeDCS(b *strings.Builder, obj *onec.ObjectStructure) {
 	b.WriteString("## Схема компоновки данных\n")
 	if obj.DCSStatus == "unavailable" {
 		b.WriteString("\nНе удалось прочитать основную схему компоновки данных.\n\n")
+		return
+	}
+	if obj.DCS == nil && obj.DCSStatus == "absent" {
+		b.WriteString("\nОсновная схема компоновки данных в отчёте отсутствует.\n\n")
 		return
 	}
 	if len(obj.DCS.DataSets) == 0 {

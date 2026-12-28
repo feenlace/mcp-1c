@@ -409,6 +409,7 @@ type FormFiles struct {
 	HasBinaryForm bool
 	dumpDir       string
 	extensionName string
+	singleSource  bool
 }
 
 // ExtensionFor returns the extension name only when the selected XML comes
@@ -582,6 +583,8 @@ func findFormFiles(dumpDir, objectType, objectName, formName string, details *Fo
 	}
 	if len(selected) == 0 {
 		details.HasBinaryForm = hasBinaryForm(root, dirName, objectName, formName, commonForm)
+		details.singleSource = len(prefixes) == 0
+		details.extensionName = layout.self
 		return selected, nil
 	}
 	details.extensionName = layout.byDir[selectedPrefix]

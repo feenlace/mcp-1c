@@ -664,7 +664,7 @@ def local_files(lab: Lab) -> None:
 
 # ─────────────────────────── справка и обещания в тексте ────────────────────
 
-ARTICLES = {"Окр": {"Окр", "СокрЛП", "СокрЛ", "СокрП"}, "Стр": {"СтрНайти", "СтрДлина", "СтрЗаменить", "СтрРазделить", "СтрСоединить", "СтрНачинаетсяС", "СтрЗаканчиваетсяНа"}}    # запрос и статьи, которые есть всегда
+ARTICLES = {"Окр": {"Окр"}, "Сокр": {"СокрЛП", "СокрЛ", "СокрП"}, "Стр": {"СтрНайти", "СтрДлина", "СтрЗаменить", "СтрРазделить", "СтрСоединить", "СтрНачинаетсяС", "СтрЗаканчиваетсяНа"}}    # запрос и статьи, которые есть всегда
 
 
 def example(article: str, name: str) -> bool:
@@ -689,15 +689,16 @@ def articles(a: Answer) -> list[str]:
 
 def help_pages(lab: Lab) -> None:
     a = lab.call("dump", "bsl_syntax_help", {"query": "Окр"})
-    first = next(iter(re.findall(r"^## (.+)", a.text, re.M)), "")
-    lab.add("bsl_syntax_help.exact", "Статья с точным именем идёт первой", first.startswith("Окр "), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected="«Окр / Round» раньше «СокрЛП / TrimAll»", table="Справка в программе")
-    for part, names in ARTICLES.items():
-        a = lab.call("dump", "bsl_syntax_help", {"query": part})
-        titles = re.findall(r"^## (\S+) / ", a.text, re.M)
-        lost = names - set(titles)
-        lab.add(f"bsl_syntax_help.part.{part}", f"По части имени «{part}» находятся все известные статьи, каждая один раз", not lost and len(titles) == len(set(titles)), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected=", ".join(sorted(names)), actual="нет: " + ", ".join(sorted(lost)) + "; повторены: " + ", ".join(sorted({x for x in titles if titles.count(x) > 1})), table="Справка в программе")
+    exact = re.findall(r"^## (.+)", a.text, re.M)
+    lab.add("bsl_syntax_help.exact", "По точному имени возвращается только статья «Окр»", a.ok and exact == ["Окр / Round"], tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected="«Окр / Round» без других статей", table="Справка в программе")
+    part = "Стр"
+    names = ARTICLES[part]
+    a = lab.call("dump", "bsl_syntax_help", {"query": part})
+    titles = re.findall(r"^## (\S+) / ", a.text, re.M)
+    lost = names - set(titles)
+    lab.add(f"bsl_syntax_help.part.{part}", f"По части имени «{part}» находятся все известные статьи, каждая один раз", a.ok and not lost and len(titles) == len(set(titles)), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected=", ".join(sorted(names)), actual="нет: " + ", ".join(sorted(lost)) + "; повторены: " + ", ".join(sorted({x for x in titles if titles.count(x) > 1})), table="Справка в программе")
     bad: list[str] = []
-    for part in ("Окр", "Стр", "СтрНайти"):
+    for part in ("Окр", "Сокр", "Стр", "СтрНайти"):
         a = lab.call("dump", "bsl_syntax_help", {"query": part})
         bad += articles(a) if a.ok else [f"{part}: {a.short(80)}"]
     lab.add("bsl_syntax_help.articles", "У статьи есть описание, синтаксис, параметры, возвращаемое значение и пример", not bad, tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a,
