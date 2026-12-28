@@ -73,7 +73,11 @@ func TestSmartRankedPostingClasses(t *testing.T) {
 				t.Fatalf("limit=%d all=%d direct=%d error=%v", limit, ranked.total, ranked.direct, err)
 			}
 			var ids []string
-			for class, group := range ranked.groups {
+			if ranked.groups[smartEvent] != nil {
+				t.Fatal("ordinary search acquired a document event group")
+			}
+			for i, class := range [...]smartClass{smartLiteral, smartDirectDeclaration, smartOtherDeclaration, smartDirect, smartSupplemental} {
+				group := ranked.groups[class]
 				if group == nil || group.Total != 1 || group.Status.Total != 2 {
 					t.Fatalf("limit=%d class=%d does not count exactly across two shards: %+v", limit, class, group)
 				}
@@ -83,8 +87,8 @@ func TestSmartRankedPostingClasses(t *testing.T) {
 				if len(group.Hits) != 0 {
 					hit := group.Hits[0]
 					ids = append(ids, hit.ID)
-					if hit.Score != wantScore[filter.Namespace][class] {
-						t.Errorf("class=%d id=%s: rank %.17g != C4 %.17g", class, hit.ID, hit.Score, wantScore[filter.Namespace][class])
+					if hit.Score != wantScore[filter.Namespace][i] {
+						t.Errorf("class=%d id=%s: rank %.17g != C4 %.17g", class, hit.ID, hit.Score, wantScore[filter.Namespace][i])
 					}
 					if score, ok := scores[hit.ID]; ok && hit.Score != score {
 						t.Errorf("class=%d id=%s: rank %.17g != original score %.17g", class, hit.ID, hit.Score, score)

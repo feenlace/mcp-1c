@@ -28,10 +28,11 @@ func (e smartEvidence) count() int {
 }
 
 type smartLineSelector struct {
-	words    []smartExtraWord
-	names    map[string][]int
-	memo     *smartRowMemo
-	coverage []string
+	words       []smartExtraWord
+	names       map[string][]int
+	memo        *smartRowMemo
+	coverage    []string
+	eventDirect bool
 }
 
 func newSmartLineSelector(words []smartExtraWord, coverage []string) smartLineSelector {
@@ -132,6 +133,7 @@ type smartLineChoice struct {
 	matches       int
 	quality       smartQuality
 	first, length int
+	anchorName    bool
 }
 
 func smartCodeLine(line string) string {
@@ -159,10 +161,16 @@ func smartEvidenceChoice(evidence smartEvidence, line string, n int, q smartQuer
 	return smartLineChoice{line: n, quality: quality, first: first, length: length}
 }
 
-func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expanded, compareModules bool, layout func() *smartMethodIndex) smartLineChoice {
+func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expanded, compareModules bool, ranks smartRankedSearch, layout func() *smartMethodIndex) smartLineChoice {
 	var best smartLineChoice
 	source := smartSourceLines(lines, s.memo)
-	old := chooseLine(source, q, expanded)
+	var target, opposite smartMethodRange
+	if s.eventDirect {
+		parsed := layout()
+		target = parsed.uniqueNamedMethod(ranks.eventName)
+		opposite = parsed.uniqueNamedMethod(ranks.eventOpposite)
+	}
+	old := chooseLineCounting(source, q, expanded, target.nameLine)
 	if forms := q.explicitEmptyCall(); old.line != 0 && len(forms) > 0 {
 		for i, line := range lines {
 			lower := strings.ToLower(line)
@@ -206,7 +214,18 @@ func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expand
 	work := make([]bool, 2*len(s.words))
 	covered, replayScratch := work[:len(s.words)], work[len(s.words):]
 	parsed := layout()
-	for _, method := range parsed.methods {
+	var declaration smartMethodRange
+	var ambiguous bool
+	var nameKey, parameter string
+	if old.rank[0] == 1 && old.rank[1] > 0 && old.matched > 1 {
+		nameKey, parameter = s.directDeclarationQuery(q, ranks)
+	}
+	for i, method := range parsed.methods {
+		if !ambiguous && nameKey != "" && parsed.separateMethod(i) && smartDeclarationParts(method.name) == nameKey &&
+			matchSmartParameter(lines[method.nameLine-1][:parsed.codeEnds[method.nameLine-1]], method, parameter, ranks.coverage[len(ranks.coverage)-1]) {
+			ambiguous = declaration.nameLine != 0
+			declaration = method
+		}
 		bestInMethod := smartLineChoice{}
 		clear(covered)
 		for line := method.start; line <= method.end; line++ {
@@ -245,5 +264,86 @@ func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expand
 			best = bestInMethod
 		}
 	}
+	if target.nameLine != 0 && opposite.nameLine != 0 && old.matched > 1 && old.rank[4] == 0 &&
+		best.quality[0] == 0 && best.line >= opposite.start && best.line <= opposite.end &&
+		!hasSmartNamedCall(lines[best.line-1][:parsed.codeEnds[best.line-1]], target.name) {
+		return best.atDeclaration(lines, target, old.counted)
+	}
+	if !ambiguous && declaration.nameLine != 0 && best.quality[0] == 0 && best.quality[1] == 1 {
+		row := &source[declaration.nameLine-1]
+		counted := row.rank(q, func(p queryPart) [][]string { return p.own })[1] > 0
+		return best.atDeclaration(lines, declaration, counted)
+	}
 	return best
+}
+
+func (s smartLineSelector) directDeclarationQuery(q smartQuery, ranks smartRankedSearch) (nameKey, parameter string) {
+	n := len(ranks.phrase)
+	if n < 3 || n != q.words || n != len(s.words) || n != len(ranks.coverage) ||
+		!strings.HasPrefix(ranks.declaration, smartPartsPrefix) {
+		return "", ""
+	}
+	i := strings.LastIndexByte(ranks.declaration, ':')
+	return ranks.declaration[:i], ranks.declaration[i+1:]
+}
+
+func matchSmartParameter(code string, method smartMethodRange, parameter, coverage string) bool {
+	suffix := code[method.nameByte+len(method.name):]
+	close := strings.IndexByte(suffix, ')')
+	if close < 0 {
+		return false
+	}
+	var buffer [3]methodToken
+	inString := false
+	header := suffix[:close+1]
+	parts, _, _ := methodTokens(header, &inString, buffer[:0])
+	if len(parts) != 3 || parts[0].word != "(" || !parts[1].identifier || parts[2].word != ")" {
+		return false
+	}
+	raw := header[parts[1].start:parts[1].end]
+	stem, expanded := strings.CutPrefix(coverage, "s_")
+	return validMethodName(raw) && (strings.EqualFold(raw, parameter) || expanded && BSLWordStem(smartTermWord(raw)) == stem)
+}
+
+func (p *smartMethodIndex) separateMethod(i int) bool {
+	method := p.methods[i]
+	return (i == 0 || p.methods[i-1].end < method.start) &&
+		(i+1 == len(p.methods) || p.methods[i+1].start > method.end)
+}
+
+func (p *smartMethodIndex) uniqueNamedMethod(name string) smartMethodRange {
+	var found smartMethodRange
+	for i, method := range p.methods {
+		if strings.EqualFold(name, method.name) {
+			if found.nameLine != 0 || !p.separateMethod(i) {
+				return smartMethodRange{}
+			}
+			found = method
+		}
+	}
+	return found
+}
+
+func (best smartLineChoice) atDeclaration(lines []string, method smartMethodRange, counted bool) smartLineChoice {
+	best.line = method.nameLine
+	best.first, best.length = runeSpan(lines[best.line-1], method.nameByte, method.nameByte+len(method.name))
+	best.anchorName = true
+	if !counted {
+		best.matches++
+	}
+	return best
+}
+
+func hasSmartNamedCall(code, name string) bool {
+	if !strings.Contains(strings.ToLower(code), strings.ToLower(name)) {
+		return false
+	}
+	inString := false
+	parts, _, _ := methodTokens(code, &inString, nil)
+	for i, part := range parts[:max(0, len(parts)-1)] {
+		if part.identifier && strings.EqualFold(code[part.start:part.end], name) && parts[i+1].word == "(" {
+			return true
+		}
+	}
+	return false
 }

@@ -27,18 +27,20 @@ const (
 	smartLiteral smartClass = iota
 	smartDirectDeclaration
 	smartOtherDeclaration
+	smartEvent
 	smartDirect
 	smartSupplemental
 	smartClasses
 )
 
 type smartRankedSearch struct {
-	groups      [smartClasses]*bleve.SearchResult
-	total       uint64
-	direct      uint64
-	coverage    []string
-	phrase      [][]string
-	declaration string
+	groups                                [smartClasses]*bleve.SearchResult
+	total                                 uint64
+	direct                                uint64
+	coverage                              []string
+	phrase                                [][]string
+	declaration                           string
+	eventName, eventOpposite, eventModule string
 }
 
 func (idx *Index) searchSmartRequest(q query.Query, size int, order search.SortOrder) (*bleve.SearchResult, error) {
@@ -127,6 +129,33 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 			excludes = append(excludes, declared)
 		}
 	}
+	var eventQuery query.Query
+	if params.Namespace == "" && params.Category == "" && params.Module == "" {
+		if name, opposite, natural := SearchDocumentOperation(written); natural {
+			exact := smartTerm(smartExactField, smartNamePrefix+strings.ToLower(name))
+			document := smartPostingFilter{query: bleve.NewConjunctionQuery(
+				smartTerm("category", "Документ"), smartTerm("module", "МодульОбъекта"),
+			)}
+			eventQuery = smartQueryWithPostings(filter(exact), document, nil, nil)
+			unique, err := idx.searchSmartRequest(eventQuery, min(remaining, 1), order)
+			if err != nil {
+				return out, err
+			}
+			if unique.Total == 1 {
+				out.eventName, out.eventOpposite = name, opposite
+				if len(unique.Hits) != 0 {
+					out.eventModule = unique.Hits[0].ID
+				}
+				exclude := []smartPostingFilter{{query: original}}
+				if declared.query != nil {
+					exclude = append(exclude, declared)
+				}
+				if err := run(smartEvent, exact, document, exclude, nil); err != nil {
+					return out, err
+				}
+			}
+		}
+	}
 	if err := run(smartDirect, original, smartPostingFilter{}, excludes, nil); err != nil {
 		return out, err
 	}
@@ -142,6 +171,9 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 	excludes = []smartPostingFilter{{query: original}}
 	if group := out.groups[smartOtherDeclaration]; group != nil && group.Total != 0 {
 		excludes = append(excludes, declared)
+	}
+	if group := out.groups[smartEvent]; group != nil && group.Total != 0 {
+		excludes = append(excludes, smartPostingFilter{query: eventQuery})
 	}
 	err = run(smartSupplemental, bleve.NewConjunctionQuery(coverage...), smartPostingFilter{}, excludes, terms)
 	return out, err

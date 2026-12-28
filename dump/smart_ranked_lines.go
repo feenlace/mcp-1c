@@ -8,7 +8,7 @@ import (
 func (s smartLineSelector) classLine(lines []string, q smartQuery, expanded, compare bool, class smartClass, ranks smartRankedSearch, layout func() *smartMethodIndex) smartLineChoice {
 	switch class {
 	case smartDirect:
-		return s.selectDirectLine(lines, q, expanded, compare, layout)
+		return s.selectDirectLine(lines, q, expanded, compare, ranks, layout)
 	case smartLiteral:
 		for i, end := range layout().codeEnds {
 			if end == 0 {
@@ -20,6 +20,12 @@ func (s smartLineSelector) classLine(lines []string, q smartQuery, expanded, com
 				first, length := runeSpan(line, first, last)
 				return smartLineChoice{line: i + 1, matches: count, first: first, length: length}
 			}
+		}
+	case smartEvent:
+		method := layout().uniqueNamedMethod(ranks.eventName)
+		if method.nameLine != 0 {
+			matches := s.directLineCount(lines, q, expanded, method.nameLine)
+			return (smartLineChoice{matches: matches}).atDeclaration(lines, method, true)
 		}
 	case smartDirectDeclaration, smartOtherDeclaration:
 		for _, method := range layout().methods {

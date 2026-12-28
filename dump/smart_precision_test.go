@@ -284,3 +284,149 @@ func TestSmartCountOnlyKeepsFilteredSupplementAndCurrentOwner(t *testing.T) {
 		t.Fatalf("out-of-scope or replaced witness changed the count: %+v, %v, %v", stats, shown, err)
 	}
 }
+
+func TestSmartMethodPacketDeclaration(t *testing.T) {
+	const mention = "Процедура Подготовить()\nРазмер = 1;\nРазмер = 2;\nКонецПроцедуры\n"
+	const query = "проверить размер пакета"
+	const id = "ОбщийМодуль.Packet.Модуль"
+	const file = "CommonModules/Packet/Ext/Module.bsl"
+	longName := strings.Repeat(" ", MaxContextLineLength*2)
+	method := func(signature string) string {
+		return longName + "Функция " + signature + "\nВозврат Истина;\nКонецФункции\n"
+	}
+	declared := method("ПроверитьРазмер(Пакет)")
+	cases := []struct {
+		name, input, query string
+		line, count        int
+		heading            bool
+	}{
+		{"declaration", mention + declared, query, 5, 3, true},
+		{"reordered", declared + mention, query, 1, 3, true},
+		{"one-written-line", strings.Replace(mention, "Размер = 2;", "Повтор = 2;", 1) + declared, query, 2, 1, false},
+		{"two-words-in-old-method", strings.Replace(mention, "Размер = 2;", "Проверить();", 1) + declared, query, 2, 2, false},
+		{"wrong-parameter", mention + method("ПроверитьРазмер(Блок)"), query, 2, 2, false},
+		{"parameter-component", mention + method("ПроверитьРазмер(НовыйПакет)"), query, 2, 2, false},
+		{"parameter-in-comment", mention + method("ПроверитьРазмер(Блок) // Пакет"), query, 2, 2, false},
+		{"parameter-in-literal", mention + method("ПроверитьРазмер(Блок = \"Пакет\")"), query, 2, 2, false},
+		{"unclosed", mention + strings.TrimSuffix(declared, "КонецФункции\n"), query, 2, 2, false},
+		{"ambiguous", mention + declared + declared, query, 2, 2, false},
+		{"shared-line", strings.TrimSuffix(mention, "\n") + " " + declared, query, 2, 2, false},
+		{"partial-name", mention + method("ПерепроверитьРазмер(Пакет)"), query, 2, 2, false},
+		{"call", mention + declared, "проверить размер пакета()", 2, 2, false},
+		{"stop-word", mention + declared, "проверить размер и пакета", 2, 2, false},
+		{"repeated", mention + declared, "проверить размер размер пакета", 2, 2, false},
+		{"already-counted", mention + method("ПроверитьРазмер(Пакета)"), query, 5, 3, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mkBSLFile(t, dir, file, c.input)
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			got, stats, selection, err := idx.SearchWithSelection(SearchParams{Query: c.query, Limit: 1})
+			if err != nil || len(got) != 1 || stats.Total != 1 || stats.Unreadable != 0 ||
+				got[0].Module != id || got[0].Line != c.line || got[0].LinesMatched != c.count {
+				t.Fatalf("want %s:%d and %d lines, got %+v %+v %v", id, c.line, c.count, got, stats, err)
+			}
+			wantStart := c.line
+			if c.line == 1 {
+				wantStart = 0 // The uncut window already starts at line 1.
+			}
+			if c.heading && (!strings.Contains(got[0].Context, "ПроверитьРазмер(") ||
+				strings.Contains(got[0].Context, "Размер =") || selection.ClippedContextStart(id) != wantStart) {
+				t.Fatalf("incorrect declaration window at line %d: %q", selection.ClippedContextStart(id), got[0].Context)
+			}
+		})
+	}
+}
+
+func TestSmartDocumentOperationScope(t *testing.T) {
+	const query = "отмена проведения документа и StockBalance"
+	const id = "Документ.Order.МодульОбъекта"
+	const printID = "ОбщийМодуль.НаПечать.Модуль"
+	const mention = "Процедура Печать()\n// Шапка документа\nКонецПроцедуры\n"
+	const posting = "Процедура ОбработкаПроведения(Отказ, РежимПроведения)\nStockBalance = 1;\nStockBalance = 2;\nКонецПроцедуры\n"
+	const undo = "Процедура ОбработкаУдаленияПроведения(Отказ)\nВозврат;\nКонецПроцедуры\n"
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/НаПечать/Ext/Module.bsl", mention)
+	mkBSLFile(t, dir, "Documents/Order/Ext/ObjectModule.bsl", posting+undo)
+	mkBSLFile(t, dir, "Catalogs/Other/Ext/ObjectModule.bsl", undo)
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+
+	check := func(params SearchParams, total int, wantID string, line, count int) []Match {
+		t.Helper()
+		got, stats, selection, err := idx.SearchWithSelection(params)
+		if err != nil || len(got) != min(total, params.Limit) || stats.Total != total || stats.Unreadable != 0 ||
+			selection.ProtectedMatches() != 0 || selection.SupplementalMatches() != 0 {
+			t.Fatalf("%+v: got %+v %+v %v", params, stats, got, err)
+		}
+		if wantID != "" {
+			i := slices.IndexFunc(got, func(m Match) bool { return m.Module == wantID })
+			if i < 0 || got[i].Line != line || got[i].LinesMatched != count {
+				t.Fatalf("%+v: missing %s:%d with %d lines in %+v", params, wantID, line, count, got)
+			}
+		}
+		if len(got) == 2 && !slices.ContainsFunc(got, func(m Match) bool { return m.Module == printID && m.Line == 2 }) {
+			t.Fatalf("expected preserved direct module, got %+v", got)
+		}
+		return got
+	}
+	params := SearchParams{Query: query, Limit: 1}
+	check(params, 2, printID, 2, 1)
+	params.Limit = 40
+	check(params, 2, id, 5, 3)
+	filtered := params
+	filtered.Category = "Документ"
+	check(filtered, 1, id, 2, 2)
+	filtered.Namespace = "ext"
+	check(filtered, 0, "", 0, 0)
+	explicit := params
+	explicit.Query = "отмена проведения документа Order"
+	check(explicit, 1, printID, 2, 1)
+
+	replace := func(docID, body string) {
+		t.Helper()
+		if err := idx.IndexDocWithMeta(docID, body, "Документ", "МодульОбъекта"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace("Документ.Invoice.МодульОбъекта", undo)
+	check(params, 2, id, 2, 2)
+	replace("Документ.Invoice.МодульОбъекта", "Сообщить(\"Новое тело\");\n")
+	check(params, 2, id, 5, 3)
+	replace(id, posting)
+	check(params, 2, id, 2, 2)
+	replace(id, undo+posting)
+	check(params, 2, id, 1, 3)
+	replace(id, undo)
+	if got := check(params, 2, id, 1, 1); got[0].Module != id {
+		t.Fatalf("event outside the direct group did not precede the direct result: %+v", got)
+	}
+}
+
+func TestSearchDocumentOperation(t *testing.T) {
+	for _, c := range []struct {
+		query, handler, opposite string
+		natural                  bool
+	}{
+		{"ПРОВЕДЕНИЕ документа", documentPosting, documentUndoPosting, true},
+		{"отмена проведения документ и движения", documentUndoPosting, documentPosting, true},
+		{"обработкапроведения", documentPosting, documentUndoPosting, false},
+		{"ОбработкаУдаленияПроведения", documentUndoPosting, documentPosting, false},
+		{"проведение", "", "", false},
+		{"проведение отчёта", "", "", false},
+		{"проведение документа Order", "", "", false},
+		{"проведение документа и пересчёт документа", "", "", false},
+		{"проведение документа и без записи", "", "", false},
+		{"проведение документа и движения либо отмена", "", "", false},
+		{"проведение документа и отмена проведения", "", "", false},
+		{"проведение и отмена проведения документа", "", "", false},
+		{"Отмена.Проведения документа", "", "", false},
+		{"ОбработкаПроведения()", "", "", false},
+		{"Документ.ОбработкаПроведения", "", "", false},
+	} {
+		handler, opposite, natural := SearchDocumentOperation(c.query)
+		if handler != c.handler || opposite != c.opposite || natural != c.natural {
+			t.Errorf("%q: got %q %q %t", c.query, handler, opposite, natural)
+		}
+	}
+}

@@ -3799,13 +3799,16 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 				var best smartLineChoice
 				if read.notice == selection.notice {
 					compare := ranked.declaration != "" || len(ranked.phrase) != 0 || hits > 1
+					if ranked.eventModule != "" {
+						selector.eventDirect = hit.ID == ranked.eventModule
+					}
 					best = selector.classLine(lines, smart, expanded, compare, smartClass(class), ranked, layout)
 				}
 				match := Match{Module: hit.ID, Line: best.line, Score: hit.Score, LinesMatched: best.matches}
 				var window lexicalWindow
 				if best.line != 0 {
 					first, length := best.first, best.length
-					if smartClass(class) == smartDirect {
+					if smartClass(class) == smartDirect && !best.anchorName {
 						first, length = locateSmart(params.Query, lines[best.line-1])
 					}
 					match.Context = extractContext(lines, best.line-1, 2, first, length)
@@ -3844,7 +3847,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			if smartClass(class) == smartSupplemental {
 				selection.supplementalMatches++
 			}
-			protected = protected && smartClass(class) < smartDirect && result.match.Line != 0
+			protected = protected && smartClass(class) < smartEvent && result.match.Line != 0
 			if protected {
 				selection.protectedMatches++
 			}
