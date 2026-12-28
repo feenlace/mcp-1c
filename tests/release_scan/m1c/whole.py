@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 
 from . import model as m, project, truth
-from .effects import EXACT, GRID, HELP, ORG, PERIOD, SCHEMA, form_name, sha
+from .effects import EXACT, GRID, ORG, PERIOD, SCHEMA, form_name, sha
 from .fake1c import FAULTS
 from .lab import Answer, Lab
 
 
-def bullets(a: Answer) -> list[str]:
-    return re.findall(r"^\s*[-*] (.+)$", a.text, re.M)
+def bullets(text: str) -> list[str]:
+    return re.findall(r"^\s*[-*] (.+)$", text, re.M)
 
 
 def values(a: Answer, *labels: str) -> list[str]:
@@ -31,7 +32,8 @@ def form(a: Answer, xml: str) -> dict[str, Any]:
     """Ответ о форме в виде эталона. У команды расширения бывает два обработчика, их число ждёт отдельная проверка,
     поэтому здесь команда верна, если показан хотя бы один, ни одного чужого и порядок как в файле. Вид обработчика (callType), команду
     и родителя элемента можно не называть, но названные должны быть верными."""
-    want, lines, tables = truth.form(xml), bullets(a), truth.tables(a.text)
+    text = truth.known(a.tool, a.text)
+    want, lines, tables = truth.form(xml), bullets(text), truth.tables(text)
     spelled = lambda rows: {f"{x} (callType: `{kind}`)": x for x, kind in rows if kind} | {x: x for x, _ in rows}  # noqa: E731
     full = {name: spelled(actions) for name, actions in want["команды"].items()}
     lines = [next((known[x] for known in (*full.values(), spelled(want["события"])) if x in known), x) for x in lines]
@@ -40,7 +42,7 @@ def form(a: Answer, xml: str) -> dict[str, Any]:
             "элементы": [r[:3] if r[1] == "Кнопка" else r for r in truth.columns(tables[0], "Имя", "Тип", "Заголовок", "Путь к данным")],
             "реквизиты": truth.columns(tables[1], "Имя", "Типы", "Основной", "Колонки"), "списки": [r for t in tables[2:] if "Имя реквизита" in t[0] for r in truth.columns(t, "Имя реквизита", "Произвольный запрос", "Основная таблица")],
             "связи": [(n, r[0], w) for n, rows in want["связи"].items() if n in tables[0][0] for r, w in zip(truth.columns(tables[0], n), rows) if r[0] != w],
-            "повтор раздела": [x for x, n in Counter(re.findall(r"^#+ .*$", a.text, re.M)).items() if n > 1], "выбрана другая": [x for x in re.findall(r"выбрана форма `(\w+)`", a.text) if x != form_name(a)],
+            "повтор раздела": [x for x, n in Counter(re.findall(r"^#+ .*$", text, re.M)).items() if n > 1], "выбрана другая": [x for x in re.findall(r"выбрана форма `(\w+)`", a.text) if x != form_name(a)],
             "списков": re.findall(r"^Списков: (\d+)", a.text, re.M), "события": [x for x in lines if not any(x in v for v in shown.values())], "команды": sorted(n for n, v in shown.items() if v and v == [x for x, _ in want["команды"][n] if x in v])}
 
 
@@ -86,7 +88,7 @@ def run(lab: Lab) -> None:
         check(f"fragment.{cid}", "Фрагменты кода взяты из названных мест", a, lambda: {"фрагментов": [len(found), len(lines)], "ошибки": bad, "повторы": len(lines) - len(set(zip([p for p, _ in found], lines)))},
               {"фрагментов": [count, count], "ошибки": [], "повторы": 0}, "Индекс кода", "query")
     a = lab.call("dump", "search_code", {"mode": "all_of", "terms": ["ПризнакОдин", "ПризнакДва", "ПризнакТри"]}, keep=True)
-    check("all_of", "Поиск всех слов в методе целиком", a, lambda: [bullets(a), values(a, "Показано методов")],
+    check("all_of", "Поиск всех слов в методе целиком", a, lambda: [bullets(truth.known(a.tool, a.text)), values(a, "Показано методов")],
           [["`ОбщийМодуль.Сложный.Модуль`, `РазныеСтроки`, строки 26–33 (`CommonModules/Сложный/Ext/Module.bsl`). Найдено 3 из 3."], ["1"]], "Индекс кода", "terms")
     a = lab.call("ext", "find_event_subscriptions", {"name": "ЗаказПокупателя"}, keep=True) if "ext" in lab.stands else None
     if a:
@@ -113,7 +115,7 @@ def run(lab: Lab) -> None:
                   {"edition": "Community", "transport": "http", "configuration_status": {"source": "live_configuration", **want}, **extension}, "1С: configuration")
     a = lab.call("live", "get_configuration_info", {}, keep=True)
     want = [("Параметр", "Значение"), ("Конфигурация", m.CONFIG["name"]), ("Версия", m.CONFIG["version"]), ("Поставщик", m.CONFIG["vendor"]), ("Платформа", "8.3.27.1859"), ("Режим работы", "Файловый")]
-    check("table", "Сведения о конфигурации целиком", a, lambda: [r for r in truth.tables(a.text)[0] if r[0] in dict(want)], want, "1С: configuration")
+    check("table", "Сведения о конфигурации целиком", a, lambda: [r for r in truth.columns(truth.tables(a.text)[0], *want[0]) if r[0] in dict(want)], want[1:], "1С: configuration")
     # журнал, запросы и дерево метаданных сверяет sweep.py, во всех ответах сразу
     args = {"object_type": "Document", "object_name": "ЗаказПокупателя", "period": PERIOD, "organization": ORG}
     a = lab.call("live", "count_records", args)
@@ -130,19 +132,22 @@ def run(lab: Lab) -> None:
 
 
 def help_patch(lab: Lab, a: Answer, root: Path) -> None:
-    """Ответ help_add против файлов на диске. Вызывается до замены справки: потом хеши будут другими."""
+    """Ответ help_add против файлов на диске. Вызывается до замены справки: потом хеши будут другими.
+    Без Конфигуратора patch_and_check возвращает ошибку, хотя справка записана: сведения о записи те же, но JSON стоит в тексте отказа."""
+    mode, written = a.args["mode"], a.ok or a.args["mode"] == "patch_and_check" and a.kind == "refusal"
     info = lambda f: {"path": f, "sha256": sha((root / f).read_bytes())}  # noqa: E731
-    name = Path(HELP["manifest_path"]).stem
-    files = [HELP["manifest_path"], f"ext/{name}/Ext/Help.xml", f"ext/{name}/Ext/Help/ru.html"]
+    name = Path(a.args["manifest_path"]).stem
+    files = [a.args["manifest_path"], f"ext/{name}/Ext/Help.xml", f"ext/{name}/Ext/Help/ru.html"]
+    told = {"native_check_status": "NOT_RUN", "reason_code": "source_only"} if mode == "patch" else {"native_check_status": "unavailable"}
     try:
         want = {"patch": {"status": "patched", "source": {"manifest_path": files[0], "kind": "ExternalReport", "name": name, "format_version": "2.20",
                                                           "files": [{**info(f), "size": (root / f).stat().st_size} for f in files],
                                                           "source_tree_sha256": sha("".join(f"{f}\0{info(f)['sha256']}\n" for f in files))}, "changes": [info(f) for f in files[1:]]},
-                "check": {"native_check_status": "NOT_RUN", "ui_open_status": "NOT_RUN", "stage": "source_patch", "reason_code": "source_only"}}
-        diff = truth.gaps(a.data, want) if a.ok else [a.short()]
+                "check": {**told, "ui_open_status": "NOT_RUN", "stage": "source_patch"}}
+        diff = truth.differs(lambda: truth.gaps(a.data or json.loads(a.text[a.text.index("{"):a.text.rindex("}") + 1]), want)) if written else [a.short()]
     except OSError as exc:
         diff = [f"файл справки не записан: {exc}"]
-    lab.add("help_add.whole.patch", "Ответ о записи справки совпадает с файлами на диске", not diff, tool="help_add", cause="answer-wrong", sev="crit", call=a, table="Файлы проекта",
+    lab.add(f"help_add.whole.{mode}", "Ответ о записи справки совпадает с файлами на диске", not diff, tool="help_add", cause="answer-wrong", sev="crit", call=a, table="Файлы проекта",
             expected="пути, размеры и хеши всех файлов", actual="; ".join(diff[:4]))
 
 

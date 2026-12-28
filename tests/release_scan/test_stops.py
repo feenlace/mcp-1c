@@ -368,19 +368,31 @@ class PreviousRelease(unittest.TestCase):
 class Codes(unittest.TestCase):
     """Код возврата целиком: что разрешает выпуск, что нет."""
 
-    def run_scan(self, new: dict | list[dict], *old: dict | Exception, baseline: str | None = None) -> tuple[int, str]:
+    def run_scan(self, new: dict | list[dict], *old: dict | Exception, baseline: str | None = None, keys: tuple[str, ...] = ()) -> tuple[int, str]:
         """Новая версия 1.1.0 против 1.0.0. new - отчёт или список отчётов по прогонам, old - отчёт прошлой версии или то, чем закончилась попытка его получить."""
         runs = new if isinstance(new, list) else [new] * 2
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             (binary := Path(tmp, "mcp-1c")).write_bytes(b"")
-            for p in (mock.patch.object(sys, "argv", ["scan.py", "--binary", str(binary), "--out", tmp, *(["--baseline", baseline] if baseline else [])]), mock.patch.object(release, "binary_version", return_value="1.1.0"),
+            for p in (mock.patch.object(sys, "argv", ["scan.py", "--binary", str(binary), "--out", tmp, *(["--baseline", baseline] if baseline else []), *keys]), mock.patch.object(release, "binary_version", return_value="1.1.0"),
                       mock.patch.object(release, "published", return_value="1.0.0"), mock.patch.object(scan, "scan", side_effect=runs), mock.patch.object(scan, "save", return_value=[]),
                       mock.patch.object(scan, "by_version", side_effect=old), mock.patch.object(scan.signal, "signal"), contextlib.redirect_stdout(out)):
                 stack.enter_context(p)
             code = scan.main()
         out.flush()
         return code, out.buffer.getvalue().decode("utf-8")
+
+    def test_map_can_be_switched_off(self) -> None:
+        """Без карты код возврата и сводка те же, а карта прошлого прогона не остаётся."""
+        new, old = rep("1.1.0-local", check("a", "fail")), rep("1.0.0", check("a"))
+        (code, text), (same, short) = self.run_scan(new, old), self.run_scan(new, old, keys=("--no-map",))
+        self.assertEqual((code, text.count("\nКарта: "), short.count("Карта: ")), (same, 1, 0))
+        self.assertEqual([x for x in text.splitlines() if x and not x.startswith("Карта: ")], [x for x in short.splitlines() if x])
+        for page in (True, False):
+            with self.subTest(page), tempfile.TemporaryDirectory() as tmp, mock.patch.object(report, "html", side_effect=lambda r, d, path: path.write_text("новая", encoding="utf-8")):
+                Path(tmp, "map.html").write_text("прошлая", encoding="utf-8")
+                scan.save(old, None, Path(tmp), page)
+                self.assertEqual([p.read_text(encoding="utf-8") for p in Path(tmp).glob("map.html")], ["новая"] if page else [])
 
     def test_full_comparison(self) -> None:
         self.assertEqual(self.run_scan(rep("1.1.0-local", check("a")), rep("1.0.0", check("a")))[0], 0)

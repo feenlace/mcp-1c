@@ -12,7 +12,7 @@ import hashlib
 import re
 from typing import Any, Callable, NamedTuple
 
-from . import model as m, project
+from . import model as m, project, truth
 from .fake1c import REF
 
 DOC = {"object_type": "Document", "object_name": "ЗаказПокупателя"}
@@ -67,8 +67,8 @@ class P(NamedTuple):
 
 
 def parts(a) -> list[str]:
-    """Заголовки разделов."""
-    return re.findall(r"^## (.+)$", a.text, re.M)
+    """Заголовки разделов без числа в квадратных скобках в конце."""
+    return re.findall(r"^## (.+?)(?: \[\d+\])?$", a.text, re.M)
 
 
 def hits(a) -> list[tuple[str, int]]:
@@ -82,7 +82,7 @@ def total(a) -> int:
 
 
 def form_name(a) -> str:
-    f = re.match(r"# Форма: (.*)", a.text)
+    f = re.match(r"# Форма: (.*?)(?: \[\d+\])?(?:\n|\Z)", a.text)
     return f.group(1) if f else ""
 
 
@@ -92,7 +92,7 @@ def names(rows: list[dict]) -> list[str]:
 
 def refs(a) -> list[str]:
     """Ссылки на объекты в ветке подсистемы, сверху вниз."""
-    return re.findall(r"^\s*- (?!\*\*)(\S+)$", a.text, re.M)
+    return re.findall(r"^\s*- (?!\*\*)(\S+)$", truth.known("get_object_structure", a.text), re.M)
 
 
 def page(a) -> tuple[int, ...]:
@@ -121,7 +121,7 @@ EXACT = {"query": "ОбработатьЗаказ", "mode": "exact"}
 
 EFFECTS: list[P] = [
     P("analyze_subsystems", "action", "dump", {"object": "Контрагенты"}, "containing", lambda a, b: "Продажи.Розница" in a.text or "Розница (корень: Продажи)" in a.text, "Продажи и Розница"),
-    P("analyze_subsystems", "object", "dump", {"action": "containing"}, "Документ.Оплата", lambda a, b: "Касса (корень: Продажи)" in a.text and a.text.count("корень") == 1, "одна подсистема: Касса", "crit"),
+    P("analyze_subsystems", "object", "dump", {"action": "containing"}, "Документ.Оплата", lambda a, b: "Касса (корень: Продажи)" in a.text and a.text.count("(корень:") == 1, "одна подсистема: Касса", "crit"),
     P("analyze_subsystems", "object_type", "dump", {"action": "containing", "object": "Хозрасчетный"}, "ПланСчетов", lambda a, b: "ПланСчетов.Хозрасчетный" in a.text and "РегистрБухгалтерии" not in a.text and "РегистрБухгалтерии" in b.text, "только план счетов; без object_type — ещё и регистр"),
     P("analyze_subsystems", "cross_branch_only", "dump", {"action": "intersections"}, True, lambda a, b: "Контрагенты" not in a.text and "Контрагенты" in b.text and "Номенклатура" in a.text, "Контрагенты лежат в одной ветке и из ответа уходят"),
 
@@ -129,19 +129,19 @@ EFFECTS: list[P] = [
 
     P("count_records", "object_type", "live", {"object_name": "Контрагенты"}, "Catalog", lambda a, b: a.body == {"object_type": "Catalog", "object_name": "Контрагенты"} and a.data["count"] == 42, "в 1С ушёл Catalog, в ответе 42", "crit"),
     P("count_records", "object_name", "live", {"object_type": "Document"}, "Оплата", lambda a, b: a.body["object_name"] == "Оплата" and a.data["object_name"] == "Оплата", "в 1С ушло имя Оплата", "crit"),
-    P("count_records", "period", "live", DOC, PERIOD, lambda a, b: a.body.get("period") == PERIOD and a.data["period"] == PERIOD, "период дошёл до 1С и вернулся в ответе", "crit"),
-    P("count_records", "organization", "live", DOC, ORG, lambda a, b: a.body.get("organization") == ORG and a.data["organization"] == ORG, "ссылка дошла до 1С и вернулась в ответе", "crit"),
+    P("count_records", "period", "live", DOC, PERIOD, lambda a, b: a.body.get("period") == PERIOD and not truth.gaps(a.data["period"], PERIOD), "период дошёл до 1С и вернулся в ответе", "crit"),
+    P("count_records", "organization", "live", DOC, ORG, lambda a, b: a.body.get("organization") == ORG and not truth.gaps(a.data["organization"], ORG), "ссылка дошла до 1С и вернулась в ответе", "crit"),
 
     P("execute_query", "query", "live", {}, "  ВЫБРАТЬ 1 КАК Поле СТРОК_3 ", lambda a, b: a.body["query"] == "ВЫБРАТЬ 1 КАК Поле СТРОК_3" and "показано строк: 3" in a.text, "текст дошёл до 1С, показаны 3 строки", "crit"),
     P("execute_query", "limit", "live", {"query": Q + " СТРОК_150"}, 7, lambda a, b: a.body["limit"] == 7 and "показано строк: 7" in a.text and "усечён" in a.text and "показано строк: 100" in b.text, "7 строк и пометка об усечении; без limit — 100", "crit"),
     P("execute_query", "parameters", "live", {"query": Q}, {"Дата": "2026-01-01", "Число": 9007199254740993, "Склад": REF}, lambda a, b: a.ok and a.body["parameters"] == {"Дата": "2026-01-01", "Число": 9007199254740993, "Склад": REF}, "параметры дошли до 1С без изменений", "crit"),
-    P("execute_query", "include_references", "live", {"query": Q}, True, lambda a, b: a.body.get("include_references") is True and a.data[0]["reference"] == REF and "```json" not in b.text, "к таблице добавлен список ссылок"),
+    P("execute_query", "include_references", "live", {"query": Q}, True, lambda a, b: a.body.get("include_references") is True and not truth.gaps(a.data[0]["reference"], REF) and "```json" not in b.text, "к таблице добавлен список ссылок"),
 
     P("find_event_subscriptions", "name", "dump", {}, "ЦеныНоменклатуры", lambda a, b: names(a.data["subscriptions"]) == ["ПередЗаписьюЦен"] and a.data["complete"] is True, "одна подписка: ПередЗаписьюЦен", "crit"),
     P("find_event_subscriptions", "object_type", "dump", {"name": "Хозрасчетный"}, "ПланСчетов", lambda a, b: a.ok and a.data["selection"]["object_type"] == "ChartOfAccounts" and b.refuses("object_type"), "вид снимает неоднозначность имени"),
 
-    P("form_patterns", "selection", "dump", {}, "list", lambda a, b: parts(a) == ["Список"] and all(parts(b).count(x) == 1 for x in ("Документ", "Элемент справочника", "Список", "Обработка или отчёт", "Последовательные шаги")),
-      "только раздел «Список», а без параметра каждый раздел один раз"),
+    P("form_patterns", "selection", "dump", {}, "list", lambda a, b: [x for x in parts(a) if x in truth.PATTERNS] == ["Список"] and all(parts(b).count(x) == 1 for x in truth.PATTERNS),
+      "из известных разделов только «Список», а без параметра каждый один раз"),
 
     P("get_event_log", "start_date", "live", {}, "2026-03-01T00:00:00", lambda a, b: a.body["start_date"] == "2026-03-01T00:00:00" and "Начало периода: 2026-03-01T00:00:00\n" in a.text and "по умолчанию" in b.text, "дата дошла до 1С и показана", "crit"),
     P("get_event_log", "end_date", "live", {}, "2026-03-02T00:00:00", lambda a, b: a.body["end_date"] == "2026-03-02T00:00:00" and "Конец периода: 2026-03-02T00:00:00" in a.text, "дата дошла до 1С и показана", "crit"),
@@ -154,10 +154,10 @@ EFFECTS: list[P] = [
     P("get_form_structure", "object_name", "dump", {"object_type": "DataProcessor"}, "ЗагрузкаЦен", lambda a, b: form_name(a) == "Форма" and "ПолеЗагрузки" in a.text, "форма обработки", "crit"),
     P("get_form_structure", "form_name", "dump", DOC, "ФормаСписка", lambda a, b: form_name(a) == "ФормаСписка" and "`Document.ЗаказПокупателя`" in a.text and form_name(b) == "ФормаДокумента", "форма списка с динамическим списком", "crit"),
 
-    P("get_metadata_tree", "filter", "live", {}, "Документы", lambda a, b: re.findall(r"^- (.*)", a.text, re.M) == ["ЗаказПокупателя", "Оплата"] and "filter=" in b.text, "два документа"),
+    P("get_metadata_tree", "filter", "live", {}, "Документы", lambda a, b: re.findall(r"^- (.*)", truth.known("get_metadata_tree", a.text), re.M) == ["ЗаказПокупателя", "Оплата"] and "filter=" in b.text, "два документа"),
 
     P("get_object_structure", "object_type", "live", {"object_name": "ВидыЦен"}, "Enum", lambda a, b: a.seen[-1]["path"] == "/object/Enum/ВидыЦен" and "**Оптовая** (Оптовая цена)" in a.text, "значения перечисления", "crit"),
-    P("get_object_structure", "object_name", "live", {"object_type": "InformationRegister"}, "ЦеныНоменклатуры", lambda a, b: re.findall(r"^## (.*)", a.text, re.M) == ["Измерения", "Ресурсы", "Реквизиты"], "измерения, ресурсы и реквизиты", "crit"),
+    P("get_object_structure", "object_name", "live", {"object_type": "InformationRegister"}, "ЦеныНоменклатуры", lambda a, b: [x for x in parts(a) if x in truth.SECTIONS] == ["Измерения", "Ресурсы", "Реквизиты"], "измерения, ресурсы и реквизиты", "crit"),
     # Структура подсистемы показывает всю ветку: 4 ссылки в самой Продажи и 4 во вложенных. Сводка - только прямые.
     P("get_object_structure", "subsystem_content_offset", "dump", {"object_type": "Subsystem", "object_name": "Продажи"}, 3, lambda a, b: len(refs(b)) == 8 and refs(a) == refs(b)[3:] and page(a) == (5, 8, 3, 50), "последние 5 ссылок ветки из 8"),
     P("get_object_structure", "subsystem_content_limit", "dump", {"object_type": "Subsystem", "object_name": "Продажи"}, 3, lambda a, b: refs(a) == refs(b)[:3] and page(a) == (3, 8, 0, 3) and "subsystem_content_offset=3" in a.text, "первые 3 ссылки ветки из 8 и совет продолжить"),
@@ -204,7 +204,7 @@ EFFECTS: list[P] = [
     P("help_add", "language", "proj", HELP, "en", lambda a, b: a.refuses("ru"), "отказ: только ru"),
     P("help_add", "mode", "proj", HELP, "check", lambda a, b: a.refuses("patch"), "отказ со списком режимов"),
     P("help_add", "content", "proj", {k: v for k, v in HELP2.items() if k != "content"}, "", None, "проверяется в checks.local_files"),
-    P("help_add", "html", "proj", {k: v for k, v in HELP2.items() if k != "content"}, "<script>1</script>", lambda a, b: a.refuses("tag", "тег"), "отказ: недопустимый тег"),
+    P("help_add", "html", "proj", {k: v for k, v in HELP2.items() if k != "content"}, "<script>1</script>", lambda a, b: a.refuses("tag", "tags", "тег"), "отказ: недопустимый тег"),
     P("help_add", "artifact_path", "proj", {**HELP2, "mode": "patch_and_check"}, "", None, "проверяется в checks.local_files"),
     P("help_add", "overwrite", "help", {**HELP, "content": "Новый текст"}, True, None, "замена с резервной копией"),
 ]

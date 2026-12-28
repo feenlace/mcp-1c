@@ -70,12 +70,12 @@ class Answer:
 
     def shape(self) -> list[str] | None:
         """Из чего состоит удачный ответ: поля JSON, а в тексте заголовки разделов и столбцы таблиц.
-        Заголовок с именем объекта (Справочник.Склады) - это данные, он записан как «*»."""
+        Заголовок с именем объекта (Справочник.Склады) - это данные, он записан как «*». Число в квадратных скобках после названия к нему не относится."""
         if self.kind != "ok":
             return None
         out = fields(self.data)
         text = re.sub(r"^```.*?^```", "", self.text, flags=re.S | re.M)
-        heads = [t.strip() for t in re.findall(r"^#{2,6} ([^`\n:(]+)(?:\([^`\n]*\))?$", text, re.M)]
+        heads = [t.strip() for t in re.findall(r"^#{2,6} ([^`\n:(]+?)(?: *\([^`\n]*\))?(?: *\[\d+\])?$", text, re.M)]
         out |= {"раздел «*»" if re.fullmatch(r"\w+\.\w+", t) else f"раздел «{t}»" for t in heads}
         for row in re.findall(r"^\|(.+)\|\n\|[ :|-]+\|$", text, re.M):
             out |= {f"столбец «{t.strip()}»" for t in row.split("|")}
@@ -95,9 +95,13 @@ class Answer:
         t = TEMP.sub(r"<\1>", t)
         return t if len(t) <= limit else t[:limit] + f" … (всего {len(t)} знаков)"
 
+    def names(self, word: str) -> bool:
+        """Есть ли в ответе слово. Имя латиницей ищется целиком: query - это не execute_query и не query_text. Русское слово - по началу: «хеш» найдётся и в «хеша»."""
+        return bool(re.search(rf"(?<!\w){word}(?!\w)" if re.fullmatch(r"[A-Za-z]\w*", word, re.A) else re.escape(word), self.text, re.I))
+
     def refuses(self, *words: str) -> bool:
         """Отказ или ошибка протокола, где есть одно из слов."""
-        return self.kind in ("refusal", "protocol") and (not words or any(w.lower() in self.text.lower() for w in words))
+        return self.kind in ("refusal", "protocol") and (not words or any(map(self.names, words)))
 
 
 class Lab:

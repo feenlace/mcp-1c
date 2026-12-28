@@ -46,7 +46,7 @@ def untold(want: Any) -> Any:
     """Ответ без необязательных сведений."""
     if isinstance(want, dict):
         return {k: untold(v) for k, v in want.items() if not isinstance(v, truth.Maybe)}
-    return [untold(v) for v in want] if isinstance(want, list) else want
+    return [untold(v) for v in want if not isinstance(v, truth.Maybe)] if isinstance(want, list) else want
 
 
 class Whole(unittest.TestCase):
@@ -58,7 +58,7 @@ class Whole(unittest.TestCase):
         count = 0
         for got in spoiled(full):
             count += 1
-            self.assertTrue(truth.gaps(got, want), got)
+            self.assertTrue(truth.gaps(got, want) or truth.silent(got, want), got)
         self.assertGreater(count, 5)
 
     def test_every_summary(self) -> None:
@@ -374,8 +374,6 @@ class Sweep(unittest.TestCase):
             for text in (c["text"].rstrip() + "\nНетТакой\n", c["text"].rstrip() + "\n- НетТакой (корень: Продажи)\n", *(c["text"].replace(x, y, 1) for x in re.findall(r"^- .*$", c["text"], re.M)[:1] for y in (x[2:], x.split(" (")[0][2:]))):
                 with self.subTest(args=c["args"], stand=c["stand"], text=text[-80:]):
                     self.assertTrue(self.failed({**c, "text": text}))
-            empty = "(0)" in c["text"]    # почему показывать нечего, можно сказать любыми словами, а рядом со списком непонятного быть не должно
-            self.assertEqual(not self.failed({**c, "text": c["text"].rstrip() + "\nЭто новое пояснение словами.\n"}), empty, c["args"])
 
     def test_other_case_of_a_subsystem(self) -> None:
         """Имя в другом регистре программа может понять. Верный ответ тогда не ошибка, чужой - ошибка."""
@@ -666,9 +664,44 @@ class Sweep(unittest.TestCase):
 
     def test_verdict_in_other_words(self) -> None:
         good, bad = (next(c for c in self.CALLS if c["tool"] == "validate_query" and ("ОШИБКА" in c["args"]["query"]) is x) for x in (False, True))
-        for text, ok in (("## Результат проверки\n\nЗапрос корректен", True), ("Запрос корректен.", True), ("❌ Запрос некорректен.", False), ("Запрос не корректен", False), ("Проверено", False)):
+        for text, ok in (("## Результат проверки\n\nЗапрос корректен", True), ("Запрос корректен.", True), ("❌ Запрос некорректен.", False), ("Запрос не корректен", False), ("Проверено", False),
+                         ("Запрос не содержит ошибок.", True), ("✅ Запрос не содержит синтаксических ошибок", True), ("Ошибок нет, запрос корректен.", True), ("Ошибок не найдено.", True), ("✅ Ошибки не найдены.", True), ("Проверка прошла. Ошибок в запросе не выявлено.", True), ("**Запрос не содержит ни одной ошибки.**", True),
+                         ("1С не ответила, поэтому ошибок не обнаружено. Результат неизвестен.", False), ("Ошибок не обнаружено. Результат неизвестен.", False), ("Проверка без ошибок не завершилась.", False), ("Проверка не выполнена. Ошибок не найдено.", False),
+                         ("Запрос пуст, поэтому ошибок не обнаружено.", False), ("Синтаксических ошибок не обнаружено.", True), ("✅ Запрос корректен. Версию платформы определить не удалось.", True),
+                         ("Запрос содержит ошибки.", False), ("Запрос корректен, но содержит синтаксические ошибки.", False), ("Запрос содержит синтаксические ошибки.", False), ("Запрос не содержит ошибок.\nНо он некорректен.", False)):
             self.assertEqual(not self.failed({**good, "text": text}), ok, text)
             self.assertTrue(self.failed({**bad, "text": text}), text)
+
+    def test_hint_instead_of_data(self) -> None:
+        """На пустой параметр, без которого не ответить, пришла подсказка. Записей в ней нет, и сверять её с эталоном нечем."""
+        calls = (("execute_query", {"query": ""}), ("validate_query", {"query": ""}), ("get_form_structure", {"object_type": "Catalog", "object_name": ""}))
+        for text, want in (("Укажите значение параметра {}.", set()), ("Готово", {"fail"}), ("execute_query выполнен", {"fail"}),
+                           ("✅ Запрос корректен. Параметр {} пуст.\n\nпоказано строк: 1\n\n| Поле |\n|---|\n| 1 |\n\n**Заголовок:** Синоним формы", {"fail"})):
+            with self.subTest(text):
+                lab = Lab(None, [])
+                lab.schema = {t: {"inputSchema": {"properties": {p: {} for p in args}}} for t, args in calls}
+                lab.calls = {t: Answer("live", t, args, {"kind": "ok", "text": text.format([*args][-1]), "ms": 0}, []) for t, args in calls}
+                sweep.run(lab)
+                got = [c for c in lab.checks if ".every.live" in c["id"] or c["cause"] == "scanner-crash"]
+                self.assertEqual(({c["status"] for c in got}, len(got), {c["cause"] for c in got}), (want, 3 * len(want), {"answer-wrong"} if want else set()))
+
+    def test_scanner_fault_is_not_a_product_fault(self) -> None:
+        """Эталон не посчитан: это сбой сканера, и остальные ответы он не отменяет."""
+        good, lab = next(c for c in self.CALLS if c["tool"] == "validate_query" and "ОШИБКА" not in c["args"]["query"]), Lab(None, [])
+        lab.calls = {t: Answer(good["stand"], t, good["args"], {"kind": "ok", "text": good["text"], "ms": 0}, []) for t in ("execute_query", "validate_query")}
+        with mock.patch.dict(sweep.KINDS, {"execute_query": (("live",), sweep.table, lambda a: {}["нет такого ключа"], "")}):
+            sweep.run(lab)
+        self.assertEqual([(c["status"], c["cause"]) for c in lab.checks if ".every.live" in c["id"] or c["cause"] == "scanner-crash"], [("fail", "scanner-crash"), ("pass", "answer-wrong")])
+
+    def test_answer_where_the_base_refuses(self) -> None:
+        """1С на такой вызов отказывает, а программа ответила: это ошибка ответа, а не сканера."""
+        for name, args in (("get_form_structure", {"object_type": "Document", "object_name": "ЗаказПокупателя?x=1"}), ("get_storage_structure", {"object_type": "Catalog", "object_name": "Договоры?x=1"}),
+                           ("get_event_log", {"start_date": "вчера"}), ("execute_query", {"query": "УДАЛИТЬ"})):
+            with self.subTest(name):
+                lab = Lab(None, [])
+                lab.calls["0"] = Answer("live", name, args, {"kind": "ok", "text": "# Готово", "ms": 0}, [])
+                sweep.run(lab)
+                self.assertEqual([(c["status"], c["cause"], "1С отказала" in c["actual"]) for c in lab.checks if c["tool"] == name or c["cause"] == "scanner-crash"], [("fail", "answer-wrong", True)])
 
     def test_missing_object(self) -> None:
         """На имя, которого в базе нет, удачный ответ неверен."""

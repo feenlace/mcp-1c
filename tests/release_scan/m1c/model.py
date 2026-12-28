@@ -339,7 +339,8 @@ OBJECTS: list[Obj] = [
                "<Item><Metadata>Constant.ОсновнойСклад</Metadata><AutoRecord>Deny</AutoRecord></Item>\n</ExchangePlanContent>\n"}),
     Obj("BusinessProcess", "Согласование", "Согласование", attrs=[("Предмет", "Предмет", ref("Document", "ЗаказПокупателя"))], props="<Task>Task.ЗадачаИсполнителя</Task>", modules={"Ext/ObjectModule.bsl": ""}),
     Obj("Task", "ЗадачаИсполнителя", "Задача исполнителя", attrs=[("Важность", "Важность", STR)], modules={"Ext/ObjectModule.bsl": ""},
-        kids=child("AddressingAttribute", "Исполнитель", "task", typ(ref("Catalog", "Контрагенты"))), props="<Addressing>InformationRegister.ЦеныНоменклатуры</Addressing>"),
+        kids=child("AddressingAttribute", "Исполнитель", "task", typ(ref("Catalog", "Контрагенты")) + "<AddressingDimension>InformationRegister.ЦеныНоменклатуры.Dimension.Номенклатура</AddressingDimension>"),
+        props="<Addressing>InformationRegister.ЦеныНоменклатуры</Addressing>"),
     Obj("Constant", "ОсновнойСклад", "Основной склад", types=[ref("Catalog", "Склады")], modules={"Ext/ValueManagerModule.bsl": ""}),
     common_module("РаботаСЗаказами", M_ORDERS, "Работа с заказами"), common_module("ОбщегоНазначения", M_COMMON, "Общего назначения"), common_module("Сложный", M_TRICKY),
     Obj("CommonForm", "ФормаВопроса", "Форма вопроса", forms={"": simple_form("Вопроса")}, modules={"Ext/Form/Module.bsl": ""}, props="<FormType>Managed</FormType>"),
@@ -356,7 +357,10 @@ OBJECTS: list[Obj] = [
                    child("Parameter", "Номер", "ws", "<XDTOValueType>xs:string</XDTOValueType><TransferDirection>In</TransferDirection>"))),
     Obj("XDTOPackage", "ФорматОбмена", "Формат обмена", props="<Namespace>http://example.org/exchange</Namespace>"),
     Obj("SessionParameter", "ТекущийПользователь", "Текущий пользователь", types=[ref("Catalog", "Контрагенты")]),
-    Obj("ScheduledJob", "ЗагрузкаКурсов", "Загрузка курсов", props="<MethodName>CommonModule.ОбщегоНазначения.ОкруглитьСумму</MethodName><Description>Загрузка</Description><Key/><Use>true</Use><Predefined>true</Predefined>"),
+    Obj("ScheduledJob", "ЗагрузкаКурсов", "Загрузка курсов", props="<MethodName>CommonModule.ОбщегоНазначения.ОкруглитьСумму</MethodName><Description>Загрузка</Description><Key/><Use>true</Use><Predefined>true</Predefined>",
+        extra={"Ext/Schedule.xml": HEAD + '<JobSchedule xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" version="2.17">\n'
+               '<Schedule BeginDate="0001-01-01" BeginTime="04:35:00" RepeatPeriodInDay="0" DaysRepeatPeriod="1"><ent:WeekDays>1 3 5</ent:WeekDays><ent:Months>2 4</ent:Months>'
+               '<ent:DetailedDailySchedules BeginTime="06:00:00" RepeatPeriodInDay="600"/><ent:DetailedDailySchedules BeginTime="18:30:00" RepeatPeriodInDay="0"/></Schedule>\n</JobSchedule>\n'}),
     Obj("Role", "Менеджер", "Менеджер", extra={"Ext/Rights.xml": HEAD + '<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.17"><object><name>Document.ЗаказПокупателя</name><right><name>Read</name><value>true</value></right></object></Rights>\n'}),
     Obj("FunctionalOption", "ВестиСклады", "Вести склады", props="<Location>Constant.ОсновнойСклад</Location><PrivilegedGetMode>true</PrivilegedGetMode><Content><xr:Object>Catalog.Склады</xr:Object></Content>"),
     Obj("FunctionalOptionsParameter", "ОрганизацияФО", "Организация", props="<Use><xr:Item xsi:type=\"xr:MDObjectRef\">Catalog.Контрагенты</xr:Item></Use>"),

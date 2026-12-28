@@ -12,10 +12,11 @@ from functools import lru_cache
 from typing import Any
 
 from . import index_checks, model as m, truth, whole
-from .checks import full_name, listed, located, members, stored, stored_by
-from .fake1c import UNIVERSE, eventlog, form as fake_form, query, structure, tree
+from .checks import full_name, guard, listed, located, members, stored, stored_by
+from .fake1c import UNIVERSE, eventlog, form as fake_form, granted, query, structure, tree
 from .index_checks import NAMES, lines as file_lines
 from .lab import Answer, Lab
+from .truth import plain
 
 BASE_STANDS = ("live", "warn")  # здесь отвечает исправная поддельная 1С
 
@@ -35,19 +36,14 @@ def cid(a: Answer) -> str:
 
 # ─────────────────────────── состав объекта ──────────────────────────────────
 
-SECTIONS = ("Измерения", "Ресурсы", "Стандартные реквизиты", "Реквизиты", "Табличные части", "Значения", "Состав типа", "Состав", "Подсистемы", "Схема компоновки данных")
-
-
 def rows(text: str) -> list[str]:
     """Заголовки, пункты списков, вид набора данных и код. Раздел с новым названием не читается: ответ могли дополнить."""
     out: list[str] = []
-    code = skip = False
-    for x in text.split("\n"):
+    code = False
+    for x in truth.known("get_object_structure", text).split("\n"):
         if x.startswith("```"):
             code = not code
-        elif not code and re.match(r"##? ", x):
-            skip = x.startswith("## ") and x[3:].strip() not in SECTIONS
-        if skip or not x.strip() or x.startswith("```"):
+        if not x.strip() or x.startswith("```"):
             continue
         if code or re.match(r"#+ |\s*- ", x):
             out.append(x.rstrip() if code else x.rstrip().replace("`", ""))
@@ -145,9 +141,9 @@ def subscribed_by(a: Answer) -> dict[str, Any]:
 # ─────────────────────────── подсистемы объекта ──────────────────────────────
 
 def places(a: Answer) -> tuple[int | None, dict[str, list[str]]]:
-    """Ответ analyze_subsystems целиком. Если показывать нечего, причину пишут предложением с точкой, её слова не сверяются."""
+    """Ответ analyze_subsystems целиком. Почему показывать нечего, пишут словами, они не сверяются."""
     total, out = listed(a.text)
-    return total, {k: rest for k, v in out.items() if (rest := [x for x in v if total or not re.fullmatch(r"не пункт списка: .+\s.+\.", x)])}
+    return total, {k: v for k, v in out.items() if v}
 
 
 def places_by(a: Answer) -> tuple[int, dict[str, list[str]]]:
@@ -196,14 +192,14 @@ def form_of(a: Answer) -> tuple[str, str, list[tuple[str, str]] | None]:
 
 def formed(a: Answer) -> Any:
     if a.stand in BASE_STANDS:    # из базы приходят имя и заголовок, элементов, команд и обработчиков у поддельной 1С нет
-        return {"форма": whole.form_name(a), "заголовок": re.findall(r"^\*\*Заголовок:\*\* (.*)$", a.text, re.M), "записи": re.findall(r"^\s*- .*$", a.text, re.M)}
+        return {"форма": whole.form_name(a), "заголовок": re.findall(r"^\*\*Заголовок:\*\* (.*)$", a.text, re.M), "записи": re.findall(r"^\s*- .*$", truth.known(a.tool, a.text), re.M)}
     names = re.findall(r"есть и другие формы: (.*?)\. ", a.text)
     return {**whole.form(a, form_of(a)[1]), "другие формы": sorted(re.findall(r"`(\w+)`", " ".join(names)))}
 
 
 def form_by(a: Answer) -> Any:
     if a.stand in BASE_STANDS:
-        d = fake_form(a.args["object_type"], short(a.args["object_type"], a.args["object_name"]))[1]
+        d = granted(fake_form(a.args["object_type"], short(a.args["object_type"], a.args["object_name"])))
         return {"форма": d["name"], "заголовок": [d["title"]], "записи": []}
     name, xml, ext = form_of(a)
     forms = [] if ext else owner({"object_type": a.args["object_type"], "name": a.args["object_name"]}).forms
@@ -220,15 +216,18 @@ def line(text: str, label: str) -> list[str]:
     return re.findall(rf"^{label}: (.*)$", text, re.M)
 
 
+RECORD = r"\*\*(?![^*\n]*:\*\* )"
+
+
 def journal(a: Answer) -> dict[str, Any]:
-    """Период, число и записи журнала. Продолжение поля на следующей строке относится к нему же."""
-    got = [(*h.strip("*").replace("** | ", " | ", 1).split(" | "), *(re.findall(rf"^- {n}: (.*(?:\n(?!- ).+)*)$", x, re.M) for n in FIELDS)) for h, x in re.findall(r"^(\*\*.*)$\n((?:.+\n?)*)", a.text, re.M)]
-    return {"заголовков": len(re.findall(r"^\*\*", a.text, re.M)), "начало": [(x[:19], "по умолчанию" in x) for x in line(a.text, "Начало периода")], "конец": line(a.text, "Конец периода"), "показано": re.findall(r"последние (\d+) записей", a.text),
+    """Период, число и записи журнала. Продолжение поля на следующей строке относится к нему же. Строка «**Метка:** значение» - пояснение: у записи жирным выделена дата."""
+    got = [(*h.strip("*").replace("** | ", " | ", 1).split(" | "), *(re.findall(rf"^- {n}: (.*(?:\n(?!- ).+)*)$", x, re.M) for n in FIELDS)) for h, x in re.findall(rf"^({RECORD}.*)$\n((?:.+\n?)*)", a.text, re.M)]
+    return {"заголовков": len(re.findall(f"^{RECORD}", a.text, re.M)), "начало": [(x[:19], "по умолчанию" in x) for x in line(a.text, "Начало периода")], "конец": line(a.text, "Конец периода"), "показано": re.findall(r"последние (\d+) записей", a.text),
             "всего": [x.rstrip(".") for x in line(a.text, "Всего")], "записи": got}
 
 
 def journal_by(a: Answer) -> dict[str, Any]:
-    d = eventlog(a.args or {})[1]
+    d = granted(eventlog(a.args or {}))
     return {"заголовков": len(d["events"]), "начало": [(d["start_date"], d["start_date_defaulted"])], "конец": [d["end_date"]] if d["end_date"] else [], "показано": [str(len(d["events"]))] if d["truncated"] else [], "всего": [str(d["total"])],
             "записи": [(r["date"], r["level"], r["event"], *([r[k]] for k in FIELDS.values())) for r in d["events"]]}
 
@@ -238,18 +237,22 @@ def cell(v: Any) -> str:
 
 
 def table(a: Answer) -> dict[str, Any]:
-    return {"показано": re.findall(r"показано строк: (\d+)", a.text), "таблица": truth.tables(a.text), "усечён": "Результат усечён" in a.text, "ссылки": a.data or []}
+    return {"показано": re.findall(r"показано строк: (\d+)", a.text), "таблица": truth.tables(truth.known(a.tool, a.text)), "усечён": "Результат усечён" in a.text, "ссылки": a.data or []}
 
 
 def table_by(a: Answer) -> dict[str, Any]:
-    d = query({**a.args, "query": re.sub(r"\A(\s*//.*\n)+", "", a.args["query"])})[1]    # комментарий перед запросом на ответ не влияет
+    d = granted(query({**a.args, "query": re.sub(r"\A(\s*//.*\n)+", "", a.args["query"])}))    # комментарий перед запросом на ответ не влияет
     return {"показано": [str(len(d["rows"]))], "таблица": [[tuple(d["columns"]), *(tuple(map(cell, r)) for r in d["rows"])]], "усечён": d["truncated"], "ссылки": d.get("references") or []}
 
 
 def verdict(a: Answer) -> list[Any]:
-    """Верен ли запрос по словам ответа и какие ошибки названы. «Некорректен» и «не корректен» - это не «корректен»."""
-    said = next((x for x in a.text.splitlines() if x.strip() and not x.startswith("#")), "")
-    return [bool(re.search(r"(?<!не )\bкорректен", said, re.I)) and "❌" not in said, re.findall(r"^- (.*(?:\n.+)*)$", a.text, re.M)]
+    """Верен ли запрос по словам ответа и какие ошибки названы. «Некорректен» и «не корректен» - это не «корректен». Вердикт может стоять после пояснений, но не в пунктах и цитатах."""
+    text = truth.known(a.tool, a.text)
+    said = [x for x in text.splitlines() if not re.match(r"[#>|]|\s*- ", x)]
+    clean = re.compile(r"\bне содерж\w+ (?:\w+ ){0,2}ошиб\w*|(?:^\W*|[.!]\s+)(?:\w+[иы]х )?ошиб(?:ок|ки) (?:в запросе )?(?:нет|не (?:найден|обнаружен|выявлен)[оы])", re.I)
+    denied = any("❌" in x or re.search(r"\bне ?корректен|содерж\w+ (?:\w+ ){0,2}ошиб", clean.sub("", x), re.I) for x in said)
+    unsure = any(re.search(r"не (?:ответил|удалось|заверш|выполнен)|результат\w* неизвест", x, re.I) for x in said)    # «ошибок нет», потому что проверки не было
+    return [any(re.search(r"\bкорректен", x, re.I) or clean.search(x) and not unsure for x in said) and not denied, re.findall(r"^- (.*(?:\n.+)*)$", text, re.M)]
 
 
 def verdict_by(a: Answer) -> list[Any]:
@@ -258,10 +261,6 @@ def verdict_by(a: Answer) -> list[Any]:
 
 
 # ─────────────────────────── дерево метаданных ───────────────────────────────
-
-def plain(s: str) -> str:
-    return re.sub(r"[\s-]", "", s).lower().replace("ё", "е").replace("веб", "web")
-
 
 def category(name: str) -> str | None:
     """Категория дерева, которую называют словом name: «Справочник», «Catalogs», «справочники»."""
@@ -283,9 +282,10 @@ def hidden_by(a: Answer) -> Any:
 
 
 def categories(a: Answer) -> Any:
-    items = re.findall(r"^- (.*)$", a.text, re.M)
+    text = truth.known(a.tool, a.text)
+    items = re.findall(r"^- (.*)$", text, re.M)
     if (a.args or {}).get("filter"):
-        return [re.findall(r"^## (.*)$", a.text, re.M), items, re.findall(r'^Категории "(.*?)"', a.text, re.M)]
+        return [re.findall(r"^## (.*)$", text, re.M), items, re.findall(r'^Категории "(.*?)"', a.text, re.M)]
     return sorted((re.sub(r"^\*\*(.*?)\*\* .*", lambda x: plain(x[1]), b), *(re.findall(r'\((\d+)\).*filter="(.*)"', b) or [b])) for b in items)
 
 
@@ -359,7 +359,7 @@ def repeated(q: str, text: list[str]) -> range:
 
 def notes(a: Answer, shown: int, total: int, pages: bool) -> list[str]:
     """Числа под находками: какие позиции показаны, сколько из скольких и с какого offset продолжать."""
-    text, at = re.sub(r"^#.*$", "", HIT.sub("", a.text), flags=re.M), a.args.get("offset") or 0
+    text, at = re.sub(r"^#.*$", "", HIT.sub("", truth.known(a.tool, a.text)), flags=re.M), a.args.get("offset") or 0
     right = {r"Позиции выдачи (\d+)–(\d+) из (\d+)": (at + 1, at + shown, total), r"Показано (\d+) из (\d+)": (shown, total)}
     out = [f"сказано {x}, а верно {want}" for rx, want in right.items() for x in re.findall(rx, text) if tuple(map(int, x)) != want]
     told, following = {int(x) for x in re.findall(r"offset=(\d+)", text)} - {0}, {at + shown} if pages and at + shown < total else set()
@@ -380,7 +380,7 @@ def shuffled(found: list[Answer]) -> list[tuple[Answer, str]]:
 
 def strange(a: Answer, files: dict[str, str]) -> list[str]:
     """Чем найденное место отличается от файла: имя модуля, номер строки, текст фрагмента. Путь и фрагмент есть у каждой находки."""
-    every, read = len(re.findall(r"^### ", a.text, re.M)), HIT.findall(a.text)
+    every, read = len(re.findall(r"^### ", truth.known(a.tool, a.text), re.M)), HIT.findall(a.text)
     out = [f"путь и фрагмент есть у {len(read)} находок из {every}"] if len(read) != every else []
     total = int(x[1]) if (x := re.search(r"^## .*совпадениями: (\d+)", a.text)) else 0    # в шапке число до деления на страницы
     due = max(0, min(a.args.get("limit") or 50, total - (a.args.get("offset") or 0)))
@@ -449,7 +449,7 @@ def methods_by(terms: list[str], files: dict[str, str]) -> dict[tuple[str, str, 
 
 def strange_methods(a: Answer, files: dict[str, str]) -> list[str]:
     """То же для all_of: показаны те методы, в теле которых слова есть, а чего не хватает, названо верно."""
-    every, read = re.findall(r"^- .*$", a.text, re.M), METHOD.findall(a.text)
+    every, read = re.findall(r"^- .*$", truth.known(a.tool, a.text), re.M), METHOD.findall(a.text)
     said = re.findall(r"^Показано методов: (\d+)", a.text, re.M)
     out = [f"разобрано методов {len(read)}, строк {len(every)}, сказано {said}"] if len(read) != len(every) or said and said != [str(len(read))] else []
     full, part = (int(x[1]) if (x := re.search(rf"^{w} совпадений.*: (\d+)\.", a.text, re.M)) else 0 for w in ("Полных", "Частичных"))
@@ -504,19 +504,52 @@ def call_key(stand: str, tool: str, args: Any) -> tuple[str, str, str]:
     return stand, tool, json.dumps(args, ensure_ascii=False, sort_keys=True)
 
 
+def meant(a: Answer) -> Answer:
+    """Тот же ответ без пустых строк и неположительных пределов в аргументах: для программы это то же, что без них, и эталон считается так же."""
+    if not isinstance(a.args, dict):
+        return a
+    args = {k: v for k, v in a.args.items() if v != "" and not (k == "limit" and isinstance(v, int) and v <= 0)}
+    return Answer(a.stand, a.tool, args, {"kind": a.kind, "text": a.text, "ms": a.ms}, a.seen)
+
+
+def read(got: Any, a: Answer) -> Any:
+    """Что взято из ответа. None - ничего: данных в нём нет."""
+    try:
+        return got(a)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def whole_answer(lab: Lab, a: Answer) -> None:
+    """Все записи одного ответа."""
+    _, got, want, source = KINDS[a.tool]
+    call = meant(a)
+    try:
+        right = want(call)
+    except KeyError as exc:
+        if a.tool not in lab.schema or exc.args[0] not in lab.params(a.tool):    # ошибся сам эталон: это запишет guard
+            raise
+        if a.names(exc.args[0]) and read(got, call) == read(got, Answer(a.stand, a.tool, call.args, {"kind": "ok", "text": exc.args[0], "ms": 0}, [])):    # подсказка без данных: годится ли она, решила проверка пустого значения
+            return
+        diff = [f"ответ вместо отказа: не задан {exc.args[0]}"]
+    except Exception as exc:  # noqa: BLE001 - такого объекта нет, и ответить на вызов нечем
+        diff = [f"ответ вместо отказа: {type(exc).__name__}: {exc}"]
+    else:
+        diff = truth.differs(lambda: truth.gaps(got(call), right))
+    lab.add(cid(a), "Каждая запись ответа верна", not diff, tool=a.tool, cause="answer-wrong", sev="crit", call=a, table=source, expected="записи совпадают с эталоном: ничего лишнего, повторного, пропущенного и чужого",
+            actual="; ".join(diff[:4]))
+
+
 def run(lab: Lab) -> None:
     right = {call_key(c["stand"], c["call"]["tool"], c["call"]["args"]) for c in lab.checks if c["status"] == "pass" and c.get("stand")}
     for a in list(lab.calls.values()):
-        stands, got, want, source = KINDS.get(a.tool, ((), None, None, ""))
-        if a.stand not in stands:
+        if a.tool not in KINDS or a.stand not in KINDS[a.tool][0]:
             continue
         if not a.ok:    # верный отказ принимает своя проверка, а без неё отказ вместо прежнего ответа - это «перестало отвечать»
             if call_key(a.stand, a.tool, a.args) not in right and not no_category(a):
                 lab.refused.append(cid(a))
             continue
-        diff = truth.differs(lambda: truth.gaps(got(a), want(a)))  # noqa: B023 - вызывается сразу
-        lab.add(cid(a), "Каждая запись ответа верна", not diff, tool=a.tool, cause="answer-wrong", sev="crit", call=a, table=source, expected="записи совпадают с эталоном: ничего лишнего, повторного, пропущенного и чужого",
-                actual="; ".join(diff[:4]))
+        guard(lab, whole_answer, a)    # сбой сверки одного ответа не отменяет остальные
     masked = [a for a in lab.calls.values() if a.ok and re.search(r"\\u00(?:26|3c|3e)", a.text, re.I)]
     lab.add("answers.escape", "Знаки & < > не превращаются в \\u0026 ни в одном ответе", bool(lab.calls) and not masked, tool=masked[0].tool if masked else "metadata_summary", cause="json-escape", sev="minor",
             call=masked[0] if masked else None, expected="знаки записаны как есть", actual="; ".join(sorted({cid(a) for a in masked})[:4]))
@@ -530,7 +563,7 @@ def run(lab: Lab) -> None:
             every.setdefault((a.stand, mode), []).append(a)
     for stand, mode in sorted({(s, x) for s in ("dump", "rnd") for x in ("smart", "exact", "regex")} | set(every)):
         found = every.get((stand, mode), [])
-        bad = [(a, x) for a in found for x in ([f"отказ: {a.short(120)}"] if not a.ok else (strange_methods if mode == "all_of" else strange)(a, dumps()[stand]))]
-        bad += shuffled([a for a in found if a.ok]) if mode in ("exact", "regex") else []
+        bad = [(a, x) for a in found for x in ([f"отказ: {a.short(120)}"] if not a.ok else (strange_methods if mode == "all_of" else strange)(meant(a), dumps()[stand]))]
+        bad += shuffled([meant(a) for a in found if a.ok]) if mode in ("exact", "regex") else []
         lab.add(f"search_code.every.{stand}.{mode}", "Имя модуля, номер строки и фрагмент верны во всех ответах поиска", bool(found) and not bad, tool="search_code", param="query", area="index", cause="answer-wrong",
                 sev="crit", call=bad[0][0] if bad else found[0] if found else None, table="Индекс кода", expected="имя соответствует файлу, искомое стоит в названной строке, фрагмент дословный", actual="; ".join(x for _, x in bad[:4]))

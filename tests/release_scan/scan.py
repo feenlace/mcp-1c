@@ -74,6 +74,7 @@ def scan(binary: Path, source: Path | None, version: str, keep: bool) -> dict:
             for step in (index_checks.modules, index_checks.differential, index_checks.combined, index_checks.methods, index_checks.display):
                 checks.guard(lab, step)
             checks.guard(lab, sweep.run)
+            checks.guard(lab, checks.internals)
             checks.guard(lab, selftest.run, binary, args, ws)
             if source:
                 checks.guard(lab, lambda _: static.update(static_go.run(lab, source)), area="source")
@@ -100,15 +101,18 @@ def by_version(version: str, args: argparse.Namespace) -> dict:
     rep = scan(binary, source, version, args.keep)
     if report.cut(rep) and time.monotonic() - started < LIMIT / 4:  # сбой бывает разовым; зависшую версию второй раз не ждём
         rep = scan(binary, source, version, args.keep)
-    save(rep, None, args.out / version)
+    save(rep, None, args.out / version, not args.no_map)
     return rep
 
 
-def save(rep: dict, diff: dict | None, folder: Path) -> list[Path]:
+def save(rep: dict, diff: dict | None, folder: Path, page: bool = True) -> list[Path]:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "report.json").write_text(json.dumps(rep, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     (folder / "summary.txt").write_text(report.summary(rep, diff) + "\n", encoding="utf-8")
-    report.html(rep, diff, folder / "map.html")
+    if page:
+        report.html(rep, diff, folder / "map.html")
+    else:
+        (folder / "map.html").unlink(missing_ok=True)  # карта прошлого прогона не подходит к новому отчёту
     return report.drafts(rep, diff, folder / "new_issues")
 
 
@@ -158,6 +162,7 @@ def main() -> int:
     ap.add_argument("--baseline", metavar="X.Y.Z|report.json|no", help="с чем сравнить; по умолчанию предыдущий выпуск с готовыми программами, no — не сравнивать")
     ap.add_argument("--out", type=Path, default=HERE / "results", help="папка отчётов")
     ap.add_argument("--cache", type=Path, default=HERE / "cache", help="папка скачанных выпусков")
+    ap.add_argument("--no-map", action="store_true", help="не делать карту: останутся отчёт, сводка и код возврата")
     ap.add_argument("--fresh", action="store_true", help="прогнать прошлую версию заново, даже если её отчёт уже есть")
     ap.add_argument("--keep", action="store_true", help="не удалять временную папку")
     args = ap.parse_args()
@@ -211,10 +216,10 @@ def main() -> int:
     if base and report.cut(base):
         gaps.append(f"Отчёт прошлой версии {base['version']} неполный, сравнению с ним верить нельзя. Не прошло: {'; '.join(report.cut(base))}")
     rep.update(gaps=gaps, notes=notes)
-    new = save(rep, diff, args.out / version)
+    new = save(rep, diff, args.out / version, not args.no_map)
     print()
     print(report.summary(rep, diff))
-    print(f"\nКарта: {args.out / version / 'map.html'}")
+    print("" if args.no_map else f"\nКарта: {args.out / version / 'map.html'}")
     if new:
         print(f"Черновики issue по новым причинам ({len(new)}): {args.out / version / 'new_issues'}")
     return 2 if down else 1 if broken else 3 if gaps else 0

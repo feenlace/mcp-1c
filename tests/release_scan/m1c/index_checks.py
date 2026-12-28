@@ -11,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 
-from . import model as m
+from . import model as m, truth
 from .effects import hits, page, refs, total
 from .lab import Answer, Lab
 from .server import Server, write
@@ -197,7 +197,7 @@ def methods(lab: Lab) -> None:
         end = next(i for i, x in enumerate(text, 1) if i >= start and re.search(r"КонецПроцедуры|КонецФункции|EndProcedure", x) and "|" not in x)
         lab.add(f"search_code.all_of.{name}", f"all_of: метод {name}", f"`{name}`, строки {start}–{end}" in a.text, tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected=f"{name}, строки {start}–{end}", table=T)
     a = lab.call("dump", "search_code", {"mode": "all_of", "terms": ["ЛожнаяВКомментарии", "Подождать"]})
-    lab.add("search_code.all_of.comment", "all_of не ищет в комментариях", a.ok and a.text.count("\n- ") == 1 and bool(re.search(r"\n- [^\n]*`ВыбратьПоУмолчанию`[^\n]* Найдено 1 из 2\. Не хватает: `ЛожнаяВКомментарии`\.", a.text)), tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected="один метод ВыбратьПоУмолчанию, найдено 1 из 2, не хватает ЛожнаяВКомментарии: это слово стоит в комментарии", table=T)
+    lab.add("search_code.all_of.comment", "all_of не ищет в комментариях", a.ok and truth.known(a.tool, a.text).count("\n- ") == 1 and bool(re.search(r"\n- [^\n]*`ВыбратьПоУмолчанию`[^\n]* Найдено 1 из 2\. Не хватает: `ЛожнаяВКомментарии`\.", a.text)), tool="search_code", param="terms", area="index", cause="method-bounds", call=a, expected="один метод ВыбратьПоУмолчанию, найдено 1 из 2, не хватает ЛожнаяВКомментарии: это слово стоит в комментарии", table=T)
 
 
 # ─────────────────────────── показ строк ────────────────────────────────────

@@ -94,6 +94,14 @@ def structure(kind: str, name: str) -> tuple[int, Any]:
     return 200, out
 
 
+def granted(reply: tuple[int, Any]) -> Any:
+    """Тело удачного ответа. Если 1С на такой вызов отказывает, то и программа должна была отказать."""
+    code, body = reply
+    if code != 200:
+        raise LookupError(f"1С отказала, {code} {body}")
+    return body
+
+
 def form(kind: str, name: str) -> tuple[int, Any]:
     o = next((o for o in m.OBJECTS if o.kind == kind and o.name.lower() == name.lower()), None) if kind in OBJECT_KINDS else None
     if o is None:

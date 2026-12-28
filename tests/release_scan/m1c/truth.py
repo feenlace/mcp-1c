@@ -101,6 +101,9 @@ def summary(o: m.Obj, args: dict[str, Any] | None = None) -> dict[str, Any]:
         if rel in o.extra:
             out["sources"].append(source(f"{o.path}/{rel}"))
             out[key] = page(rows(ET.fromstring(o.extra[rel].encode())), args, key)
+    if "Ext/Schedule.xml" in o.extra:    # прежние версии расписание не читают
+        out["sources"].append(Maybe(source(f"{o.path}/Ext/Schedule.xml")))
+        out["schedule"] = Maybe(schedule(ET.fromstring(o.extra["Ext/Schedule.xml"].encode())[0]))
     out.setdefault("predefined", {"status": "missing"} if o.kind in ("ChartOfAccounts", "ChartOfCalculationTypes") else {})
     return out
 
@@ -145,6 +148,12 @@ def predefined(e: ET.Element, parent: str = "") -> list[dict]:
                "types": types(p["Type"]) if "Type" in p else []}
         out += [row, *predefined(p.get("ChildItems", []), row["name"])]
     return out
+
+
+def schedule(e: ET.Element) -> dict[str, Any]:
+    daily = [x for x in e if tag(x) == "DetailedDailySchedules"]
+    rows = lambda x: [{"name": n, "value": v} for n, v in x.items()] + [{"name": tag(y), "value": y.text} for y in x if y not in daily]  # noqa: E731
+    return {"status": "ok", "properties": rows(e), "detailed_daily_schedules": [{"properties": rows(x)} for x in daily]}
 
 
 def exchange(e: ET.Element) -> list[dict]:
@@ -249,7 +258,7 @@ def gaps(got: Any, want: Any, at: str = "") -> list[str]:
         return []
     if isinstance(got, dict) and isinstance(want, dict):
         return [x for k, v in want.items() for x in gaps(got.get(k), v, f"{at}.{k}".strip("."))]
-    if isinstance(got, list) and isinstance(want, list) and len(got) == len(want):
+    if isinstance(got, list) and isinstance(want, list) and len(got) <= len(want) and all(isinstance(x, Maybe) for x in want[len(got):]):
         return [x for i, (a, b) in enumerate(zip(got, want)) for x in gaps(a, b, f"{at}[{i}]")]
     return [] if type(got) is type(want) and got == want else [f"{at}: {got!r} вместо {want!r}"]
 
@@ -269,7 +278,7 @@ def silent(got: Any, want: Any, at: str = "") -> list[str]:
     if isinstance(got, dict) and isinstance(want, dict):
         return [x for k, v in want.items() for x in silent(got.get(k), v, f"{at}.{k}".strip("."))]
     if isinstance(got, list) and isinstance(want, list):
-        return [x for i, (a, b) in enumerate(zip(got, want)) for x in silent(a, b, f"{at}[{i}]")]
+        return [x for i, b in enumerate(want) for x in silent(got[i] if i < len(got) else None, b, f"{at}[{i}]")]
     return []
 
 
@@ -280,6 +289,46 @@ def tables(text: str) -> list[list[tuple[str, ...]]]:
         rows = [tuple(c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", r.strip()[1:-1])) for r in block.splitlines()]
         out.append([r for r in rows if not all(re.fullmatch(r":?-+:?", c) for c in r)])
     return out
+
+
+# ─────────────────────────── разделы ответа ───────────────────────────────────
+
+def plain(s: str) -> str:
+    return re.sub(r"[\s-]", "", s).lower().replace("ё", "е").replace("веб", "web")
+
+
+SECTIONS = ("Измерения", "Ресурсы", "Стандартные реквизиты", "Реквизиты", "Табличные части", "Значения", "Состав типа", "Состав", "Подсистемы", "Схема компоновки данных")
+PATTERNS = ("Документ", "Элемент справочника", "Список", "Обработка или отчёт", "Последовательные шаги")
+# По заголовкам от второго уровня до текущего: этот раздел программа показывает и сейчас. Раздел с другим названием - дополнение, записи из него не читаются.
+MINE: dict[str, Callable[[list[str]], Any]] = {
+    "analyze_subsystems": lambda h: re.fullmatch(r"\w+\.\w+", h[-1]),
+    "bsl_syntax_help": lambda h: " / " in h[-1],
+    "execute_query": lambda h: h[0].startswith("Результат запроса"),
+    "get_form_structure": lambda h: re.match(r"(Элементы|События|Команды|Обработчики|Реквизиты|Динамические списки)\b", h[-1]),
+    "get_metadata_tree": lambda h: plain(h[-1]) in {plain(k.many) for k in m.KINDS.values()},
+    "get_object_structure": lambda h: h[0] in SECTIONS and (len(h) == 1 or h[0] in ("Табличные части", "Схема компоновки данных")),    # там заголовок глубже - имя табличной части или набора данных
+    "get_storage_structure": lambda h: len(h) == 1 and "`" in h[0],
+    "search_code": lambda h: re.search(r"совпадени" if len(h) == 1 and "строка" not in h[0] else r"`|\(строка|\w\.\w", h[-1]),
+    "validate_query": lambda h: h == ["Результат проверки"],
+}
+
+
+def known(tool: str, text: str) -> str:
+    """Ответ без разделов, которых у инструмента раньше не было. У заголовков убрано число в квадратных скобках в конце."""
+    out, path, code, skip = [], [], False, 0
+    for x in text.split("\n"):
+        head = None if code else re.match(r"(#+) (.*?)(?: \[\d+\])?\s*$", x)
+        if x.startswith("```"):
+            code = not code
+        if head:
+            level = len(head[1])
+            path = [(n, t) for n, t in path if n < level] + [(level, head[2])]
+            if not skip or level <= skip:
+                skip = 0 if level == 1 or MINE[tool]([t for n, t in path if n > 1]) else level
+            x = f"{head[1]} {head[2]}"
+        if not skip:
+            out.append(x)
+    return "\n".join(out)
 
 
 def columns(table: list[tuple[str, ...]], *names: str) -> list[tuple[str, ...]]:
