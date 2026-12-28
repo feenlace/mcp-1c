@@ -300,19 +300,45 @@ class Help(unittest.TestCase):
         self.assertEqual(got(self.article("Окр", Синтаксис="`СокрЛП(<А>)`")), ["Окр: в синтаксисе нет имени"])
         self.assertEqual(got(self.article("Окр", Пример="") + "## Проверено\n\n**Пример:** А\n"), ["Окр: пример"])
         self.assertTrue(got(SECTION))
-        for text, want in ((many, "pass"), (self.article("Окр", Описание=""), "fail"), (None, "fail")):
-            self.assertEqual(ask(lambda s, tool, a: text, checks.help_pages)["bsl_syntax_help.articles"], want)
+
+    def test_requested_help_articles(self) -> None:
+        trim = ["СокрЛП", "СокрЛ", "СокрП"]
+        pages = {"Окр": self.article("Окр"), "Стр": "".join(map(self.article, sorted(checks.ARTICLES["Стр"]))),
+                 "Сокр": "".join(map(self.article, trim)), "СтрНайти": self.article("СтрНайти")}
+        for query, answer, expected in (
+            ("Сокр", pages["Сокр"], "pass"),
+            ("Сокр", pages["Сокр"] + self.article("СокрПробелы"), "pass"),
+            ("Сокр", "".join(map(self.article, [*trim[:2], "СтрНайти"])), "fail"),
+            ("Сокр", "".join(map(self.article, trim[:2])), "fail"),
+            ("Сокр", pages["Сокр"] + self.article("СокрЛП"), "fail"),
+            ("СтрНайти", pages["СтрНайти"], "pass"),
+            ("СтрНайти", self.article("СтрДлина"), "fail"),
+            ("СтрНайти", pages["СтрНайти"] + self.article("СтрНайтиСКонца"), "fail"),
+            ("СтрНайти", pages["СтрНайти"] * 2, "fail"),
+            ("СтрНайти", "Нет статей", "fail"),
+            ("Окр", self.article("Окр", Описание=""), "fail"),
+            ("Окр", None, "fail"),
+        ):
+            with self.subTest(query=query, titles=re.findall(r"^## (.+)", answer or "", re.M), expected=expected):
+                replies = {**pages, query: answer}
+                self.assertEqual(ask(lambda s, tool, a: replies.get(a["query"]), checks.help_pages)["bsl_syntax_help.articles"], expected)
 
     def test_example_is_code(self) -> None:
         """В примере вызвана сама функция. Ремарка в конце ответа и комментарий примером СтрНайти не считаются."""
         note = "\n\nВ статической подборке часть имён и форм сверена по справке платформы 8.3.27.2130. Сверяйте версию и контекст в своём синтакс-помощнике, например у СтрНайти.\n"
         got = lambda example, name="СтрНайти": checks.articles(Answer("dump", "bsl_syntax_help", {}, {"kind": "ok", "text": self.article(name, Пример=example).rstrip() + note, "ms": 0}, []))  # noqa: E731
         see = "\n```bsl\n// Сверьте доступность и параметры в синтакс-помощнике.\n```"
-        for good in ('\n```bsl\nПозиция = СтрНайти("Hello World", "World"); // 7\n```', "\n\n```bsl\n// поиск\nСообщить(СтрНайти(А, Б));\n```", "`А = СтрНайти(Б, В)`", " СтрНайти(А, Б);", "\nПоиск с начала строки:\n\n```bsl\nА = СтрНайти(Б, В);\n```"):
-            self.assertEqual(got(good), [], good)
+        for good in ('\n```bsl\nПозиция = СтрНайти("Hello World", "World"); // 7\n```', "\n\n```bsl\n// поиск\nСообщить(СтрНайти(А, Б));\n```", "`А = СтрНайти(Б, В)`", " СтрНайти(А, Б);", "\nПоиск с начала строки:\n\n```bsl\nА = СтрНайти(Б, В);\n```",
+                     '\n```bsl\nА = "https://example.test"; Б = СтрНайти(А, "://");\n```'):
+            with self.subTest(example=good):
+                self.assertEqual(got(good), [])
         self.assertEqual((got(see), got(see, "СтрШаблон"), got("", "СтрШаблон")), (["СтрНайти: пример"], [], ["СтрШаблон: пример"]))
-        for bad in ("", "\n", "\n```bsl\n\n```", "\n```bsl\n// 7\n```", "\n```bsl\n// А = СтрНайти(Б, В);\n```", "\n```bsl\nА = СтрДлина(Б);\n```", " нет"):
-            self.assertEqual(got(bad), ["СтрНайти: пример"], bad)
+        for bad in ("", "\n", "\n```bsl\n\n```", "\n```bsl\n// 7\n```", "\n```bsl\n// А = СтрНайти(Б, В);\n```", "\n```bsl\nА = СтрДлина(Б);\n```", " нет", "`СтрНайти`", '\n```bsl\nСообщить("СтрНайти(А, Б)");\n```'):
+            with self.subTest(example=bad):
+                self.assertEqual(got(bad), ["СтрНайти: пример"])
+        for bad in ("\n```bsl\n// TODO\n```", "\n```bsl\n// TODO: сверить пример в синтакс-помощнике.\n```"):
+            with self.subTest(example=bad):
+                self.assertEqual(got(bad, "СтрШаблон"), ["СтрШаблон: пример"])
 
     def test_number_of_articles(self) -> None:
         for text, want in ((self.article("А") + self.article("Б") + SECTION, "pass"), (self.article("А") + SECTION, "fail")):

@@ -6,11 +6,13 @@ import itertools
 import json
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+import scan
 import test_whole as w
-from m1c import checks, index_checks
+from m1c import checks, index_checks, report
 from m1c.causes import CAUSES
 from m1c.lab import Answer, Lab
 
@@ -53,8 +55,7 @@ def added(text: str, new: dict) -> str:
     return framed({**new, **json.loads(text.split("```json\n")[1].rstrip("`"))})
 
 
-def bad(change: Callable[[str, dict, Reply], Reply]) -> dict[str, str]:
-    """Какие проверки не прошли, когда верный ответ изменён, и что они сообщили."""
+def edge_lab(change: Callable[[str, dict, Reply], Reply]) -> Lab:
     lab = Lab(None, [])
     lab.schema = SCHEMA
 
@@ -64,7 +65,12 @@ def bad(change: Callable[[str, dict, Reply], Reply]) -> dict[str, str]:
     lab.call = call  # type: ignore[method-assign]
     for name in SCHEMA:
         checks.edges(lab, name)
-    return {c["id"]: c["actual"] for c in lab.checks if c["status"] == "fail"}
+    return lab
+
+
+def bad(change: Callable[[str, dict, Reply], Reply]) -> dict[str, str]:
+    """Какие проверки не прошли, когда верный ответ изменён, и что они сообщили."""
+    return {c["id"]: c["actual"] for c in edge_lab(change).checks if c["status"] == "fail"}
 
 
 def when(param: str, value: Any, change: Callable[[dict, Reply], Reply]) -> Callable[[str, dict, Reply], Reply]:
@@ -93,6 +99,7 @@ class Edges(unittest.TestCase):
                for line in ("Пустое имя не учтено", "Фильтр пуст: показано всё", "> Фильтр пуст, показано всё", "**Примечание:** показано всё", "ℹ️ Показаны все записи",
                             "> **Примечание:** отбор пустой, показано всё", "⚠️ **Внимание:** отбор пустой", "> ℹ️ Отбор пустой", "_Отбор пустой_", "*Отбор пустой, показано всё*")},
             "подсказка вместо данных": when("query", "", lambda args, r: ("ok", "## Нет запроса\n\nУкажите текст в query:\n\n| Пример |\n|---|\n| ВЫБРАТЬ 1 |")),
+            "черта в подсказке": when("query", "", lambda args, r: ("ok", "Укажите в query текст, например ВЫБРАТЬ 'А | Б'.")),
         }.items():
             with self.subTest(what):
                 self.assertEqual(bad(change), {})
@@ -123,6 +130,23 @@ class Edges(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual({*bad(change)}, want)
         self.assertEqual(bad(when("include_references", False, more("\nzz_default"))), {"execute_query.include_references.default": "другие строки: zz_default"})    # названо само отличие, а не весь ответ
+
+    def test_empty_query_data_stops_release(self) -> None:
+        cid = "execute_query.query.edge.empty"
+        before = report.build(edge_lab(lambda name, args, reply: reply), {}, Path("."), "1.0.0", "", 0)
+        _, rows = right("execute_query", {"query": "ВЫБРАТЬ 1", "limit": 1})
+        data = when("query", "", lambda args, reply: ("ok", f"Указан параметр query.\n\n{rows}"))
+        after = report.build(edge_lab(data), {}, Path("."), "1.1.0-local", "", 0)
+        again = report.build(edge_lab(data), {}, Path("."), "1.1.0-local", "", 0)
+        diff = report.compare(after, before)
+        self.assertEqual(diff["regressed"], [cid])
+        self.assertEqual(diff["appeared"], [])
+        report.confirm(after, again, before)
+        self.assertEqual(scan.stops(after, before, report.compare(after, before), []), ([], {cid: "работало и перестало"}))
+        recovered = report.build(edge_lab(when("query", "", lambda args, reply: ("ok", "Укажите текст в query."))), {}, Path("."), "1.2.0-local", "", 0)
+        diff = report.compare(recovered, after)
+        self.assertEqual(diff["fixed"], [cid])
+        self.assertEqual(scan.stops(recovered, after, diff, []), ([], {}))
 
     def test_default_limit_is_reached(self) -> None:
         """Находок больше, чем показывают без limit: иначе другое значение по умолчанию осталось бы незамеченным."""
@@ -189,11 +213,13 @@ class Descriptions(unittest.TestCase):
 
     def test_tool_named_like_a_parameter(self) -> None:
         """object_type - параметр search_code, но инструмента с таким именем нет."""
-        for text in ("Дальше нужен инструмент `object_type`.", "Сначала вызови object_type.", "Вызовите `object_type`.", "Use the tool object_type.", "Вызывайте object_type.", "Нужно вызвать `object_type`.", "Есть инструмент **object_type**.", "Проверьте инструментом object_type."):
+        for text in ("Дальше нужен инструмент `object_type`.", "Сначала вызови object_type.", "Вызовите `object_type`.", "Use the tool object_type.", "Вызывайте object_type.", "Нужно вызвать `object_type`.", "Есть инструмент **object_type**.", "Проверьте инструментом object_type.",
+                     "Для вызова инструмента `object_type` выберите вид.", "После вызова инструмента `object_type` прочтите ответ."):
             with self.subTest(text):
                 self.assertEqual(self.ghosts("", text), {"instructions.tools": "object_type"})
         for text in ("При вызове object_type обязателен.", "У этого инструмента object_type обязателен.", "В этом инструменте object_type обязателен.", "Параметры инструмента object_type и name обязательны.",
-                     "Передайте инструменту object_type.", "Этот инструмент object_type не проверяет.", "In this tool object_type is required.", "Вызовите object_type=Catalog.", "Каждый инструмент object_type понимает на двух языках.", "Инструмент search_code принимает object_type.", "Параметр object_type - вид объекта."):
+                     "Передайте инструменту object_type.", "Этот инструмент object_type не проверяет.", "In this tool object_type is required.", "Вызовите object_type=Catalog.", "Каждый инструмент object_type понимает на двух языках.", "Инструмент search_code принимает object_type.", "Параметр object_type - вид объекта.",
+                     "Для вызова инструмента передайте параметр `object_type`.", "Для вызова инструмента `object_type` = Catalog.", "После вызова инструмента `search_code` прочтите `object_type`."):
             with self.subTest(text):
                 self.assertEqual(self.ghosts("", text), {})
 

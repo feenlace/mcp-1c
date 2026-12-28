@@ -177,6 +177,8 @@ def edges(lab: Lab, tool: str) -> None:
             if value == "" or low is None:
                 diff = [] if a.refuses(name) else unlike(lab, a, b, name)
                 ok = not diff or a.ok and needed and a.names(name) and a.data is None    # последнее - подсказка вместо данных
+                if a.ok and (tool, name, value) == ("execute_query", "query", ""):
+                    ok = ok and not any(len(table) > 1 for table in truth.tables(truth.known(tool, a.text)))
             elif value < low:
                 ok, want = a.refuses(name), f"отказ, где назван {name}: по схеме он не меньше {low}"
             else:
@@ -672,19 +674,30 @@ def example(article: str, name: str) -> bool:
     У части функций вместо примера комментарий со ссылкой на синтакс-помощник: он годится, но не у статей из ARTICLES."""
     block = re.split(r"^\*\*Пример:?\*\*:?", article, maxsplit=1, flags=re.M)[-1]
     code = re.search(r"```\w*\n(.*?)\n?```", block, re.S)
-    lines = (code[1] if code else block.split("\n\n")[0]).split("\n")
-    return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", x.split("//")[0]) for x in lines) or name not in set().union(*ARTICLES.values()) and any(re.match(r"\s*//\s*\w", x) for x in lines)
+    sample = code[1] if code else block.split("\n\n")[0]
+    calls = re.sub(r'"(?:[^"]|"")*"|//[^\n]*', " ", sample)
+    if re.search(rf"(?<!\w){re.escape(name)}\s*\(", calls, re.I):
+        return True
+    return name not in set().union(*ARTICLES.values()) and bool(re.search(r"^[ \t]*//(?![^\n]*\bTODO\b)[^\n]*\bсинтакс[- ]помощник", sample, re.I | re.M))
 
 
 def articles(a: Answer) -> list[str]:
-    """Каких частей нет в показанных статьях. Сам текст не сверяется."""
-    out, found = [], re.split(r"^## (?=.* / )", truth.known(a.tool, a.text), flags=re.M)[1:]
-    for x in found:
-        name = x.split(" / ")[0]
+    """Какие статьи и части статей не совпадают с ожидаемыми."""
+    found = re.split(r"^## (?=.* / )", truth.known(a.tool, a.text), flags=re.M)[1:]
+    if not found:
+        return ["нет ни одной статьи"]
+    out = []
+    names = [x.split(" / ", 1)[0] for x in found]
+    query = a.args.get("query")
+    if query == "СтрНайти" and names != [query]:
+        out.append("По точному имени «СтрНайти» нужна одна одноимённая статья. Найдены " + ", ".join(names))
+    if query == "Сокр" and (ARTICLES[query] - set(names) or len(names) != len(set(names))):
+        out.append("По запросу «Сокр» нужны СокрЛП, СокрЛ и СокрП без повторов. Найдены " + ", ".join(names))
+    for name, x in zip(names, found):
         body = {n: re.search(rf"^\*\*(?:{n}):?\*\*:?[ \n]*(?:```\w*\n\s*|`)?([^\s`*].*)", x, re.M) for n in ("Описание", "Синтаксис", "Параметры", "Возвращает|Возвращаемое значение", "Пример")}
         out += [f"{name}: {n.split('|')[0].lower()}" for n, got in body.items() if not got or n == "Пример" and not example(x, name.split(".")[-1])]
         out += [f"{name}: в синтаксисе нет имени"] if body["Синтаксис"] and name.split(".")[-1] not in body["Синтаксис"][1] else []
-    return out if found else ["нет ни одной статьи"]
+    return out
 
 
 def help_pages(lab: Lab) -> None:
@@ -702,7 +715,7 @@ def help_pages(lab: Lab) -> None:
         a = lab.call("dump", "bsl_syntax_help", {"query": part})
         bad += articles(a) if a.ok else [f"{part}: {a.short(80)}"]
     lab.add("bsl_syntax_help.articles", "У статьи есть описание, синтаксис, параметры, возвращаемое значение и пример", not bad, tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a,
-            expected="ни одна часть не пуста, в синтаксисе стоит имя из заголовка", actual="; ".join(bad[:6]), table="Справка в программе")
+            expected="нужные статьи без повторов, все части заполнены, в синтаксисе стоит имя из заголовка", actual="; ".join(bad[:6]), table="Справка в программе")
     a = lab.call("dump", "bsl_syntax_help", {"query": BOGUS})
     lab.add("bsl_syntax_help.missing", "Нет статьи: сказано, что подборка неполная", "неполная" in a.text or "не найден" in a.text.lower(), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected="пояснение", table="Справка в программе")
 
@@ -747,7 +760,9 @@ def described(lab: Lab) -> None:
     for tool, text in [(None, lab.stands["dump"].info.get("instructions") or ""), *((t, "\n".join(texts(s))) for t, s in lab.schema.items())]:
         # имя после слов «инструмент» и «вызови», имя с глаголом впереди и имя инструмента, который у программы был
         told = set(re.findall(rf"(?:[Ии]нструмент\w*|[Вв]ыз[оы]в\w*|[Tt]ool|[Cc]all)\s+{name}", text))
-        sure = set(re.findall(rf"(?:(?<![Ээ]тот )(?<!этим )(?<![Кк]аждый )\b[Ии]нструмент(?:ом|ы)?|\b[Вв]ы(?:зови|зывай)(?:те)?|\b[Вв]ызвать|(?<!this )\b[Tt]ool|\b[Cc]all)\s+{name}(?![\w=])", text))    # назван инструмент, даже если так же зовут чей-то параметр
+        # Назван инструмент, даже если так же зовут чей-то параметр.
+        sure = set(re.findall(rf"(?:(?<![Ээ]тот )(?<!этим )(?<![Кк]аждый )\b[Ии]нструмент(?:ом|ы)?|\b[Вв]ы(?:зови|зывай)(?:те)?|\b[Вв]ызвать|\b[Вв]ызова инструмента|(?<!this )\b[Tt]ool|\b[Cc]all)"
+                             rf"\s+{name}(?!\w|[`»\"*]*[ \t]*=)", text))
         told |= {x for x in re.findall(r"(?<![\w./?&])[a-z]+(?:_[a-z0-9]+)+", text) if x in BASE or re.match(r"(?:get|find|execute|validate|analyze|reload)_", x)}
         ghosts = sorted((told - params | sure) - {*lab.schema})
         lab.add(f"{tool}.description.tools" if tool else "instructions.tools", "Описание называет только существующие инструменты", not ghosts, tool=tool, area="tool", cause="ghost-tool", expected="имена из tools/list", actual=", ".join(ghosts))
