@@ -89,6 +89,9 @@ class Edges(unittest.TestCase):
             "весь ответ - JSON в одну строку": lambda name, args, r: (r[0], json.dumps({**json.loads(r[1].split("```json\n")[1].rstrip("`")), "selection": args})) if "```json" in r[1] else r,
             "отказ вместо замены": lambda name, args, r: ("refusal", "limit должен быть больше нуля") if name == "execute_query" and args.get("limit", 1) < 1 else r,
             "отказ без имени тот же, что без параметра": lambda name, args, r: ("refusal", "данных не хватает") if name == "execute_query" and not args.get("query") else r,
+            **{f"пустой отбор: {line}": lambda name, args, r, line=line: (r[0], r[1].replace("# Сводка", f"# Сводка\n\n{line}")) if name == "metadata_summary" and args.get("name") == "" else r
+               for line in ("Пустое имя не учтено", "Фильтр пуст: показано всё", "> Фильтр пуст, показано всё", "**Примечание:** показано всё", "ℹ️ Показаны все записи",
+                            "> **Примечание:** отбор пустой, показано всё", "⚠️ **Внимание:** отбор пустой", "> ℹ️ Отбор пустой", "_Отбор пустой_", "*Отбор пустой, показано всё*")},
             "подсказка вместо данных": when("query", "", lambda args, r: ("ok", "## Нет запроса\n\nУкажите текст в query:\n\n| Пример |\n|---|\n| ВЫБРАТЬ 1 |")),
         }.items():
             with self.subTest(what):
@@ -109,6 +112,12 @@ class Edges(unittest.TestCase):
                 ("запрет схемы не действует", when("predefined_offset", -1, first), {"metadata_summary.predefined_offset.edge.negative"}),
                 ("допустимый ноль отклонён", when("predefined_offset", 0, lambda args, r: ("refusal", "predefined_offset неверен")), {"metadata_summary.predefined_offset.edge.zero", "metadata_summary.predefined_offset.default"}),
                 ("действует не то значение", when("limit", 100, rows(50)), {"execute_query.limit.default"}),
+                *((f"пустой отбор добавил {line}", when("name", "", lambda args, r, line=line: (r[0], r[1].replace("# Сводка", f"# Сводка\n\n{line}"))), {"metadata_summary.name.edge.empty"})
+                  for line in ("- Лишняя запись", "> - Лишняя запись", "• Лишняя запись", "+ Лишняя запись", "| Лишняя | строка |", "> | Лишняя | строка |", "## Лишний раздел", "**Склад** (Склад) - Строка", "лишнее")),
+                ("пустой отбор потерял запись", when("name", "", lambda args, r: (r[0], r[1].replace('"Б",', "").replace("# Сводка", "# Сводка\n\nПустое имя не учтено"))), {"metadata_summary.name.edge.empty"}),
+                ("другое число во фразе", when("limit", 0, lambda args, r: (r[0], r[1].replace("показано строк: 100", "показано строк: 7"))), {"execute_query.limit.edge.zero"}),
+                ("отказ о другом параметре", when("query", "", lambda args, r: ("refusal", "execute_query: не задан query_text")), {"execute_query.query.edge.empty"}),
+                ("подсказка о другом инструменте", when("query", "", lambda args, r: ("ok", "Укажите текст для execute_query.")), {"execute_query.query.edge.empty"}),
                 ("лишнее в тексте", when("include_references", False, more("\nzz_default")), {"execute_query.include_references.default"}),
                 ("лишнее поле", when("predefined_limit", 50, lambda args, r: (r[0], added(r[1], {"zz_note": "zz_default"}))), {"metadata_summary.predefined_limit.default"})):
             with self.subTest(what):
@@ -178,6 +187,17 @@ class Descriptions(unittest.TestCase):
                 self.assertEqual(self.ghosts("", text), {"instructions.tools": name})
 
 
+    def test_tool_named_like_a_parameter(self) -> None:
+        """object_type - параметр search_code, но инструмента с таким именем нет."""
+        for text in ("Дальше нужен инструмент `object_type`.", "Сначала вызови object_type.", "Вызовите `object_type`.", "Use the tool object_type.", "Вызывайте object_type.", "Нужно вызвать `object_type`.", "Есть инструмент **object_type**.", "Проверьте инструментом object_type."):
+            with self.subTest(text):
+                self.assertEqual(self.ghosts("", text), {"instructions.tools": "object_type"})
+        for text in ("При вызове object_type обязателен.", "У этого инструмента object_type обязателен.", "В этом инструменте object_type обязателен.", "Параметры инструмента object_type и name обязательны.",
+                     "Передайте инструменту object_type.", "Этот инструмент object_type не проверяет.", "In this tool object_type is required.", "Вызовите object_type=Catalog.", "Каждый инструмент object_type понимает на двух языках.", "Инструмент search_code принимает object_type.", "Параметр object_type - вид объекта."):
+            with self.subTest(text):
+                self.assertEqual(self.ghosts("", text), {})
+
+
 class Internals(unittest.TestCase):
     def bad(self, text: str, kind: str = "refusal") -> set[str]:
         lab = Lab(None, [])
@@ -189,13 +209,13 @@ class Internals(unittest.TestCase):
 
     def test_program_is_not_shown(self) -> None:
         for text in ("panic: runtime error: index out of range [3] with length 3", "goroutine 17 [running]:\nmain.main()", "сбой в tools/search.go:214", "C:\\src\\dump\\index.go: не открыт", "cannot unmarshal number into Go struct field searchCodeInput.query of type string",
-                     "json: cannot unmarshal array into Go value of type map[string][]string", "неверно поле queryLimitInput.query", "*json.SyntaxError"):
+                     "json: cannot unmarshal array into Go value of type map[string][]string", "неверно поле queryLimitInput.query", "неверно поле BSLHelpInput.query", "нет данных в dump.MetadataExchangeContent", "*json.SyntaxError"):
             for kind in ("refusal", "protocol"):
                 with self.subTest(text, kind=kind):
                     self.assertEqual(self.bad(f"## Нет\n\n❌ {text}\n", kind), {"search_code.internals"})
 
     def test_usual_text(self) -> None:
-        for text in ("не задан query", "-32602: в аргументе limit должно быть целое число", "Модуль main.goal не найден", "Инструмент tools.size не найден", "{Обработка.Модуль(12)}: HTTPServiceRequest не определён", "invalid character '<' looking for beginning of value",
+        for text in ("не задан query", "-32602: в аргументе limit должно быть целое число", "Модуль main.goal не найден", "Инструмент tools.size не найден", "{Обработка.Модуль(12)}: HTTPServiceRequest не определён", "Свойство HTTPRequest.Headers не найдено", "Свойство HTTPRequest.host не найдено", "Файл dump.xml не найден", "Файл dump.XML не найден", "Нет папки D:\\dump.Prod", "BSLHelpInput не найден", "invalid character '<' looking for beginning of value",
                      "см. https://pkg.go.dev/regexp/syntax"):
             with self.subTest(text):
                 self.assertEqual(self.bad(text), set())

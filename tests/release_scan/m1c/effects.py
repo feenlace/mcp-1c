@@ -204,7 +204,7 @@ EFFECTS: list[P] = [
     P("help_add", "language", "proj", HELP, "en", lambda a, b: a.refuses("ru"), "отказ: только ru"),
     P("help_add", "mode", "proj", HELP, "check", lambda a, b: a.refuses("patch"), "отказ со списком режимов"),
     P("help_add", "content", "proj", {k: v for k, v in HELP2.items() if k != "content"}, "", None, "проверяется в checks.local_files"),
-    P("help_add", "html", "proj", {k: v for k, v in HELP2.items() if k != "content"}, "<script>1</script>", lambda a, b: a.refuses("tag", "тег"), "отказ: недопустимый тег"),
+    P("help_add", "html", "proj", {k: v for k, v in HELP2.items() if k != "content"}, "<script>1</script>", lambda a, b: a.refuses("tag", "tags", "тег"), "отказ: недопустимый тег"),
     P("help_add", "artifact_path", "proj", {**HELP2, "mode": "patch_and_check"}, "", None, "проверяется в checks.local_files"),
     P("help_add", "overwrite", "help", {**HELP, "content": "Новый текст"}, True, None, "замена с резервной копией"),
 ]

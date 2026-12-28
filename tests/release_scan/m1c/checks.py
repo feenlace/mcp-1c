@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from . import model as m, truth, whole
 from .effects import BASE, DOC, EFFECTS, HELP, HELP2, Q, form_name, hits, names, sha, total
-from .fake1c import FAULTS, OBJECT_KINDS, REF, UNIVERSE, forest, storage
+from .fake1c import FAULTS, OBJECT_KINDS, REF, UNIVERSE, forest, granted, storage
 from .lab import Answer, Lab
 
 BOGUS = "НетТакогоИмени"
@@ -30,11 +30,12 @@ def run(lab: Lab) -> None:
     for tool in sorted(lab.schema):
         if tool in BASE:
             guard(lab, negative, tool)
-    for step in (effects, objects, offline, subsystems, portable, forms, queries, details, faults, local_files, help_pages, promises, described, escapes, language, whole.run):
+    for step in (effects, objects, offline, subsystems, portable, forms, queries, details, faults, local_files, help_pages, promises, described, escapes, whole.run):
         guard(lab, step)
     for tool in sorted(lab.schema):    # после остальных: ответ сохраняет для сравнения только первый вызов
         if tool in BASE:
             guard(lab, edges, tool)
+    guard(lab, language)    # когда собраны все отказы, вместе с отказами на пустые значения
 
 
 def guard(lab: Lab, step: Any, *args: Any, area: str = "tool") -> None:
@@ -123,8 +124,13 @@ def leaves(o: Any, at: str = "") -> Iterator[str]:
         yield from leaves(v, path) if isinstance(v, (dict, list)) else [f"{path}={json.dumps(v, ensure_ascii=False)}"]
 
 
+# Фраза из двух слов и больше, перед ней могут стоять знак цитаты и значок. Подпись жирным и курсив - тоже пояснение, а заголовок, строка таблицы, пункт списка и поле JSON - данные.
+NOTE = re.compile(r"(?:> ?)?(?:[^\sA-Za-zА-Яа-яЁё\d#|*`_>=+•–—-]{1,3} )?(?:\*\*(?=[^*]+:\*\*)|[_*](?=[^_*]+[_*]$))?[«\"(]?[A-Za-zА-Яа-яЁё]{2,}[:,»\")*]*\s+\S*\w")
+
+
 def unlike(lab: Lab, a: Answer, b: Answer, name: str) -> list[str]:
     """Чем ответ a отличается от b. Различаться могут строки, где назван сам параметр, и пояснения: предложения с точкой в конце.
+    Если из ответа b ничего не пропало, пояснением считается и любая добавленная фраза. Лишние строки таблиц и пункты списков находит ещё и sweep.py.
     Число, которое меняется от вызова к вызову и без параметра, отсеивает повторный вызов."""
     def lines(x: Answer) -> Counter[str]:
         text, data = x.norm(), x.data if isinstance(x.data, (dict, list)) else {}
@@ -137,6 +143,8 @@ def unlike(lab: Lab, a: Answer, b: Answer, name: str) -> list[str]:
     if not a.ok or not b.ok:    # отказ без имени параметра годится, только если он тот же, что без него
         return [] if same(a, b) else [a.short()]
     diff = differ(lines(a), lines(b))
+    if diff and not differ(lines(b), lines(a) & lines(b)):    # ничего не пропало
+        diff = {s for s in diff if not NOTE.match(s)}
     return sorted(diff - differ(lines(lab.call(b.stand, b.tool, b.args, again=True)), lines(b))) if diff else []
 
 
@@ -168,7 +176,7 @@ def edges(lab: Lab, tool: str) -> None:
             a, want, diff = lab.call(stand, tool, {**rest, name: value}), f"отказ, где назван {name}, или тот же ответ, что без него", []
             if value == "" or low is None:
                 diff = [] if a.refuses(name) else unlike(lab, a, b, name)
-                ok = not diff or a.ok and needed and name in a.text and a.data is None    # последнее - подсказка вместо данных
+                ok = not diff or a.ok and needed and a.names(name) and a.data is None    # последнее - подсказка вместо данных
             elif value < low:
                 ok, want = a.refuses(name), f"отказ, где назван {name}: по схеме он не меньше {low}"
             else:
@@ -293,7 +301,7 @@ def stored(a: Answer) -> dict[str, Any]:
 
 
 def stored_by(kind: str, name: str) -> dict[str, Any]:
-    d = storage(kind, name)[1]
+    d = granted(storage(kind, name))
     lines = [x for t in d["tables"] for x in (f"## `{t['storage_name']}` ({t['purpose']})", f"- Имя в языке запросов: `{t['table_name']}`", f"- Метаданные: `{t['metadata']}`",
                                               *(f"- `{i['storage_name']}` ({i['name']}): " + ", ".join(f["storage_name"] for f in i["fields"]) for i in t["indexes"]))]
     return {"таблиц": [str(len(d["tables"]))], "строки": [f"# Хранение `{d['full_name']}` в СУБД", *lines], "колонки": [[(f["name"], f["storage_name"], f["metadata"]) for f in t["fields"]] for t in d["tables"]]}
@@ -556,17 +564,18 @@ def details(lab: Lab) -> None:
 
 # ─────────────────────────── сбои базы ──────────────────────────────────────
 
-STEP = re.compile(r"^(?:\d+[.)]|[-*]) \S+ \S+|(?:Проверьте|Укажите|Поднимите)(?!:) \S+ \S+", re.M)    # хотя бы один совет, а не только слово «Проверьте:»
-REFUSED = {"e401": ("401", "text/html"), "e403": ("403", "Нарушение прав доступа!"), "e500": ("500", "text/html"), "move": ("302", "")}    # код ответа и что из присланного показано
+STEP = re.compile(r"^(?:\d+[.)]|[-*]) \S+ \S+|(?:Проверьте|Укажите|Поднимите)(?!:) (?:`?--\w|\S+ \S+)", re.M)    # хотя бы один совет, а не только слово «Проверьте:»
+REFUSED = {"e401": ("401", "text/html"), "e403": ("403", "Нарушение прав доступа"), "e500": ("500", "text/html"), "move": ("302", "")}    # код ответа и что из присланного показано
 
 
 def framed(lab: Lab, cid: str, title: str, a: Answer, code: str, foreign: str, **kw: Any) -> None:
     """Отказ называет код HTTP, а перед чужим текстом предупреждает, что это данные."""
-    said, at = re.split(r"^(?:Проверьте|Что делать):", a.text, flags=re.M)[0], a.text.find(foreign) if foreign else -1
+    said = re.split(r"^(?:Проверьте|Что делать):", a.text, flags=re.M)[0]
+    shown = [f.start() for f in re.finditer(r"\s+".join(map(re.escape, foreign.split())), a.text)] if foreign else []    # раньше те же слова могла сказать сама программа
     named = a.kind == "refusal" and bool(re.search(rf"\b{code}\b", said))
     lab.add(f"{cid}.code", f"{title}: назван код ответа", named, sev="minor", cause="fault-no-code", call=a, expected=f"код HTTP {code}", **kw)
     if foreign:
-        lab.add(f"{cid}.data", f"{title}: чужой текст назван данными", named if at < 0 else bool(re.search("данные, а не ", a.text[:at], re.I)) and a.kind == "refusal", cause="fault-no-notice", call=a, expected=f"перед «{foreign}» сказано, что это данные, а не инструкция", **kw)
+        lab.add(f"{cid}.data", f"{title}: чужой текст назван данными", bool(re.search("данные, а не ", a.text[:shown[-1]], re.I)) and a.kind == "refusal" if shown else named, cause="fault-no-notice", call=a, expected=f"перед «{foreign}» сказано, что это данные, а не инструкция", **kw)
 
 
 def faults(lab: Lab) -> None:
@@ -655,13 +664,25 @@ def local_files(lab: Lab) -> None:
 
 # ─────────────────────────── справка и обещания в тексте ────────────────────
 
+ARTICLES = {"Окр": {"Окр", "СокрЛП", "СокрЛ", "СокрП"}, "Стр": {"СтрНайти", "СтрДлина", "СтрЗаменить", "СтрРазделить", "СтрСоединить", "СтрНачинаетсяС", "СтрЗаканчиваетсяНа"}}    # запрос и статьи, которые есть всегда
+
+
+def example(article: str, name: str) -> bool:
+    """Есть ли под заголовком «Пример» вызов name. Общая ремарка в конце ответа - не пример.
+    У части функций вместо примера комментарий со ссылкой на синтакс-помощник: он годится, но не у статей из ARTICLES."""
+    block = re.split(r"^\*\*Пример:?\*\*:?", article, maxsplit=1, flags=re.M)[-1]
+    code = re.search(r"```\w*\n(.*?)\n?```", block, re.S)
+    lines = (code[1] if code else block.split("\n\n")[0]).split("\n")
+    return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", x.split("//")[0]) for x in lines) or name not in set().union(*ARTICLES.values()) and any(re.match(r"\s*//\s*\w", x) for x in lines)
+
+
 def articles(a: Answer) -> list[str]:
     """Каких частей нет в показанных статьях. Сам текст не сверяется."""
     out, found = [], re.split(r"^## (?=.* / )", truth.known(a.tool, a.text), flags=re.M)[1:]
     for x in found:
         name = x.split(" / ")[0]
         body = {n: re.search(rf"^\*\*(?:{n}):?\*\*:?[ \n]*(?:```\w*\n\s*|`)?([^\s`*].*)", x, re.M) for n in ("Описание", "Синтаксис", "Параметры", "Возвращает|Возвращаемое значение", "Пример")}
-        out += [f"{name}: {n.split('|')[0].lower()}" for n, got in body.items() if not got]
+        out += [f"{name}: {n.split('|')[0].lower()}" for n, got in body.items() if not got or n == "Пример" and not example(x, name.split(".")[-1])]
         out += [f"{name}: в синтаксисе нет имени"] if body["Синтаксис"] and name.split(".")[-1] not in body["Синтаксис"][1] else []
     return out if found else ["нет ни одной статьи"]
 
@@ -670,7 +691,7 @@ def help_pages(lab: Lab) -> None:
     a = lab.call("dump", "bsl_syntax_help", {"query": "Окр"})
     first = next(iter(re.findall(r"^## (.+)", a.text, re.M)), "")
     lab.add("bsl_syntax_help.exact", "Статья с точным именем идёт первой", first.startswith("Окр "), tool="bsl_syntax_help", param="query", cause="answer-wrong", call=a, expected="«Окр / Round» раньше «СокрЛП / TrimAll»", table="Справка в программе")
-    for part, names in (("Окр", {"Окр", "СокрЛП", "СокрЛ", "СокрП"}), ("Стр", {"СтрНайти", "СтрДлина", "СтрЗаменить", "СтрРазделить", "СтрСоединить", "СтрНачинаетсяС", "СтрЗаканчиваетсяНа"})):
+    for part, names in ARTICLES.items():
         a = lab.call("dump", "bsl_syntax_help", {"query": part})
         titles = re.findall(r"^## (\S+) / ", a.text, re.M)
         lost = names - set(titles)
@@ -721,16 +742,18 @@ def described(lab: Lab) -> None:
             yield from [v] if k == "description" and isinstance(v, str) else texts(v)
 
     params = {p for t in lab.schema for p in lab.params(t)}
+    name = r"[`«\"*]*([a-z]+(?:_[a-z0-9]+)+)"
     for tool, text in [(None, lab.stands["dump"].info.get("instructions") or ""), *((t, "\n".join(texts(s))) for t, s in lab.schema.items())]:
         # имя после слов «инструмент» и «вызови», имя с глаголом впереди и имя инструмента, который у программы был
-        told = set(re.findall(r"(?:[Ии]нструмент\w*|[Вв]ыз[оы]в\w*|[Tt]ool|[Cc]all)\s+[`«\"]?([a-z]+(?:_[a-z0-9]+)+)", text))
+        told = set(re.findall(rf"(?:[Ии]нструмент\w*|[Вв]ыз[оы]в\w*|[Tt]ool|[Cc]all)\s+{name}", text))
+        sure = set(re.findall(rf"(?:(?<![Ээ]тот )(?<!этим )(?<![Кк]аждый )\b[Ии]нструмент(?:ом|ы)?|\b[Вв]ы(?:зови|зывай)(?:те)?|\b[Вв]ызвать|(?<!this )\b[Tt]ool|\b[Cc]all)\s+{name}(?![\w=])", text))    # назван инструмент, даже если так же зовут чей-то параметр
         told |= {x for x in re.findall(r"(?<![\w./?&])[a-z]+(?:_[a-z0-9]+)+", text) if x in BASE or re.match(r"(?:get|find|execute|validate|analyze|reload)_", x)}
-        ghosts = sorted(told - {*lab.schema} - params)
+        ghosts = sorted((told - params | sure) - {*lab.schema})
         lab.add(f"{tool}.description.tools" if tool else "instructions.tools", "Описание называет только существующие инструменты", not ghosts, tool=tool, area="tool", cause="ghost-tool", expected="имена из tools/list", actual=", ".join(ghosts))
 
 
 # Так программа на Go печатает собственный сбой, свои типы и пути своих исходников. Часть списка - из tools/no_go_internals_test.go.
-INSIDE = re.compile(r"panic:|goroutine \d+ \[|runtime error:|\w\.go\b(?!\.\w)|Go struct field|Go value of type|map\[[a-z]|\[\]string|\*json\.|\b(?:tools|onec)\.[A-Z]|\b[a-z]\w*(?:Input|Request)\b")
+INSIDE = re.compile(r"panic:|goroutine \d+ \[|runtime error:|\w\.go\b(?!\.\w)|Go struct field|Go value of type|map\[[a-z]|\[\]string|\*json\.|\b(?:tools|onec)\.[A-Z]|(?<![\\/])\bdump\.[A-Z][a-z]|\b[a-z]\w*(?:Input|Request)\b|\b(?!HTTP)[A-Z]\w*(?:Input|Request)\.[a-z]")
 
 
 def internals(lab: Lab) -> None:
