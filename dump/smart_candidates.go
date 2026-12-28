@@ -45,7 +45,7 @@ type smartRankedSearch struct {
 
 func (idx *Index) searchSmartRequest(q query.Query, size int, order search.SortOrder) (*bleve.SearchResult, error) {
 	req := bleve.NewSearchRequestOptions(q, size, 0, false)
-	if size == 0 {
+	if size == 0 || order == nil {
 		countSmartMatches(req)
 	} else {
 		req.Sort = order
@@ -129,15 +129,16 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 			excludes = append(excludes, declared)
 		}
 	}
-	var eventQuery query.Query
+	var event smartPostingFilter
 	if params.Namespace == "" && params.Category == "" && params.Module == "" {
 		if name, opposite, natural := SearchDocumentOperation(written); natural {
-			exact := smartTerm(smartExactField, smartNamePrefix+strings.ToLower(name))
-			document := smartPostingFilter{query: bleve.NewConjunctionQuery(
+			term := strings.ToLower(name)
+			event.query = bleve.NewConjunctionQuery(
+				smartTerm(smartExactField, smartNamePrefix+term),
 				smartTerm("category", "Документ"), smartTerm("module", "МодульОбъекта"),
-			)}
-			eventQuery = smartQueryWithPostings(filter(exact), document, nil, nil)
-			unique, err := idx.searchSmartRequest(eventQuery, min(remaining, 1), order)
+			)
+			// The uniqueness probe needs an ID and total. Exact postings have no norms.
+			unique, err := idx.searchSmartRequest(filter(event.query), min(remaining, 1), nil)
 			if err != nil {
 				return out, err
 			}
@@ -150,7 +151,7 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 				if declared.query != nil {
 					exclude = append(exclude, declared)
 				}
-				if err := run(smartEvent, exact, document, exclude, nil); err != nil {
+				if err := run(smartEvent, smartTerm("content", term), event, exclude, nil); err != nil {
 					return out, err
 				}
 			}
@@ -173,7 +174,7 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 		excludes = append(excludes, declared)
 	}
 	if group := out.groups[smartEvent]; group != nil && group.Total != 0 {
-		excludes = append(excludes, smartPostingFilter{query: eventQuery})
+		excludes = append(excludes, event)
 	}
 	err = run(smartSupplemental, bleve.NewConjunctionQuery(coverage...), smartPostingFilter{}, excludes, terms)
 	return out, err

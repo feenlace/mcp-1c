@@ -3,12 +3,16 @@ package dump
 import (
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/search"
 )
 
 func TestSmartAdditionalWindowKeepsDirect(t *testing.T) {
@@ -400,6 +404,63 @@ func TestSmartDocumentOperationScope(t *testing.T) {
 	replace(id, undo)
 	if got := check(params, 2, id, 1, 1); got[0].Module != id {
 		t.Fatalf("event outside the direct group did not precede the direct result: %+v", got)
+	}
+}
+
+func TestSmartDocumentOperationScore(t *testing.T) {
+	const document = "Документ.Order.МодульОбъекта"
+	const printing = "ОбщийМодуль.Printing.Модуль"
+	queries := []struct {
+		written, handler string
+		line             int
+	}{
+		{"проведение документа и запись движений", documentPosting, 1},
+		{"отмена проведения документа и запись движений", documentUndoPosting, 5},
+	}
+	for _, casing := range []struct {
+		name  string
+		apply func(string) string
+	}{
+		{"usual", func(s string) string { return s }},
+		{"lowercase", strings.ToLower},
+		{"uppercase", strings.ToUpper},
+	} {
+		t.Run(casing.name, func(t *testing.T) {
+			dir := t.TempDir()
+			body := ""
+			for _, q := range queries {
+				body += fmt.Sprintf("Процедура %s(Отказ)\nВозврат;\nКонецПроцедуры\n\n", casing.apply(q.handler))
+			}
+			mkBSLFile(t, dir, "Documents/Order/Ext/ObjectModule.bsl", body)
+			mkBSLFile(t, dir, "Documents/Caller/Ext/ObjectModule.bsl", documentPosting+"();\n"+documentUndoPosting+"();\n")
+			mkBSLFile(t, dir, "CommonModules/Printing/Ext/Module.bsl", "Процедура Печать()\nПерем Номер;\nНомер = 1;\n// Шапка документа\nКонецПроцедуры\n")
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			for _, q := range queries {
+				reference, err := idx.alias.Search(bleve.NewSearchRequestOptions(smartTerm("content", strings.ToLower(q.handler)), 3, 0, false))
+				if err != nil {
+					t.Fatal(err)
+				}
+				source := slices.IndexFunc(reference.Hits, func(hit *search.DocumentMatch) bool { return hit.ID == document })
+				if source < 0 {
+					t.Fatalf("no single-term score for %q", q.handler)
+				}
+				wantScore := reference.Hits[source].Score
+				for _, limit := range []int{1, 40, 40} {
+					got, stats, selection, err := idx.SearchWithSelection(SearchParams{Query: q.written, Limit: limit})
+					if err != nil || len(got) != min(2, limit) || stats.Total != 2 || stats.Unreadable != 0 ||
+						selection.ProtectedMatches() != 0 || selection.SupplementalMatches() != 0 ||
+						got[0].Module != document || got[0].Line != q.line {
+						t.Fatalf("limit=%d %q: unexpected selection %+v, %+v, %v", limit, q.written, got, stats, err)
+					}
+					if score := got[0].Score; math.IsNaN(score) || math.IsInf(score, 0) || score <= 0 || score != wantScore {
+						t.Errorf("limit=%d %s:%d: E score=%g, single content term=%g", limit, document, q.line, score, wantScore)
+					}
+					if limit == 40 && (got[1].Module != printing || got[1].Line != 4) {
+						t.Errorf("%q: ordinary direct match changed: %+v", q.written, got[1])
+					}
+				}
+			}
+		})
 	}
 }
 
