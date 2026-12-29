@@ -269,6 +269,7 @@ func TestAWarmGenerationReplaysItsPersistedDocIDs(t *testing.T) {
 func TestVersionConstantsAreExactlyTheseAndOnlyThese(t *testing.T) {
 	want := []string{
 		"IndexSchemaVersion", // exported alias of dumpIndexSchemaVersion
+		"IndexZapVersion",    // exported alias of zapSegmentVersion
 		"baselineSchemaVersion",
 		"baselineZapVersion",
 		"dumpIndexSchemaVersion",

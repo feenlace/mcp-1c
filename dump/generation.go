@@ -349,7 +349,10 @@ const (
 	// zapSegmentVersion is the scorch zap segment format version used by every
 	// build path (buildShardOffline / buildIndexBuilder forceSegmentVersion) and
 	// folded into the gensig. See BUMP PROTOCOL above.
-	zapSegmentVersion = 16
+	zapSegmentVersion = 17
+
+	// IndexZapVersion is the physical segment format stamp used by this index.
+	IndexZapVersion = zapSegmentVersion
 )
 
 // baselineSchemaVersion / baselineZapVersion are the schema and zap versions that

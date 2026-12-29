@@ -180,7 +180,7 @@ func NewWithOptions(version string, onecClient *onec.Client, dumpIndex *dump.Ind
 	}))
 	bslHelp := tools.BSLHelpTool()
 	if opts.allowsTool(bslHelp.Name) {
-		mcp.AddTool(s, bslHelp, tools.HandleBSLHelp)
+		tools.RegisterBSLHelp(s)
 		if opts.RegisteredTool != nil {
 			opts.RegisteredTool(bslHelp.Name)
 		}

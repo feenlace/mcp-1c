@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -197,9 +199,56 @@ func TestServeInitializeBeforeEOF(t *testing.T) {
 	}
 }
 
+func TestStdioFrameLimitCountsJSONBytes(t *testing.T) {
+	const prefix = "{\n  \"a\": [\"escaped \\\"[} "
+	const suffix = "\"]\n}"
+	const limit = 64
+	frame := func(bytes int) string {
+		return prefix + strings.Repeat("x", bytes-len(prefix)-len(suffix)) + suffix
+	}
+	exact, over := frame(limit), frame(limit+1)
+	for _, sep := range []struct {
+		name, bytes string
+		split       bool
+	}{
+		{name: "first"},
+		{name: "after LF", bytes: exact + "\n"},
+		{name: "after split CRLF", bytes: exact + "\r\n", split: true},
+	} {
+		t.Run(sep.name, func(t *testing.T) {
+			for _, data := range []struct {
+				name, frame string
+				wantErr     error
+			}{
+				{"exact", exact, nil},
+				{"over", over, errStdioFrameTooLarge},
+			} {
+				t.Run(data.name, func(t *testing.T) {
+					var reader io.Reader = strings.NewReader(sep.bytes + data.frame)
+					if sep.split {
+						reader = iotest.OneByteReader(reader)
+					}
+					capped := &stdioFrameLimit{ReadCloser: io.NopCloser(reader), limit: limit}
+					got, err := io.ReadAll(capped)
+					want := sep.bytes + data.frame[:limit]
+					if string(got) != want || err != data.wantErr {
+						t.Fatalf("read = %q, %v, want %q, %v", got, err, want, data.wantErr)
+					}
+					if data.wantErr != nil {
+						if n, err := capped.Read(make([]byte, 1)); n != 0 || err != data.wantErr {
+							t.Fatalf("read after refusal = %d, %v, want the same size error", n, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestIsStdioClientEOF(t *testing.T) {
 	closing := &jsonrpc.Error{Code: -32004, Message: "server is closing"}
 	ordinary := fmt.Errorf("%w: %v", closing, io.EOF)
+	connectionClosing := &jsonrpc.Error{Code: -32004, Message: "connection is closing"}
 	writer := &os.PathError{Op: "write", Path: "/dev/stdout", Err: os.ErrPermission}
 	for _, tc := range []struct {
 		name string
@@ -207,6 +256,11 @@ func TestIsStdioClientEOF(t *testing.T) {
 		want bool
 	}{
 		{"SDK refused to write after EOF", ordinary, true},
+		{"SDK connection closed after EOF", fmt.Errorf("%w: %w", connectionClosing, io.EOF), true},
+		{"SDK connection canceled", fmt.Errorf("%w: %w", connectionClosing, context.Canceled), false},
+		{"SDK connection truncated frame", fmt.Errorf("%w: %w", connectionClosing, io.ErrUnexpectedEOF), false},
+		{"SDK connection closing joined with EOF", errors.Join(connectionClosing, io.EOF), false},
+		{"SDK connection closes with wrapped EOF", fmt.Errorf("%w: %w", connectionClosing, fmt.Errorf("other reader: %w", io.EOF)), false},
 		{"nil", nil, false},
 		{"bare EOF", io.EOF, false},
 		{"same text only", errors.New("server is closing: EOF"), false},
