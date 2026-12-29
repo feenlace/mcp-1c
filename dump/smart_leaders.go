@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"crypto/sha256"
 	"strings"
 
 	"github.com/blevesearch/bleve/v2"
@@ -14,6 +15,7 @@ type smartLeaders struct {
 	link                          string
 	directRevision, extraRevision uint64
 	direct, extra                 smartContentRead
+	directMethod, extraMethod     methodLines
 }
 
 func (r *smartRankedSearch) leadersFor(words []smartExtraWord) *smartLeaders {
@@ -104,6 +106,7 @@ func (l *smartLeaders) declaration(layout *smartMethodIndex, line int) bool {
 			if found || m.nameLine != line || last == l.attribute.term || layout.uniqueNamedMethod(m.name).nameLine == 0 {
 				return false
 			}
+			l.extraMethod = methodLines{m.start, m.end, line}
 			found = true
 		}
 	}
@@ -158,6 +161,7 @@ func (l *smartLeaders) comment(lines []string, layout *smartMethodIndex, best sm
 				return false
 			}
 		}
+		l.directMethod = methodLines{m.start, m.end, best.line}
 		return true
 	}
 	return false
@@ -170,4 +174,76 @@ func (l *smartLeaders) current(idx *Index) bool {
 		return (read.entry.revision == revision || revision == 0 && read.entry.fromFile) && idx.smartAnchorCurrentLocked(read)
 	}
 	return same(l.direct, l.directRevision) && same(l.extra, l.extraRevision)
+}
+
+// RankedMethod describes the actual votes for a method in a merged result.
+// A missing vector vote has zero bounds. Source is the SHA-256 of the entire
+// module read by vector search, even if the vote was discarded. Only an
+// unread module has a nil Source. A missing lexical vote has a zero line.
+type RankedMethod struct {
+	Module                          string
+	StartLine, EndLine, LexicalLine int
+	Source                          *[sha256.Size]byte
+}
+
+type methodLines struct{ start, end, anchor int }
+
+type declarationExchange struct {
+	hidden                    *Match
+	directID, extraID         string
+	direct, extra             methodLines
+	directSource, extraSource [sha256.Size]byte
+}
+
+// Keep only coordinates and fixed-size digests, never the source or layout.
+// The original verification window still applies to every hidden direct hit.
+func (l *smartLeaders) exchange() *declarationExchange {
+	pair := &declarationExchange{}
+	if !l.direct.entry.fromFile || !l.extra.entry.fromFile ||
+		strings.HasPrefix(l.direct.id, extKeyPrefix) || strings.HasPrefix(l.extra.id, extKeyPrefix) {
+		return pair
+	}
+	pair.direct, pair.extra = l.directMethod, l.extraMethod
+	pair.directID, pair.extraID = l.direct.id, l.extra.id
+	pair.directSource = rankedSourceDigest(l.direct.entry.content)
+	pair.extraSource = rankedSourceDigest(l.extra.entry.content)
+	return pair
+}
+
+// Hash exactly the GetContent bytes with bounded scratch space.
+func rankedSourceDigest(content string) [sha256.Size]byte {
+	h := sha256.New()
+	var buf [4096]byte
+	for len(content) > 0 {
+		n := copy(buf[:], content)
+		h.Write(buf[:n])
+		content = content[n:]
+	}
+	var result [sha256.Size]byte
+	h.Sum(result[:0])
+	return result
+}
+
+// ConfirmsDeclarationPair checks the two votes against this search's actual
+// exchange. The caller supplies votes and source keys from the same query
+// and base. A hidden direct hit never contributes a lexical vote.
+func (s SearchSelection) ConfirmsDeclarationPair(direct, declaration RankedMethod) bool {
+	p := s.exchange
+	if p == nil || p.directID == "" || direct.Source == nil {
+		return false
+	}
+	d := p.direct
+	if p.hidden != nil {
+		d.anchor = 0
+	}
+	if direct.Module != p.directID || direct.LexicalLine != d.anchor ||
+		direct.StartLine != d.start || direct.EndLine != d.end || *direct.Source != p.directSource {
+		return false
+	}
+	if declaration.Module != p.extraID || declaration.LexicalLine != p.extra.anchor ||
+		declaration.Source != nil && *declaration.Source != p.extraSource {
+		return false
+	}
+	return declaration.StartLine == 0 && declaration.EndLine == 0 ||
+		declaration.Source != nil && declaration.StartLine == p.extra.start && declaration.EndLine == p.extra.end
 }

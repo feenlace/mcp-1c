@@ -41,7 +41,7 @@ type SearchSelection struct {
 	supplementalMatches int
 	protectedMatches    int
 	lexicalWindows      *map[string]lexicalWindow
-	hiddenDirect        *Match
+	exchange            *declarationExchange
 }
 
 type lexicalWindow struct {
@@ -68,7 +68,7 @@ func (s *SearchSelection) rememberLexicalWindow(id string, window lexicalWindow)
 // ClippedContextStart returns the first source line of a smart match's clipped
 // context. It returns zero when the usual context window was kept.
 func (s SearchSelection) ClippedContextStart(module string) int {
-	if s.lexicalWindows == nil || s.hiddenDirect != nil && s.hiddenDirect.Module == module {
+	if s.lexicalWindows == nil || s.exchange != nil && s.exchange.hidden != nil && s.exchange.hidden.Module == module {
 		return 0
 	}
 	return (*s.lexicalWindows)[module].start
@@ -77,12 +77,16 @@ func (s SearchSelection) ClippedContextStart(module string) int {
 // LexicalVerificationMatches supplies the complete former window to the
 // prepared-search verification path. The displayed matches stay untouched.
 func (s SearchSelection) LexicalVerificationMatches(matches []Match) []Match {
-	if s.lexicalWindows == nil && s.hiddenDirect == nil {
+	var hidden *Match
+	if s.exchange != nil {
+		hidden = s.exchange.hidden
+	}
+	if s.lexicalWindows == nil && hidden == nil {
 		return matches
 	}
 	restored := slices.Clone(matches)
-	if s.hiddenDirect != nil {
-		restored = append(restored, *s.hiddenDirect)
+	if hidden != nil {
+		restored = append(restored, *hidden)
 	}
 	if s.lexicalWindows != nil {
 		for i, m := range restored {

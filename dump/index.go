@@ -3768,6 +3768,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	var matches []Match
 	protected := true
 	pair := ranked.leaders
+	var exchange *declarationExchange
 	for class, result := range ranked.groups {
 		if result == nil || len(result.Hits) == 0 {
 			continue
@@ -3877,9 +3878,10 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 					// D and S stay primary. Restore D for source verification even
 					// when its new position lies outside the visible window.
 					matches[0], result.match = result.match, matches[0]
+					exchange = pair.exchange()
 					if probe {
 						hidden := result.match
-						selection.hiddenDirect = &hidden
+						exchange.hidden = &hidden
 						continue
 					}
 				} else {
@@ -3906,6 +3908,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		if !current {
 			return nil, SearchStats{}, ErrDumpSourceChanged
 		}
+		selection.exchange = exchange
 	}
 	return matches, SearchStats{
 		Total:         int(ranked.total),
