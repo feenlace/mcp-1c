@@ -3767,8 +3767,13 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	}
 	var matches []Match
 	protected := true
+	pair := ranked.leaders
 	for class, result := range ranked.groups {
 		if result == nil || len(result.Hits) == 0 {
+			continue
+		}
+		probe := smartClass(class) == smartSupplemental && ranked.probe
+		if probe && (pair == nil || pair.direct.id == "") {
 			continue
 		}
 		hits := len(result.Hits)
@@ -3811,6 +3816,18 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 						selector.eventDirect = hit.ID == ranked.eventModule
 					}
 					best = selector.classLine(lines, smart, expanded, compare, smartClass(class), ranked, layout)
+					if pair != nil && i == 0 && best.line > 0 {
+						switch smartClass(class) {
+						case smartDirect:
+							if pair.comment(lines, layout(), best) {
+								pair.direct = read
+							}
+						case smartSupplemental:
+							if pair.direct.id != "" && pair.declaration(layout(), best.line) {
+								pair.extra = read
+							}
+						}
+					}
 				}
 				match := Match{Module: hit.ID, Line: best.line, Score: hit.Score, LinesMatched: best.matches}
 				var window lexicalWindow
@@ -3844,7 +3861,10 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			// Keep the previous direct path for qualified or syntactic requests.
 			slices.SortStableFunc(shown, func(a, b renderedMatch) int { return slices.Compare(b.quality[:], a.quality[:]) })
 		}
-		for _, result := range shown {
+		if probe && pair.extra.id == "" {
+			continue
+		}
+		for i, result := range shown {
 			if result.match.Module == "" {
 				unreadable++
 				continue
@@ -3853,7 +3873,18 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 				selection.rememberLexicalWindow(result.match.Module, result.window)
 			}
 			if smartClass(class) == smartSupplemental {
-				selection.supplementalMatches++
+				if i == 0 && pair != nil && pair.extra.id != "" {
+					// D and S stay primary. Restore D for source verification even
+					// when its new position lies outside the visible window.
+					matches[0], result.match = result.match, matches[0]
+					if probe {
+						hidden := result.match
+						selection.hiddenDirect = &hidden
+						continue
+					}
+				} else {
+					selection.supplementalMatches++
+				}
 			}
 			protected = protected && smartClass(class) < smartEvent && result.match.Line != 0
 			if protected {
@@ -3863,9 +3894,14 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		}
 	}
 
-	if ranked.anchor.id != "" {
+	if ranked.anchor.id != "" || pair != nil && pair.extra.id != "" {
 		idx.mu.RLock()
-		current := idx.smartAnchorCurrentLocked(ranked.anchor)
+		var current bool
+		if pair != nil {
+			current = pair.current(idx)
+		} else {
+			current = idx.smartAnchorCurrentLocked(ranked.anchor)
+		}
 		idx.mu.RUnlock()
 		if !current {
 			return nil, SearchStats{}, ErrDumpSourceChanged

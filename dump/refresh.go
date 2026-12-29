@@ -41,6 +41,7 @@ type SearchSelection struct {
 	supplementalMatches int
 	protectedMatches    int
 	lexicalWindows      *map[string]lexicalWindow
+	hiddenDirect        *Match
 }
 
 type lexicalWindow struct {
@@ -67,7 +68,7 @@ func (s *SearchSelection) rememberLexicalWindow(id string, window lexicalWindow)
 // ClippedContextStart returns the first source line of a smart match's clipped
 // context. It returns zero when the usual context window was kept.
 func (s SearchSelection) ClippedContextStart(module string) int {
-	if s.lexicalWindows == nil {
+	if s.lexicalWindows == nil || s.hiddenDirect != nil && s.hiddenDirect.Module == module {
 		return 0
 	}
 	return (*s.lexicalWindows)[module].start
@@ -76,22 +77,21 @@ func (s SearchSelection) ClippedContextStart(module string) int {
 // LexicalVerificationMatches supplies the complete former window to the
 // prepared-search verification path. The displayed matches stay untouched.
 func (s SearchSelection) LexicalVerificationMatches(matches []Match) []Match {
-	if s.lexicalWindows == nil {
+	if s.lexicalWindows == nil && s.hiddenDirect == nil {
 		return matches
 	}
-	var restored []Match
-	for i, m := range matches {
-		if original, ok := (*s.lexicalWindows)[m.Module]; ok {
-			if restored == nil {
-				restored = slices.Clone(matches)
+	restored := slices.Clone(matches)
+	if s.hiddenDirect != nil {
+		restored = append(restored, *s.hiddenDirect)
+	}
+	if s.lexicalWindows != nil {
+		for i, m := range restored {
+			if original, ok := (*s.lexicalWindows)[m.Module]; ok {
+				restored[i].Context = original.context
 			}
-			restored[i].Context = original.context
 		}
 	}
-	if restored != nil {
-		return restored
-	}
-	return matches
+	return restored
 }
 
 // NoExtensions reports that the searched index holds no extension module, so a

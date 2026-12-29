@@ -39,7 +39,8 @@ type smartRankedSearch struct {
 	total                                 uint64
 	direct                                uint64
 	coverage                              []string
-	alternative, filtered                 bool
+	alternative, filtered, probe          bool
+	leaders                               *smartLeaders
 	phrase                                [][]string
 	declaration                           string
 	eventName, eventOpposite, eventModule string
@@ -177,8 +178,27 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 	if out.alternative {
 		coverage = []query.Query{coverage[0], smartAnyTerm(coverage[1:])}
 	}
+	leaders := out.leadersFor(words)
+	if leaders != nil && remaining == 0 {
+		// Use the ordinary sort on the same request instead of a count-only pass.
+		out.probe = true
+		remaining = 1
+	}
 	err = run(smartSupplemental, bleve.NewConjunctionQuery(coverage...), smartPostingFilter{}, excludes, smartGroup{terms, out.alternative})
-	return out, err
+	if err != nil || leaders == nil || len(out.groups[smartSupplemental].Hits) == 0 {
+		return out, err
+	}
+	veto := leaders.veto(original)
+	blocked, err := idx.searchSmartRequest(filter(veto), 0, nil)
+	if err != nil || blocked.Total != 0 {
+		return out, err
+	}
+	idx.contentMu.RLock()
+	leaders.directRevision = idx.contentByName[out.groups[smartDirect].Hits[0].ID].revision
+	leaders.extraRevision = idx.contentByName[out.groups[smartSupplemental].Hits[0].ID].revision
+	idx.contentMu.RUnlock()
+	out.leaders = leaders
+	return out, nil
 }
 
 func smartLiteralFilter(phrase [][]string) smartPostingFilter {
