@@ -3710,16 +3710,39 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	}
 	op, probeErr := idx.prepareSmartOperation(params, written)
 	var ranked smartRankedSearch
+	var candidates []*methodCandidate
+	checkMethods := params.Namespace == "" && params.Category == "" && params.Module == "" && naturalMethods(written, extraWords)
 	err := func() error {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
+		methods := selection.methods
 		*selection = idx.searchSelectionLocked()
+		selection.methods = methods
 		beforeSmartSearch()
 		if probeErr != nil {
 			return probeErr
 		}
 		var err error
-		ranked, err = idx.smartRanks(params, mq, order, extraWords, written, op)
+		window := params
+		if checkMethods {
+			window.Limit += 4
+		}
+		ranked, err = idx.smartRanks(window, mq, order, extraWords, written, op)
+		if err == nil && checkMethods {
+			candidates, err = idx.methodCandidates(&ranked, mq, order)
+			remaining := params.Limit
+			for i, g := range ranked.groups {
+				if g == nil {
+					continue
+				}
+				if smartClass(i) == smartSupplemental && remaining == 0 && ranked.leaders != nil {
+					ranked.probe = true
+					remaining = 1
+				}
+				g.Hits = g.Hits[:min(remaining, len(g.Hits))]
+				remaining -= len(g.Hits)
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -3759,6 +3782,13 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
 	}
 
+	focus, err := idx.resolveMethods(candidates, &ranked, extraWords, written, params.Limit, selection)
+	if err != nil {
+		return nil, SearchStats{}, err
+	}
+	if focus != nil && len(focus.order) > 0 {
+		ranked.probe = false
+	}
 	type renderedMatch struct {
 		match   Match
 		window  lexicalWindow
@@ -3801,7 +3831,12 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 				read := ranked.anchor
 				if hit.ID != read.id {
 					var ok bool
-					read, ok = idx.readContent(hit.ID)
+					if focus != nil && focus.checks[hit.ID] != nil {
+						read = focus.checks[hit.ID].read
+						ok = read.id != ""
+					} else {
+						read, ok = idx.readContent(hit.ID)
+					}
 					if !ok {
 						continue
 					}
@@ -3822,6 +3857,35 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 						selector.eventDirect = hit.ID == ranked.eventModule
 					}
 					best = selector.classLine(lines, smart, expanded, compare, smartClass(class), ranked, layout)
+					if focus != nil && len(focus.order) > 0 && smartClass(class) >= smartDirect {
+						if c := focus.checks[hit.ID]; c != nil && (c.evidence.Strength > 0 || c.linked) {
+							line := c.evidence.Anchor
+							if c.linked {
+								best.matches = 1
+							}
+							if c.tentative {
+								scratch := make([]bool, len(ranked.coverage))
+								best.matches = 0
+								for _, row := range lines[c.evidence.StartLine-1 : c.evidence.EndLine] {
+									if selector.evidence(row, scratch).end != 0 {
+										best.matches++
+									}
+								}
+							}
+							if line != best.line {
+								best.line = line
+								best.anchorName = true
+								best.first = 0
+								best.length = 0
+								if line == c.evidence.StartLine {
+									best = best.atDeclaration(lines, layout().uniqueNamedMethod(c.evidence.Name), true)
+								}
+								if smartClass(class) == smartDirect {
+									best.matches = selector.directLineCount(lines, smart, expanded, line)
+								}
+							}
+						}
+					}
 					if pair != nil && i == 0 && best.line > 0 {
 						switch smartClass(class) {
 						case smartDirect:
@@ -3906,6 +3970,12 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		}
 	}
 
+	if focus != nil && (len(focus.order) > 0 || selection.methods != nil) {
+		if !focus.current(idx) {
+			return nil, SearchStats{}, ErrDumpSourceChanged
+		}
+		matches = focus.finish(selection, matches, params.Limit)
+	}
 	if ranked.anchor.id != "" || pair != nil && pair.extra.id != "" {
 		idx.mu.RLock()
 		var current bool

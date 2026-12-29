@@ -1,0 +1,241 @@
+package dump
+
+import (
+	"context"
+	"crypto/sha256"
+	"slices"
+	"strings"
+
+	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/search/query"
+)
+
+// LexicalVote is a real ranked hit, including a proposed removal or its
+// reserve. Rank is one-based, after promotion and before any removals.
+type LexicalVote struct {
+	Match                                            Match
+	Method                                           RankedMethod
+	Rank, Strength                                   int
+	Protected, Supplemental, ProposedRemoval, Linked bool
+}
+
+type methodSource struct {
+	revision uint64
+	digest   [sha256.Size]byte
+}
+
+type methodSelection struct {
+	hybrid  bool
+	votes   []LexicalVote
+	sources map[string]methodSource
+}
+
+func (idx *Index) SearchHybridWithSelection(params SearchParams, includeAllowed bool) ([]Match, SearchStats, SearchSelection, []string, error) {
+	sel := SearchSelection{methods: &methodSelection{hybrid: true}}
+	var ids []string
+	var allowed *[]string
+	if includeAllowed {
+		allowed = &ids
+	}
+	matches, stats, err := idx.searchWithSelection(params, "", 0, &sel, allowed)
+	return matches, stats, sel, ids, err
+}
+
+func (s SearchSelection) LexicalVotes(matches []Match) []LexicalVote {
+	if s.methods != nil && len(s.methods.votes) != 0 {
+		return slices.Clone(s.methods.votes)
+	}
+	old, _, removed := s.OriginalDeclarationWindow(matches)
+	votes := make([]LexicalVote, len(old))
+	for i, m := range old {
+		votes[i] = LexicalVote{Match: m, Rank: i + 1, Method: RankedMethod{Module: m.Module, LexicalLine: m.Line}, Protected: i < s.protectedMatches, Supplemental: i >= len(old)-s.supplementalMatches, ProposedRemoval: removed && s.exchange.directID == m.Module}
+		if removed && s.exchange.extraID == m.Module {
+			votes[i].Strength = 3
+		}
+	}
+	return votes
+}
+
+func (w *methodWindow) finish(s *SearchSelection, matches []Match, limit int) []Match {
+	if s.methods == nil {
+		s.methods = &methodSelection{}
+	}
+	// Even a rejected tentative candidate or callee informed the decision.
+	s.methods.sources = make(map[string]methodSource, len(w.checks))
+	for _, c := range w.checks {
+		if read := c.read; read.id != "" {
+			s.methods.sources[read.id] = methodSource{read.entry.revision, rankedSourceDigest(read.entry.content)}
+		}
+	}
+	if len(w.order) == 0 {
+		return matches
+	}
+	byID := make(map[string]Match, len(matches))
+	for _, m := range matches {
+		byID[m.Module] = m
+	}
+	matches = matches[:0]
+	s.supplementalMatches, s.protectedMatches = 0, 0
+	for i, c := range w.order {
+		m, ok := byID[c.hit.ID]
+		if !ok {
+			continue
+		}
+		v := LexicalVote{Match: m, Rank: i + 1, Method: RankedMethod{Module: m.Module, LexicalLine: m.Line}, Protected: c.class < smartEvent && m.Line > 0, Supplemental: c.class == smartSupplemental, Strength: c.evidence.Strength, Linked: c.linked, ProposedRemoval: c.drop}
+		if c.read.id != "" {
+			digest := s.methods.sources[m.Module].digest
+			v.Method.Source = &digest
+			for _, method := range c.read.entry.methods.methods {
+				if method.start <= m.Line && method.end >= m.Line {
+					v.Method.StartLine, v.Method.EndLine = method.start, method.end
+					break
+				}
+			}
+		}
+		s.methods.votes = append(s.methods.votes, v)
+		if !c.visible && !s.methods.hybrid || i >= limit && s.methods.hybrid {
+			continue
+		}
+		if v.Protected && s.protectedMatches == len(matches) {
+			s.protectedMatches++
+		}
+		if v.Supplemental {
+			s.supplementalMatches++
+		} else {
+			s.supplementalMatches = 0
+		}
+		matches = append(matches, m)
+	}
+	return matches
+}
+
+// MethodCheck carries two independently checked physical method intervals.
+type MethodCheck struct {
+	Target, Candidate         RankedMethod
+	TargetName, CandidateName string
+}
+
+// A nil LexicalVote means that the lexical interval is unknown. That is
+// different from a proved absence and cannot justify suppression in fusion.
+type MethodVerdict struct {
+	Allowed     bool
+	LexicalVote *bool
+}
+
+func referenceVeto(name, id string) *evidenceQuery {
+	veto := bleve.NewBooleanQuery()
+	veto.AddMust(smartAnyTerm(referenceTerms(name)))
+	veto.AddMustNot(bleve.NewDocIDQuery([]string{id}))
+	return &evidenceQuery{Query: smartAnyTerm([]query.Query{veto, smartTerm(smartExactField, smartQualifiedTerm)})}
+}
+
+// CheckMethodVotes checks source agreement even without pending removals.
+// The caller checks method bodies. All external references and missing
+// lexical votes are resolved together, without loading another body.
+func (idx *Index) CheckMethodVotes(ctx context.Context, s SearchSelection, generation, written string, sources []RankedMethod, checks []MethodCheck) ([]MethodVerdict, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if err := idx.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.notice != nil && s.notice != idx.attachmentNotice {
+		return nil, ErrDumpSourceChanged
+	}
+	result := make([]MethodVerdict, len(checks))
+	var votes []LexicalVote
+	if s.methods != nil {
+		votes = s.methods.votes
+		idx.contentMu.RLock()
+		for id, source := range s.methods.sources {
+			if idx.contentByName[id].revision != source.revision {
+				idx.contentMu.RUnlock()
+				return nil, ErrDumpSourceChanged
+			}
+		}
+		idx.contentMu.RUnlock()
+		for _, read := range sources {
+			if source, ok := s.methods.sources[read.Module]; ok && read.Source != nil && *read.Source != source.digest {
+				return nil, ErrDumpSourceChanged
+			}
+		}
+	}
+	if len(checks) == 0 || !idx.declarationBase(generation) || MethodConcepts(written) == nil {
+		return result, nil
+	}
+	var clauses []query.Query
+	veto := make([]*evidenceQuery, len(checks))
+	missing := map[string]bool{}
+	for i, c := range checks {
+		d := c.Candidate
+		if idx.pathByName[d.Module] == "" || idx.pathByName[c.Target.Module] == "" || c.CandidateName == "" || c.TargetName == "" || d.Source == nil || c.Target.Source == nil {
+			continue
+		}
+		for _, v := range votes {
+			if v.Match.Module == d.Module && v.Match.Line != 0 {
+				present := v.Match.Line >= d.StartLine && v.Match.Line <= d.EndLine
+				result[i].LexicalVote = &present
+			}
+		}
+		if result[i].LexicalVote == nil {
+			missing[d.Module] = true
+		}
+		veto[i] = referenceVeto(c.CandidateName, d.Module)
+		clauses = append(clauses, veto[i])
+	}
+	if len(clauses) == 0 {
+		return result, nil
+	}
+	absent := map[string]*evidenceQuery{}
+	if len(missing) > 0 {
+		original, _ := originalSmartQuery(addComposedWords(written))
+		probes := []query.Query{original}
+		_, decl := smartPositionQueries(written)
+		if strings.HasPrefix(decl, smartPartsPrefix) {
+			probes = append(probes, smartTerm(smartTermsField, decl))
+		}
+		words := smartExtraWords(written)
+		terms, err := idx.smartCoverage(words, true, idx.smartFilter(SearchParams{}))
+		if err != nil {
+			return nil, err
+		}
+		if len(terms) > 1 {
+			var q []query.Query
+			for _, term := range terms {
+				q = append(q, smartTerm(smartTermsField, term))
+			}
+			// A possible n-1 candidate is not proof of absence. Do not
+			// attempt to confirm the missing term without the source.
+			if len(q) >= 3 {
+				near := bleve.NewDisjunctionQuery(q...)
+				near.SetMin(float64(len(q) - 1))
+				probes = append(probes, near)
+			} else {
+				probes = append(probes, smartQueryWithPostings(bleve.NewConjunctionQuery(q...), smartPostingFilter{}, nil, smartGroup{terms: terms}))
+			}
+		}
+		for id := range missing {
+			test := &evidenceQuery{Query: bleve.NewConjunctionQuery(bleve.NewDocIDQuery([]string{id}), smartAnyTerm(probes))}
+			absent[id] = test
+			clauses = append(clauses, test)
+		}
+	}
+	if _, err := idx.searchSmartRequest(smartAnyTerm(clauses), 0, nil); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for i, probe := range veto {
+		if probe == nil {
+			continue
+		}
+		result[i].Allowed = !probe.matched.Load()
+		if q := absent[checks[i].Candidate.Module]; q != nil && !q.matched.Load() && !probe.matched.Load() {
+			result[i].LexicalVote = new(bool)
+		}
+	}
+	return result, nil
+}

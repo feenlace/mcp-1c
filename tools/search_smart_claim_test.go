@@ -40,7 +40,7 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 
 	desc := SearchCodeTool().Description
 	for _, quoted := range []string{
-		"обычно достаточно, чтобы в модуле встретилось хотя бы одно слово запроса или его BSL-синоним",
+		"Если явного ответа нет, smart может показать модуль, где встретилось хотя бы одно слово запроса или его BSL-синоним",
 		"Регистр не важен",
 		"может находить другие формы русских и английских слов",
 		"целые части составных имён",
@@ -82,8 +82,14 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 	}
 
 	for _, help := range []string{desc, schema.Properties["mode"].Description} {
-		if !strings.Contains(help, "без фильтров может исключить второй модуль") || !strings.Contains(help, "в отдельном комментарии о другом признаке") {
-			t.Error("search_code and mode must explain when smart can exclude a comment-only match")
+		for _, phrase := range []string{
+			"ключевые слова запроса встречаются в одном методе", "может отбросить совпадение по одному слову",
+			"При неоднозначности такие совпадения сохраняются", "разные реализации, связанные вызовы и поясняющие комментарии",
+			"каждый отобранный модуль один раз", "Число строк с совпадениями относится к одному модулю",
+		} {
+			if !strings.Contains(help, phrase) {
+				t.Errorf("search_code or mode is missing %q", phrase)
+			}
 		}
 	}
 

@@ -86,3 +86,166 @@ func confirmedFunction(name string, lines []string) (smartMethodRange, bool) {
 	}
 	return smartRange(method), true
 }
+
+// DirectMethodTarget identifies one call that consumes a value derived from
+// the caller's input. An empty module denotes a local call.
+func DirectMethodTarget(query, targetName string, target []string) (module, method string) {
+	call := methodCallEvidence(query, targetName, target)
+	return call.module, call.method
+}
+
+// ConfirmsMethodCall checks two complete method ranges. The caller must also
+// verify unique ownership, the permitted scope and the source revisions.
+func ConfirmsMethodCall(query, targetName string, target []string, module, method string, neighbor []string) bool {
+	call := methodCallEvidence(query, targetName, target)
+	if call.method == "" || !strings.EqualFold(call.method, method) || !strings.EqualFold(call.module, module) {
+		return false
+	}
+	return call.accepts(neighbor)
+}
+
+func (call methodCall) accepts(neighbor []string) bool {
+	method := call.method
+	if _, ok := confirmedFunction(method, neighbor); !ok {
+		return false
+	}
+	params := simpleParameters(stripBOM(neighbor[0]), method)
+	if len(params) != call.arity {
+		return false
+	}
+	var inString bool
+	var scratch []methodToken
+	for _, line := range neighbor[1 : len(neighbor)-1] {
+		tokens, _, ok := methodTokens(line, &inString, scratch)
+		if !ok {
+			return false
+		}
+		scratch = tokens[:0]
+		for i, t := range tokens {
+			if !t.identifier || !strings.EqualFold(t.word, params[0]) || i > 0 && tokens[i-1].word == "." {
+				continue
+			}
+			head := smartTermWord(tokens[0].word)
+			return i > 0 && (head == "возврат" || head == "return" || head == "если" || head == "if")
+		}
+	}
+	return false
+}
+
+type methodCall struct {
+	module, method string
+	arity          int
+}
+
+func methodCallEvidence(query, targetName string, target []string) methodCall {
+	if _, ok := confirmedFunction(targetName, target); !ok {
+		return methodCall{}
+	}
+	inputs := simpleParameters(stripBOM(target[0]), targetName)
+	if len(inputs) == 0 {
+		return methodCall{}
+	}
+	words := methodConcepts(smartExtraWords(query))
+	if strings.EqualFold(query, targetName) {
+		words = smartExtraWords(strings.Join(SplitBSLIdentifier(targetName), " "))
+	}
+	if len(words) < 2 || words.token(targetName) == 0 {
+		return methodCall{}
+	}
+	var found methodCall
+	var inString bool
+	var scratch []methodToken
+	locals := map[string]bool{}
+	derived := map[string]string{}
+	depth := 0
+	for _, line := range target[1 : len(target)-1] {
+		ts, _, ok := methodTokens(line, &inString, scratch)
+		if !ok {
+			return methodCall{}
+		}
+		scratch = ts[:0]
+		if len(ts) == 0 {
+			continue
+		}
+		for i, t := range ts {
+			if t.identifier {
+				ts[i].word = smartTermWord(line[t.start:t.end])
+			}
+			if t.word == ";" && i < len(ts)-1 {
+				return methodCall{}
+			}
+		}
+		switch ts[0].word {
+		case "#", "&", "для", "for", "пока", "while", "попытка", "try":
+			return methodCall{}
+		case "перем", "var":
+			for _, token := range ts[1:] {
+				if token.identifier {
+					locals[token.word] = false
+				}
+			}
+			continue
+		case "если", "if":
+			depth++
+		case "конецесли", "endif":
+			depth--
+			if depth < 0 {
+				return methodCall{}
+			}
+		}
+		if len(ts) > 2 && ts[0].identifier && ts[1].word == "=" {
+			local := ts[0].word
+			_, previous := locals[local]
+			locals[local] = false
+			delete(derived, local)
+			if previous || depth != 0 || slices.Contains(inputs, local) {
+				continue
+			}
+			for j := 2; j+2 < len(ts); j++ {
+				if !slices.Contains(inputs, ts[j].word) || ts[j+1].word != "." || !ts[j+2].identifier {
+					continue
+				}
+				// A composed local must join values from the same input.
+				// An arbitrary addition to an unrelated property proves nothing.
+				if words.token(line[ts[j+2].start:ts[j+2].end]) != 0 || j > 3 && ts[3].word == "+" && derived[ts[2].word] == ts[j].word {
+					locals[local] = true
+				}
+				derived[local] = ts[j].word
+			}
+			continue
+		}
+		if ts[0].word != "если" && ts[0].word != "if" && ts[0].word != "возврат" && ts[0].word != "return" {
+			continue
+		}
+		for i := 1; i+3 < len(ts); i++ {
+			if !ts[i].identifier || ts[i+1].word != "(" || !ts[i+2].identifier || !locals[ts[i+2].word] {
+				continue
+			}
+			call := methodCall{method: line[ts[i].start:ts[i].end], arity: 1}
+			if ts[i+3].word == "," && i+7 < len(ts) && slices.Contains(inputs, ts[i+4].word) && ts[i+5].word == "." && ts[i+6].identifier && ts[i+7].word == ")" {
+				call.arity = 2
+			} else if ts[i+3].word != ")" {
+				continue
+			}
+			if ts[i-1].word == "." {
+				if i < 3 || !ts[i-2].identifier || ts[i-3].word == "." || slices.Contains(inputs, ts[i-2].word) {
+					return methodCall{}
+				}
+				if _, shadow := locals[ts[i-2].word]; shadow {
+					return methodCall{}
+				}
+				call.module = line[ts[i-2].start:ts[i-2].end]
+			} else if ts[i-1].word == "новый" || ts[i-1].word == "new" || len(BSLSearchAliases(call.method)) != 0 {
+				continue
+			}
+			if found.method != "" || strings.EqualFold(targetName, call.method) {
+				return methodCall{}
+			}
+			found = call
+		}
+	}
+	if depth != 0 {
+		return methodCall{}
+	}
+	return found
+}

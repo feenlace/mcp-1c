@@ -310,3 +310,97 @@ func TestSmartRelevancePhraseLiveAndHiddenBodies(t *testing.T) {
 		t.Fatalf("phrase failed to recover: %+v %+v protection=%d err=%v", matches, stats, selection.ProtectedMatches(), err)
 	}
 }
+
+func TestSmartMissingParameter(t *testing.T) {
+	const base = "Функция СравнитьПоКлючу(Эталон, Подпись) Экспорт\nВозврат Подпись.Ключ = Эталон.Ключ;\nКонецФункции\n"
+	const queryText = "сравнить подписи по ключам"
+	const mix = "Функция ПроверитьПоПартии(Примесь, Образец) Экспорт\nВозврат Примесь.Партия = Образец.Партия;\nКонецФункции\n"
+	const suspended = "Функция ПробыПоПартиям(Взвесь)\nВозврат Взвесь.Партия;\nКонецФункции\n"
+	const record = `Функция СверитьПоДоговору(Запись, Образец) Экспорт
+    Договор = Запись.Договор;
+    Если Не ЗначениеЗаполнено(Договор) Тогда
+        Возврат Ложь;
+    КонецЕсли;
+    Совпадает = Договор = Образец.Договор;
+    Возврат Совпадает;
+КонецФункции
+`
+	const recordQuery = "сверить записи по договорам"
+	body := func(expr string) string {
+		return strings.Replace(base, "Возврат Подпись.Ключ = Эталон.Ключ;", expr, 1)
+	}
+	for _, tc := range []struct {
+		name, q, word, parameter, code string
+		want                           bool
+	}{
+		{"record", recordQuery, "записи", "запись", record, true},
+		{"signature", queryText, "подписи", "подпись", base, true},
+		{"mixture", "проверить примеси по партиям", "примеси", "примесь", mix, true},
+		{"verb", "взвеси пробы по партиям", "взвеси", "взвесь", suspended, false},
+		{"verb-late", "пробы взвеси по партиям", "взвеси", "взвесь", suspended, false},
+		{"read", queryText, "подписи", "подпись", body("Возврат Подпись.Ключ;"), false},
+		{"replaced", recordQuery, "записи", "запись", strings.Replace(record, "    Договор =", "    Запись = Образец;\n    Договор =", 1), false},
+		{"field", queryText, "подписи", "подпись", strings.Replace(base, "Эталон.Ключ", "Эталон.Номер", 1), false},
+		{"write", queryText, "подписи", "подпись", body("Подпись.Ключ = Эталон.Ключ;"), false},
+		{"comment", queryText, "подписи", "подпись", body("// Возврат Подпись.Ключ = Эталон.Ключ;"), false},
+		{"literal", queryText, "подписи", "подпись", body("Возврат \"Подпись.Ключ = Эталон.Ключ\";"), false},
+		{"neighbor", queryText, "подписи", "подпись", body("Возврат Ложь;") + strings.Replace(base, "СравнитьПоКлючу", "Другая", 1), false},
+		{"method", queryText, "подписи", "подпись", strings.ReplaceAll(base, "Подпись", "Акт") + "Функция Подпись()\nВозврат 1;\nКонецФункции\n", false},
+		{"duplicate", queryText, "подписи", "подпись", base + base, false},
+		{"compound", queryText, "подписи", "подпись", strings.ReplaceAll(base, "Подпись", "ЭлПодпись"), false},
+		{"mixed", queryText, "подписи", "подпись", strings.ReplaceAll(base, "Подпись", "Пoдпись"), false},
+		{"unattested", queryText, "подписи", "подпись", base, false},
+		{"fragment", "сверить запис по договорам", "запис", "запись", record, false},
+		{"short", "сверить си по договорам", "си", "сь", strings.ReplaceAll(record, "Запись", "Сь"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Target/Ext/Module.bsl", tc.code)
+			witness := tc.word
+			if tc.name == "unattested" {
+				witness = "документы"
+			}
+			mkBSLFile(t, dir, "CommonModules/Other/Ext/Module.bsl", "// Сохранить "+witness+" в архив.\n")
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			words := smartExtraWords(tc.q)
+			terms, err := idx.smartCoverage(words, true, idx.smartFilter(SearchParams{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pair []string
+			for i, w := range words {
+				if w.term != tc.word && i < len(terms) {
+					pair = append(pair, terms[i])
+				}
+			}
+			if len(pair) == 2 {
+				both := bleve.NewConjunctionQuery(smartTerm(smartTermsField, pair[0]), smartTerm(smartTermsField, pair[1]))
+				intersection, err := idx.searchSmartRequest(smartQueryWithPostings(both, smartPostingFilter{}, nil, smartGroup{terms: pair}), 1, search.SortOrder{&search.SortDocID{}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("terms=%v n-1=%v same-region=%d query=%s parameter=%s", terms, pair, intersection.Total, BSLWordStem(tc.word), BSLWordStem(tc.parameter))
+				if tc.want || strings.HasPrefix(tc.name, "verb") {
+					if intersection.Total != 1 || intersection.Hits[0].ID != "ОбщийМодуль.Target.Модуль" || !slices.Contains(terms, "s_"+BSLWordStem(tc.word)) {
+						t.Fatal("precondition missing")
+					}
+				}
+			} else if tc.want || strings.HasPrefix(tc.name, "verb") {
+				t.Fatalf("terms=%v", terms)
+			}
+			for _, limit := range []int{1, 2, 40} {
+				got, st, _, err := idx.SearchWithSelection(SearchParams{Query: tc.q, Limit: limit})
+				if err != nil {
+					t.Fatal(err)
+				}
+				top := len(got) > 0 && got[0].Module == "ОбщийМодуль.Target.Модуль" && got[0].Line == 1
+				if tc.want != top {
+					t.Errorf("k=%d target first=%t total=%d", limit, top, st.Total)
+				}
+				if limit == 40 && !tc.want && slices.ContainsFunc(got, func(m Match) bool { return m.Module == "ОбщийМодуль.Target.Модуль" }) {
+					t.Error("unconfirmed target admitted")
+				}
+			}
+		})
+	}
+}

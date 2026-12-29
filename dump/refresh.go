@@ -42,6 +42,7 @@ type SearchSelection struct {
 	protectedMatches    int
 	lexicalWindows      *map[string]lexicalWindow
 	exchange            *declarationExchange
+	methods             *methodSelection
 }
 
 type lexicalWindow struct {
@@ -81,10 +82,17 @@ func (s SearchSelection) LexicalVerificationMatches(matches []Match) []Match {
 	if s.exchange != nil {
 		hidden = s.exchange.hidden
 	}
-	if s.lexicalWindows == nil && hidden == nil {
+	if s.lexicalWindows == nil && hidden == nil && (s.methods == nil || len(s.methods.votes) == 0) {
 		return matches
 	}
 	restored := slices.Clone(matches)
+	if s.methods != nil {
+		for _, vote := range s.methods.votes {
+			if !slices.ContainsFunc(matches, func(m Match) bool { return m.Module == vote.Match.Module }) {
+				restored = append(restored, vote.Match)
+			}
+		}
+	}
 	if hidden != nil {
 		restored = append(restored, *hidden)
 	}

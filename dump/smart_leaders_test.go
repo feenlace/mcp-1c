@@ -175,6 +175,8 @@ func TestSmartDeclarationConflict(t *testing.T) {
 `
 	const instruction = "// Чтобы сверить по договорам, при совпадении договоров обязательно вызовите Партнеры.СверитьПоКонтрагенту.\n"
 	const rule = "Функция МесяцОтчета(ДатаЗакрытия) Экспорт\n    Возврат Месяц(ДатаЗакрытия);\nКонецФункции\n\n"
+	const check = "Функция Действует(Договор, ДатаПроверки) Экспорт\n    Возврат ДатаПроверки <= Договор.ДействуетДо;\nКонецФункции\n"
+	linked := strings.Replace(s, "Совпадает;", "Совпадает И Сроки.Действует(Договор, Запись.Дата);", 1)
 	const operations = "ОбщийМодуль.Операции.Модуль"
 	const partners = "ОбщийМодуль.Партнеры.Модуль"
 	type hit struct {
@@ -194,13 +196,20 @@ func TestSmartDeclarationConflict(t *testing.T) {
 		{"call", q, d, call(""), "", "", []hit{target, comment}},
 		{"hint", q, d, strings.Replace(s, "Возврат Совпадает;", "// Следующий признак для проверки в модуле Партнеры — контрагент.\n    Возврат Совпадает;", 1), "", "", []hit{target, comment}},
 		{"qualified-call", q, d, call("Партнеры."), "", "", []hit{target, comment}},
-		{"second-comment", q, d, s, "Расчеты", strings.NewReplacer("Контрагент", "Счет", "контрагент", "счет").Replace(d), []hit{target, {"ОбщийМодуль.Расчеты.Модуль", 2}, comment}},
-		{"second-declaration", q, d, s, "Акты", "Функция СверитьПоДоговору(Акт, Заказ) Экспорт\n    Возврат ЗначениеЗаполнено(Акт.Договор) И Акт.Договор = Заказ.Договор;\nКонецФункции\n", []hit{{"ОбщийМодуль.Акты.Модуль", 1}, comment, target}},
-		{"literal", "сверить по договору", d, s, "", "", []hit{comment, target}},
-		{"extra-word", "сверить записи по договорам", d, s, "", "", []hit{comment}},
-		{"trailing", q, trailing, s, "", "", []hit{comment, target}},
-		{"external-instruction", q, d, s, "Регламент", rule + instruction, []hit{{"ОбщийМодуль.Регламент.Модуль", 5}, comment, target}},
-		{"after-method", q, d + "\n" + instruction, s, "Регламент", rule + "// Отчетный месяц определяет дата закрытия периода.\n", []hit{{partners, 6}, target}},
+		{"no-link", q, d, s, "Сроки", check, []hit{target}},
+		{"linked", q, d, linked, "Сроки", check, []hit{target, {"ОбщийМодуль.Сроки.Модуль", 1}}},
+		{"shadow", q, d, strings.Replace(linked, "Договор =", "Сроки = Запись; Договор =", 1), "Сроки", check, []hit{target}},
+		{"duplicate-link", q, d, linked, "Сроки", check + check, []hit{target}},
+		{"other-value", q, d, strings.Replace(linked, "(Договор, Запись.", "(Образец, Запись.", 1), "Сроки", check, []hit{target}},
+		{"commented-link", q, d, strings.Replace(linked, "И Сроки", "; // И Сроки", 1), "Сроки", check, []hit{target}},
+		{"second-comment", q, d, s, "Расчеты", strings.NewReplacer("Контрагент", "Счет", "контрагент", "счет").Replace(d), []hit{target}},
+		{"second-declaration", q, d, s, "Акты", "Функция СверитьПоДоговору(Акт, Заказ) Экспорт\n    Возврат ЗначениеЗаполнено(Акт.Договор) И Акт.Договор = Заказ.Договор;\nКонецФункции\n", []hit{{"ОбщийМодуль.Акты.Модуль", 1}, target}},
+		{"literal", "сверить по договору", d, s, "", "", []hit{target}},
+		{"extra-word", "сверить записи по договорам", d, s, "", "", []hit{target}},
+		{"singular", "сверить запись по договорам", d, s, "", "", []hit{target, {partners, 1}}},
+		{"trailing", q, trailing, s, "", "", []hit{target}},
+		{"external-instruction", q, d, s, "Регламент", rule + instruction, []hit{target, comment, {"ОбщийМодуль.Регламент.Модуль", 5}}},
+		{"after-method", q, d + "\n" + instruction, s, "Регламент", rule + "// Отчетный месяц определяет дата закрытия периода.\n", []hit{target, {partners, 6}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -212,13 +221,13 @@ func TestSmartDeclarationConflict(t *testing.T) {
 			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
 			// Index evidence must reject a second full group member and an
 			// instruction outside either method, even at a one-hit limit.
-			if tc.query == q && tc.direct != trailing {
+			if tc.query == q && tc.direct != trailing && tc.third != "Сроки" {
 				allowed, err := idx.AllowsDeclarationPair(t.Context(), idx.gensig, q, partners, operations)
 				if err != nil || allowed != (tc.third == "") {
 					t.Fatalf("index evidence %v %v", allowed, err)
 				}
 			}
-			for _, limit := range []int{1, 40} {
+			for _, limit := range []int{1, 2, 40} {
 				got, stats, sel, err := idx.SearchWithSelection(SearchParams{Query: tc.query, Limit: limit})
 				if err != nil || stats.Unreadable != 0 {
 					t.Fatalf("limit %d: %+v %v", limit, stats, err)
@@ -231,11 +240,11 @@ func TestSmartDeclarationConflict(t *testing.T) {
 						t.Errorf("limit %d: got %s L%d at %d, want %v", limit, got[i].Module, got[i].Line, i, want)
 					}
 				}
-				if _, _, excluded := sel.OriginalDeclarationWindow(got); excluded != (tc.name == "unrelated") {
+				if _, _, excluded := sel.OriginalDeclarationWindow(got); tc.third != "Сроки" && excluded != (tc.name == "unrelated") {
 					t.Errorf("limit %d: exclusion %v", limit, excluded)
 				}
 				// For an exchanged pair, even a hidden comment must be verified.
-				if tc.want[0] == target && tc.third == "" {
+				if tc.want[0] == target && tc.third == "" && tc.direct == d && tc.name != "singular" {
 					check := sel.LexicalVerificationMatches(got)
 					if len(check) != 2 || check[1].Module != partners || check[1].Line != 2 || check[1].Context != strings.TrimSuffix(d, "\n") {
 						t.Errorf("limit %d: lost verification context %+v", limit, check)
@@ -363,6 +372,11 @@ func TestDeclarationSourceAgreement(t *testing.T) {
 	wrong.LexicalLine++
 	verify(gen, wrong, right, false, nil)
 	wrong.Source = &sk
+	// The original exchange has its own source agreement check.
+	if _, err := idx.CheckMethodVotes(t.Context(), sel, gen, q, []RankedMethod{left, right}, nil); err != nil {
+		t.Fatal(err)
+	}
+	verify(gen, wrong, right, false, ErrDumpSourceChanged)
 	verify("stale", wrong, missing, false, ErrDumpSourceChanged)
 	missing.Source = &dk
 	verify(gen, left, missing, false, ErrDumpSourceChanged)
@@ -383,5 +397,346 @@ func TestDeclarationSourceAgreement(t *testing.T) {
 	verify(gen, left, right, false, ErrDumpSourceChanged)
 	if ok, err := idx.AllowsDeclarationPair(t.Context(), gen, q, left.Module, right.Module); ok || err != nil {
 		t.Fatal(ok, err)
+	}
+}
+
+func TestSmartMethodCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		query string
+		docs  map[string]string
+		want  []string
+		lines []int
+	}{
+		{query: "сверить по договорам", docs: map[string]string{
+			"Партнеры": `Функция СверитьПоКонтрагенту(Запись, Образец) Экспорт
+    // Сверить по контрагенту обе записи.
+    Возврат Запись.Контрагент = Образец.Контрагент;
+КонецФункции
+`,
+			"Операции": `Функция СверитьПоДоговору(Запись, Образец) Экспорт
+    Договор = Запись.Договор;
+    Если Не ЗначениеЗаполнено(Договор) Тогда
+        Возврат Ложь;
+    КонецЕсли;
+    Совпадает = Договор = Образец.Договор;
+    Возврат Совпадает;
+КонецФункции
+`,
+			"Расчеты": `Функция СверитьПоСчету(Запись, Образец) Экспорт
+    // Сверить по счету обе записи.
+    Возврат Запись.Счет = Образец.Счет;
+КонецФункции
+`,
+			"Инструкции": `Функция Период(Дата) Экспорт
+    Возврат НачалоМесяца(Дата);
+КонецФункции
+
+// После Операции.СверитьПоДоговору обязательна проверка Партнеры.СверитьПоКонтрагенту.
+`,
+		}, want: []string{"Операции", "Партнеры"}, lines: []int{1, 2}},
+		{query: "shipment lines export", docs: map[string]string{
+			"Dispatch": `Procedure ExportShipmentLinesCSV(Shipment, Writer) Export
+    For Each Item In Shipment.Lines Do
+        Writer.WriteLine(Item.SKU + ";" + String(Item.Qty));
+    EndDo;
+EndProcedure
+`,
+			"Inventory": `Procedure ExportStockCSV(Stock, Writer) Export
+    // Export stock balances.
+    For Each Item In Stock Do
+        Writer.WriteLine(Item.SKU + ";" + String(Item.Balance));
+    EndDo;
+EndProcedure
+`,
+			"Logistics": `Function DeliveryDate(Order)
+    // Shipment date promised to the buyer.
+    Return Order.DeliveryDate;
+EndFunction
+`,
+		}, want: []string{"Dispatch"}, lines: []int{1}},
+		{query: "доступный остаток упаковки", docs: map[string]string{
+			"Отбор": `Функция Значение(СтрокаТовара) Экспорт
+    // Для упаковки учитываем только целые комплекты.
+    ДоступныйОстаток = Макс(0, СтрокаТовара.Остаток - СтрокаТовара.Резерв);
+    Возврат Цел(ДоступныйОстаток / СтрокаТовара.КратностьУпаковки);
+КонецФункции
+`,
+			"Кассы": `Функция Деньги(Смена) Экспорт
+    // Остаток наличных после закрытия.
+    Возврат Смена.Наличные;
+КонецФункции
+`,
+			"Этикетки": `Функция Образец(Макет) Экспорт
+    // Цвет упаковки на этикетке.
+    Возврат Макет.Цвет;
+КонецФункции
+`,
+		}, want: []string{"Отбор"}, lines: []int{4}},
+		{query: "перенести резерв между складами", docs: map[string]string{
+			"Логистика": `Функция ПеренестиРезерв(Заявка, КонтрольныйЛимит) Экспорт
+    // Между складами передаем согласованное количество.
+    Объем = Заявка.Резерв;
+    Если Не Условия.Допустимо(Объем) Тогда
+        Возврат Ложь;
+    КонецЕсли;
+    Заявка.Откуда.Резерв = Заявка.Откуда.Резерв - Объем;
+    Заявка.Куда.Резерв = Заявка.Куда.Резерв + Объем;
+    Возврат Истина;
+КонецФункции
+`,
+			"Условия": `Функция Допустимо(Количество) Экспорт
+    // Нижняя граница для операций между складами.
+    Возврат Количество > 0;
+КонецФункции
+`,
+		}, want: []string{"Логистика", "Условия"}, lines: []int{1, 2}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range tc.docs {
+				mkBSLFile(t, dir, "CommonModules/"+name+"/Ext/Module.bsl", body)
+			}
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			for _, limit := range []int{1, 2, 40} {
+				got, st, sel, err := idx.SearchWithSelection(SearchParams{Query: tc.query, Limit: limit})
+				if err != nil || st.Unreadable != 0 || st.Total != len(tc.want) || len(got) != min(limit, len(tc.want)) {
+					t.Errorf("limit=%d total=%d visible=%d unreadable=%d err=%v", limit, st.Total, len(got), st.Unreadable, err)
+				}
+				for i, m := range got[:min(len(got), len(tc.want))] {
+					if m.Module != "ОбщийМодуль."+tc.want[i]+".Модуль" || m.Line != tc.lines[i] || m.Context == "" || m.LinesMatched == 0 {
+						t.Errorf("limit=%d got %s L%d at %d", limit, m.Module, m.Line, i)
+					}
+				}
+				if len(sel.LexicalVerificationMatches(got)) < len(got) {
+					t.Error("lost verification window")
+				}
+			}
+		})
+	}
+}
+
+// Consent to remove a lexical comment is per interval, never per query.
+func TestMethodVotes(t *testing.T) {
+	dir := t.TempDir()
+	const q = "сверить по договорам"
+	const s = "Функция СверитьПоДоговору(Запись, Образец) Экспорт\nВозврат Запись.Договор = Образец.Договор;\nКонецФункции\n"
+	const d = "Функция СверитьПоСчету(Запись, Образец) Экспорт\n// Сверить по счету\nВозврат Запись.Счет = Образец.Счет;\nКонецФункции\n"
+	const other = "Функция ИмяГруппы(Группа)\nВозврат Строка(Группа);\nКонецФункции\n"
+	p := strings.NewReplacer("Счет", "Код", "счет", "код").Replace(d)
+	docs := map[string]string{"S": s, "D": d, "P": p, "Other": other, "Note": "// После S.СверитьПоДоговору нужна P.СверитьПоКоду.\n"}
+	id := func(k string) string { return "ОбщийМодуль." + k + ".Модуль" }
+	for k, text := range docs {
+		mkBSLFile(t, dir, "CommonModules/"+k+"/Ext/Module.bsl", text)
+	}
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	matches, st, sel, allowed, err := idx.SearchHybridWithSelection(SearchParams{Query: q, Limit: 2}, true)
+	if err != nil || len(allowed) != 5 || len(matches) != 2 || st.Total != 3 || matches[0].Module != id("S") {
+		t.Fatalf("window %+v %v %v", st, matches, err)
+	}
+	votes := sel.LexicalVotes(matches)
+	if len(votes) != 3 || len(sel.LexicalVerificationMatches(matches)) != 3 || !votes[1].ProposedRemoval || !votes[2].ProposedRemoval || votes[0].Strength == 0 {
+		t.Fatal(votes)
+	}
+	rm := func(k string) RankedMethod {
+		sum := sha256.Sum256([]byte(docs[k]))
+		return RankedMethod{id(k), 1, 3, 0, &sum}
+	}
+	checks := []MethodCheck{{rm("S"), rm("D"), "СверитьПоДоговору", "СверитьПоСчету"}, {rm("S"), rm("P"), "СверитьПоДоговору", "СверитьПоКоду"}, {rm("S"), rm("Other"), "СверитьПоДоговору", "ИмяГруппы"}}
+	got, err := idx.CheckMethodVotes(t.Context(), sel, idx.gensig, q, []RankedMethod{rm("S"), rm("D")}, checks)
+	if err != nil || len(got) != 3 || !got[0].Allowed || got[1].Allowed || got[2].LexicalVote == nil || *got[2].LexicalVote || got[0].LexicalVote == nil || !*got[0].LexicalVote {
+		t.Fatalf("verdict %+v %v", got, err)
+	}
+	wrong := rm("D")
+	wrong.Source = rm("P").Source
+	if _, err := idx.CheckMethodVotes(t.Context(), sel, idx.gensig, q, []RankedMethod{wrong}, nil); !errors.Is(err, ErrDumpSourceChanged) {
+		t.Fatalf("SHA conflict %v", err)
+	}
+	for _, limit := range []int{1, 40} {
+		params := SearchParams{Query: q, Limit: limit}
+		got, _, selected, _, err := idx.SearchHybridWithSelection(params, false)
+		if err != nil || len(got) != min(limit, 3) {
+			t.Fatal(err, got)
+		}
+		for _, k := range []string{"S", "P", "D"} {
+			changed := rm(k)
+			sum := sha256.Sum256([]byte(docs[k] + "// changed"))
+			changed.Source = &sum
+			if _, err := idx.CheckMethodVotes(t.Context(), selected, idx.gensig, q, []RankedMethod{changed}, nil); !errors.Is(err, ErrDumpSourceChanged) {
+				t.Fatalf("limit=%d source=%s conflict %v", limit, k, err)
+			}
+		}
+		if _, err := idx.CheckMethodVotes(t.Context(), selected, idx.gensig, q, []RankedMethod{rm("S"), rm("D"), rm("P")}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := idx.IndexDocWithMeta(id("D"), d, "ОбщийМодуль", "Модуль"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.CheckMethodVotes(t.Context(), sel, idx.gensig, q, nil, nil); !errors.Is(err, ErrDumpSourceChanged) {
+		t.Fatalf("revision conflict %v", err)
+	}
+}
+
+func TestSmartWeakModule(t *testing.T) {
+	const target = "Функция СверитьВалюту(Платеж, Заявка) Экспорт\nВозврат Платеж.Валюта = Заявка.Валюта;\nКонецФункции\n"
+	const other = "Функция ПолеАдрес(Факт, План) Экспорт\n// Сверить при загрузке.\nВозврат Факт.Адрес = План.Адрес;\nКонецФункции\n"
+	const helper = "Функция ДатаИмпорта(Пакет) Экспорт\nВозврат Пакет.ДатаЗагрузки;\nКонецФункции\n"
+	for _, tc := range []struct {
+		name, body, note string
+		keep             bool
+	}{
+		{"neutral", other + helper, "", false},
+		{"reversed", helper + other, "", false},
+		{"external", other + helper, "// Для проверки необходима D.ПолеАдрес.\n", true},
+		{"internal", other + strings.Replace(helper, "Пакет.ДатаЗагрузки", "ПолеАдрес(Пакет,Пакет)", 1), "", true},
+		{"second-hit", other + strings.Replace(helper, "ДатаЗагрузки", "Валюта", 1), "", true},
+		{"instruction", other + strings.Replace(helper, "Возврат", "// Сверить после чтения.\nВозврат", 1), "", true},
+		{"outside", other + helper + "// Проверьте D.ПолеАдрес.\n", "", true},
+		{"ambiguous", other + other, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/S/Ext/Module.bsl", target)
+			mkBSLFile(t, dir, "CommonModules/D/Ext/Module.bsl", tc.body)
+			if tc.note != "" {
+				mkBSLFile(t, dir, "CommonModules/N/Ext/Module.bsl", tc.note)
+			}
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			want := 1
+			if tc.keep {
+				want++
+			}
+			for _, k := range []int{1, 2, 40} {
+				rows, stats, _, err := idx.SearchWithSelection(SearchParams{Query: "сверить валюту", Limit: k})
+				if err != nil || stats.Total != want || len(rows) != min(want, k) || rows[0].Module != "ОбщийМодуль.S.Модуль" || len(rows) > 1 && rows[1].Module != "ОбщийМодуль.D.Модуль" {
+					t.Errorf("k=%d: %v %+v %+v", k, err, stats, rows)
+				}
+			}
+		})
+	}
+}
+
+func TestMethodVoteSources(t *testing.T) {
+	const s = "Функция СверитьПоДоговору(Запись, Образец) Экспорт\nДоговор = Запись.Договор;\nВозврат Договор = Образец.Договор И Сроки.Действует(Договор);\nКонецФункции\n"
+	const d = "Функция СверитьПоСчету(Запись, Образец) Экспорт\n// Сверить по счету\nВозврат Запись.Счет = Образец.Счет;\nКонецФункции\n"
+	const dest = "Функция Действует(Договор) Экспорт\nВозврат Договор > 0;\nКонецФункции\n"
+	const q = "сверить по договорам"
+	id := func(k string) string { return "ОбщийМодуль." + k + ".Модуль" }
+	rm := func(k, text string) RankedMethod {
+		sum := sha256.Sum256([]byte(text))
+		return RankedMethod{id(k), 1, strings.Count(text, "\n"), 1, &sum}
+	}
+	for _, name := range []string{"rejected", "linked", "partial"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			query, source, other, owner, method := q, s, d, "Сроки", "Действует"
+			text := dest
+			switch name {
+			case "rejected":
+				text = strings.Replace(text, "Договор > 0", "Истина", 1)
+			case "partial":
+				query = "сверить записи по договорам"
+				other = strings.Replace(d, "Сверить по счету", "Сверить записи по счету", 1)
+				source = strings.Replace(s, " И Сроки.Действует(Договор)", "", 1)
+				text, owner, method = source, "A", "СверитьПоДоговору"
+			}
+			for key, body := range map[string]string{"S": source, "D": other, owner: text} {
+				mkBSLFile(t, dir, "CommonModules/"+key+"/Ext/Module.bsl", body)
+			}
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			rows, _, sel, _, err := idx.SearchHybridWithSelection(SearchParams{Query: query, Limit: 40}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := false
+			for _, v := range sel.LexicalVotes(rows) {
+				seen = seen || v.Match.Module == id(owner)
+			}
+			if seen != (name != "rejected") || idx.contentByName[id(owner)].revision == 0 {
+				t.Fatalf("candidate read or admission: %s seen=%v %+v", name, seen, rows)
+			}
+			if !seen {
+				if _, err := idx.CheckMethodVotes(t.Context(), sel, idx.gensig, query, []RankedMethod{rm(owner, text+"// changed")}, nil); !errors.Is(err, ErrDumpSourceChanged) {
+					t.Errorf("missed hidden source: %v", err)
+				}
+				if _, err := idx.CheckMethodVotes(t.Context(), sel, idx.gensig, query, []RankedMethod{rm(owner, text)}, nil); err != nil {
+					t.Fatal(err)
+				}
+				if err := idx.IndexDocWithMeta(id(owner), text, "ОбщийМодуль", "Модуль"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := idx.CheckMethodVotes(t.Context(), sel, idx.gensig, query, nil, nil); !errors.Is(err, ErrDumpSourceChanged) {
+					t.Errorf("missed hidden revision: %v", err)
+				}
+				return
+			}
+			checks := []MethodCheck{{rm("S", source), rm(owner, text), "СверитьПоДоговору", method}}
+			got, err := idx.CheckMethodVotes(t.Context(), SearchSelection{}, idx.gensig, query, nil, checks)
+			if err != nil || len(got) != 1 {
+				t.Fatal(got, err)
+			}
+			if v := got[0].LexicalVote; v != nil && !*v {
+				t.Error("declared an actual lexical candidate absent without a selection")
+			}
+		})
+	}
+}
+
+func TestMethodRemovalVeto(t *testing.T) {
+	t.Run("alias", func(t *testing.T) {
+		const owner = "Функция СравнитьКоды(Левый,Правый)\nВозврат Левый.Код = Правый.Код;\nКонецФункции\n"
+		const candidate = "Процедура ПередЗаписью(Отказ) Экспорт\nОтказ = Ложь;\nКонецПроцедуры\n"
+		for _, hint := range []string{"", "// Check BeforeWrite.\n"} {
+			if MethodRemovalVeto(t.Context(), "сравнить коды", "СравнитьКоды", splitLines(owner+hint), "ПередЗаписью", splitLines(candidate)) != (hint != "") {
+				t.Errorf("alias veto on %q", hint)
+			}
+		}
+	})
+	const s = "Функция СверитьПоДоговору(Запись, Образец) Экспорт\nВозврат Запись.Договор = Образец.Договор;\nКонецФункции\n"
+	const d = "Функция СверитьПоСчету(Запись, Образец) Экспорт\nВозврат Запись.Счет = Образец.Счет;\nКонецФункции\n"
+	for _, tc := range []struct {
+		name, target, body string
+		veto               bool
+	}{
+		{"negative", s, d, false},
+		{"partial", s + "// Учесть счет.\n", d, true},
+		{"outside", s, d + "// Вызвать СверитьПоСчету.\n", true},
+		{"reverse", s, d + "// Вызвать СверитьПоДоговору.\n", true},
+		{"duplicate", s, d + d, true},
+		{"target-duplicate", s + s, d, true},
+		{"missing", s, s, true},
+		{"incomplete", s, d + "Функция Чтение()\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := MethodRemovalVeto(t.Context(), "сверить по договорам", "СверитьПоДоговору", splitLines(tc.target), "СверитьПоСчету", splitLines(tc.body)); got != tc.veto {
+				t.Fatalf("veto=%v", got)
+			}
+		})
+	}
+}
+
+func TestMethodVetoSharedSubject(t *testing.T) {
+	const q = "сверить по договорам"
+	const s = "Функция СверитьПоДоговору(Запись, Образец) Экспорт\nВозврат Запись.Договор = Образец.Договор;\nКонецФункции\n"
+	const d = "Функция ИмяДоговора(Договор) Экспорт\nВозврат Строка(Договор);\nКонецФункции\n"
+	for _, tc := range []struct {
+		name, query, target, body string
+		veto                      bool
+	}{
+		{"only-subject", q, s, d, false},
+		{"unrelated-question", "сверить по счетам", s, d, true},
+		{"incomplete", "сверить по договор", s, d, true},
+		{"named-hint", q, s + "// Использовать Модуль.ИмяДоговора.\n", d, true},
+		{"self", q, s, d + "// Вызвать ИмяДоговора.\n", true},
+		{"instruction", q, s, strings.Replace(d, "Возврат", "// Сверить данные.\nВозврат", 1), true},
+		{"unknown", q, s, strings.Replace(d, "Строка", "НеизвестныйМетод", 1), true},
+		{"mapping", q, s, strings.Replace(d, "Строка(Договор)", "Таблица.НайтиСтроки(Новый Структура(\"Договор\", Договор))", 1), true},
+		{"duplicate", q, s, d + d, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := MethodRemovalVeto(t.Context(), tc.query, "СверитьПоДоговору", splitLines(tc.target), "ИмяДоговора", splitLines(tc.body)); got != tc.veto {
+				t.Fatalf("veto=%v", got)
+			}
+		})
 	}
 }

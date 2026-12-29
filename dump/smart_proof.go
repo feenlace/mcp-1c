@@ -111,10 +111,16 @@ func checkSmartPositions(data []byte, groups, words []string, group smartGroup, 
 			}
 			continue
 		}
+		if !ok && group.oneMissing {
+			continue
+		}
 		if !ok {
 			return false, errSmartProof
 		}
 		required = append(required, index)
+	}
+	if group.oneMissing && len(required) < len(group.terms)-1 {
+		return false, nil
 	}
 	if group.alternative && len(alternatives) == 0 {
 		return false, errSmartProof
@@ -129,7 +135,7 @@ func checkSmartPositions(data []byte, groups, words []string, group smartGroup, 
 	for blocks := d.boundedCount(3); blocks > 0 && !d.bad; blocks-- {
 		remaining := required
 		intersection := ^uint64(0)
-		var either uint64
+		var either, almost uint64
 		previous := -1
 		pairs := d.boundedCount(2)
 		if pairs == 0 {
@@ -146,6 +152,10 @@ func checkSmartPositions(data []byte, groups, words []string, group smartGroup, 
 				either |= mask
 			}
 			if len(remaining) != 0 && previous == remaining[0] {
+				// Track regions missing at most one term without combining methods.
+				if group.oneMissing && len(required) == len(group.terms) {
+					almost = almost&mask | intersection
+				}
 				intersection &= mask
 				remaining = remaining[1:]
 			}
@@ -153,6 +163,7 @@ func checkSmartPositions(data []byte, groups, words []string, group smartGroup, 
 		if group.alternative {
 			intersection &= either
 		}
+		intersection |= almost
 		matched = matched || len(required) > 0 && len(remaining) == 0 && intersection != 0
 	}
 

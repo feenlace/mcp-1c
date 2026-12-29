@@ -36,6 +36,7 @@ const (
 type smartRankedSearch struct {
 	groups                                [smartClasses]*bleve.SearchResult
 	anchor                                smartContentRead
+	jointSupplement                       search.DocumentMatchCollection
 	total                                 uint64
 	direct                                uint64
 	coverage                              []string
@@ -184,7 +185,17 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 		out.probe = true
 		remaining = 1
 	}
-	err = run(smartSupplemental, bleve.NewConjunctionQuery(coverage...), smartPostingFilter{}, excludes, smartGroup{terms, out.alternative})
+	// Keep a bounded joint prefix even if ordinary direct hits filled the window.
+	oldRemaining := remaining
+	if !out.filtered && order != nil && len(terms) >= 2 && !out.alternative && naturalMethods(written, words) && out.groups[smartLiteral] != nil && out.groups[smartLiteral].Total == 0 {
+		remaining = params.Limit
+	}
+	err = run(smartSupplemental, bleve.NewConjunctionQuery(coverage...), smartPostingFilter{}, excludes, smartGroup{terms: terms, alternative: out.alternative})
+	if err == nil {
+		g := out.groups[smartSupplemental]
+		out.jointSupplement = g.Hits
+		g.Hits = g.Hits[:min(oldRemaining, len(g.Hits))]
+	}
 	if err != nil || leaders == nil || len(out.groups[smartSupplemental].Hits) == 0 {
 		return out, err
 	}

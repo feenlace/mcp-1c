@@ -21,6 +21,7 @@ type smartPostingFilter struct {
 type smartGroup struct {
 	terms       []string
 	alternative bool
+	oneMissing  bool
 }
 
 type smartPostingQuery struct {

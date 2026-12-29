@@ -62,6 +62,17 @@ func (l *smartLeaders) sameAttribute(last string) bool {
 // One unscored intersection protects every direct hit, including those past
 // the limit. Lookup uses full names because aliases can depend on the owner.
 func (l *smartLeaders) veto(original query.Query) query.Query {
+	names := []string{l.attribute.term, l.attribute.stem}
+	l.collectNames()
+	for _, name := range l.names {
+		if l.sameAttribute(name.last) {
+			names = append(names, name.spelling)
+		}
+	}
+	return bleve.NewConjunctionQuery(original, smartAnyTerm(append(referenceTerms(names...), smartTerm(smartExactField, smartQualifiedTerm))))
+}
+
+func referenceTerms(names ...string) []query.Query {
 	var terms []query.Query
 	seen := make(map[[2]string]bool)
 	add := func(field, value string) {
@@ -89,16 +100,10 @@ func (l *smartLeaders) veto(original query.Query) query.Query {
 			protect(alias)
 		}
 	}
-	add(smartExactField, smartQualifiedTerm)
-	pair(l.attribute.term)
-	pair(l.attribute.stem)
-	l.collectNames()
-	for _, name := range l.names {
-		if l.sameAttribute(name.last) {
-			pair(name.spelling)
-		}
+	for _, name := range names {
+		pair(name)
 	}
-	return bleve.NewConjunctionQuery(original, smartAnyTerm(terms))
+	return terms
 }
 
 type declarationName struct{ spelling, last string }

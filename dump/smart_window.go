@@ -1,0 +1,482 @@
+package dump
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync/atomic"
+
+	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/mapping"
+	"github.com/blevesearch/bleve/v2/search"
+	"github.com/blevesearch/bleve/v2/search/query"
+	index "github.com/blevesearch/bleve_index_api"
+)
+
+type methodCandidate struct {
+	hit        *search.DocumentMatch
+	class      smartClass
+	joint      bool
+	tentative  bool
+	revision   uint64
+	read       smartContentRead
+	evidence   MethodEvidence
+	drop       bool
+	call       methodCall
+	visible    bool
+	linked     bool
+	referenced bool
+}
+
+type methodWindow struct {
+	checks map[string]*methodCandidate
+	order  []*methodCandidate
+}
+
+// A capped original prefix supplies both fallbacks and replacements. The
+// direct intersection carries the original scores even past that prefix.
+func (idx *Index) methodCandidates(r *smartRankedSearch, original query.Query, order search.SortOrder) ([]*methodCandidate, error) {
+	if len(r.coverage) < 2 || r.total < 2 && len(r.coverage) < 3 || r.groups[smartDirect].Total == 0 || r.groups[smartLiteral] != nil && r.groups[smartLiteral].Total != 0 {
+		return nil, nil
+	}
+	var terms []query.Query
+	for _, term := range r.coverage {
+		terms = append(terms, smartTerm(smartTermsField, term))
+	}
+	var excludes []smartPostingFilter
+	if g := r.groups[smartDirectDeclaration]; g != nil && g.Total != 0 {
+		excludes = []smartPostingFilter{{query: smartTerm(smartTermsField, r.declaration)}}
+	}
+	joint, err := idx.searchSmartRequest(smartQueryWithPostings(idx.smartFilter(SearchParams{})(original), smartPostingFilter{query: bleve.NewConjunctionQuery(terms...)}, excludes, smartGroup{terms: r.coverage}), len(r.groups[smartDirect].Hits)+4, order)
+	if err != nil {
+		return nil, err
+	}
+	var list []*methodCandidate
+	seen := map[string]bool{}
+	add := func(class smartClass, g *bleve.SearchResult, strong bool) {
+		if g == nil {
+			return
+		}
+		for _, hit := range g.Hits {
+			if !seen[hit.ID] {
+				list = append(list, &methodCandidate{hit: hit, class: class, joint: strong})
+				seen[hit.ID] = true
+			}
+		}
+	}
+	add(smartDirectDeclaration, r.groups[smartDirectDeclaration], true)
+	add(smartOtherDeclaration, r.groups[smartOtherDeclaration], true)
+	add(smartDirect, joint, true)
+	add(smartSupplemental, &bleve.SearchResult{Hits: r.jointSupplement}, true)
+	if len(list) == 0 && len(terms) >= 3 {
+		// One bounded query. These hits count only after checking the absent
+		// concept in the very same method on the actual source.
+		near := bleve.NewDisjunctionQuery(terms...)
+		near.SetMin(float64(len(terms) - 1))
+		candidates, err := idx.searchSmartRequest(smartQueryWithPostings(idx.smartFilter(SearchParams{})(near), smartPostingFilter{}, []smartPostingFilter{{query: original}}, smartGroup{terms: r.coverage, oneMissing: true}), 2, order)
+		if err != nil {
+			return nil, err
+		}
+		add(smartSupplemental, candidates, true)
+		for _, c := range list {
+			c.tentative = true
+		}
+	}
+	if len(list) == 0 {
+		return nil, nil
+	}
+	add(smartDirect, r.groups[smartDirect], false)
+	idx.contentMu.RLock()
+	for _, c := range list {
+		c.revision = idx.contentByName[c.hit.ID].revision
+	}
+	idx.contentMu.RUnlock()
+	return list, nil
+}
+
+// The first two joint positions and first weak alternatives are fixed before
+// reading. A missing optional body is not replaced by a look farther down.
+func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, words methodConcepts, written string, limit int, sel *SearchSelection) (*methodWindow, error) {
+	if len(list) == 0 {
+		return nil, nil
+	}
+	w := &methodWindow{checks: make(map[string]*methodCandidate)}
+	var strong, weak []*methodCandidate
+	for i := 0; i < len(list); i++ {
+		c := list[i]
+		if len(w.checks) == 4 {
+			break
+		}
+		if c.joint && i >= 2 {
+			continue
+		}
+		if c.call.method == "" && len(w.checks) == 3 && list[len(list)-1].call.method != "" {
+			continue
+		}
+		w.checks[c.hit.ID] = c
+		read, ok := idx.readContent(c.hit.ID)
+		if !ok {
+			continue
+		}
+		if read.notice != sel.notice || read.entry.revision != c.revision && (c.revision != 0 || !read.entry.fromFile) {
+			return nil, ErrDumpSourceChanged
+		}
+		text := stripBOM(read.entry.content)
+		lines := splitLines(text)
+		layout := idx.scanSmartMethods(text, len(lines), read)
+		read.entry.methods = layout
+		c.read = read
+		if c.call.method != "" {
+			called := layout.uniqueNamedMethod(c.call.method)
+			if !layout.incomplete && called.start > 0 && c.call.accepts(lines[called.start-1:called.end]) {
+				c.linked = true
+				c.evidence = MethodEvidence{Name: called.name, StartLine: called.start, EndLine: called.end, Anchor: called.nameLine}
+			}
+			continue
+		}
+		var partial []string
+		if c.tentative {
+			partial = r.coverage
+		}
+		methods := assessMethods(words, lines, layout, partial)
+		for _, m := range methods {
+			if m.Strength > c.evidence.Strength || m.Strength == c.evidence.Strength && m.Concepts > c.evidence.Concepts {
+				c.evidence = m
+			}
+		}
+		if c.evidence.Strength != 0 && c.joint {
+			strong = append(strong, c)
+			if len(strong) == 1 {
+				link, err := idx.linkedCandidate(written, c, list, r)
+				if err != nil {
+					return nil, err
+				}
+				if link != nil {
+					list = append(list, link)
+				}
+			}
+		} else if !c.joint && len(methods) == len(layout.methods) {
+			for _, m := range methods {
+				if !m.Weak {
+					continue
+				}
+				// A module is one lexical vote. A second occurrence, even
+				// outside a method, may carry a separate useful answer.
+				other := false
+				for n, line := range lines {
+					if (n+1 < m.StartLine || n+1 > m.EndLine) && words.text(line) != 0 {
+						other = true
+						break
+					}
+				}
+				if !other {
+					c.evidence = m
+					weak = append(weak, c)
+				}
+				break
+			}
+		}
+	}
+	if len(strong) == 0 {
+		return w, nil
+	}
+	if list[len(list)-1].call.method == "" && r.leaders != nil && r.leaders.unique && len(weak) == 1 && weak[0].read.id != "" {
+		l := *r.leaders
+		lines := splitLines(stripBOM(weak[0].read.entry.content))
+		hit := chooseLine(smartSourceLines(lines, nil), newSmartQuery(l.action.term+" "+l.link+" "+l.attribute.term, true), true)
+		if hit.line > 0 && l.comment(lines, weak[0].read.entry.methods, smartLineChoice{line: hit.line, matches: hit.matched}) && l.declaration(strong[0].read.entry.methods, 0) {
+			return w, nil
+		}
+	}
+	if err := idx.checkWeakMethods(words, strong, weak, sel.methods != nil && sel.methods.hybrid); err != nil {
+		return nil, err
+	}
+	// A checked instruction can support an existing method. Its own
+	// joint posting is not a second implementation or an executable call.
+	for _, c := range weak {
+		for _, other := range w.checks {
+			if !other.joint || other.read.id == "" || other.evidence.Strength != 0 {
+				continue
+			}
+			text := other.read.entry.content
+			smartWordRanges(text, func(start, end int) bool {
+				if strings.EqualFold(memberName(text[start:end]), c.evidence.Name) {
+					c.referenced, c.drop = true, false
+					return false
+				}
+				return true
+			})
+		}
+	}
+	// Once strength is confirmed, preserve each remaining group's engine order.
+	slices.SortStableFunc(list, func(a, b *methodCandidate) int {
+		if a.class < smartEvent || b.class < smartEvent {
+			return int(a.class) - int(b.class)
+		}
+		if a.linked != b.linked {
+			if a.linked && b.evidence.Strength == 0 || b.linked && a.evidence.Strength > 0 {
+				return -1
+			}
+			return 1
+		}
+		if a.evidence.Strength != b.evidence.Strength {
+			return b.evidence.Strength - a.evidence.Strength
+		}
+		if a.evidence.Strength != 0 {
+			return b.evidence.Concepts - a.evidence.Concepts
+		}
+		if a.referenced != b.referenced {
+			if a.referenced {
+				return -1
+			}
+			return 1
+		}
+		if a.joint != b.joint {
+			if a.joint {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+	r.leaders = nil
+	for _, g := range r.groups {
+		if g != nil {
+			g.Hits = nil
+		}
+	}
+	remaining := limit
+	for _, c := range list {
+		if c.call.method != "" && !c.linked {
+			continue
+		}
+		if c.linked {
+			r.total++
+		}
+		if c.tentative {
+			if c.evidence.Strength == 0 {
+				continue
+			}
+			r.total++
+		}
+		if c.drop {
+			if sel.methods == nil || !sel.methods.hybrid {
+				r.total--
+			}
+		} else if remaining > 0 {
+			remaining--
+			c.visible = true
+		} else if c.read.id == "" {
+			continue
+		}
+		w.order = append(w.order, c)
+		r.groups[c.class].Hits = append(r.groups[c.class].Hits, c.hit)
+	}
+	return w, nil
+}
+
+func (w *methodWindow) current(idx *Index) bool {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	for _, c := range w.checks {
+		if c.read.id != "" && !idx.smartAnchorCurrentLocked(c.read) {
+			return false
+		}
+	}
+	return true
+}
+
+// Observe the clauses that actually match on each shard. A reference to one
+// candidate does not protect an unrelated candidate with the same action.
+type evidenceQuery struct {
+	query.Query
+	matched atomic.Bool
+}
+type evidenceSearcher struct {
+	search.Searcher
+	q *evidenceQuery
+}
+
+func (q *evidenceQuery) Searcher(ctx context.Context, r index.IndexReader, m mapping.IndexMapping, o search.SearcherOptions) (search.Searcher, error) {
+	s, err := q.Query.Searcher(ctx, r, m, o)
+	if err != nil {
+		return nil, err
+	}
+	return &evidenceSearcher{s, q}, nil
+}
+func (s *evidenceSearcher) Next(ctx *search.SearchContext) (*search.DocumentMatch, error) {
+	h, err := s.Searcher.Next(ctx)
+	if h != nil {
+		s.q.matched.Store(true)
+	}
+	return h, err
+}
+func (s *evidenceSearcher) Advance(ctx *search.SearchContext, id index.IndexInternalID) (*search.DocumentMatch, error) {
+	h, err := s.Searcher.Advance(ctx, id)
+	if h != nil {
+		s.q.matched.Store(true)
+	}
+	return h, err
+}
+
+func (idx *Index) checkWeakMethods(words methodConcepts, strong, weak []*methodCandidate, deferVeto bool) error {
+	if len(weak) == 0 {
+		return nil
+	}
+	var clauses []query.Query
+	var tests []*evidenceQuery
+	for _, c := range weak {
+		name := smartTermWord(c.evidence.Name)
+		if !deferVeto {
+			test := referenceVeto(name, c.read.id)
+			tests = append(tests, test)
+			clauses = append(clauses, test)
+		}
+		c.drop = true
+		for _, s := range strong {
+			if words.methodRemovalVeto(s.evidence.Name, s.read.entry.content, s.read.entry.methods, c.evidence.Name, c.read.entry.content, c.read.entry.methods) {
+				c.drop = false
+				break
+			}
+		}
+	}
+	if deferVeto {
+		return nil
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if _, err := idx.searchSmartRequest(idx.smartFilter(SearchParams{})(smartAnyTerm(clauses)), 0, nil); err != nil {
+		return err
+	}
+	for i, t := range tests {
+		if t.matched.Load() {
+			weak[i].drop = false
+		}
+	}
+	return nil
+}
+
+// MethodRemovalVeto checks the two complete source modules already verified
+// by the caller. Missing or ambiguous declarations prevent removal. External
+// references still require CheckMethodVotes.
+func MethodRemovalVeto(ctx context.Context, query, targetName string, target []string, candidateName string, candidate []string) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	words := methodConcepts(smartExtraWords(query))
+	if !naturalMethods(query, words) {
+		words = nil
+	}
+	a, b := stripBOM(strings.Join(target, "\n")), stripBOM(strings.Join(candidate, "\n"))
+	left, _ := parseSmartMethods(ctx, a, len(target))
+	right, _ := parseSmartMethods(ctx, b, len(candidate))
+	return words.methodRemovalVeto(targetName, a, left, candidateName, b, right) || ctx.Err() != nil
+}
+
+func (words methodConcepts) methodRemovalVeto(targetName, target string, left *smartMethodIndex, candidateName, candidate string, right *smartMethodIndex) bool {
+	if left.incomplete || right.incomplete || left.uniqueNamedMethod(targetName).nameLine == 0 {
+		return true
+	}
+	m := right.uniqueNamedMethod(candidateName)
+	lines := splitLines(stripBOM(candidate))
+	if m.nameLine == 0 || selfReference(m, lines) {
+		return true
+	}
+	a, b := smartTermWord(target), smartTermWord(candidate)
+	name := smartTermWord(candidateName)
+	if strings.Contains(a, name) || strings.Contains(b, smartTermWord(targetName)) {
+		return true
+	}
+	for _, alias := range BSLSearchAliases(name) {
+		term := smartTermWord(memberName(alias))
+		if strings.Contains(a, term) || strings.Contains(b, term) {
+			return true
+		}
+	}
+	parts := SplitBSLIdentifier(m.name)
+	if len(parts) > 1 {
+		part := BSLWordStem(smartTermWord(parts[len(parts)-1]))
+		if part != "" && strings.Contains(a, part) {
+			// A hint about a different subject protects the candidate.
+			// A shared query subject alone cannot link its plain conversion
+			// to a method implementing the requested operation.
+			subject := words.token(parts[len(parts)-1])
+			targetTerms := words.token(targetName)
+			if subject == 0 || words.token(m.name) != subject || targetTerms&subject == 0 || targetTerms == subject || !otherParameterUse(lines, m, false) {
+				return true
+			}
+			for _, line := range lines[m.start-1 : m.end] {
+				if words.text(line)&^subject != 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// A qualified value read from a parameter is not a call to the enclosing
+// function. Keep comments, literals, invocations and unresolved references.
+func selfReference(m smartMethodRange, lines []string) bool {
+	name := m.name
+	parameter := simpleSmartParameter(lines[m.nameLine-1], m)
+	var inString bool
+	var scratch []methodToken
+	for i, line := range lines {
+		tokens, _, ok := methodTokens(line, &inString, scratch)
+		if !ok {
+			return true
+		}
+		scratch = tokens[:0]
+		if !strings.Contains(smartTermWord(line), smartTermWord(name)) {
+			continue
+		}
+		remaining := strings.Count(smartTermWord(line), smartTermWord(name))
+		for j, t := range tokens {
+			if !t.identifier || !strings.EqualFold(t.word, name) {
+				continue
+			}
+			if i+1 == m.nameLine && t.start == m.nameByte {
+				remaining--
+				continue
+			}
+			if i+1 > m.nameLine && i+1 < m.end && parameter != "" && j >= 2 && tokens[j-1].word == "." && strings.EqualFold(tokens[j-2].word, parameter) && j+1 < len(tokens) && tokens[j+1].word == ";" {
+				remaining--
+			}
+		}
+		if remaining != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Resolve the name against the permitted index. It must not be used as a path.
+func (idx *Index) linkedCandidate(written string, s *methodCandidate, list []*methodCandidate, r *smartRankedSearch) (*methodCandidate, error) {
+	m := s.evidence
+	caller := splitLines(stripBOM(s.read.entry.content))[m.StartLine-1 : m.EndLine]
+	call := methodCallEvidence(written, m.Name, caller)
+	module, name := call.module, call.method
+	if module == "" || name == "" {
+		return nil, nil
+	}
+	for _, candidate := range list {
+		if strings.EqualFold(candidate.hit.ID, "ОбщийМодуль."+module+".Модуль") {
+			return nil, nil
+		}
+	}
+	if int(r.total) != len(list) {
+		return nil, nil
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	q := smartTerm(smartExactField, smartNamePrefix+smartTermWord(name))
+	id, err := idx.uniqueSmartID(idx.smartFilter(SearchParams{Category: "ОбщийМодуль"})(q))
+	if err != nil || !strings.EqualFold(id, "ОбщийМодуль."+module+".Модуль") {
+		return nil, err
+	}
+	idx.contentMu.RLock()
+	rev := idx.contentByName[id].revision
+	idx.contentMu.RUnlock()
+	return &methodCandidate{hit: &search.DocumentMatch{ID: id}, class: smartSupplemental, revision: rev, call: call}, nil
+}
