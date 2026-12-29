@@ -130,7 +130,9 @@ func assessMethods(words methodConcepts, lines []string, layout *smartMethodInde
 				return nil
 			}
 			scratch = tokens[:0]
-			comment |= words.text(line[end:])
+			if end < len(line) {
+				comment |= words.text(line[end:])
+			}
 			var row uint64
 			for j, tok := range tokens {
 				if tok.word == ";" {

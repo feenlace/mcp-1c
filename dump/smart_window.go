@@ -20,6 +20,7 @@ type methodCandidate struct {
 	tentative  bool
 	revision   uint64
 	read       smartContentRead
+	lines      []string
 	evidence   MethodEvidence
 	drop       bool
 	call       methodCall
@@ -125,7 +126,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		lines := splitLines(text)
 		layout := idx.scanSmartMethods(text, len(lines), read)
 		read.entry.methods = layout
-		c.read = read
+		c.read, c.lines = read, lines
 		if c.call.method != "" {
 			called := layout.uniqueNamedMethod(c.call.method)
 			if !layout.incomplete && called.start > 0 && c.call.accepts(lines[called.start-1:called.end]) {
@@ -182,7 +183,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 	}
 	if list[len(list)-1].call.method == "" && r.leaders != nil && r.leaders.unique && len(weak) == 1 && weak[0].read.id != "" {
 		l := *r.leaders
-		lines := splitLines(stripBOM(weak[0].read.entry.content))
+		lines := weak[0].lines
 		hit := chooseLine(smartSourceLines(lines, nil), newSmartQuery(l.action.term+" "+l.link+" "+l.attribute.term, true), true)
 		if hit.line > 0 && l.comment(lines, weak[0].read.entry.methods, smartLineChoice{line: hit.line, matches: hit.matched}) && l.declaration(strong[0].read.entry.methods, 0) {
 			return w, nil
@@ -334,7 +335,7 @@ func (idx *Index) checkWeakMethods(words methodConcepts, strong, weak []*methodC
 		}
 		c.drop = true
 		for _, s := range strong {
-			if words.methodRemovalVeto(s.evidence.Name, s.read.entry.content, s.read.entry.methods, c.evidence.Name, c.read.entry.content, c.read.entry.methods) {
+			if words.methodRemovalVeto(s.evidence.Name, s.read.entry.content, s.read.entry.methods, c.evidence.Name, c.read.entry.content, c.read.entry.methods, c.lines) {
 				c.drop = false
 				break
 			}
@@ -370,15 +371,17 @@ func MethodRemovalVeto(ctx context.Context, query, targetName string, target []s
 	a, b := stripBOM(strings.Join(target, "\n")), stripBOM(strings.Join(candidate, "\n"))
 	left, _ := parseSmartMethods(ctx, a, len(target))
 	right, _ := parseSmartMethods(ctx, b, len(candidate))
-	return words.methodRemovalVeto(targetName, a, left, candidateName, b, right) || ctx.Err() != nil
+	return words.methodRemovalVeto(targetName, a, left, candidateName, b, right, nil) || ctx.Err() != nil
 }
 
-func (words methodConcepts) methodRemovalVeto(targetName, target string, left *smartMethodIndex, candidateName, candidate string, right *smartMethodIndex) bool {
+func (words methodConcepts) methodRemovalVeto(targetName, target string, left *smartMethodIndex, candidateName, candidate string, right *smartMethodIndex, lines []string) bool {
 	if left.incomplete || right.incomplete || left.uniqueNamedMethod(targetName).nameLine == 0 {
 		return true
 	}
 	m := right.uniqueNamedMethod(candidateName)
-	lines := splitLines(stripBOM(candidate))
+	if lines == nil {
+		lines = splitLines(stripBOM(candidate))
+	}
 	if m.nameLine == 0 || selfReference(m, lines) {
 		return true
 	}
@@ -453,8 +456,11 @@ func selfReference(m smartMethodRange, lines []string) bool {
 
 // Resolve the name against the permitted index. It must not be used as a path.
 func (idx *Index) linkedCandidate(written string, s *methodCandidate, list []*methodCandidate, r *smartRankedSearch) (*methodCandidate, error) {
+	if int(r.total) != len(list) {
+		return nil, nil
+	}
 	m := s.evidence
-	caller := splitLines(stripBOM(s.read.entry.content))[m.StartLine-1 : m.EndLine]
+	caller := s.lines[m.StartLine-1 : m.EndLine]
 	call := methodCallEvidence(written, m.Name, caller)
 	module, name := call.module, call.method
 	if module == "" || name == "" {
@@ -464,9 +470,6 @@ func (idx *Index) linkedCandidate(written string, s *methodCandidate, list []*me
 		if strings.EqualFold(candidate.hit.ID, "ОбщийМодуль."+module+".Модуль") {
 			return nil, nil
 		}
-	}
-	if int(r.total) != len(list) {
-		return nil, nil
 	}
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()

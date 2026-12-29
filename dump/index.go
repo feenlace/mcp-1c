@@ -3829,10 +3829,12 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			for i := start; i < end; i++ {
 				hit := result.Hits[i]
 				read := ranked.anchor
+				var lines []string
 				if hit.ID != read.id {
 					var ok bool
 					if focus != nil && focus.checks[hit.ID] != nil {
-						read = focus.checks[hit.ID].read
+						c := focus.checks[hit.ID]
+						read, lines = c.read, c.lines
 						ok = read.id != ""
 					} else {
 						read, ok = idx.readContent(hit.ID)
@@ -3842,7 +3844,9 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 					}
 				}
 				content := stripBOM(read.entry.content)
-				lines := splitLines(content)
+				if lines == nil {
+					lines = splitLines(content)
+				}
 				var parsed *smartMethodIndex
 				layout := func() *smartMethodIndex {
 					if parsed == nil {

@@ -15,6 +15,20 @@ var errSmartProof = errors.New("missing or invalid smart search evidence")
 type smartProofReader struct {
 	reader index.IndexReader
 	values index.DocValueReader
+
+	// Scratch belongs to this searcher only. Never retain the visitor's bytes.
+	groups, words []string
+	seen          []bool
+}
+
+func appendProofTerm(terms []string, term []byte) []string {
+	i := len(terms)
+	terms = slices.Grow(terms, 1)[:i+1]
+	// Reuse a spelling only after comparing it, regardless of visitor order.
+	if terms[i] != string(term) {
+		terms[i] = string(term)
+	}
+	return terms
 }
 
 func (r *smartProofReader) matches(id index.IndexInternalID, group smartGroup, phrase [][]string) (bool, error) {
@@ -25,20 +39,23 @@ func (r *smartProofReader) matches(id index.IndexInternalID, group smartGroup, p
 		}
 		r.values = values
 	}
-	var groups, words []string
+	groups, words := r.groups[:0], r.words[:0]
 	if err := r.values.VisitDocValues(id, func(field string, term []byte) {
 		if field != smartTermsField || len(term) < 2 {
 			return
 		}
 		switch string(term[:2]) {
 		case "p_", "s_":
-			groups = append(groups, string(term))
+			groups = appendProofTerm(groups, term)
 		case smartPhrasePrefix:
-			words = append(words, string(term))
+			words = appendProofTerm(words, term)
 		}
 	}); err != nil {
 		return false, err
 	}
+	clear(r.groups[min(len(groups), len(r.groups)):])
+	clear(r.words[min(len(words), len(r.words)):])
+	r.groups, r.words = groups, words
 	slices.Sort(groups)
 	slices.Sort(words)
 	for _, dictionary := range [][]string{groups, words} {
@@ -70,7 +87,7 @@ func (r *smartProofReader) matches(id index.IndexInternalID, group smartGroup, p
 	if fields != 1 || len(payload) == 0 {
 		return false, errSmartProof
 	}
-	return checkSmartPositions(payload, groups, words, group, phrase)
+	return r.checkSmartPositions(payload, groups, words, group, phrase)
 }
 
 type smartProofDecoder struct {
@@ -97,7 +114,7 @@ func (d *smartProofDecoder) boundedCount(bytesPerItem int) int {
 	return int(count)
 }
 
-func checkSmartPositions(data []byte, groups, words []string, group smartGroup, phrase [][]string) (bool, error) {
+func (r *smartProofReader) checkSmartPositions(data []byte, groups, words []string, group smartGroup, phrase [][]string) (bool, error) {
 	d := smartProofDecoder{data: data}
 	if d.read() != uint64(len(groups)) || d.read() != uint64(len(words)) || d.bad {
 		return false, errSmartProof
@@ -129,8 +146,10 @@ func checkSmartPositions(data []byte, groups, words []string, group smartGroup, 
 	if len(groups) > len(d.data)/2 || len(words) > len(d.data) {
 		return false, errSmartProof
 	}
-	groupSeen := make([]bool, len(groups))
-	wordSeen := make([]bool, len(words))
+	n := len(groups) + len(words)
+	r.seen = slices.Grow(r.seen[:0], n)[:n]
+	clear(r.seen)
+	groupSeen, wordSeen := r.seen[:len(groups)], r.seen[len(groups):]
 	matched := false
 	for blocks := d.boundedCount(3); blocks > 0 && !d.bad; blocks-- {
 		remaining := required
@@ -186,16 +205,21 @@ func checkSmartPositions(data []byte, groups, words []string, group smartGroup, 
 		if length < 3 {
 			return false, errSmartProof
 		}
-		series = slices.Grow(series[:0], length)
+		collect := len(options) != 0 && !matched
+		if collect {
+			series = slices.Grow(series[:0], length)
+		}
 		for range length {
 			n := d.read()
 			if n >= uint64(len(words)) || d.bad {
 				return false, errSmartProof
 			}
 			wordSeen[n] = true
-			series = append(series, int(n))
+			if collect {
+				series = append(series, int(n))
+			}
 		}
-		if len(options) == 0 || matched {
+		if !collect {
 			continue
 		}
 		for start := 0; start+len(options) <= len(series); start++ {

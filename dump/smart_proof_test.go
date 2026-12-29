@@ -14,6 +14,7 @@ import (
 
 func TestSmartCompactProofDoesNotJoinBlocks(t *testing.T) {
 	const left, right = "p_договор", "p_скидка"
+	var proof smartProofReader
 	for _, joint := range []bool{false, true} {
 		var content strings.Builder
 		for i := 0; i < 66; i++ {
@@ -39,16 +40,16 @@ func TestSmartCompactProofDoesNotJoinBlocks(t *testing.T) {
 		slices.Sort(terms)
 		slices.Sort(phraseWords)
 		terms, phraseWords = slices.Compact(terms), slices.Compact(phraseWords)
-		found, err := checkSmartPositions([]byte(fields.positions), terms, phraseWords, smartGroup{terms: []string{left, right}}, nil)
+		found, err := proof.checkSmartPositions([]byte(fields.positions), terms, phraseWords, smartGroup{terms: []string{left, right}}, nil)
 		if err != nil || found != joint {
 			t.Fatalf("joint across the 64 boundary %t: found=%t err=%v", joint, found, err)
 		}
 		alternative := smartGroup{terms: []string{left, "p_сумма", right}, alternative: true}
-		found, err = checkSmartPositions([]byte(fields.positions), terms, phraseWords, alternative, nil)
+		found, err = proof.checkSmartPositions([]byte(fields.positions), terms, phraseWords, alternative, nil)
 		if err != nil || found != joint {
 			t.Fatalf("alternative at block boundary: joint=%t, found=%t err=%v", joint, found, err)
 		}
-		_, err = checkSmartPositions([]byte(fields.positions[:len(fields.positions)-1]), terms, phraseWords, smartGroup{terms: []string{left, right}}, nil)
+		_, err = proof.checkSmartPositions([]byte(fields.positions[:len(fields.positions)-1]), terms, phraseWords, smartGroup{terms: []string{left, right}}, nil)
 		if !errors.Is(err, errSmartProof) {
 			t.Fatalf("truncated entry accepted: %v", err)
 		}
@@ -136,5 +137,57 @@ func TestSmartCompactProofReadFailureIsNotAnEmptyCount(t *testing.T) {
 	proof := smartProofReader{reader: smartNoValuesReader{reader}}
 	if got, err := proof.matches(internal, smartGroup{terms: terms}, nil); got || !errors.Is(err, errSmartProof) {
 		t.Fatalf("missing term callback masqueraded as an empty result: %v %v", got, err)
+	}
+}
+
+func TestSmartCompactProofReusesReader(t *testing.T) {
+	shard, err := bleve.NewMemOnly(buildBSLMapping())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shard.Close()
+	const source = "Процедура Расчет()\nПодписатьДоговор(); УчестьСкидка();\nТ = \"проверить условия договора\";\nКонецПроцедуры\n"
+	names := []string{"Большой", "Поврежденный", "Малый"}
+	for i, name := range names {
+		text := source
+		if i == 0 {
+			text += "Процедура Архив()\nЗагрузитьДокументы();\nТ = \"показать список изменений\";\nКонецПроцедуры\n"
+		}
+		id := "ОбщийМодуль." + name + ".Модуль"
+		record := bslDocumentFor(parseModuleName(id), text)
+		if i == 1 {
+			// A region already matches. Repeat the penultimate word of the
+			// trailing series, leaving a dictionary entry unaccounted for.
+			p := record.SmartPositions
+			record.SmartPositions = p[:len(p)-1] + p[len(p)-2:len(p)-1]
+		}
+		if err := shard.Index(id, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	native, err := shard.Advanced()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := native.Reader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	proof := smartProofReader{reader: reader}
+	group := smartGroup{terms: []string{"p_договор", "p_скидка"}}
+	for i, name := range names {
+		id, err := reader.InternalID("ОбщийМодуль." + name + ".Модуль")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := proof.matches(id, group, nil)
+		if i == 1 {
+			if found || !errors.Is(err, errSmartProof) {
+				t.Fatalf("malformed series after region match: matched=%v, error=%v", found, err)
+			}
+		} else if !found || err != nil {
+			t.Fatalf("%s: matched=%v, error=%v", name, found, err)
+		}
 	}
 }
