@@ -1,5 +1,7 @@
 package dump
 
+import "context"
+
 const smartMethodBudget = 12 * 1024 * 1024
 
 type smartContentRead struct {
@@ -36,20 +38,25 @@ func (idx *Index) scanSmartMethods(content string, lines int, read smartContentR
 	if cached := read.entry.methods; cached != nil {
 		return cached
 	}
+	layout, used := parseSmartMethods(idx.ctx, content, lines)
+	if read.entry.revision != 0 && used <= smartMethodBudget && !layout.incomplete {
+		idx.publishSmartMethods(read, layout, used)
+	}
+	return layout
+}
+
+func parseSmartMethods(ctx context.Context, content string, lines int) (*smartMethodIndex, int) {
 	layout := &smartMethodIndex{codeEnds: make([]int, lines)}
 	used := 56 + cap(layout.codeEnds)*8
-	malformed := scanMethodLines(idx.ctx, content, MethodTerms{}, func(line, end int) {
+	malformed := scanMethodLines(ctx, content, MethodTerms{}, func(line, end int) {
 		layout.codeEnds[line-1] = end
 	}, func(m MethodMatch) {
 		oldCap := cap(layout.methods)
 		layout.methods = append(layout.methods, smartRange(m))
 		used += (cap(layout.methods)-oldCap)*48 + len(m.Name)
 	})
-	layout.incomplete = malformed || idx.ctx.Err() != nil
-	if read.entry.revision != 0 && used <= smartMethodBudget && !layout.incomplete {
-		idx.publishSmartMethods(read, layout, used)
-	}
-	return layout
+	layout.incomplete = malformed || ctx.Err() != nil
+	return layout, used
 }
 
 func (idx *Index) publishSmartMethods(read smartContentRead, methods *smartMethodIndex, bytes int) {

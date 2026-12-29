@@ -3634,17 +3634,9 @@ func (idx *Index) smartFilter(params SearchParams) func(query.Query) query.Query
 	}
 }
 
-// searchSmart performs full-text search via Bleve with its default TF-IDF scores.
-//
-// The hits Bleve returns are re-read through GetContent, which refuses to serve
-// a module whose file has changed or vanished since it was indexed. Every hit
-// refused that way is counted into SearchStats.Unreadable: the refusal is right,
-// but it makes the answer smaller than result.Total, and a count that outruns the
-// answer silently is what turns a moved dump into "N совпадений" over an empty
-// body.
-func (idx *Index) searchSmart(params SearchParams, written string, selection *SearchSelection, allowed *[]string) ([]Match, SearchStats, error) {
+func originalSmartQuery(text string) (*query.MatchQuery, bool) {
 	initSearchSynonyms()
-	queryTokens := indexWords(params.Query)
+	queryTokens := indexWords(text)
 	expanded := false
 	for _, token := range queryTokens {
 		if len(missingSynonyms[NFC(string(token.Term))]) > 0 {
@@ -3652,7 +3644,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			break
 		}
 	}
-	queryText := params.Query
+	queryText := text
 	if expanded {
 		// One ordered query gives both spellings the same scoring on old indexes.
 		var queryTerms []string
@@ -3667,6 +3659,19 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	mq := bleve.NewMatchQuery(queryText)
 	mq.SetField("content")
 	mq.Analyzer = analyzerBSL
+	return mq, expanded
+}
+
+// searchSmart performs full-text search via Bleve with its default TF-IDF scores.
+//
+// The hits Bleve returns are re-read through GetContent, which refuses to serve
+// a module whose file has changed or vanished since it was indexed. Every hit
+// refused that way is counted into SearchStats.Unreadable: the refusal is right,
+// but it makes the answer smaller than result.Total, and a count that outruns the
+// answer silently is what turns a moved dump into "N совпадений" over an empty
+// body.
+func (idx *Index) searchSmart(params SearchParams, written string, selection *SearchSelection, allowed *[]string) ([]Match, SearchStats, error) {
+	mq, expanded := originalSmartQuery(params.Query)
 
 	// THE TIE-BREAK IS ASKED FOR, not left to the engine's internal numbering.
 	//
@@ -3826,6 +3831,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 						case smartSupplemental:
 							if pair.direct.id != "" && pair.declaration(layout(), best.line) {
 								pair.extra = read
+								pair.independent = pair.unrelated(lines)
 							}
 						}
 					}
@@ -3879,7 +3885,11 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 					// when its new position lies outside the visible window.
 					matches[0], result.match = result.match, matches[0]
 					exchange = pair.exchange()
-					if probe {
+					exchange.excluded, exchange.probe = pair.independent, probe
+					if exchange.excluded {
+						ranked.total--
+					}
+					if probe || exchange.excluded {
 						hidden := result.match
 						exchange.hidden = &hidden
 						continue

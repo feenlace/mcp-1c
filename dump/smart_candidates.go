@@ -197,6 +197,7 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 	leaders.directRevision = idx.contentByName[out.groups[smartDirect].Hits[0].ID].revision
 	leaders.extraRevision = idx.contentByName[out.groups[smartSupplemental].Hits[0].ID].revision
 	idx.contentMu.RUnlock()
+	leaders.unique = out.groups[smartDirect].Total == 1 && out.groups[smartSupplemental].Total == 1
 	out.leaders = leaders
 	return out, nil
 }

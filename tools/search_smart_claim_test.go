@@ -67,7 +67,8 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 	}
 	var schema struct {
 		Properties map[string]struct {
-			Enum []string `json:"enum"`
+			Enum        []string `json:"enum"`
+			Description string   `json:"description"`
 		} `json:"properties"`
 	}
 	if err := json.Unmarshal(raw, &schema); err != nil {
@@ -78,6 +79,12 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 	}
 	if m, ok := schema.Properties["mode"]; !ok || !slices.Contains(m.Enum, "smart") || !slices.Contains(m.Enum, "exact") {
 		t.Fatalf("the schema does not declare mode with smart and exact: %s", raw)
+	}
+
+	for _, help := range []string{desc, schema.Properties["mode"].Description} {
+		if !strings.Contains(help, "без фильтров может исключить второй модуль") || !strings.Contains(help, "в отдельном комментарии о другом признаке") {
+			t.Error("search_code and mode must explain when smart can exclude a comment-only match")
+		}
 	}
 
 	// Module name -> body. The names occur in no body and in no query below, and no
@@ -95,6 +102,8 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 		"Вызов":       "ДоговорСкидка();\n",
 		"Составное":   "Процедура Передача_Файлов()\nShipment = 0;\nКонецПроцедуры\n",
 		"Синоним":     "Процедура Проверить()\nКонецПроцедуры\n",
+		"Ассортимент": "Процедура ОтобратьПоГруппе()\nКонецПроцедуры\n",
+		"Остатки":     "Процедура ОтобратьПоСкладу()\n// Отобрать по складу\nКонецПроцедуры\n",
 	}
 	dir := t.TempDir()
 	for name, body := range modules {
@@ -152,6 +161,12 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 	}
 	if got := smart("Договор Скидка"); !slices.Contains(got, "Заметка") {
 		t.Errorf("smart dropped the comment: %v", got)
+	}
+	if got := smart("отобрать по группам"); !slices.Equal(got, []string{"Ассортимент"}) {
+		t.Errorf("smart should keep only the matching declaration, got %v", got)
+	}
+	if got := smart("отобрать"); !slices.Contains(got, "Остатки") {
+		t.Errorf("smart lost the standalone comment in a single-word search: %v", got)
 	}
 	if got := smart("Скидка"); !slices.Contains(got, "Доставка") {
 		t.Errorf("smart missed Скидка in РасчётСкидки: %v", got)

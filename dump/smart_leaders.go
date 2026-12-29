@@ -13,19 +13,29 @@ import (
 type smartLeaders struct {
 	action, attribute             smartExtraWord
 	link                          string
+	unique, independent           bool
+	other                         []string
+	names                         []declarationName
 	directRevision, extraRevision uint64
 	direct, extra                 smartContentRead
 	directMethod, extraMethod     methodLines
 }
 
 func (r *smartRankedSearch) leadersFor(words []smartExtraWord) *smartLeaders {
-	if r.filtered || r.eventName != "" || r.anchor.id != "" || len(r.phrase) != 3 || len(words) != 2 || len(r.coverage) != 2 ||
-		r.coverage[1] != "s_"+words[1].stem || words[0].stem == "" || words[0].stem == words[1].stem ||
+	if r.filtered || r.eventName != "" || r.anchor.id != "" || len(words) != 2 || len(r.coverage) != 2 ||
+		r.coverage[1] != "s_"+words[1].stem ||
 		r.total == 0 || r.groups[smartDirect].Total != r.total {
 		return nil
 	}
-	link := r.phrase[1][0]
-	if !bslRussianStop[link] || r.phrase[0][0] != words[0].term || r.phrase[2][0] != words[1].term {
+	return declarationShape(r.phrase, words)
+}
+
+func declarationShape(phrase [][]string, words []smartExtraWord) *smartLeaders {
+	if len(phrase) != 3 || len(words) != 2 || words[0].stem == "" || words[1].stem == "" || words[0].stem == words[1].stem {
+		return nil
+	}
+	link := phrase[1][0]
+	if !bslRussianStop[link] || phrase[0][0] != words[0].term || phrase[2][0] != words[1].term {
 		return nil
 	}
 	switch link {
@@ -64,7 +74,7 @@ func (l *smartLeaders) veto(original query.Query) query.Query {
 	protect := func(spelling string) {
 		spelling = smartTermWord(spelling)
 		add("content", spelling)
-		member := spelling[strings.LastIndexByte(spelling, '.')+1:]
+		member := memberName(spelling)
 		add("content", member)
 		add(smartTermsField, "p_"+member)
 		add(smartExactField, smartNamePrefix+member)
@@ -82,18 +92,76 @@ func (l *smartLeaders) veto(original query.Query) query.Query {
 	add(smartExactField, smartQualifiedTerm)
 	pair(l.attribute.term)
 	pair(l.attribute.stem)
-	for lower, spelling := range aliasSpellings {
-		// Reject unrelated members on the existing folded keys before splitting.
-		tail, ok := strings.CutPrefix(strings.TrimLeft(lower[strings.LastIndexByte(lower, '.')+1:], "_"), l.action.term)
-		if !ok || !strings.HasPrefix(strings.TrimLeft(tail, "_"), l.link) {
-			continue
-		}
-		member := spelling[strings.LastIndexByte(spelling, '.')+1:]
-		if last := l.last(member); last != "" && l.sameAttribute(last) {
-			pair(spelling)
+	l.collectNames()
+	for _, name := range l.names {
+		if l.sameAttribute(name.last) {
+			pair(name.spelling)
 		}
 	}
 	return bleve.NewConjunctionQuery(original, smartAnyTerm(terms))
+}
+
+type declarationName struct{ spelling, last string }
+
+func memberName(spelling string) string {
+	return spelling[strings.LastIndexByte(spelling, '.')+1:]
+}
+
+// Keep just the matching names while the ranked pair is being examined.
+// The text check can reuse the veto's dictionary walk.
+func (l *smartLeaders) collectNames() {
+	for lower, spelling := range aliasSpellings {
+		// Reject unrelated members on the existing folded keys before splitting.
+		tail, ok := strings.CutPrefix(strings.TrimLeft(memberName(lower), "_"), l.action.term)
+		if !ok || !strings.HasPrefix(strings.TrimLeft(tail, "_"), l.link) {
+			continue
+		}
+		if last := l.last(memberName(spelling)); last != "" {
+			l.names = append(l.names, declarationName{spelling, last})
+		}
+	}
+}
+
+// A hint in a comment or literal also counts. Use the complete name to
+// resolve owner-specific aliases, then protect even unqualified uses.
+func (l *smartLeaders) linkTerms(y string) (reverse []string) {
+	l.other = []string{y, BSLWordStem(y)}
+	for _, name := range l.names {
+		last, spelling := name.last, name.spelling
+		if last != y && !l.sameAttribute(last) {
+			continue
+		}
+		for _, alias := range BSLSearchAliases(spelling) {
+			member := smartTermWord(memberName(alias))
+			if last == y {
+				l.other = append(l.other, member)
+			} else {
+				reverse = append(reverse, member)
+			}
+		}
+	}
+	return reverse
+}
+
+func mentionsAny(line string, terms []string) bool {
+	for _, term := range terms {
+		if strings.Contains(line, term) {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *smartLeaders) unrelated(lines []string) bool {
+	if len(l.other) == 0 {
+		return false
+	}
+	for _, line := range lines[l.extraMethod.start-1 : l.extraMethod.end] {
+		if mentionsAny(smartTermWord(line), l.other) {
+			return false
+		}
+	}
+	return true
 }
 
 func (l *smartLeaders) declaration(layout *smartMethodIndex, line int) bool {
@@ -103,10 +171,10 @@ func (l *smartLeaders) declaration(layout *smartMethodIndex, line int) bool {
 	found := false
 	for _, m := range layout.methods {
 		if last := l.last(m.name); last != "" && l.sameAttribute(last) {
-			if found || m.nameLine != line || last == l.attribute.term || layout.uniqueNamedMethod(m.name).nameLine == 0 {
+			if found || line != 0 && m.nameLine != line || last == l.attribute.term || layout.uniqueNamedMethod(m.name).nameLine == 0 {
 				return false
 			}
-			l.extraMethod = methodLines{m.start, m.end, line}
+			l.extraMethod = methodLines{m.start, m.end, m.nameLine}
 			found = true
 		}
 	}
@@ -132,19 +200,24 @@ func (l *smartLeaders) comment(lines []string, layout *smartMethodIndex, best sm
 		if stem := BSLWordStem(y); stem == "" || stem == l.attribute.stem {
 			return false
 		}
-		action, other := false, false
+		actions, other := 0, false
 		smartWordRanges(lines[row][end:], func(start, stop int) bool {
 			word := smartTermWord(lines[row][end+start : end+stop])
-			if action && word == y {
+			if actions > 0 && word == y {
 				other = true
 			}
 			if word == l.action.term {
-				action = true
+				actions++
 			}
 			return true
 		})
 		if !other {
 			return false
+		}
+		// Ambiguity prevents removal, but does not undo the old exchange.
+		var reverse []string
+		if l.unique && actions == 1 && layout.uniqueNamedMethod(m.name).nameLine != 0 {
+			reverse = l.linkTerms(y)
 		}
 		for j, line := range lines {
 			if j+1 == m.nameLine {
@@ -154,6 +227,9 @@ func (l *smartLeaders) comment(lines []string, layout *smartMethodIndex, best sm
 				}
 			}
 			normalized := smartTermWord(line)
+			if mentionsAny(normalized, reverse) {
+				l.other = nil
+			}
 			if strings.Contains(normalized, l.attribute.stem) {
 				return false
 			}
@@ -189,10 +265,12 @@ type RankedMethod struct {
 type methodLines struct{ start, end, anchor int }
 
 type declarationExchange struct {
-	hidden                    *Match
-	directID, extraID         string
-	direct, extra             methodLines
-	directSource, extraSource [sha256.Size]byte
+	hidden                        *Match
+	excluded, probe               bool
+	directRevision, extraRevision uint64
+	directID, extraID             string
+	direct, extra                 methodLines
+	directSource, extraSource     [sha256.Size]byte
 }
 
 // Keep only coordinates and fixed-size digests, never the source or layout.
@@ -203,6 +281,7 @@ func (l *smartLeaders) exchange() *declarationExchange {
 		strings.HasPrefix(l.direct.id, extKeyPrefix) || strings.HasPrefix(l.extra.id, extKeyPrefix) {
 		return pair
 	}
+	pair.directRevision, pair.extraRevision = l.direct.entry.revision, l.extra.entry.revision
 	pair.direct, pair.extra = l.directMethod, l.extraMethod
 	pair.directID, pair.extraID = l.direct.id, l.extra.id
 	pair.directSource = rankedSourceDigest(l.direct.entry.content)
