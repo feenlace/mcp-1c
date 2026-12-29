@@ -197,6 +197,33 @@ type smartExtraWord struct {
 	expanded bool
 }
 
+// Recognize A по X или по Y before stop word removal loses the branch.
+func smartAlternative(written string, words []smartExtraWord) bool {
+	if len(words) != 3 {
+		return false
+	}
+	parts := strings.Fields(strings.ToLower(written))
+	if len(parts) != 6 || parts[3] != "или" || parts[1] != parts[4] || !bslRussianStop[parts[1]] {
+		return false
+	}
+	switch parts[1] {
+	case "не", "без", "нет", "и", "или", "но", "ни", "либо", "кроме":
+		return false
+	}
+	operands := [3]string{parts[0], parts[2], parts[5]}
+	var stems [3]string
+	for i, w := range words {
+		if !w.expanded || w.term != NFC(operands[i]) {
+			return false
+		}
+		stems[i] = w.stem
+		if stems[i] == "" {
+			stems[i] = w.term
+		}
+	}
+	return stems[0] != stems[1] && stems[0] != stems[2] && stems[1] != stems[2]
+}
+
 func smartExtraWords(text string) []smartExtraWord {
 	var words []smartExtraWord
 	for _, token := range tokens(text) {

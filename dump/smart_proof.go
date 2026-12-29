@@ -17,7 +17,7 @@ type smartProofReader struct {
 	values index.DocValueReader
 }
 
-func (r *smartProofReader) matches(id index.IndexInternalID, terms []string, phrase [][]string) (bool, error) {
+func (r *smartProofReader) matches(id index.IndexInternalID, group smartGroup, phrase [][]string) (bool, error) {
 	if r.values == nil {
 		values, err := r.reader.DocValueReader([]string{smartTermsField})
 		if err != nil {
@@ -70,7 +70,7 @@ func (r *smartProofReader) matches(id index.IndexInternalID, terms []string, phr
 	if fields != 1 || len(payload) == 0 {
 		return false, errSmartProof
 	}
-	return checkSmartPositions(payload, groups, words, terms, phrase)
+	return checkSmartPositions(payload, groups, words, group, phrase)
 }
 
 type smartProofDecoder struct {
@@ -97,18 +97,27 @@ func (d *smartProofDecoder) boundedCount(bytesPerItem int) int {
 	return int(count)
 }
 
-func checkSmartPositions(data []byte, groups, words, terms []string, phrase [][]string) (bool, error) {
+func checkSmartPositions(data []byte, groups, words []string, group smartGroup, phrase [][]string) (bool, error) {
 	d := smartProofDecoder{data: data}
 	if d.read() != uint64(len(groups)) || d.read() != uint64(len(words)) || d.bad {
 		return false, errSmartProof
 	}
-	var required []int
-	for _, term := range terms {
+	var required, alternatives []int
+	for i, term := range group.terms {
 		index, ok := slices.BinarySearch(groups, term)
+		if group.alternative && i > 0 {
+			if ok {
+				alternatives = append(alternatives, index)
+			}
+			continue
+		}
 		if !ok {
 			return false, errSmartProof
 		}
 		required = append(required, index)
+	}
+	if group.alternative && len(alternatives) == 0 {
+		return false, errSmartProof
 	}
 	slices.Sort(required)
 	if len(groups) > len(d.data)/2 || len(words) > len(d.data) {
@@ -120,6 +129,7 @@ func checkSmartPositions(data []byte, groups, words, terms []string, phrase [][]
 	for blocks := d.boundedCount(3); blocks > 0 && !d.bad; blocks-- {
 		remaining := required
 		intersection := ^uint64(0)
+		var either uint64
 		previous := -1
 		pairs := d.boundedCount(2)
 		if pairs == 0 {
@@ -132,12 +142,18 @@ func checkSmartPositions(data []byte, groups, words, terms []string, phrase [][]
 			}
 			previous = int(num)
 			groupSeen[num] = true
+			if slices.Contains(alternatives, previous) {
+				either |= mask
+			}
 			if len(remaining) != 0 && previous == remaining[0] {
 				intersection &= mask
 				remaining = remaining[1:]
 			}
 		}
-		matched = matched || len(terms) > 0 && len(remaining) == 0 && intersection != 0
+		if group.alternative {
+			intersection &= either
+		}
+		matched = matched || len(required) > 0 && len(remaining) == 0 && intersection != 0
 	}
 
 	var options [][]int

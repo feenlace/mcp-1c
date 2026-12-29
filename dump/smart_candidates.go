@@ -35,9 +35,11 @@ const (
 
 type smartRankedSearch struct {
 	groups                                [smartClasses]*bleve.SearchResult
+	anchor                                smartContentRead
 	total                                 uint64
 	direct                                uint64
 	coverage                              []string
+	alternative                           bool
 	phrase                                [][]string
 	declaration                           string
 	eventName, eventOpposite, eventModule string
@@ -70,8 +72,8 @@ func (idx *Index) searchSmartRequest(q query.Query, size int, order search.SortO
 	return result, nil
 }
 
-func smartQueryWithPostings(source query.Query, include smartPostingFilter, exclude []smartPostingFilter, grouped []string) query.Query {
-	if include.query == nil && len(exclude) == 0 && len(grouped) <= 1 {
+func smartQueryWithPostings(source query.Query, include smartPostingFilter, exclude []smartPostingFilter, grouped smartGroup) query.Query {
+	if include.query == nil && len(exclude) == 0 && len(grouped.terms) <= 1 {
 		return source
 	}
 	return smartPostingQuery{source: source, include: include, exclude: exclude, grouped: grouped}
@@ -79,12 +81,12 @@ func smartQueryWithPostings(source query.Query, include smartPostingFilter, excl
 
 // Search the disjoint classes under the caller's generation lock. The direct
 // total used for word attestation includes the full direct query, at any limit.
-func (idx *Index) smartRanks(params SearchParams, original query.Query, order search.SortOrder, words []smartExtraWord, written string) (smartRankedSearch, error) {
+func (idx *Index) smartRanks(params SearchParams, original query.Query, order search.SortOrder, words []smartExtraWord, written string, op smartOperation) (smartRankedSearch, error) {
 	phrase, declaration := smartPositionQueries(written)
 	out := smartRankedSearch{phrase: phrase, declaration: declaration}
 	remaining := params.Limit
 	filter := idx.smartFilter(params)
-	run := func(class smartClass, source query.Query, include smartPostingFilter, excludes []smartPostingFilter, grouped []string) error {
+	run := func(class smartClass, source query.Query, include smartPostingFilter, excludes []smartPostingFilter, grouped smartGroup) error {
 		q := filter(source)
 		q = smartQueryWithPostings(q, include, excludes, grouped)
 		result, err := idx.searchSmartRequest(q, remaining, order)
@@ -103,7 +105,7 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 	var excludes []smartPostingFilter
 	if len(phrase) != 0 {
 		literal := smartLiteralFilter(phrase)
-		if err := run(smartLiteral, original, literal, nil, nil); err != nil {
+		if err := run(smartLiteral, original, literal, nil, smartGroup{}); err != nil {
 			return out, err
 		}
 		if out.groups[smartLiteral].Total != 0 {
@@ -117,11 +119,11 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 			field = smartExactField
 		}
 		declared.query = smartTerm(field, declaration)
-		if err := run(smartDirectDeclaration, original, declared, excludes, nil); err != nil {
+		if err := run(smartDirectDeclaration, original, declared, excludes, smartGroup{}); err != nil {
 			return out, err
 		}
 		if strings.HasPrefix(declaration, smartPartsPrefix) {
-			if err := run(smartOtherDeclaration, declared.query, smartPostingFilter{}, []smartPostingFilter{{query: original}}, nil); err != nil {
+			if err := run(smartOtherDeclaration, declared.query, smartPostingFilter{}, []smartPostingFilter{{query: original}}, smartGroup{}); err != nil {
 				return out, err
 			}
 		}
@@ -130,37 +132,31 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 		}
 	}
 	var event smartPostingFilter
-	if params.Namespace == "" && params.Category == "" && params.Module == "" {
-		if name, opposite, natural := SearchDocumentOperation(written); natural {
-			term := strings.ToLower(name)
-			event.query = bleve.NewConjunctionQuery(
-				smartTerm(smartExactField, smartNamePrefix+term),
-				smartTerm("category", "Документ"), smartTerm("module", "МодульОбъекта"),
-			)
-			// The uniqueness probe needs an ID and total. Exact postings have no norms.
-			unique, err := idx.searchSmartRequest(filter(event.query), min(remaining, 1), nil)
-			if err != nil {
+	if op.opposite != "" || op.anchor.id != "" {
+		id, err := idx.uniqueSmartID(filter(op.declaration))
+		if err != nil {
+			return out, err
+		}
+		if id != "" && op.opposite != "" {
+			event.query = op.declaration
+			out.eventName, out.eventOpposite, out.eventModule = op.name, op.opposite, id
+			exclude := []smartPostingFilter{{query: original}}
+			if declared.query != nil {
+				exclude = append(exclude, declared)
+			}
+			if err := run(smartEvent, smartTerm("content", strings.ToLower(op.name)), event, exclude, smartGroup{}); err != nil {
 				return out, err
 			}
-			if unique.Total == 1 {
-				out.eventName, out.eventOpposite = name, opposite
-				if len(unique.Hits) != 0 {
-					out.eventModule = unique.Hits[0].ID
-				}
-				exclude := []smartPostingFilter{{query: original}}
-				if declared.query != nil {
-					exclude = append(exclude, declared)
-				}
-				if err := run(smartEvent, smartTerm("content", term), event, exclude, nil); err != nil {
-					return out, err
-				}
-			}
+		}
+		if id != "" && id == op.anchor.id && idx.smartAnchorCurrentLocked(op.anchor) {
+			out.anchor = op.anchor
+			excludes = append(excludes, op.commonOnly(words))
 		}
 	}
-	if err := run(smartDirect, original, smartPostingFilter{}, excludes, nil); err != nil {
+	if err := run(smartDirect, original, smartPostingFilter{}, excludes, smartGroup{}); err != nil {
 		return out, err
 	}
-	terms, err := idx.smartCoverage(words, out.direct, filter)
+	terms, err := idx.smartCoverage(words, out.direct != 0 || out.anchor.id != "", filter)
 	if err != nil || len(terms) == 0 {
 		return out, err
 	}
@@ -176,7 +172,11 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 	if group := out.groups[smartEvent]; group != nil && group.Total != 0 {
 		excludes = append(excludes, event)
 	}
-	err = run(smartSupplemental, bleve.NewConjunctionQuery(coverage...), smartPostingFilter{}, excludes, terms)
+	out.alternative = smartAlternative(written, words)
+	if out.alternative {
+		coverage = []query.Query{coverage[0], smartAnyTerm(coverage[1:])}
+	}
+	err = run(smartSupplemental, bleve.NewConjunctionQuery(coverage...), smartPostingFilter{}, excludes, smartGroup{terms, out.alternative})
 	return out, err
 }
 
@@ -208,7 +208,7 @@ func smartAnyTerm(terms []query.Query) query.Query {
 	return bleve.NewDisjunctionQuery(terms...)
 }
 
-func (idx *Index) smartCoverage(words []smartExtraWord, direct uint64, filter func(query.Query) query.Query) ([]string, error) {
+func (idx *Index) smartCoverage(words []smartExtraWord, direct bool, filter func(query.Query) query.Query) ([]string, error) {
 	stems := make(map[string]int)
 	for _, word := range words {
 		if !word.expanded {
@@ -225,9 +225,9 @@ func (idx *Index) smartCoverage(words []smartExtraWord, direct uint64, filter fu
 			stem = ""
 		}
 		if stem != "" && (word.term == stem || word.term == stem+"и") &&
-			(len(words) != 1 || len(BSLSearchAliases(word.term)) != 0 || direct == 0) {
+			(len(words) != 1 || len(BSLSearchAliases(word.term)) != 0 || !direct) {
 			stem = ""
-			if direct != 0 {
+			if direct {
 				witness := filter(smartTerm("content", word.term))
 				attested, err := idx.searchSmartRequest(witness, 0, nil)
 				if err != nil {

@@ -68,7 +68,7 @@ func TestSmartRankedPostingClasses(t *testing.T) {
 		}
 		for _, limit := range []int{0, 1, 2, 5, 10} {
 			filter.Limit = limit
-			ranked, err := idx.smartRanks(filter, original, order, terms, written)
+			ranked, err := idx.smartRanks(filter, original, order, terms, written, smartOperation{})
 			if err != nil || ranked.total != 5 || ranked.direct != 3 {
 				t.Fatalf("limit=%d all=%d direct=%d error=%v", limit, ranked.total, ranked.direct, err)
 			}

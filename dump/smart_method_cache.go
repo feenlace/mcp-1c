@@ -15,8 +15,9 @@ type smartMethodRange struct {
 }
 
 type smartMethodIndex struct {
-	codeEnds []int
-	methods  []smartMethodRange
+	codeEnds   []int
+	methods    []smartMethodRange
+	incomplete bool
 }
 
 // setCachedModule requires contentMu or exclusive ownership while building.
@@ -36,7 +37,7 @@ func (idx *Index) scanSmartMethods(content string, lines int, read smartContentR
 		return cached
 	}
 	layout := &smartMethodIndex{codeEnds: make([]int, lines)}
-	used := 48 + cap(layout.codeEnds)*8
+	used := 56 + cap(layout.codeEnds)*8
 	malformed := scanMethodLines(idx.ctx, content, MethodTerms{}, func(line, end int) {
 		layout.codeEnds[line-1] = end
 	}, func(m MethodMatch) {
@@ -44,7 +45,8 @@ func (idx *Index) scanSmartMethods(content string, lines int, read smartContentR
 		layout.methods = append(layout.methods, smartRange(m))
 		used += (cap(layout.methods)-oldCap)*48 + len(m.Name)
 	})
-	if read.entry.revision != 0 && used <= smartMethodBudget && !malformed && idx.ctx.Err() == nil {
+	layout.incomplete = malformed || idx.ctx.Err() != nil
+	if read.entry.revision != 0 && used <= smartMethodBudget && !layout.incomplete {
 		idx.publishSmartMethods(read, layout, used)
 	}
 	return layout

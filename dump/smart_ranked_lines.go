@@ -42,7 +42,7 @@ func (s smartLineSelector) classLine(lines []string, q smartQuery, expanded, com
 			}
 		}
 	case smartSupplemental:
-		return s.coverageLine(lines, q, layout())
+		return s.coverageLine(lines, q, layout(), ranks.alternative)
 	}
 	return smartLineChoice{}
 }
@@ -56,7 +56,7 @@ func (s smartLineSelector) directLineCount(lines []string, q smartQuery, expande
 	return chosen.matched
 }
 
-func (s smartLineSelector) coverageLine(lines []string, q smartQuery, layout *smartMethodIndex) smartLineChoice {
+func (s smartLineSelector) coverageLine(lines []string, q smartQuery, layout *smartMethodIndex, alternative bool) smartLineChoice {
 	var choice smartLineChoice
 	covered := make([]bool, len(s.coverage))
 	scratch := make([]bool, len(s.coverage))
@@ -79,7 +79,11 @@ func (s smartLineSelector) coverageLine(lines []string, q smartQuery, layout *sm
 				best = candidate
 			}
 		}
-		if best.line == 0 || slices.Contains(covered, false) {
+		complete := !slices.Contains(covered, false)
+		if alternative {
+			complete = covered[0] && (covered[1] || covered[2])
+		}
+		if best.line == 0 || !complete {
 			return
 		}
 		choice.matches += matches

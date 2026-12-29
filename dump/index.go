@@ -3703,14 +3703,18 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	if !smart.hasCodePunctuation() {
 		extraWords = smartExtraWords(written)
 	}
+	op, probeErr := idx.prepareSmartOperation(params, written)
 	var ranked smartRankedSearch
 	err := func() error {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
 		*selection = idx.searchSelectionLocked()
 		beforeSmartSearch()
+		if probeErr != nil {
+			return probeErr
+		}
 		var err error
-		ranked, err = idx.smartRanks(params, mq, order, extraWords, written)
+		ranked, err = idx.smartRanks(params, mq, order, extraWords, written, op)
 		if err != nil {
 			return err
 		}
@@ -3783,9 +3787,13 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			}
 			for i := start; i < end; i++ {
 				hit := result.Hits[i]
-				read, ok := idx.readContent(hit.ID)
-				if !ok {
-					continue
+				read := ranked.anchor
+				if hit.ID != read.id {
+					var ok bool
+					read, ok = idx.readContent(hit.ID)
+					if !ok {
+						continue
+					}
 				}
 				content := stripBOM(read.entry.content)
 				lines := splitLines(content)
@@ -3855,6 +3863,14 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		}
 	}
 
+	if ranked.anchor.id != "" {
+		idx.mu.RLock()
+		current := idx.smartAnchorCurrentLocked(ranked.anchor)
+		idx.mu.RUnlock()
+		if !current {
+			return nil, SearchStats{}, ErrDumpSourceChanged
+		}
+	}
 	return matches, SearchStats{
 		Total:         int(ranked.total),
 		Unreadable:    unreadable,

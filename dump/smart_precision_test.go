@@ -375,9 +375,9 @@ func TestSmartDocumentOperationScope(t *testing.T) {
 		return got
 	}
 	params := SearchParams{Query: query, Limit: 1}
-	check(params, 2, printID, 2, 1)
+	check(params, 1, id, 5, 3)
 	params.Limit = 40
-	check(params, 2, id, 5, 3)
+	check(params, 1, id, 5, 3)
 	filtered := params
 	filtered.Category = "Документ"
 	check(filtered, 1, id, 2, 2)
@@ -396,20 +396,26 @@ func TestSmartDocumentOperationScope(t *testing.T) {
 	replace("Документ.Invoice.МодульОбъекта", undo)
 	check(params, 2, id, 2, 2)
 	replace("Документ.Invoice.МодульОбъекта", "Сообщить(\"Новое тело\");\n")
-	check(params, 2, id, 5, 3)
+	check(params, 1, id, 5, 3)
 	replace(id, posting)
 	check(params, 2, id, 2, 2)
 	replace(id, undo+posting)
-	check(params, 2, id, 1, 3)
+	check(params, 1, id, 1, 3)
 	replace(id, undo)
-	if got := check(params, 2, id, 1, 1); got[0].Module != id {
-		t.Fatalf("event outside the direct group did not precede the direct result: %+v", got)
+	check(params, 1, id, 1, 1)
+	for _, limit := range []int{1, 40} {
+		params.Limit = limit
+		for _, broken := range []string{undo + undo, undo + "Процедура Незавершенная()\n", posting} {
+			replace(id, broken)
+			check(params, 2, "", 0, 0)
+			replace(id, posting+undo)
+			check(params, 1, id, 5, 3)
+		}
 	}
 }
 
 func TestSmartDocumentOperationScore(t *testing.T) {
 	const document = "Документ.Order.МодульОбъекта"
-	const printing = "ОбщийМодуль.Printing.Модуль"
 	queries := []struct {
 		written, handler string
 		line             int
@@ -447,16 +453,13 @@ func TestSmartDocumentOperationScore(t *testing.T) {
 				wantScore := reference.Hits[source].Score
 				for _, limit := range []int{1, 40, 40} {
 					got, stats, selection, err := idx.SearchWithSelection(SearchParams{Query: q.written, Limit: limit})
-					if err != nil || len(got) != min(2, limit) || stats.Total != 2 || stats.Unreadable != 0 ||
+					if err != nil || len(got) != 1 || stats.Total != 1 || stats.Unreadable != 0 ||
 						selection.ProtectedMatches() != 0 || selection.SupplementalMatches() != 0 ||
 						got[0].Module != document || got[0].Line != q.line {
 						t.Fatalf("limit=%d %q: unexpected selection %+v, %+v, %v", limit, q.written, got, stats, err)
 					}
 					if score := got[0].Score; math.IsNaN(score) || math.IsInf(score, 0) || score <= 0 || score != wantScore {
 						t.Errorf("limit=%d %s:%d: E score=%g, single content term=%g", limit, document, q.line, score, wantScore)
-					}
-					if limit == 40 && (got[1].Module != printing || got[1].Line != 4) {
-						t.Errorf("%q: ordinary direct match changed: %+v", q.written, got[1])
 					}
 				}
 			}
@@ -490,4 +493,62 @@ func TestSearchDocumentOperation(t *testing.T) {
 			t.Errorf("%q: got %q %q %t", c.query, handler, opposite, natural)
 		}
 	}
+}
+
+func TestSmartExplicitAlternative(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/Clients/Ext/Module.bsl", "// Найти по наименованию\n")
+	mkBSLFile(t, dir, "CommonModules/Products/Ext/Module.bsl", "Функция НайтиПоКоду()\nКонецФункции\n")
+	mkBSLFile(t, dir, "CommonModules/Separate/Ext/Module.bsl", "НайтиОбъект();\nЗаписатьКод();\n")
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	for _, q := range []string{"найти по наименованию или по кодам", "найти по кодам или по наименованию", "найти по наименованию и по кодам", "не найти по наименованию или по кодам"} {
+		want := 1
+		if strings.HasPrefix(q, "найти ") && strings.Contains(q, " или ") {
+			want = 2
+		}
+		got, stats, sel, err := idx.SearchWithSelection(SearchParams{Query: q, Limit: 2})
+		if err != nil || stats.Total != want || len(got) != want || got[0].Module != "ОбщийМодуль.Clients.Модуль" || sel.SupplementalMatches() != want-1 || want == 2 && (got[1].Module != "ОбщийМодуль.Products.Модуль" || got[1].Line != 1 || got[1].LinesMatched != 1) {
+			t.Errorf("%q: %+v %+v %v", q, got, stats, err)
+		}
+	}
+}
+
+func TestSmartOperationEvidence(t *testing.T) {
+	dir := t.TempDir()
+	const create = "Функция СоздатьЭлемент()\nКонецФункции\n"
+	const target = "ОбщийМодуль.Target.Модуль"
+	for module, body := range map[string]string{
+		"Target": create, "Plain": "Элемент = 1;\n", "Alias": "// Элемент\nОбъект = Данные.CreateItem();\n",
+		"Comment": "// Создать\n", "Action": "// Элемент\nСоздатьНабор();\n",
+	} {
+		mkBSLFile(t, dir, "CommonModules/"+module+"/Ext/Module.bsl", body)
+	}
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	check := func(total int, plain bool) {
+		t.Helper()
+		for _, limit := range []int{1, 40} {
+			got, stats, _, err := idx.SearchWithSelection(SearchParams{Query: "создать элемент", Limit: limit})
+			if err != nil || stats.Total != total || len(got) != min(total, limit) || limit == 40 && slices.ContainsFunc(got, func(m Match) bool { return m.Module == "ОбщийМодуль.Plain.Модуль" }) != plain {
+				t.Fatalf("limit=%d: %+v %+v %v", limit, got, stats, err)
+			}
+		}
+	}
+	replace := func(id, body string) {
+		t.Helper()
+		if err := idx.IndexDocWithMeta(id, body, "ОбщийМодуль", "Модуль"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(4, false)
+	replace(target, create+create)
+	check(5, true)
+	replace(target, create)
+	const peer = "ОбщийМодуль.Peer.Модуль"
+	const literal = "Сообщить(\"Создать элемент\");\n"
+	replace(peer, create+literal)
+	check(6, true)
+	replace(peer, literal)
+	check(5, false)
+	replace(target, "Возврат;\n")
+	check(5, true)
 }

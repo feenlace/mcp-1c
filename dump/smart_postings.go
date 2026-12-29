@@ -18,11 +18,16 @@ type smartPostingFilter struct {
 	phrase [][]string
 }
 
+type smartGroup struct {
+	terms       []string
+	alternative bool
+}
+
 type smartPostingQuery struct {
 	source  query.Query
 	include smartPostingFilter
 	exclude []smartPostingFilter
-	grouped []string
+	grouped smartGroup
 }
 
 func (q smartPostingQuery) Searcher(ctx context.Context, reader index.IndexReader, m mapping.IndexMapping, options search.SearcherOptions) (search.Searcher, error) {
@@ -30,7 +35,7 @@ func (q smartPostingQuery) Searcher(ctx context.Context, reader index.IndexReade
 	if err != nil {
 		return nil, err
 	}
-	s := &smartPostingSearcher{Searcher: source, terms: q.grouped, proof: smartProofReader{reader: reader}}
+	s := &smartPostingSearcher{Searcher: source, grouped: q.grouped, proof: smartProofReader{reader: reader}}
 	control := search.SearcherOptions{Score: bleve.ScoreNone}
 	if q.include.query != nil {
 		s.required.searcher, err = q.include.query.Searcher(ctx, reader, m, control)
@@ -88,7 +93,7 @@ type smartPostingSearcher struct {
 	search.Searcher
 	required smartPostingCursor
 	excluded []smartPostingCursor
-	terms    []string
+	grouped  smartGroup
 	proof    smartProofReader
 	pool     *search.DocumentMatchPool
 }
@@ -124,7 +129,7 @@ func (s *smartPostingSearcher) admit(ctx *search.SearchContext, hit *search.Docu
 		rejected := false
 		if len(s.required.phrase) != 0 {
 			var exact bool
-			exact, err = s.proof.matches(hit.IndexInternalID, nil, s.required.phrase)
+			exact, err = s.proof.matches(hit.IndexInternalID, smartGroup{}, s.required.phrase)
 			if err != nil {
 				break
 			}
@@ -141,7 +146,7 @@ func (s *smartPostingSearcher) admit(ctx *search.SearchContext, hit *search.Docu
 				}
 				rejected = true
 				if len(cursor.phrase) != 0 {
-					rejected, err = s.proof.matches(hit.IndexInternalID, nil, cursor.phrase)
+					rejected, err = s.proof.matches(hit.IndexInternalID, smartGroup{}, cursor.phrase)
 				}
 				if err != nil || rejected {
 					break
@@ -151,9 +156,9 @@ func (s *smartPostingSearcher) admit(ctx *search.SearchContext, hit *search.Docu
 		if err != nil {
 			break
 		}
-		if !rejected && len(s.terms) > 1 {
+		if !rejected && len(s.grouped.terms) > 1 {
 			var covered bool
-			covered, err = s.proof.matches(hit.IndexInternalID, s.terms, nil)
+			covered, err = s.proof.matches(hit.IndexInternalID, s.grouped, nil)
 			if err != nil {
 				break
 			}

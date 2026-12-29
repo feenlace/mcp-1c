@@ -39,11 +39,16 @@ func TestSmartCompactProofDoesNotJoinBlocks(t *testing.T) {
 		slices.Sort(terms)
 		slices.Sort(phraseWords)
 		terms, phraseWords = slices.Compact(terms), slices.Compact(phraseWords)
-		found, err := checkSmartPositions([]byte(fields.positions), terms, phraseWords, []string{left, right}, nil)
+		found, err := checkSmartPositions([]byte(fields.positions), terms, phraseWords, smartGroup{terms: []string{left, right}}, nil)
 		if err != nil || found != joint {
 			t.Fatalf("joint across the 64 boundary %t: found=%t err=%v", joint, found, err)
 		}
-		_, err = checkSmartPositions([]byte(fields.positions[:len(fields.positions)-1]), terms, phraseWords, []string{left, right}, nil)
+		alternative := smartGroup{terms: []string{left, "p_сумма", right}, alternative: true}
+		found, err = checkSmartPositions([]byte(fields.positions), terms, phraseWords, alternative, nil)
+		if err != nil || found != joint {
+			t.Fatalf("alternative at block boundary: joint=%t, found=%t err=%v", joint, found, err)
+		}
+		_, err = checkSmartPositions([]byte(fields.positions[:len(fields.positions)-1]), terms, phraseWords, smartGroup{terms: []string{left, right}}, nil)
 		if !errors.Is(err, errSmartProof) {
 			t.Fatalf("truncated entry accepted: %v", err)
 		}
@@ -105,7 +110,7 @@ func TestSmartCompactProofReadFailureIsNotAnEmptyCount(t *testing.T) {
 	terms := []string{"p_договор", "p_скидка"}
 	q := smartPostingQuery{source: query.NewConjunctionQuery([]query.Query{
 		smartTerm(smartTermsField, terms[0]), smartTerm(smartTermsField, terms[1]),
-	}), grouped: terms}
+	}), grouped: smartGroup{terms: terms}}
 	got, err := idx.searchSmartRequest(q, 0, nil)
 	if got != nil || !errors.Is(err, errSmartProof) {
 		t.Fatalf("count-only malformed proof: %v %v", got, err)
@@ -129,7 +134,7 @@ func TestSmartCompactProofReadFailureIsNotAnEmptyCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	proof := smartProofReader{reader: smartNoValuesReader{reader}}
-	if got, err := proof.matches(internal, terms, nil); got || !errors.Is(err, errSmartProof) {
+	if got, err := proof.matches(internal, smartGroup{terms: terms}, nil); got || !errors.Is(err, errSmartProof) {
 		t.Fatalf("missing term callback masqueraded as an empty result: %v %v", got, err)
 	}
 }

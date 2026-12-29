@@ -40,7 +40,7 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 
 	desc := SearchCodeTool().Description
 	for _, quoted := range []string{
-		"хотя бы одно слово запроса или его BSL-синоним",
+		"обычно достаточно, чтобы в модуле встретилось хотя бы одно слово запроса или его BSL-синоним",
 		"Регистр не важен",
 		"может находить другие формы русских и английских слов",
 		"целые части составных имён",

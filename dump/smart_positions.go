@@ -17,6 +17,7 @@ const (
 	smartNormPadding    = "#"
 	smartNamePrefix     = "n_"
 	smartPartsPrefix    = "d_"
+	smartQualifiedTerm  = "qualified"
 )
 
 // A region is a closed BSL method or a physical row outside a closed method.
@@ -120,6 +121,40 @@ func appendSmartTerm(b *strings.Builder, term string) {
 	b.WriteByte(' ')
 }
 
+func smartQualifiedKey(word string) string {
+	term := smartTermWord(word)
+	if stem := BSLWordStem(term); stem != "" {
+		term = stem
+	}
+	return "q_" + term
+}
+
+func appendSmartQualified(exact *strings.Builder, seen map[string]bool, raw string) {
+	add := func(word string) {
+		key := smartQualifiedTerm
+		if validMethodName(word) && strings.IndexFunc(word, func(r rune) bool { return !identifierRune(r) }) < 0 {
+			key = smartQualifiedKey(word)
+		}
+		if !seen[key] {
+			seen[key] = true
+			appendSmartTerm(exact, key)
+		}
+	}
+	for link := range strings.SplitSeq(raw, ".") {
+		add(link)
+		if strings.ContainsRune(link, '_') {
+			for part := range strings.SplitSeq(link, "_") {
+				if part != "" {
+					add(part)
+				}
+			}
+		}
+		for _, part := range SplitBSLIdentifier(link) {
+			add(part)
+		}
+	}
+}
+
 // Both the ordinary builder and the live overlay supply these same values.
 func (memo *smartTermMemo) indexedSmartFields(content string) smartIndexedFields {
 	lines := splitLines(stripBOM(content))
@@ -132,6 +167,7 @@ func (memo *smartTermMemo) indexedSmartFields(content string) smartIndexedFields
 	})
 
 	var terms, exact strings.Builder
+	qualified := make(map[string]bool)
 	seen, words, names := make(map[string]bool), make(map[string]bool), make(map[string]bool)
 	pairs := make(map[[2]string]bool)
 	groups, phraseWords := make(map[string]bool), make(map[string]bool)
@@ -165,6 +201,9 @@ func (memo *smartTermMemo) indexedSmartFields(content string) smartIndexedFields
 				raw := line[start:end]
 				if !words[raw] {
 					words[raw] = true
+					if strings.ContainsRune(raw, '.') {
+						appendSmartQualified(&exact, qualified, raw)
+					}
 					for _, term := range memo.forWord(raw, wordScratch[:0]) {
 						if !seen[term] {
 							seen[term] = true
