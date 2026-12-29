@@ -39,7 +39,7 @@ type smartRankedSearch struct {
 	total                                 uint64
 	direct                                uint64
 	coverage                              []string
-	alternative                           bool
+	alternative, filtered                 bool
 	phrase                                [][]string
 	declaration                           string
 	eventName, eventOpposite, eventModule string
@@ -84,6 +84,7 @@ func smartQueryWithPostings(source query.Query, include smartPostingFilter, excl
 func (idx *Index) smartRanks(params SearchParams, original query.Query, order search.SortOrder, words []smartExtraWord, written string, op smartOperation) (smartRankedSearch, error) {
 	phrase, declaration := smartPositionQueries(written)
 	out := smartRankedSearch{phrase: phrase, declaration: declaration}
+	out.filtered = params.Namespace != "" || params.Category != "" || params.Module != ""
 	remaining := params.Limit
 	filter := idx.smartFilter(params)
 	run := func(class smartClass, source query.Query, include smartPostingFilter, excludes []smartPostingFilter, grouped smartGroup) error {

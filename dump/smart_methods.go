@@ -214,17 +214,27 @@ func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expand
 	work := make([]bool, 2*len(s.words))
 	covered, replayScratch := work[:len(s.words)], work[len(s.words):]
 	parsed := layout()
-	var declaration smartMethodRange
+	var declaration, inflected smartMethodRange
+	var named int
 	var ambiguous bool
 	var nameKey, parameter string
 	if old.rank[0] == 1 && old.rank[1] > 0 && old.matched > 1 {
 		nameKey, parameter = s.directDeclarationQuery(q, ranks)
 	}
 	for i, method := range parsed.methods {
-		if !ambiguous && nameKey != "" && parsed.separateMethod(i) && smartDeclarationParts(method.name) == nameKey &&
-			matchSmartParameter(lines[method.nameLine-1][:parsed.codeEnds[method.nameLine-1]], method, parameter, ranks.coverage[len(ranks.coverage)-1]) {
-			ambiguous = declaration.nameLine != 0
-			declaration = method
+		if !ambiguous && nameKey != "" && smartDeclarationParts(method.name) == nameKey {
+			named++
+			if parsed.separateMethod(i) {
+				raw := simpleSmartParameter(lines[method.nameLine-1][:parsed.codeEnds[method.nameLine-1]], method)
+				last := ranks.coverage[len(ranks.coverage)-1]
+				stem, expanded := strings.CutPrefix(last, "s_")
+				if raw != "" && (strings.EqualFold(raw, parameter) || expanded && BSLWordStem(smartTermWord(raw)) == stem) {
+					ambiguous = declaration.nameLine != 0
+					declaration = method
+				} else if !ranks.filtered && !parsed.incomplete && last == "p_"+parameter && completeSmartParameter(s.words, raw) {
+					inflected = method
+				}
+			}
 		}
 		bestInMethod := smartLineChoice{}
 		clear(covered)
@@ -269,6 +279,11 @@ func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expand
 		!hasSmartNamedCall(lines[best.line-1][:parsed.codeEnds[best.line-1]], target.name) {
 		return best.atDeclaration(lines, target, old.counted)
 	}
+	// Only fill a missing declaration. A second matching name, even
+	// with different parameters, cannot establish a unique local form.
+	if declaration.nameLine == 0 && named == 1 && inflected.nameLine != 0 && parsed.uniqueNamedMethod(inflected.name).nameLine != 0 {
+		declaration = inflected
+	}
 	if !ambiguous && declaration.nameLine != 0 && best.quality[0] == 0 && best.quality[1] == 1 {
 		row := &source[declaration.nameLine-1]
 		counted := row.rank(q, func(p queryPart) [][]string { return p.own })[1] > 0
@@ -287,22 +302,43 @@ func (s smartLineSelector) directDeclarationQuery(q smartQuery, ranks smartRanke
 	return ranks.declaration[:i], ranks.declaration[i+1:]
 }
 
-func matchSmartParameter(code string, method smartMethodRange, parameter, coverage string) bool {
+func simpleSmartParameter(code string, method smartMethodRange) string {
 	suffix := code[method.nameByte+len(method.name):]
 	close := strings.IndexByte(suffix, ')')
 	if close < 0 {
-		return false
+		return ""
 	}
 	var buffer [3]methodToken
 	inString := false
 	header := suffix[:close+1]
 	parts, _, _ := methodTokens(header, &inString, buffer[:0])
 	if len(parts) != 3 || parts[0].word != "(" || !parts[1].identifier || parts[2].word != ")" {
-		return false
+		return ""
 	}
 	raw := header[parts[1].start:parts[1].end]
-	stem, expanded := strings.CutPrefix(coverage, "s_")
-	return validMethodName(raw) && (strings.EqualFold(raw, parameter) || expanded && BSLWordStem(smartTermWord(raw)) == stem)
+	if !validMethodName(raw) {
+		return ""
+	}
+	return raw
+}
+
+// Only the actual parameter can support this inflection. Another occurrence
+// elsewhere in the index does not prove that the question is a complete form.
+func completeSmartParameter(words []smartExtraWord, raw string) bool {
+	last := words[len(words)-1]
+	word := smartTermWord(raw)
+	if last.term == word {
+		return true
+	}
+	if last.stem == "" || BSLWordStem(word) != last.stem || !IsCompleteBSLWordForm(last.term, word, last.stem, false) {
+		return false
+	}
+	for _, earlier := range words[:len(words)-1] {
+		if earlier.stem == last.stem {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *smartMethodIndex) separateMethod(i int) bool {

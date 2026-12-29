@@ -305,6 +305,10 @@ func TestSmartMethodPacketDeclaration(t *testing.T) {
 		heading            bool
 	}{
 		{"declaration", mention + declared, query, 5, 3, true},
+		{"local-form", mention + method("ПроверитьРазмер(Папка)"), "проверить размер папки", 5, 3, true},
+		{"bare-stem", mention + method("ПроверитьРазмер(Папка)"), "проверить размер папк", 2, 2, false},
+		{"duplicate-name", mention + method("ПроверитьРазмер(Папка)") + method("ПРОВЕРИТЬРАЗМЕР(Блок)"), "проверить размер папки", 2, 2, false},
+		{"two-parameters", mention + method("ПроверитьРазмер(Папка, Файл)"), "проверить размер папки", 2, 2, false},
 		{"reordered", declared + mention, query, 1, 3, true},
 		{"one-written-line", strings.Replace(mention, "Размер = 2;", "Повтор = 2;", 1) + declared, query, 2, 1, false},
 		{"two-words-in-old-method", strings.Replace(mention, "Размер = 2;", "Проверить();", 1) + declared, query, 2, 2, false},
