@@ -199,9 +199,12 @@ func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expand
 	}
 	// A trailing question mark on a single complete word is prose.
 	// Keep a literal hit, and never relax call or argument punctuation.
-	if old.line == 0 && len(q.parts) == 1 {
-		p := q.parts[0]
-		if word, ok := strings.CutSuffix(p.text, "?"); ok && len(p.words) == 1 && smartComponent(smartTermWord(word)) {
+	if old.line == 0 && (len(q.parts) == 1 || ranks.tail != "") {
+		word := ranks.tail
+		if len(q.parts) == 1 && len(q.parts[0].words) == 1 && strings.HasSuffix(q.parts[0].text, "?") {
+			word = strings.TrimSuffix(q.parts[0].text, "?")
+		}
+		if smartComponent(smartTermWord(word)) {
 			for i, raw := range lines {
 				if standsApart(smartTermWord(raw), spelled{text: smartTermWord(word)}) {
 					if best.line == 0 {

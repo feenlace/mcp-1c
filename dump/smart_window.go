@@ -112,8 +112,18 @@ func (idx *Index) methodCandidates(r *smartRankedSearch, original query.Query, o
 		}
 	}
 	if len(list) == 0 && len(terms) >= 3 && r.total == r.groups[smartDirect].Total && r.total <= methodProbeLimit {
+		if r.lookup != nil {
+			more, err := idx.lookupGroup(r.lookup, original, order)
+			if err != nil {
+				return nil, err
+			}
+			list = more
+		} else {
+			r.calculation = true
+		}
 		add(smartDirect, r.groups[smartDirect], false)
-		r.calculation = true
+	} else {
+		r.lookup = nil
 	}
 	if len(list) == 0 {
 		return nil, nil
@@ -122,6 +132,28 @@ func (idx *Index) methodCandidates(r *smartRankedSearch, original query.Query, o
 		add(smartDirect, r.groups[smartDirect], false)
 	}
 	idx.methodRevisions(list)
+	return list, nil
+}
+
+// The exact field has no frequency or norm for scoring. Keep the two
+// qualified components as a filter and score the usual joint stem postings.
+func (idx *Index) lookupGroup(q *lookupRequest, original query.Query, order search.SortOrder) ([]*methodCandidate, error) {
+	keys := []string{"s_" + BSLWordStem(q.owner), "s_" + BSLWordStem(q.field)}
+	pair := bleve.NewConjunctionQuery(smartTerm(smartTermsField, keys[0]), smartTerm(smartTermsField, keys[1]))
+	qualified := bleve.NewConjunctionQuery(smartTerm(smartExactField, smartQualifiedKey(q.owner)), smartTerm(smartExactField, smartQualifiedKey(q.field)))
+	var exclude []smartPostingFilter
+	if original != nil {
+		exclude = []smartPostingFilter{{query: original}}
+	}
+	probe := smartQueryWithPostings(idx.smartFilter(SearchParams{})(pair), smartPostingFilter{query: qualified}, exclude, smartGroup{terms: keys})
+	hits, err := idx.searchSmartRequest(probe, 2, order)
+	if err != nil {
+		return nil, err
+	}
+	var list []*methodCandidate
+	for _, hit := range hits.Hits {
+		list = append(list, &methodCandidate{hit: hit, class: smartSupplemental, joint: true, tentative: true})
+	}
 	return list, nil
 }
 
@@ -207,6 +239,18 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 					return w, err
 				}
 				list = completed
+			}
+			continue
+		}
+		if r.lookup != nil {
+			if !layout.incomplete {
+				for _, m := range layout.methods {
+					if e := r.lookup.evidence(lines, m); e.Confirmed && layout.uniqueNamedMethod(m.name).nameLine != 0 {
+						c.evidence = e
+						strong = append(strong, c)
+						break
+					}
+				}
 			}
 			continue
 		}

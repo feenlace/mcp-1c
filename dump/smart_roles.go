@@ -291,6 +291,17 @@ func (m catalogRole) consumes(field string, words methodConcepts) bool {
 	return err == nil && rows[4].is("если", "пустаястрока", "(", r[0], ")", "тогда") && r.is(r[0], "=", "лев", "(", field, ",", r[6], ")", "+", r[9], ";")
 }
 
+// Both result-reading forms require the same query object, text and
+// parameter binding before execution. Callers verify the statement layout.
+func (m catalogRole) bindsKey(binding string) bool {
+	r := m.rows
+	q, result := r[0][0], r[3][0]
+	return q != "справочники" && result != "справочники" && validMethodName(q) && validMethodName(result) && q != result && q != m.param && result != m.param &&
+		r[0].is(q, "=", "новый", "запрос", ";") &&
+		r[1].is(q, ".", "текст", "=", r[1][4], ";") &&
+		r[2].is(q, ".", "установитьпараметр", "(", "\""+binding+"\"", ",", m.param, ")", ";")
+}
+
 // A lookup takes the key as input, binds it to the same table's attribute,
 // and returns only a reference on both paths.
 func (m catalogRole) lookup(owner, field string, sameKey bool) bool {
@@ -299,14 +310,11 @@ func (m catalogRole) lookup(owner, field string, sameKey bool) bool {
 		return false
 	}
 	q, result := r[0][0], r[3][0]
-	if q == field || result == field || (m.param == field) != sameKey || q == "справочники" || result == "справочники" || !validMethodName(q) || !validMethodName(result) || q == result || q == m.param || result == m.param {
+	if q == field || result == field || (m.param == field) != sameKey || !m.bindsKey(m.param) {
 		return false
 	}
 	sql := strings.Join(strings.Fields(r[1][4]), " ")
-	return r[0].is(q, "=", "новый", "запрос", ";") &&
-		r[1].is(q, ".", "текст", "=", r[1][4], ";") &&
-		sql == "\"выбрать ссылка из справочник."+owner+" где "+field+" = &"+m.param+"\"" &&
-		r[2].is(q, ".", "установитьпараметр", "(", "\""+m.param+"\"", ",", m.param, ")", ";") &&
+	return sql == "\"выбрать ссылка из справочник."+owner+" где "+field+" = &"+m.param+"\"" &&
 		r[3].is(result, "=", q, ".", "выполнить", "(", ")", ".", "выгрузить", "(", ")", ";") &&
 		r[4].is("если", result, ".", "количество", "(", ")", "=", "0", "тогда") &&
 		r[5].is("возврат", "справочники", ".", owner, ".", "пустаяссылка", "(", ")", ";") &&

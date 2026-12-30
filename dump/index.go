@@ -3739,6 +3739,12 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		if err == nil && checkMethods {
 			if ranked.total == 0 {
 				candidates, err = idx.pluralCandidates(extraWords, &ranked, order)
+				if err == nil && len(candidates) == 0 && ranked.lookup != nil && len(ranked.coverage) >= 3 {
+					candidates, err = idx.lookupGroup(ranked.lookup, nil, order)
+					idx.methodRevisions(candidates)
+				} else {
+					ranked.lookup = nil
+				}
 			} else {
 				candidates, err = idx.methodCandidates(&ranked, mq, order)
 			}
@@ -3898,7 +3904,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 								scratch := make([]bool, len(ranked.coverage))
 								best.matches = 0
 								for n, row := range lines[c.evidence.StartLine-1 : c.evidence.EndLine] {
-									if c.plural && c.evidence.StartLine+n == line || selector.evidence(row, scratch).end != 0 {
+									if (c.plural || ranked.lookup != nil) && c.evidence.StartLine+n == line || selector.evidence(row, scratch).end != 0 {
 										best.matches++
 									}
 								}

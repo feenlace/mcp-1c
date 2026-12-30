@@ -34,6 +34,8 @@ const (
 )
 
 type smartRankedSearch struct {
+	lookup                                *lookupRequest
+	tail                                  string
 	calculation                           bool
 	comparison                            *comparisonGroup
 	groups                                [smartClasses]*bleve.SearchResult
@@ -101,6 +103,15 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 			// literal either. Keep the original fallback if neither hits.
 			parts[len(parts)-1] = requested
 			phrase, _ = smartWordPositions(parts)
+		}
+	}
+	if !filtered && requested == "" && len(parts) > 2 {
+		last := parts[len(parts)-1]
+		if fields := questionWords(parts); fields != nil {
+			out.lookup = requestedLookup(fields)
+			if strings.HasSuffix(last, "?") || strings.HasSuffix(last, ".") {
+				out.tail = fields[len(fields)-1]
+			}
 		}
 	}
 	remaining := params.Limit

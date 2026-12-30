@@ -213,11 +213,21 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 	layout, lines := body.layout, body.lines
 	list := assessMethods(words, lines, layout, nil)
 	phrase, _ := smartPositionQueries(written)
+	var lookup *lookupRequest
+	if natural && !layout.incomplete {
+		lookup = requestedLookup(questionWords(strings.Fields(written)))
+	}
 	c := &methodCandidate{lines: lines}
 	c.read.entry.methods = layout
 	for i := range list {
 		e := &list[i]
 		m := layout.uniqueNamedMethod(e.Name)
+		if lookup != nil && m.nameLine != 0 {
+			if match := lookup.evidence(lines, m); match.Confirmed {
+				*e = match
+				continue
+			}
+		}
 		if literal != "" {
 			*e = MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end}
 			var quoted bool
