@@ -177,3 +177,122 @@ func TestQuestionPlural(t *testing.T) {
 		}
 	}
 }
+
+const widthTest = `Функция ПроверитьГабаритыВагона(Вагон, Лимит) Экспорт
+    // Проверка ширины вагона по лимиту.
+    Замер = Вагон.Ширина;
+    ЗаписьЖурналаРегистрации("Вагон.Длина");
+    Возврат Замер <= Лимит;
+КонецФункции`
+
+const lengthTest = `Функция ПроверитьВагон(Вагон, Лимит) Экспорт
+    // Сравнение длины вагона с лимитом.
+    Размер = Вагон.Длина;
+    ЗаписьЖурналаРегистрации("Вагон.Ширина");
+    Годен = Размер > Лимит;
+    Возврат Годен;
+КонецФункции`
+
+func TestQuestionOperandsAndLog(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/Первый/Ext/Module.bsl", lengthTest)
+	mkBSLFile(t, dir, "CommonModules/Другой/Ext/Module.bsl", widthTest)
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	for _, tc := range []struct{ q, id string }{
+		{"Где сравнивают ширину вагона с лимитом?", "Другой"},
+		{"Покажи проверку длины вагона по лимиту.", "Первый"},
+		{"Каким методом проверяют ширину вагона по лимиту?", "Другой"},
+		{"Какие проверки вагона сравнивают его параметры с лимитом?", ""},
+		{"Какие методы вагона проверяют его ширину по лимиту?", "Другой"},
+	} {
+		for _, k := range []int{1, 2, 40} {
+			p := SearchParams{Query: tc.q, Limit: k}
+			rows, st, _, err := idx.SearchWithSelection(p)
+			want := 1
+			if tc.id == "" {
+				want = 2
+			}
+			if err != nil || st.Total != want || len(rows) != min(want, k) || !strings.Contains(rows[0].Module, tc.id) {
+				t.Errorf("%s k=%d total=%d %v", tc.q, k, st.Total, err)
+				continue
+			}
+			for _, r := range rows {
+				if r.Line != 5 || r.LinesMatched == 0 || !strings.Contains(r.Context, "Лимит;") {
+					t.Errorf("wrong citation %s %d", r.Module, r.Line)
+				}
+			}
+			l, _, s, _, err := idx.SearchHybridWithSelection(p, false)
+			v := s.LexicalVotes(l)
+			if err != nil || len(l) == 0 || l[0].Module != rows[0].Module || l[0].Line != 5 || v[0].Method.StartLine != 1 || v[0].Method.Source == nil || v[0].ProposedRemoval {
+				t.Errorf("unconfirmed %s k=%d", tc.q, k)
+			}
+		}
+	}
+}
+
+func TestQuestionOperandSafety(t *testing.T) {
+	const q = "Где сравнивают ширину вагона с лимитом?"
+	for _, tc := range []struct {
+		from, to string
+		want     bool
+	}{
+		{"Замер <= Лимит", "Вагон.Ширина = Лимит", true},
+		{"Замер <= Лимит", "Замер + Лимит", false},
+		{"Замер <= Лимит", "Замер <= Другой", false},
+		{"Лимит", "Лимитный", false},
+		{"Вагон.Ширина", "Вагон.ШиринаТары", false},
+		{"Замер <= Лимит", "Замер <= Лимит И Доступен", false},
+		{"Вагон.Ширина", "Другой.Ширина", false},
+		{"Возврат Замер", "Замер = Вагон.Длина;\nВозврат Замер", false},
+		{"Возврат Замер", "Если Допуск Тогда\nВозврат Замер", false},
+		{"КонецФункции", "", false},
+	} {
+		lines := splitLines(strings.ReplaceAll(widthTest, tc.from, tc.to))
+		m := AssessMethods(context.Background(), q, lines)
+		if (len(m) == 1 && m[0].Confirmed) != tc.want || len(m) > 0 && m[0].Weak {
+			t.Errorf("%s: %v", tc.to, m)
+		}
+	}
+	for _, note := range []string{"", "// Вызывать Первый.ПроверитьВагон().", "// См. ПроверитьВагон", "// См. проверку вагона в другом модуле."} {
+		a := splitLines(strings.Replace(widthTest, "// Проверка", note+"\n    // Проверка", 1))
+		b := splitLines(lengthTest)
+		veto := MethodRemovalVeto(context.Background(), q, "ПроверитьГабаритыВагона", a, "ПроверитьВагон", b)
+		_, left := AnalyzeMethods(t.Context(), q, a)
+		_, right := AnalyzeMethods(t.Context(), q, b)
+		check := MethodCheck{Target: RankedMethod{Module: "A"}, Candidate: RankedMethod{Module: "B"}, TargetName: "ПроверитьГабаритыВагона", CandidateName: "ПроверитьВагон"}
+		if v := MethodRemovalVetoes(t.Context(), q, []MethodCheck{check}, map[string]*MethodBody{"A": left, "B": right}); v[0] != veto {
+			t.Errorf("batch hint %q veto=%v", note, v)
+		}
+		if veto != (note != "") {
+			t.Errorf("hint %q veto=%t", note, veto)
+		}
+	}
+	for _, q := range []string{"Где не сравнивают ширину вагона с лимитом?", "Где записывают длину вагона в журнал?", "Где проверяют ширину или длину вагона по лимиту?"} {
+		m := AssessMethods(context.Background(), q, splitLines(widthTest))
+		if len(m) > 0 && (m[0].Confirmed || m[0].Weak) {
+			t.Errorf("%s: %v", q, m)
+		}
+	}
+}
+
+func TestQuestionOperandDuplicateNames(t *testing.T) {
+	const q = "Где сравнивают ширину вагона с лимитом?"
+	method := func(name string) string {
+		return strings.Replace(widthTest, "ПроверитьГабаритыВагона", name, 1)
+	}
+	for _, names := range [][2]string{{"Один", "ОДИН"}, {"ГраницаΣ", "Границаς"}, {"Расчёт", "Расче\u0308т"}} {
+		source := method(names[0]) + "\n" + method(names[1])
+		for _, suffix := range []string{"", "\n" + method("Другой")} {
+			text := source + suffix
+			lines := splitLines(text)
+			es, body := AnalyzeMethods(t.Context(), q, lines)
+			if suffix == "" {
+				if body == nil || body.fieldProof != nil || len(es) != 0 {
+					t.Errorf("ambiguous %v: %v", names, es)
+				}
+			} else if len(es) != 1 || !es[0].Confirmed || es[0].Name != "Другой" || es[0].StartLine != 13 || es[0].EndLine != 18 || es[0].Anchor != 17 {
+				t.Errorf("after %v: %v", names, es)
+			}
+		}
+	}
+}

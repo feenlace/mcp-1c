@@ -27,6 +27,7 @@ type methodCandidate struct {
 	read                     smartContentRead
 	lines                    []string
 	evidence                 MethodEvidence
+	fieldProof               *fieldProof
 	drop                     bool
 	call                     methodCall
 	visible                  bool
@@ -254,6 +255,18 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			}
 			continue
 		}
+		if r.calculation && r.fieldRequest != nil {
+			c.fieldProof = r.fieldRequest.assess(lines, layout)
+			if c.fieldProof != nil {
+				c.evidence = c.fieldProof.MethodEvidence
+				if c.evidence.Confirmed {
+					strong = append(strong, c)
+				} else if c.evidence.Weak {
+					weak = append(weak, c)
+				}
+			}
+			continue
+		}
 		if r.calculation || c.plural {
 			if !layout.incomplete {
 				for j, m := range layout.methods {
@@ -321,6 +334,9 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 				break
 			}
 		}
+	}
+	if r.fieldRequest != nil && r.calculation && (len(w.checks) != len(list) || slices.ContainsFunc(list, func(c *methodCandidate) bool { return c.read.id == "" })) {
+		return w, nil
 	}
 	if len(strong) == 0 {
 		return w, nil
@@ -595,10 +611,11 @@ func MethodRemovalVeto(ctx context.Context, query, targetName string, target []s
 
 // MethodBody retains live input for the current batch only.
 type MethodBody struct {
-	written string
-	lines   []string
-	layout  *smartMethodIndex
-	lower   string
+	written    string
+	lines      []string
+	layout     *smartMethodIndex
+	lower      string
+	fieldProof *fieldProof
 }
 
 func parseMethodBody(ctx context.Context, written string, lines []string) *MethodBody {
@@ -611,7 +628,11 @@ func parseMethodBody(ctx context.Context, written string, lines []string) *Metho
 	if layout == nil || layout.incomplete {
 		return nil
 	}
-	return &MethodBody{written, lines, layout, smartTermWord(text)}
+	body := &MethodBody{written: written, lines: lines, layout: layout, lower: smartTermWord(text)}
+	if q := requestedField(questionWords(strings.Fields(written))); q != nil {
+		body.fieldProof = q.assess(lines, layout)
+	}
+	return body
 }
 
 type methodSide struct {
@@ -624,7 +645,7 @@ type methodSide struct {
 }
 
 func (words methodConcepts) candidateSide(c *methodCandidate) *methodSide {
-	body := &MethodBody{lines: c.lines, layout: c.read.entry.methods, lower: smartTermWord(c.read.entry.content)}
+	body := &MethodBody{lines: c.lines, layout: c.read.entry.methods, lower: smartTermWord(c.read.entry.content), fieldProof: c.fieldProof}
 	return words.methodSide(body, c.evidence.Name)
 }
 
@@ -680,6 +701,15 @@ func (words methodConcepts) methodRemovalVeto(x, y *methodSide) bool {
 		return true
 	}
 	targetName, candidateName := x.method.name, y.method.name
+	// Only the common owner can explain an apparent link. A second
+	// occurrence, a hint or an incomplete proof keeps the veto.
+	pairedFields := y.fieldProof != nil && y.fieldProof.Weak
+	if pairedFields {
+		a, b := x.fieldProof, y.fieldProof
+		if len(words) == 0 || a == nil || !a.Confirmed || a.Name != targetName || b.Name != candidateName || a.owner == "" || b.owner != a.owner || a.limit != b.limit || a.field == b.field {
+			return true
+		}
+	}
 	a, b, name, m, lines := x.lower, y.lower, y.name, y.method, y.lines
 	if x.owned != name && strings.Contains(a, name) || strings.Contains(b, x.name) {
 		if !strings.EqualFold(targetName, candidateName) || !words.differentComparison(x, y, "") {
@@ -696,6 +726,9 @@ func (words methodConcepts) methodRemovalVeto(x, y *methodSide) bool {
 	if x.owned != name && len(parts) > 1 {
 		part := BSLWordStem(smartTermWord(parts[len(parts)-1]))
 		if part != "" && strings.Contains(a, part) && !words.differentComparison(x, y, part) {
+			if pairedFields && BSLWordStem(x.fieldProof.owner) == part {
+				return false
+			}
 			// A hint about a different subject protects the candidate.
 			// A shared query subject alone cannot link its plain conversion
 			// to a method implementing the requested operation.

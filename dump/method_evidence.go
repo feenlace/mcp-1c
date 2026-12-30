@@ -101,19 +101,30 @@ func (words methodConcepts) text(raw string) uint64 {
 	return mask
 }
 
+// Keep the normalized spelling check and also reject names that are
+// equal under simple case folding but have distinct lowercase forms.
+func methodNameKey(name string) string {
+	return eventSourceNameKey(smartTermWord(name))
+}
+
+func (layout *smartMethodIndex) nameCounts() map[string]int {
+	counts := make(map[string]int, len(layout.methods))
+	for _, m := range layout.methods {
+		counts[methodNameKey(m.name)]++
+	}
+	return counts
+}
+
 func assessMethods(words methodConcepts, lines []string, layout *smartMethodIndex, partial []string) []MethodEvidence {
 	if layout.incomplete {
 		return nil
 	}
 	all := uint64(1)<<len(words) - 1
 	var methods []MethodEvidence
-	counts := make(map[string]int, len(layout.methods))
-	for _, m := range layout.methods {
-		counts[smartTermWord(m.name)]++
-	}
+	counts := layout.nameCounts()
 	var scratch []methodToken
 	for i, m := range layout.methods {
-		if !layout.separateMethod(i) || counts[smartTermWord(m.name)] != 1 {
+		if !layout.separateMethod(i) || counts[methodNameKey(m.name)] != 1 {
 			continue
 		}
 		name := words.token(m.name)

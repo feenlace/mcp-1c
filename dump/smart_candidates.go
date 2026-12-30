@@ -35,6 +35,7 @@ const (
 
 type smartRankedSearch struct {
 	lookup                                *lookupRequest
+	fieldRequest                          *fieldQuestion
 	tail                                  string
 	calculation                           bool
 	comparison                            *comparisonGroup
@@ -109,7 +110,11 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 		last := parts[len(parts)-1]
 		if fields := questionWords(parts); fields != nil {
 			out.lookup = requestedLookup(fields)
-			if strings.HasSuffix(last, "?") || strings.HasSuffix(last, ".") {
+			out.fieldRequest = requestedField(fields)
+			if (fields[0] == "каким" || fields[0] == "какие") && out.fieldRequest == nil {
+				fields = nil
+			}
+			if fields != nil && (strings.HasSuffix(last, "?") || strings.HasSuffix(last, ".")) {
 				out.tail = fields[len(fields)-1]
 			}
 		}

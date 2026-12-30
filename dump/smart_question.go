@@ -11,7 +11,7 @@ func questionWords(parts []string) []string {
 		return nil
 	}
 	switch strings.ToLower(parts[0]) {
-	case "где", "найди", "покажи":
+	case "где", "найди", "покажи", "каким", "какие":
 	default:
 		return nil
 	}
@@ -188,4 +188,187 @@ func (q *lookupRequest) evidence(lines []string, m smartMethodRange) MethodEvide
 		}
 	}
 	return MethodEvidence{}
+}
+
+// A request about a field and a limit is distinct from a comparison of
+// two owners' like fields. The question can also leave the field open.
+type fieldQuestion struct{ owner, field, limit string }
+
+func requestedField(p []string) *fieldQuestion {
+	if len(p) < 6 || len(p) > 8 {
+		return nil
+	}
+	prefix, op := p[:len(p)-5], p[len(p)-5:]
+	if !((op[0] == "сравнивают" || op[0] == "сравнение") && op[3] == "с" || (op[0] == "проверяют" || op[0] == "проверку") && op[3] == "по") {
+		return nil
+	}
+	q := fieldQuestion{field: op[1], owner: op[2], limit: op[4]}
+	switch len(prefix) {
+	case 1:
+		if prefix[0] != "где" && prefix[0] != "найди" && prefix[0] != "покажи" {
+			return nil
+		}
+	case 2:
+		if !slices.Equal(prefix, []string{"каким", "методом"}) {
+			return nil
+		}
+	case 3:
+		if prefix[0] != "какие" || prefix[1] != "проверки" && prefix[1] != "методы" {
+			return nil
+		}
+		switch op[1] {
+		case "её", "ее", "его", "их":
+			q.owner, q.field = prefix[2], op[2]
+			if q.field == "параметры" || q.field == "поля" {
+				q.field = ""
+			}
+		default:
+			return nil
+		}
+	}
+	if BSLWordStem(q.owner) == "" || BSLWordStem(q.limit) == "" || q.field != "" && BSLWordStem(q.field) == "" {
+		return nil
+	}
+	return &q
+}
+
+// Keep the identity of both bound parameters for the shared-name veto.
+// Only a self-contained, unambiguous method can supply this proof.
+type fieldProof struct {
+	MethodEvidence
+	owner, limit, field string
+}
+
+// Full parameter names can lose a verb ending when stemmed again.
+// Require equality with the complete operand, never a prefix.
+func boundForm(term, stem, operand, name string) bool {
+	return term == operand || stem == operand || lookupForm(term, operand, name)
+}
+
+func (q fieldQuestion) assess(lines []string, layout *smartMethodIndex) *fieldProof {
+	if layout.incomplete {
+		return nil
+	}
+	owner, limit := BSLWordStem(q.owner), BSLWordStem(q.limit)
+	var counts map[string]int
+	for i, m := range layout.methods {
+		if m.start != m.nameLine || m.end <= m.nameLine {
+			continue
+		}
+		header := lines[m.nameLine-1]
+		args := simpleParameters(header, m.name)
+		if len(args) != 2 || !boundForm(q.owner, owner, args[0], m.name) || !boundForm(q.limit, limit, args[1], m.name) {
+			continue
+		}
+		e := q.returnedField(lines, m, args)
+		if e == nil || !strings.EqualFold(strings.Fields(header)[0], "функция") {
+			continue
+		}
+		if len(layout.methods) != 1 || m.start != 1 || slices.ContainsFunc(lines[m.end:], func(s string) bool { return strings.TrimSpace(s) != "" }) || strings.Contains(header, "//") || !strings.EqualFold(strings.TrimSpace(lines[m.end-1]), "конецфункции") {
+			e.owner = ""
+		}
+		if !e.Confirmed && !(e.Weak && e.owner != "") {
+			continue
+		}
+		// Count only for a usable role, with the same spelling rules as
+		// assessMethods even on the first match.
+		if len(layout.methods) == 1 {
+			return e
+		}
+		if counts == nil {
+			counts = layout.nameCounts()
+		}
+		if layout.separateMethod(i) && counts[methodNameKey(m.name)] == 1 {
+			return e
+		}
+	}
+	return nil
+}
+
+// Follow an optional field read and a comparison result to the return.
+// Refuse branches, overwrites, arbitrary calls and discarded comparisons.
+func (q fieldQuestion) returnedField(lines []string, m smartMethodRange, args []string) *fieldProof {
+	owner, limit := args[0], args[1]
+	var local, field, result string
+	var note []string
+	var anchor int
+	done, plain := false, true
+	for n := m.nameLine + 1; n < m.end; n++ {
+		line := strings.TrimSpace(lines[n-1])
+		if line == "" {
+			continue
+		}
+		if text, comment := strings.CutPrefix(line, "//"); comment {
+			plain = plain && note == nil && local == "" && anchor == 0
+			note = plainWords(strings.Fields(strings.TrimSuffix(text, ".")))
+			plain = plain && len(note) == 5
+			continue
+		}
+		if result == "" && !strings.ContainsAny(line, "=<>(") {
+			return nil
+		}
+		r := roleTokens(line)
+		if done || len(r) < 3 || r[len(r)-1] != ";" {
+			return nil
+		}
+		if result != "" {
+			if !r.is("возврат", result, ";") {
+				return nil
+			}
+			done = true
+			continue
+		}
+		if len(r) == 5 && r[0] == "записьжурналарегистрации" && r[1] == "(" && r[3] == ")" {
+			// A bare logged member is not an operand or an instruction.
+			member, ok := strings.CutPrefix(r[2], "\""+owner+".")
+			member, closed := strings.CutSuffix(member, "\"")
+			if !ok || !closed || !validMethodName(member) || strings.IndexFunc(member, func(r rune) bool { return !identifierRune(r) }) >= 0 {
+				return nil
+			}
+			continue
+		}
+		if r[0] == "возврат" {
+			done = true
+			r = r[1:]
+		} else if r[1] == "=" && validMethodName(r[0]) && !slices.Contains(args, r[0]) && r[0] != local {
+			if len(r) == 6 && r[2] == owner && r[3] == "." && local == "" {
+				local, field = r[0], r[4]
+				continue
+			}
+			result, r = r[0], r[2:]
+		} else {
+			return nil
+		}
+		if len(r) >= 6 && r[0] == owner && r[1] == "." && (field == "" || field == r[2]) {
+			field, r = r[2], r[3:]
+		} else if local != "" && len(r) > 0 && r[0] == local {
+			r = r[1:]
+		} else {
+			return nil
+		}
+		if len(r) < 3 || len(r) > 4 || r[len(r)-2] != limit || !validMethodName(field) {
+			return nil
+		}
+		switch strings.Join(r[:len(r)-2], "") {
+		case "=", "<", ">", "<=", ">=", "<>":
+		default:
+			return nil
+		}
+		anchor = n
+	}
+	if !done || anchor == 0 {
+		return nil
+	}
+	e := &fieldProof{MethodEvidence: MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end, Anchor: anchor}, field: field, limit: limit}
+	if plain && (note == nil || (note[0] == "сравнение" && note[3] == "с" || note[0] == "проверка" && note[3] == "по") &&
+		boundForm(note[1], BSLWordStem(note[1]), field, m.name) && boundForm(note[2], BSLWordStem(note[2]), owner, m.name) && boundForm(note[4], BSLWordStem(note[4]), limit, m.name)) {
+		e.owner = owner
+	}
+	stem := BSLWordStem(q.field)
+	if q.field == "" || boundForm(q.field, stem, field, m.name) {
+		e.Confirmed, e.Strength, e.Concepts = true, 2, 2
+	} else if e.owner != "" && !strings.Contains(smartTermWord(m.name), stem) && !strings.Contains(field, stem) && !strings.Contains(local, stem) && !strings.Contains(result, stem) {
+		e.Weak = true
+	}
+	return e
 }

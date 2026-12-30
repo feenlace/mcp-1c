@@ -211,6 +211,9 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 		return nil, nil
 	}
 	layout, lines := body.layout, body.lines
+	if natural && body.fieldProof != nil && len(layout.methods) == 1 {
+		return []MethodEvidence{body.fieldProof.MethodEvidence}, body
+	}
 	list := assessMethods(words, lines, layout, nil)
 	phrase, _ := smartPositionQueries(written)
 	var lookup *lookupRequest
@@ -219,9 +222,21 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 	}
 	c := &methodCandidate{lines: lines}
 	c.read.entry.methods = layout
-	for i := range list {
-		e := &list[i]
-		m := layout.uniqueNamedMethod(e.Name)
+	// assessMethods emits only separate, unique methods in source order.
+	next := 0
+	for _, m := range layout.methods {
+		if next == len(list) {
+			break
+		}
+		e := &list[next]
+		if m.start != e.StartLine || m.end != e.EndLine || m.name != e.Name {
+			continue
+		}
+		next++
+		if natural && body.fieldProof != nil && e.Name == body.fieldProof.Name {
+			*e = body.fieldProof.MethodEvidence
+			continue
+		}
 		if lookup != nil && m.nameLine != 0 {
 			if match := lookup.evidence(lines, m); match.Confirmed {
 				*e = match
