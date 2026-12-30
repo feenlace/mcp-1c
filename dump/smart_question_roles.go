@@ -45,11 +45,12 @@ func independentMethod(lines []string, m smartMethodRange) bool {
 		!slices.ContainsFunc(lines[m.end:], func(s string) bool { return strings.TrimSpace(s) != "" })
 }
 
-// Only a common data operand between a verified constructor and a
-// verified lookup may explain an apparent reference by a name component.
-type keyRole struct {
-	tail  string
-	other bool
+// A possible reference can be explained only by a matching pair
+// of independently established roles in the two complete bodies.
+type questionLink struct {
+	tail                     string
+	other                    bool
+	writeValue, adviceModule string
 }
 
 func (q valueRequest) describes(lines []string, m smartMethodRange, lookup bool) bool {
@@ -118,16 +119,72 @@ func (q valueRequest) describes(lines []string, m smartMethodRange, lookup bool)
 	return true
 }
 
-func (q valueRequest) otherDestination(lines []string, m smartMethodRange, raw string, direct bool) bool {
-	if len(q.parts) == 0 || q.qualifier != "" || !independentMethod(lines, m) || !disjointQuestion(smartExtraWords(strings.Join(q.parts, " ")), lines) {
+// A paired write must name the actual value and its destination.
+// The two permitted shapes have already passed writesValue.
+func (q valueRequest) writeLink(lines []string, m smartMethodRange, value string, direct bool) questionLink {
+	if len(q.parts) != 1 || !independentMethod(lines[:m.end], m) {
+		return questionLink{}
+	}
+	parts := SplitBSLIdentifier(m.name)
+	if len(parts) != 4 || !strings.EqualFold(parts[0], "Сохранить") || !strings.EqualFold(parts[1], value) || !strings.EqualFold(parts[2], "В") {
+		return questionLink{}
+	}
+	dest := smartTermWord(parts[3])
+	if direct {
+		if owner := writeAdvice(lines[m.end:], m.name, value, dest); owner != "" {
+			return questionLink{writeValue: value, adviceModule: owner}
+		}
+	} else if independentMethod(lines, m) && (q.qualifier != "" && dest == q.qualifier || q.qualifier == "" && matchesPart(q.parts[0], dest)) {
+		return questionLink{writeValue: value}
+	}
+	return questionLink{}
+}
+
+// An instruction must identify exactly this direct write. The caller
+// still has to resolve the qualified address and check the other body.
+func writeAdvice(lines []string, name, value, dest string) string {
+	var module string
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		note, ok := strings.CutPrefix(strings.TrimSpace(line), "//")
+		if !ok || module != "" {
+			return ""
+		}
+		purpose, action, ok := strings.Cut(strings.TrimSuffix(smartTermWord(strings.TrimSpace(note)), "."), ",")
+		p, a := plainWords(strings.Fields(purpose)), strings.Fields(action)
+		if !ok || len(p) != 5 || p[0] != "чтобы" || p[1] != "сохранить" || p[2] != value || p[3] != "в" || p[4] != dest ||
+			len(a) != 2 || (a[0] != "используйте" && a[0] != "вызовите") {
+			return ""
+		}
+		owner, method, ok := strings.Cut(a[1], ".")
+		if !ok || !validMethodName(owner) || !strings.EqualFold(method, name) {
+			return ""
+		}
+		module = "ОбщийМодуль." + owner + ".Модуль"
+	}
+	return module
+}
+
+func (q valueRequest) otherDestination(lines []string, m smartMethodRange, raw string, direct bool, link questionLink) bool {
+	if len(q.parts) == 0 {
+		return false
+	}
+	recipient := q.parts
+	if link.adviceModule != "" {
+		if q.qualifier != "" {
+			recipient = []string{q.qualifier}
+		}
+	} else if q.qualifier != "" || !independentMethod(lines, m) {
 		return false
 	}
 	parts := SplitBSLIdentifier(m.name)
 	if len(parts) < 2 || !strings.EqualFold(parts[len(parts)-2], "в") {
 		return false
 	}
-	q.parts = []string{smartTermWord(parts[len(parts)-1])}
-	if !q.destination(m.name, raw, direct) {
+	other := valueRequest{parts: []string{smartTermWord(parts[len(parts)-1])}}
+	if !other.destination(m.name, raw, direct) {
 		return false
 	}
 	caption := false
@@ -145,12 +202,12 @@ func (q valueRequest) otherDestination(lines []string, m smartMethodRange, raw s
 		}
 		caption = true
 	}
-	return true
+	return disjointQuestion(smartExtraWords(strings.Join(recipient, " ")), lines)
 }
 
-func questionRole(lines []string, m smartMethodRange, lookup *lookupRequest, value *valueRequest, decl string) (MethodEvidence, keyRole) {
+func questionRole(lines []string, m smartMethodRange, lookup *lookupRequest, value *valueRequest, decl string) (MethodEvidence, questionLink) {
 	var e MethodEvidence
-	var role keyRole
+	var role questionLink
 	if decl != "" {
 		if strings.EqualFold(NFC(m.name), NFC(decl)) {
 			e = MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end, Anchor: m.nameLine, Strength: 3, Concepts: 1, Confirmed: true}
@@ -161,7 +218,7 @@ func questionRole(lines []string, m smartMethodRange, lookup *lookupRequest, val
 		e = lookup.evidence(lines, m)
 		value = &valueRequest{owner: lookup.owner, value: lookup.field}
 	} else {
-		e = value.evidence(lines, m)
+		e = value.evidence(lines, m, &role)
 	}
 	if value.owner == "" || !independentMethod(lines, m) {
 		return e, role
@@ -169,7 +226,7 @@ func questionRole(lines []string, m smartMethodRange, lookup *lookupRequest, val
 	other := !e.Confirmed
 	if other {
 		if lookup != nil {
-			e = value.evidence(lines, m)
+			e = value.evidence(lines, m, &role)
 		} else {
 			opposite := lookupRequest{owner: value.owner, field: value.value}
 			e = opposite.evidence(lines, m)

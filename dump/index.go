@@ -4042,7 +4042,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		if !focus.current(idx) {
 			return nil, SearchStats{}, ErrDumpSourceChanged
 		}
-		matches = focus.finish(selection, matches, params.Limit)
+		matches = focus.finish(selection, matches, params.Limit, &ranked)
 	}
 	if ranked.anchor.id != "" || pair != nil && pair.extra.id != "" {
 		idx.mu.RLock()

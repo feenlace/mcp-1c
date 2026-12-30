@@ -120,7 +120,7 @@ func (q valueRequest) destination(name, raw string, direct bool) bool {
 	return slices.ContainsFunc(q.parts, func(term string) bool { return matchesPart(term, head) || byName(term) })
 }
 
-func (q valueRequest) evidence(lines []string, m smartMethodRange) MethodEvidence {
+func (q valueRequest) evidence(lines []string, m smartMethodRange, link *questionLink) MethodEvidence {
 	if m.start != m.nameLine || m.end <= m.nameLine {
 		return MethodEvidence{}
 	}
@@ -163,8 +163,18 @@ func (q valueRequest) evidence(lines []string, m smartMethodRange) MethodEvidenc
 			return MethodEvidence{}
 		}
 		anchor = at[len(rows)-1]
-		if !q.destination(m.name, raw[1], len(rows) == 1) {
-			if q.otherDestination(lines, m, raw[1], len(rows) == 1) {
+		direct := len(rows) == 1
+		requested := q.destination(m.name, raw[1], direct)
+		if requested && !direct {
+			*link = q.writeLink(lines, m, args[0], direct)
+		}
+		if !requested {
+			var alternative questionLink
+			if direct {
+				alternative = q.writeLink(lines, m, args[0], direct)
+			}
+			if q.otherDestination(lines, m, raw[1], direct, alternative) {
+				*link = alternative
 				return MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end, Weak: true, Anchor: anchor}
 			}
 			return MethodEvidence{}

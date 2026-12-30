@@ -3,6 +3,7 @@ package dump
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -661,6 +662,148 @@ func TestQuestionCompoundPrefix(t *testing.T) {
 					t.Errorf("%s k=%d got %d,%d err=%v", name, k, st.Total, len(r), err)
 				}
 			}
+		}
+	}
+}
+
+func TestWriteAdvice(t *testing.T) {
+	const q = "Где сохраняют отчёт в карточку?"
+	const note = "// Чтобы сохранить отчёт в поток, используйте Вывод.СохранитьОтчётВПоток."
+	const other = saveStream + "\n\n" + note
+	const route = "CommonModules/Вывод/Ext/Module.bsl"
+	const id = "ОбщийМодуль.Вывод.Модуль"
+	for _, tc := range []struct {
+		name, body, target string
+		external, drop     bool
+	}{
+		{"own", other, saveRecord, false, true},
+		{"address", strings.Replace(other, "Вывод.", "Отбор.", 1), saveRecord, false, false},
+		{"method", strings.Replace(other, "Вывод.СохранитьОтчётВПоток.", "Вывод.СохранитьОтчёт.", 1), saveRecord, false, false},
+		{"not", strings.Replace(other, ", используйте", ", не используйте", 1), saveRecord, false, false},
+		{"condition", strings.Replace(other, "Чтобы", "Если можно, чтобы", 1), saveRecord, false, false},
+		{"instruction", strings.Replace(other, "в поток,", "в карточку,", 1), saveRecord, false, false},
+		{"alternative", strings.Replace(other, "в поток,", "в поток или карточку,", 1), saveRecord, false, false},
+		{"value", strings.Replace(other, "сохранить отчёт", "сохранить журнал", 1), saveRecord, false, false},
+		{"another", other + "\n" + note, saveRecord, false, false},
+		{"caller", other + "\nВывод.СохранитьОтчётВПоток(Отчёт, Приёмник);", saveRecord, false, false},
+		{"target-ref", other, saveRecord + "\n// См. Вывод.СохранитьОтчётВПоток.", false, false},
+		{"outside", other, saveRecord, true, false},
+		{"both-direct", other, strings.ReplaceAll(saveStream, "Поток", "Карточку"), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Приём/Ext/Module.bsl", tc.target)
+			mkBSLFile(t, dir, route, tc.body)
+			if tc.external {
+				mkBSLFile(t, dir, "CommonModules/Задача/Ext/Module.bsl", "// См. Вывод.СохранитьОтчётВПоток.")
+			}
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			for _, k := range []int{1, 2, 40} {
+				rows, st, _, err := idx.SearchWithSelection(SearchParams{Query: q, Limit: k})
+				if err != nil || len(rows) == 0 {
+					t.Fatal(err)
+				}
+				present := slices.ContainsFunc(rows, func(m Match) bool { return m.Module == id })
+				if tc.drop && (st.Total != 1 || rows[0].Line != 4 || present) || !tc.drop && (st.Total < 2 || k == 40 && !present) {
+					t.Errorf("k%d total %d other %t", k, st.Total, present)
+				}
+			}
+			if !tc.drop {
+				return
+			}
+			for _, p := range []SearchParams{{Query: q, Category: "CommonModule"}, {Query: "Какие методы сохраняют отчёт в карточку или поток?"}, {Query: "Где реализовано сохранение отчёта?"}} {
+				p.Limit = 40
+				_, st, _, err := idx.SearchWithSelection(p)
+				if err != nil || st.Total != 2 {
+					t.Errorf("%v total=%d err=%v", p, st.Total, err)
+				}
+			}
+			l, _, s, _, err := idx.SearchHybridWithSelection(SearchParams{Query: q, Limit: 1}, false)
+			votes := s.LexicalVotes(l)
+			if err != nil || len(votes) != 2 || votes[1].Match.Module != id || votes[1].Linked || votes[1].Match.Line > 4 || !votes[1].ProposedRemoval {
+				t.Errorf("hybrid votes %v err=%v", votes, err)
+			}
+			mkBSLFile(t, dir, route, strings.Replace(other, "Вывод.", "Отбор.", 1))
+			if _, ok := idx.GetContent(id); !ok {
+				t.Fatal("missing source")
+			}
+			if _, err := idx.CheckMethodVotes(t.Context(), s, idx.gensig, q, nil, nil); !errors.Is(err, ErrDumpSourceChanged) {
+				t.Errorf("hidden line change: %v", err)
+			}
+			mustReload(t, idx)
+			_, st, _, err := idx.SearchWithSelection(SearchParams{Query: q, Limit: 40})
+			if err != nil || st.Total != 2 {
+				t.Errorf("changed note total=%d err=%v", st.Total, err)
+			}
+			mkBSLFile(t, dir, route, other)
+			mustReload(t, idx)
+			_, st, _, err = idx.SearchWithSelection(SearchParams{Query: q, Limit: 40})
+			if err != nil || st.Total != 1 {
+				t.Errorf("restored total=%d err=%v", st.Total, err)
+			}
+		})
+	}
+}
+func TestWriteAdvicePair(t *testing.T) {
+	const q = "Где сохраняют отчёт в карточку?"
+	const note = "// Чтобы сохранить отчёт в поток, используйте Вывод.СохранитьОтчётВПоток."
+	const id = "ОбщийМодуль.Вывод.Модуль"
+	target := splitLines(saveRecord)
+	other := splitLines(saveStream + "\n" + note)
+	a, ab := AnalyzeMethods(t.Context(), q, target)
+	b, bb := AnalyzeMethods(t.Context(), q, other)
+	if len(a) != 1 || len(b) != 1 {
+		t.Fatal(a, b)
+	}
+	if !a[0].QuestionProof() || !a[0].Confirmed || !b[0].QuestionProof() || !b[0].Weak || b[0].Anchor != 3 || b[0].EndLine != 4 {
+		t.Errorf("roles %v %v", a, b)
+	}
+	if !MethodRemovalVeto(t.Context(), q, a[0].Name, target, b[0].Name, other) {
+		t.Error("allowed advice without resolved ID")
+	}
+	for _, otherID := range []string{id, "ОбщийМодуль.Сводка.Модуль", "ext.Резерв." + id} {
+		check := MethodCheck{Target: RankedMethod{Module: "ОбщийМодуль.Приём.Модуль"}, Candidate: RankedMethod{Module: otherID}, TargetName: a[0].Name, CandidateName: b[0].Name}
+		veto := MethodRemovalVetoes(t.Context(), q, []MethodCheck{check}, map[string]*MethodBody{check.Target.Module: ab, otherID: bb})[0]
+		if veto == (otherID == id) {
+			t.Errorf("module %s veto %v", otherID, veto)
+		}
+	}
+	// EqualFold can match a name that simple lowercasing misses.
+	// The full module address is required independently of that check.
+	other = splitLines(`Процедура СохранитьОтчётВПотокσ(Отчёт, Потокσ) Экспорт
+    Отчёт.Записать(Потокσ);
+КонецПроцедуры
+// Чтобы сохранить отчёт в потокσ, используйте Отбор.СохранитьОтчётВПотокς.`)
+	b, bb = AnalyzeMethods(t.Context(), q, other)
+	if len(b) != 1 || !b[0].QuestionProof() || !b[0].Weak {
+		t.Fatalf("missing write evidence: %v", b)
+	}
+	if !MethodRemovalVeto(t.Context(), q, a[0].Name, target, b[0].Name, other) {
+		t.Error("allowed folded advice without ID")
+	}
+	check := MethodCheck{Target: RankedMethod{Module: "ОбщийМодуль.Приём.Модуль"}, Candidate: RankedMethod{Module: id}, TargetName: a[0].Name, CandidateName: b[0].Name}
+	if !MethodRemovalVetoes(t.Context(), q, []MethodCheck{check}, map[string]*MethodBody{check.Target.Module: ab, id: bb})[0] {
+		t.Error("allowed folded advice for another module")
+	}
+
+}
+
+func TestWriteAdvicePosition(t *testing.T) {
+	const note = "// Чтобы сохранить отчёт в поток, используйте Вывод.СохранитьОтчётВПоток."
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/Приём/Ext/Module.bsl", saveRecord)
+	mkBSLFile(t, dir, "CommonModules/Вывод/Ext/Module.bsl", strings.Replace(saveStream, "    // Сохранение отчёта в поток.\n", "", 1)+"\n\n"+note)
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	for _, k := range []int{1, 2, 40} {
+		p := SearchParams{Query: "Покажи сохранение отчёта в карточку.", Limit: k}
+		rows, st, _, err := idx.SearchWithSelection(p)
+		if err != nil || st.Total != 2 || len(rows) != min(k, 2) || rows[0].Line != 4 || k > 1 && (rows[1].Line != 5 || !strings.Contains(rows[1].Context, "используйте")) {
+			t.Errorf("k%d total %d rows %v err=%v", k, st.Total, rows, err)
+		}
+		rows, _, s, _, err := idx.SearchHybridWithSelection(p, false)
+		votes := s.LexicalVotes(rows)
+		if err != nil || len(votes) != 2 || votes[1].Match.Line != 5 || votes[1].ProposedRemoval || votes[1].Linked || votes[1].Method.StartLine != 0 || votes[1].Method.EndLine != 0 {
+			t.Errorf("k%d votes %v err=%v", k, votes, err)
 		}
 	}
 }

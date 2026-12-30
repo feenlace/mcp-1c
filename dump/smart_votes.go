@@ -78,7 +78,7 @@ func (s SearchSelection) LexicalVotes(matches []Match) []LexicalVote {
 	return votes
 }
 
-func (w *methodWindow) finish(s *SearchSelection, matches []Match, limit int) []Match {
+func (w *methodWindow) finish(s *SearchSelection, matches []Match, limit int, ranked *smartRankedSearch) []Match {
 	if s.methods == nil {
 		s.methods = &methodSelection{}
 	}
@@ -107,6 +107,15 @@ func (w *methodWindow) finish(s *SearchSelection, matches []Match, limit int) []
 		if !ok {
 			continue
 		}
+		// Only the write itself can lose to a different destination.
+		// Its separately selected instruction remains a real hit.
+		if c.drop && c.questionLink.adviceModule != "" && (m.Line < c.evidence.StartLine || m.Line > c.evidence.EndLine) {
+			c.drop = false
+			if !s.methods.hybrid {
+				ranked.total++
+				c.visible = true
+			}
+		}
 		v := LexicalVote{Match: m, Rank: i + 1, Method: RankedMethod{Module: m.Module, LexicalLine: m.Line}, Protected: c.class < smartEvent && m.Line > 0, Supplemental: c.class == smartSupplemental, Strength: c.evidence.Strength, Linked: c.linked, ProposedRemoval: c.drop}
 		if c.read.id != "" {
 			digest := s.methods.sources[m.Module].digest
@@ -119,7 +128,7 @@ func (w *methodWindow) finish(s *SearchSelection, matches []Match, limit int) []
 			}
 		}
 		s.methods.votes = append(s.methods.votes, v)
-		if !c.visible && !s.methods.hybrid || i >= limit && s.methods.hybrid {
+		if len(matches) >= limit || !c.visible && !s.methods.hybrid || i >= limit && s.methods.hybrid {
 			continue
 		}
 		if v.Protected && s.protectedMatches == len(matches) {

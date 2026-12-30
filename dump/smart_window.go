@@ -17,7 +17,7 @@ import (
 const methodProbeLimit = 4
 
 type methodCandidate struct {
-	keyRole                  keyRole
+	questionLink             questionLink
 	adviceLine, adviceAnchor int
 	hit                      *search.DocumentMatch
 	class                    smartClass
@@ -250,7 +250,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 				for j, m := range layout.methods {
 					e, key := questionRole(lines, m, r.lookup, r.value, r.requested)
 					if len(layout.methods) == 1 {
-						c.keyRole = key
+						c.questionLink = key
 						if !e.Confirmed && !e.Weak && c.class == smartDirect {
 							e = incidentalQuestion(written, words, lines, m)
 						}
@@ -646,12 +646,12 @@ func MethodRemovalVeto(ctx context.Context, query, targetName string, target []s
 
 // MethodBody retains live input for the current batch only.
 type MethodBody struct {
-	keyRole    keyRole
-	written    string
-	lines      []string
-	layout     *smartMethodIndex
-	lower      string
-	fieldProof *fieldProof
+	questionLink questionLink
+	written      string
+	lines        []string
+	layout       *smartMethodIndex
+	lower        string
+	fieldProof   *fieldProof
 }
 
 func parseMethodBody(ctx context.Context, written string, lines []string) (*MethodBody, MethodEvidence) {
@@ -677,7 +677,7 @@ func parseMethodBody(ctx context.Context, written string, lines []string) (*Meth
 	if len(layout.methods) == 1 && body.fieldProof == nil && (field != nil || lookup != nil || value != nil || decl != "") {
 		m := layout.methods[0]
 		if field == nil {
-			question, body.keyRole = questionRole(lines, m, lookup, value, decl)
+			question, body.questionLink = questionRole(lines, m, lookup, value, decl)
 		}
 		if !question.Confirmed && !question.Weak {
 			question = incidentalQuestion(written, smartExtraWords(written), lines, m)
@@ -692,12 +692,20 @@ type methodSide struct {
 	name       string
 	owned      string // Independently resolved local method of a different owner.
 	self       bool
+	addressed  bool
 	comparison MethodEvidence
 }
 
 func (words methodConcepts) candidateSide(c *methodCandidate) *methodSide {
-	body := &MethodBody{lines: c.lines, layout: c.read.entry.methods, lower: smartTermWord(c.read.entry.content), fieldProof: c.fieldProof, keyRole: c.keyRole}
-	return words.methodSide(body, c.evidence.Name)
+	body := &MethodBody{lines: c.lines, layout: c.read.entry.methods, lower: smartTermWord(c.read.entry.content), fieldProof: c.fieldProof, questionLink: c.questionLink}
+	return words.methodSide(body, c.evidence.Name).atModule(c.read.id)
+}
+
+func (s *methodSide) atModule(id string) *methodSide {
+	if s != nil && s.questionLink.adviceModule != "" && strings.EqualFold(id, s.questionLink.adviceModule) {
+		s.addressed = !selfReference(s.method, s.lines[:s.method.end])
+	}
+	return s
 }
 
 func (words methodConcepts) methodSide(body *MethodBody, name string) *methodSide {
@@ -737,7 +745,7 @@ func MethodRemovalVetoes(ctx context.Context, written string, checks []MethodChe
 		if s, ok := known[key]; ok {
 			return s
 		}
-		known[key] = words.methodSide(body, name)
+		known[key] = words.methodSide(body, name).atModule(id)
 		return known[key]
 	}
 	result := make([]bool, len(checks))
@@ -748,7 +756,10 @@ func MethodRemovalVetoes(ctx context.Context, written string, checks []MethodChe
 }
 
 func (words methodConcepts) methodRemovalVeto(x, y *methodSide) bool {
-	if x == nil || y == nil || y.self || y.comparison.Anchor != 0 && !y.comparison.Weak {
+	if x == nil || y == nil || y.comparison.Anchor != 0 && !y.comparison.Weak {
+		return true
+	}
+	if (y.self || y.questionLink.adviceModule != "") && (!y.addressed || x.questionLink.adviceModule != "" || x.questionLink.writeValue == "" || y.questionLink.writeValue != x.questionLink.writeValue) {
 		return true
 	}
 	targetName, candidateName := x.method.name, y.method.name
@@ -777,7 +788,7 @@ func (words methodConcepts) methodRemovalVeto(x, y *methodSide) bool {
 	if x.owned != name && len(parts) > 1 {
 		part := BSLWordStem(smartTermWord(parts[len(parts)-1]))
 		if part != "" && strings.Contains(a, part) && !words.differentComparison(x, y, part) {
-			if y.keyRole.other && !x.keyRole.other && x.keyRole.tail == part && y.keyRole.tail == part {
+			if y.questionLink.other && !x.questionLink.other && x.questionLink.tail == part && y.questionLink.tail == part {
 				return false
 			}
 			if pairedFields && BSLWordStem(x.fieldProof.owner) == part {
