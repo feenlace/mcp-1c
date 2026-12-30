@@ -2931,31 +2931,28 @@ func (idx *Index) scanContent(name string, source moduleFileSource, content stri
 	if found {
 		return content, true
 	}
-	path := source.path
-	if path == "" {
+	if !idx.scanAllowed(name, source.path) {
 		return "", false
 	}
-
-	// Same dump-root containment as GetContent: never read a path that escapes
-	// the dump root via a symlink (regex / exact scan path).
-	if !pathWithinRoot(idx.dir, path) {
-		return "", false
-	}
-
-	if idx.refusedAsUnreadable(name) {
-		return "", false
-	}
-
-	content, rerr := readModuleContentErr(path)
+	content, rerr := readModuleContentErr(source.path)
 	if rerr != nil {
-		// Same rule as GetContent: a failure that says nothing about the file is
-		// not evidence the file cannot be opened.
-		if readFailureSaysSomethingAboutTheFile(rerr) {
-			idx.noteScanUnreadable(name, source)
-		}
+		idx.scanFailed(name, source, rerr)
 		return "", false
 	}
 	return content, true
+}
+
+// Use the same dump-root and negative-cache rules for every streaming scan.
+func (idx *Index) scanAllowed(name, path string) bool {
+	return path != "" && pathWithinRoot(idx.dir, path) && !idx.refusedAsUnreadable(name)
+}
+
+func (idx *Index) scanFailed(name string, source moduleFileSource, err error) {
+	// A failure that says nothing about the file is not evidence that
+	// the file cannot be opened.
+	if readFailureSaysSomethingAboutTheFile(err) {
+		idx.noteScanUnreadable(name, source)
+	}
 }
 
 // Only publish a read failure to the inventory that supplied its source.
@@ -3513,19 +3510,23 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 		}
 		return idx.searchLines(params, findRegex(re), path, offset, selection)
 	case SearchModeExact:
-		lower := strings.ToLower(params.Query)
-		composed := NFC(lower)
-		return idx.searchLineByLine(params, func(line string) (from, to int) {
-			from, to = findText(line, lower)
-			if composed != lower {
-				if at, end := findText(line, composed); at >= 0 && (from < 0 || at < from) {
-					return at, end
-				}
-			}
-			return from, to
-		}, true, path, offset, selection)
+		return idx.searchLineByLine(params, exactMatcher(params.Query), true, path, offset, selection)
 	default:
 		return nil, SearchStats{}, fmt.Errorf("unknown search mode: %q", params.Mode)
+	}
+}
+
+func exactMatcher(text string) func(string) (int, int) {
+	lower := strings.ToLower(text)
+	composed := NFC(lower)
+	return func(line string) (from, to int) {
+		from, to = findText(line, lower)
+		if composed != lower {
+			if at, end := findText(line, composed); at >= 0 && (from < 0 || at < from) {
+				return at, end
+			}
+		}
+		return from, to
 	}
 }
 
@@ -3731,7 +3732,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	err := func() error {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
-		methods := selection.methods
+		methods, extension := selection.methods, selection.extension
 		*selection = idx.searchSelectionLocked()
 		selection.methods = methods
 		beforeSmartSearch()
@@ -3794,6 +3795,10 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			}
 			if ranked.total == 0 {
 				scoped = len(ids)
+				if extension != nil && scoped > 0 && selection.Freshness() == SearchCurrent {
+					extension.capture(idx, ids)
+					selection.extension = extension
+				}
 			}
 		}
 		return nil

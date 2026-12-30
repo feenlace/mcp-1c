@@ -33,6 +33,7 @@ func (n *attachmentNotice) recordCheck(checkedAt time.Time) {
 
 // SearchSelection carries the search's attachment through response formatting.
 type SearchSelection struct {
+	extension           *extensionScope
 	notice              *attachmentNotice
 	checkedAt           *time.Time // immutable snapshot of the selected attachment
 	empty               bool

@@ -223,17 +223,18 @@ func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
 	}))
 }
 
-// SearchCodeOptions allows presentation changes without changing the query,
-// selected modules, paths or limits.
+// SearchCodeOptions controls presentation and optional evidence for an empty selection.
 type SearchCodeOptions struct {
-	DisplayMatch  MatchDisplayFunc
-	DisplayQuery  func(string) string
-	RetiredNotice string // Optional caller-specific message for a retired index.
+	ExtensionSmart bool // Caller resolved an explicit extensions category.
+	DisplayMatch   MatchDisplayFunc
+	DisplayQuery   func(string) string
+	RetiredNotice  string // Optional caller-specific message for a retired index.
 }
 
 // SearchCodeResult exposes the same rendered answer as search_code and the
 // measurements needed by callers that require a complete read.
 type SearchCodeResult struct {
+	SmartEmpty *dump.SmartEmptyEvidence // nil if unavailable. Incomplete still applies.
 	Text       string
 	Mode       dump.SearchMode
 	Stats      dump.SearchStats // Counts from smart, exact and regex.
@@ -324,7 +325,15 @@ func ExecuteSearchCode(ctx context.Context, index *dump.Index, raw json.RawMessa
 	if input.Mode == "all_of" {
 		return searchAllOf(ctx, index, terms, params, opts)
 	}
-	matches, stats, selection, err := index.SearchPageWithSelection(params, path, int(offset))
+	extension := opts.ExtensionSmart && mode == dump.SearchModeSmart && input.Namespace == extNamespaceValue
+	var matches []dump.Match
+	var stats dump.SearchStats
+	var selection dump.SearchSelection
+	if extension {
+		matches, stats, selection, err = index.SearchExtensionSmart(params)
+	} else {
+		matches, stats, selection, err = index.SearchPageWithSelection(params, path, int(offset))
+	}
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -344,9 +353,19 @@ func ExecuteSearchCode(ctx context.Context, index *dump.Index, raw json.RawMessa
 			paths = nil
 		}
 	}
+	var observation dump.SmartEmptyEvidence
+	var verified bool
+	empty := stats.Total == 0 && len(matches) == 0 && stats.Unreadable == 0 && stats.Unscanned == 0
+	emptyExtension := extension && stats.ScopedModules > 0 && empty
+	if emptyExtension {
+		observation, verified, err = index.ExtensionSmartEvidence(ctx, selection)
+		if err != nil {
+			return nil, fmt.Errorf("search: %w", err)
+		}
+	}
 	body := emptyIndexMessage
 	if stats.Total != 0 || !selection.Empty() {
-		page := searchPageOutput{limit: limit, offset: int(offset), filtered: path != "", noExtensions: input.Namespace != "" && selection.NoExtensions(), freshness: freshness}
+		page := searchPageOutput{emptyExtension: emptyExtension, limit: limit, offset: int(offset), filtered: path != "", noExtensions: input.Namespace != "" && selection.NoExtensions(), freshness: freshness}
 		body = formatSearchResultWithPaths(matches, stats, query, mode, opts.DisplayMatch, paths, &page)
 		if mode != dump.SearchModeSmart {
 			freshness = index.SearchSelectionFreshness(selection)
@@ -359,23 +378,33 @@ func ExecuteSearchCode(ctx context.Context, index *dump.Index, raw json.RawMessa
 			}
 		}
 	}
-	if mode == dump.SearchModeSmart {
+	var evidence *dump.SmartEmptyEvidence
+	if emptyExtension {
+		freshness = index.SearchSelectionFreshness(selection)
+		if verified && freshness == dump.SearchCurrent {
+			evidence = &observation
+		}
+	} else if mode == dump.SearchModeSmart {
 		freshness = selection.Freshness()
 	}
-	if freshness == dump.SearchCurrent && !selection.Empty() && stats.Total == 0 && len(matches) == 0 && stats.Unreadable == 0 && stats.Unscanned == 0 {
+	if freshness == dump.SearchCurrent && !selection.Empty() && empty {
 		age, known := selection.CheckAge()
-		body += "\n" + searchCheckHint(age, known)
+		if observation.Incomplete {
+			body += "\n" + searchCheckAge(age, known) + "\n"
+		} else {
+			body += "\n" + searchCheckHint(age, known)
+		}
 	}
 	if notice := opts.freshnessNotice(freshness); notice != "" {
 		body = noticedBody(body, notice, false)
 	}
 	return &SearchCodeResult{
 		Text: body, Mode: mode, Stats: stats, Shown: len(matches),
-		Freshness: freshness, Incomplete: stats.Unreadable != 0 || stats.Unscanned != 0,
+		SmartEmpty: evidence, Freshness: freshness, Incomplete: stats.Unreadable != 0 || stats.Unscanned != 0 || observation.Incomplete,
 	}, nil
 }
 
-func searchCheckHint(age time.Duration, known bool) string {
+func searchCheckAge(age time.Duration, known bool) string {
 	message := "Время последней сверки индекса с выгрузкой неизвестно."
 	if known {
 		if age < time.Second {
@@ -384,7 +413,11 @@ func searchCheckHint(age time.Duration, known bool) string {
 			message = fmt.Sprintf("Состав выгрузки сверяли с индексом %d с назад.", age/time.Second)
 		}
 	}
-	return message + " Если выгрузку недавно обновили, после завершения выгрузки вызовите reload_dump и повторите поиск.\n"
+	return message
+}
+
+func searchCheckHint(age time.Duration, known bool) string {
+	return searchCheckAge(age, known) + " Если выгрузку недавно обновили, после завершения выгрузки вызовите reload_dump и повторите поиск.\n"
 }
 
 func searchFreshnessNotice(status dump.SearchFreshness) string {
@@ -517,10 +550,11 @@ func FormatSearchResultWithStats(matches []dump.Match, stats dump.SearchStats, q
 }
 
 type searchPageOutput struct {
-	limit, offset int
-	filtered      bool
-	noExtensions  bool // namespace=ext over an index without extension modules
-	freshness     dump.SearchFreshness
+	emptyExtension bool
+	limit, offset  int
+	filtered       bool
+	noExtensions   bool // namespace=ext over an index without extension modules
+	freshness      dump.SearchFreshness
 }
 
 func (p searchPageOutput) requiresRestart() bool {
@@ -571,7 +605,7 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 				b.WriteString("По указанному path и выбранным фильтрам модули в индексе не найдены. Проверьте путь, регистр и фильтры.\n")
 			} else if page != nil && stats.ScopedModules == 0 {
 				b.WriteString(noModulesForFiltersMessage)
-			} else {
+			} else if page == nil || !page.emptyExtension {
 				b.WriteString("Ничего не найдено.\n")
 			}
 			return b.String()
