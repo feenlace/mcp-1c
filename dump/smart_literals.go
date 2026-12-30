@@ -124,6 +124,33 @@ func declarationOnly(c *methodCandidate, name string) bool {
 	return soleDeclaration(c, name, false)
 }
 
+func declarationTerm(word string) string {
+	if stem := BSLWordStem(word); stem != "" {
+		if !strings.HasPrefix(word, stem) {
+			return ""
+		}
+		return stem
+	}
+	return word
+}
+
+// AnalyzeMethods has already established a unique declaration. Its full
+// name is an identifier token, so no other occurrence can overlap it.
+// If the first occurrence is elsewhere, the suffix still contains the
+// declaration. Keep comments, strings and the rest of the header intact.
+func (body *MethodBody) declarationOnly(name string) bool {
+	if len(BSLSearchAliases(name)) != 0 {
+		return false
+	}
+	word := smartTermWord(name)
+	term := declarationTerm(word)
+	if term == "" {
+		return false
+	}
+	before, after, found := strings.Cut(body.lower, word)
+	return found && (term == word || !strings.Contains(before, term)) && !strings.Contains(after, term)
+}
+
 func soleDeclaration(c *methodCandidate, name string, checkAliases bool) bool {
 	layout := c.read.entry.methods
 	m := layout.uniqueNamedMethod(name)
@@ -134,23 +161,14 @@ func soleDeclaration(c *methodCandidate, name string, checkAliases bool) bool {
 		if !checkAliases {
 			return false
 		}
-		term := smartTermWord(memberName(alias))
-		if stem := BSLWordStem(term); stem != "" {
-			if !strings.HasPrefix(term, stem) {
-				return false
-			}
-			term = stem
-		}
-		if strings.Contains(smartTermWord(c.read.entry.content), term) {
+		term := declarationTerm(smartTermWord(memberName(alias)))
+		if term == "" || strings.Contains(smartTermWord(c.read.entry.content), term) {
 			return false
 		}
 	}
-	term := smartTermWord(name)
-	if stem := BSLWordStem(term); stem != "" {
-		if !strings.HasPrefix(term, stem) {
-			return false
-		}
-		term = stem
+	term := declarationTerm(smartTermWord(name))
+	if term == "" {
+		return false
 	}
 	for i, s := range c.lines {
 		if i+1 == m.nameLine {

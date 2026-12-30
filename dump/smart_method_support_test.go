@@ -562,3 +562,54 @@ func TestDeclarationQuestionFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestMethodDeclarationEvidence(t *testing.T) {
+	const name = "РасчётПути"
+	for _, tc := range []struct {
+		label, method, before, arg, tail, after string
+		want                                    bool
+	}{
+		{"single", name, "", "", "", "", true},
+		{"bytes", "Расче\u0308тПути", "\ufeff// İ и уче\u0308т\r\n", "", "", "", true},
+		{"parameter", name, "", name, "", "", false},
+		{"tail", name, "", "", " // Расче\u0308тПути", "", false},
+		{"before", name, "// РАСЧЁТПУТИ\r\n", "", "", "", false},
+		{"substring", name, "", "", "", "\nПроцедура Иная()\nПерерасчётПутиОбратно();\nКонецПроцедуры", false},
+		{"call", name, "", "", "", "\nПроцедура Иная()\nМодуль.РасчётПути();\nКонецПроцедуры", false},
+		{"quoted", name, "", "", "", "\nПроцедура Иная()\nСообщить(\"РасчётПути\");\nКонецПроцедуры", false},
+		{"comment", name, "", "", "", "\nПроцедура Иная()\n// РасчётПути\nКонецПроцедуры", false},
+		{"split", name, "", "", "", "\n// Расчёт\n// Пути", true},
+		{"stem", "ОценкаДлины", "// ОценкаДлину\n", "", "", "", false},
+		{"alias", "ПередЗаписью", "", "", "", "", false},
+		{"nonPrefix", "PlayHappily", "", "", "", "", false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			text := tc.before + "Функция " + tc.method + "(" + tc.arg + ") Экспорт" + tc.tail + "\r\nВозврат 1;\r\nКонецФункции" + tc.after
+			es, b := AnalyzeMethods(t.Context(), tc.method, splitLines(text))
+			if b == nil || len(es) == 0 || !es[0].Confirmed {
+				t.Fatalf("missing method %v", es)
+			}
+			c := &methodCandidate{lines: b.lines}
+			c.read.entry.methods = b.layout
+			if old := declarationOnly(c, tc.method); old != tc.want || es[0].DeclarationOnly != old {
+				t.Fatalf("expected %t original %t got %v", tc.want, old, es[0])
+			}
+		})
+	}
+}
+
+func TestMethodWeakDeclarations(t *testing.T) {
+	const code = "(Вагон)\nВозврат Строка(Вагон);\nКонецФункции\n"
+	lines := splitLines(widthTest + "\nФункция Вид1_Вагона" + code + "Функция Вид2_Вагона" + code + "// См. Вид1_Вагона")
+	es, b := AnalyzeMethods(t.Context(), "Где сравнивают ширину вагона с лимитом?", lines)
+	if b == nil || len(es) != 3 || !es[0].Confirmed || es[0].DeclarationOnly {
+		t.Fatal(es)
+	}
+	c := &methodCandidate{lines: b.lines}
+	c.read.entry.methods = b.layout
+	for i, e := range es[1:] {
+		if !e.Weak || e.DeclarationOnly != (i == 1) || e.DeclarationOnly != declarationOnly(c, e.Name) {
+			t.Fatal(e)
+		}
+	}
+}

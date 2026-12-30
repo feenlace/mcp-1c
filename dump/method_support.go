@@ -220,8 +220,6 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 	if natural && !layout.incomplete {
 		lookup = requestedLookup(questionWords(strings.Fields(written)))
 	}
-	c := &methodCandidate{lines: lines}
-	c.read.entry.methods = layout
 	// assessMethods emits only separate, unique methods in source order.
 	next := 0
 	for _, m := range layout.methods {
@@ -285,7 +283,7 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 			}
 		}
 		if e.Weak || e.Confirmed {
-			e.DeclarationOnly = declarationOnly(c, e.Name)
+			e.DeclarationOnly = body.declarationOnly(e.Name)
 		}
 	}
 	return list, body
