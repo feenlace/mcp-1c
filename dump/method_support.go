@@ -247,8 +247,8 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 			*e = comparison
 		} else if words.pluralSupport(lines, m) {
 			e.Confirmed, e.Strength, e.Anchor, e.Concepts = true, 2, m.nameLine, 2
-		} else if anchor, count := words.calculation(lines, m); anchor != 0 {
-			e.Confirmed, e.Strength, e.Anchor, e.Concepts = true, 2, anchor, count
+		} else if anchor, core := words.calculation(lines, m); anchor != 0 {
+			e.Confirmed, e.Strength, e.Anchor, e.Concepts = true, 2, anchor, bits.OnesCount64(core)
 		} else if e.Strength > 0 && e.Concepts == len(words) && (bits.OnesCount64(words.token(m.name)) >= 2 || words.returnedSubject(lines, m)) {
 			e.Confirmed = true
 		} else if len(phrase) >= 2 {
@@ -360,7 +360,7 @@ func (words methodConcepts) returnedSubject(lines []string, m smartMethodRange) 
 
 // Prove a two-statement calculation, including a partial question. The
 // named intermediate must be consumed with a field of the same input.
-func (words methodConcepts) calculation(lines []string, m smartMethodRange) (int, int) {
+func (words methodConcepts) calculation(lines []string, m smartMethodRange) (int, uint64) {
 	if len(words) < 3 {
 		return 0, 0
 	}
@@ -438,5 +438,5 @@ func (words methodConcepts) calculation(lines []string, m smartMethodRange) (int
 			mask |= data
 		}
 	}
-	return result, bits.OnesCount64(mask)
+	return result, mask
 }

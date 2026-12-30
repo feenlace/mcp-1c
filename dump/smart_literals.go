@@ -121,10 +121,29 @@ func (words methodConcepts) literalEvidence(lines []string, layout *smartMethodI
 // The index intentionally includes declarations in the reference probe.
 // Exempt an external file only when the declaration is its sole occurrence.
 func declarationOnly(c *methodCandidate, name string) bool {
+	return soleDeclaration(c, name, false)
+}
+
+func soleDeclaration(c *methodCandidate, name string, checkAliases bool) bool {
 	layout := c.read.entry.methods
 	m := layout.uniqueNamedMethod(name)
-	if layout.incomplete || m.nameLine == 0 || len(BSLSearchAliases(name)) != 0 {
+	if layout.incomplete || m.nameLine == 0 {
 		return false
+	}
+	for _, alias := range BSLSearchAliases(name) {
+		if !checkAliases {
+			return false
+		}
+		term := smartTermWord(memberName(alias))
+		if stem := BSLWordStem(term); stem != "" {
+			if !strings.HasPrefix(term, stem) {
+				return false
+			}
+			term = stem
+		}
+		if strings.Contains(smartTermWord(c.read.entry.content), term) {
+			return false
+		}
 	}
 	term := smartTermWord(name)
 	if stem := BSLWordStem(term); stem != "" {
@@ -144,14 +163,18 @@ func declarationOnly(c *methodCandidate, name string) bool {
 	return true
 }
 
-func (idx *Index) literalReferences(w *methodWindow, weak []*methodCandidate, sel *SearchSelection) error {
+func (idx *Index) checkedReferences(w *methodWindow, weak []*methodCandidate, sel *SearchSelection, owner string) error {
 	tests := make([]*evidenceQuery, len(weak))
 	var clauses []query.Query
 	for i, c := range weak {
 		if !c.drop {
 			continue
 		}
-		tests[i] = referenceVeto(c.evidence.Name, c.read.id)
+		excluded := []string{c.read.id}
+		if owner != "" {
+			excluded = append(excluded, owner)
+		}
+		tests[i] = referenceExcept(c.evidence.Name, excluded)
 		clauses = append(clauses, tests[i])
 	}
 	if len(clauses) == 0 {
@@ -197,7 +220,7 @@ func (idx *Index) literalReferences(w *methodWindow, weak []*methodCandidate, se
 				read.entry.methods = idx.scanSmartMethods(text, len(lines), read)
 				other.read, other.lines = read, lines
 			}
-			if other.read.id == "" || other.hit != nil || !declarationOnly(other, c.evidence.Name) {
+			if other.read.id == "" || other.hit != nil || !soleDeclaration(other, c.evidence.Name, owner != "") {
 				all = false
 				break
 			}

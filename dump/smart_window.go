@@ -2,6 +2,7 @@ package dump
 
 import (
 	"context"
+	"math/bits"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -147,6 +148,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		sel.methods.literal = &literalVotePair{written: written}
 	}
 	var strong, weak []*methodCandidate
+	var core uint64
 	for i := 0; i < len(list); i++ {
 		c := list[i]
 		if r.comparison == nil && len(w.checks) == methodProbeLimit {
@@ -220,7 +222,11 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 							anchor, count = m.nameLine, 2
 						}
 					} else {
-						anchor, count = words.calculation(lines, m)
+						var mask uint64
+						anchor, mask = words.calculation(lines, m)
+						if anchor != 0 {
+							core, count = mask, bits.OnesCount64(mask)
+						}
 					}
 					if anchor != 0 {
 						c.evidence = MethodEvidence{StartLine: m.start, EndLine: m.end, Anchor: anchor, Name: m.name, Strength: 2, Concepts: count, Confirmed: true}
@@ -283,6 +289,31 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			return w, nil
 		}
 	}
+	// The role proof applies to a complete, unfiltered lexical group
+	// only. Fusion keeps its original candidates and independent vetoes.
+	if len(strong) == 1 && len(weak) == 0 && len(list) == int(r.total) && len(w.checks) == len(list) &&
+		!r.filtered && (sel.methods == nil || !sel.methods.hybrid) && !slices.ContainsFunc(list, func(c *methodCandidate) bool { return c.read.id == "" }) {
+		partial := core != 0 && bits.OnesCount64(core) < len(words)
+		catalog := core == 0 && len(words) == 3 && len(list) == 2 && strings.HasPrefix(strong[0].read.id, "Справочник.")
+		if partial || catalog {
+			idx.mu.RLock()
+			plain := idx.overlay == nil && len(idx.overlayMeta) == 0
+			idx.mu.RUnlock()
+			for _, c := range list {
+				if !plain || c == strong[0] || c.class != smartDirect || c.joint {
+					continue
+				}
+				if partial && words.unrelatedAccessor(c, strong[0], core) {
+					weak = append(weak, c)
+				}
+				if catalog {
+					if err := idx.catalogRoles(w, words, written, strong[0], c, sel); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	}
 	if err := idx.checkWeakMethods(words, strong, weak, literal || r.comparison != nil || sel.methods != nil && sel.methods.hybrid); err != nil {
 		return nil, err
 	}
@@ -292,7 +323,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		}
 	}
 	if literal {
-		if err := idx.literalReferences(w, weak, sel); err != nil {
+		if err := idx.checkedReferences(w, weak, sel, ""); err != nil {
 			return nil, err
 		}
 		if !slices.ContainsFunc(weak, func(c *methodCandidate) bool { return c.drop }) {
@@ -523,6 +554,7 @@ type methodSide struct {
 	*MethodBody
 	method     smartMethodRange
 	name       string
+	owned      string // Independently resolved local method of a different owner.
 	self       bool
 	comparison MethodEvidence
 }
@@ -585,7 +617,7 @@ func (words methodConcepts) methodRemovalVeto(x, y *methodSide) bool {
 	}
 	targetName, candidateName := x.method.name, y.method.name
 	a, b, name, m, lines := x.lower, y.lower, y.name, y.method, y.lines
-	if strings.Contains(a, name) || strings.Contains(b, x.name) {
+	if x.owned != name && strings.Contains(a, name) || strings.Contains(b, x.name) {
 		if !strings.EqualFold(targetName, candidateName) || !words.differentComparison(x, y, "") {
 			return true
 		}
@@ -597,7 +629,7 @@ func (words methodConcepts) methodRemovalVeto(x, y *methodSide) bool {
 		}
 	}
 	parts := SplitBSLIdentifier(m.name)
-	if len(parts) > 1 {
+	if x.owned != name && len(parts) > 1 {
 		part := BSLWordStem(smartTermWord(parts[len(parts)-1]))
 		if part != "" && strings.Contains(a, part) && !words.differentComparison(x, y, part) {
 			// A hint about a different subject protects the candidate.
