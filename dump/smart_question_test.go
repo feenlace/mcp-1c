@@ -2,7 +2,9 @@ package dump
 
 import (
 	"context"
+	"crypto/sha256"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -428,5 +430,237 @@ func TestQuestionValueNames(t *testing.T) {
 	votes := s.LexicalVotes(rows)
 	if err != nil || len(votes) != 1 || votes[0].Method.StartLine != 9 || votes[0].Match.Line != 11 {
 		t.Fatalf("rows %v, err %v", rows, err)
+	}
+}
+
+func TestQuestionOnlySupported(t *testing.T) {
+	for _, tc := range []struct {
+		q, first, second string
+		line, want       int
+	}{
+		{"Где формируется шифр маршрута?", composeRoute, questionLookup, 5, 1},
+		{"Покажи формирование шифра маршрута из города и квартала.", composeRoute, questionLookup, 5, 1},
+		{"Покажи поиск ссылки маршрута по шифру.", questionLookup, composeRoute, 4, 1},
+		{"Где сравнивают ширину вагона с лимитом?", widthTest, questionLookup, 5, 1},
+		{"Где сохраняют отчёт в поток?", saveStream, saveRecord, 3, 1},
+		{"Где сохраняют отчёт в карточку?", saveRecord, saveStream, 4, 1},
+		{"Где объявлен метод СохранитьОтчётВПоток?", saveStream, questionLookup, 1, 1},
+		{"Где сохраняют отчёт в карточку?", saveRecord, saveStream + "\n// Для отчёта используйте Вывод.СохранитьОтчётВПоток.", 4, 2},
+		{"Где сохраняют отчёт в поток?", saveStream, questionLookup + "\n// Для отчёта нужен поиск.", 3, 2},
+		{"Где сохраняют отчёт в поток?", saveStream, strings.Replace(saveRecord, "КонецПроцедуры", "ПередатьДальше(Отчёт); КонецПроцедуры", 1), 3, 2},
+		{"Где сохраняют отчёт в поток?", saveStream, strings.Replace(saveRecord, ".Вложение =", ".имяпотока =", 1), 3, 2},
+		{"Где сохраняют отчёт в поток?", saveStream, strings.Replace(questionLookup, "Для поиска необходим готовый шифр.", "См. Журнал.кодотчёта.", 1), 3, 2},
+		{"Покажи поиск ссылки маршрута по шифру.", questionLookup, strings.Replace(composeRoute, "из двух полей.", "из найденной ссылки.", 1), 4, 2},
+		{"Где объявлен метод СохранитьОтчётВПоток?", saveStream, "Функция Вид()\nВозврат \"ГДЕ Строка = 2\";\nКонецФункции", 1, 2},
+		{"Где сохраняют отчёт в поток?", saveStream, strings.Replace(questionLookup, "КонецФункции", "", 1), 3, 2},
+	} {
+		dir := t.TempDir()
+		for id, body := range map[string]string{"Вывод": tc.first, "Сводка": tc.second} {
+			mkBSLFile(t, dir, "CommonModules/"+id+"/Ext/Module.bsl", body)
+		}
+		idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+		var count int
+		for _, k := range []int{40, 2, 1} {
+			p := SearchParams{Query: tc.q, Limit: k}
+			rows, st, _, err := idx.SearchWithSelection(p)
+			if k == 40 && len(rows) > 0 {
+				count = rows[0].LinesMatched
+			}
+			if err != nil || len(rows) != min(k, tc.want) || int(st.Total) != tc.want || rows[0].Module != "ОбщийМодуль.Вывод.Модуль" || rows[0].Line != tc.line || count < 1 || rows[0].LinesMatched != count {
+				t.Errorf("%s k=%d want %d got %d,%d %v", tc.q, k, tc.want, len(rows), st.Total, err)
+			}
+			l, hs, s, _, err := idx.SearchHybridWithSelection(p, false)
+			v := s.LexicalVotes(l)
+			if err != nil || hs.Total != 2 || len(v) != 2 || v[0].ProposedRemoval || v[0].Match.Line != tc.line || v[1].ProposedRemoval != (tc.want == 1) || v[1].Linked {
+				t.Errorf("%s k=%d hybrid want %d got %d,%d %v", tc.q, k, tc.want, len(v), hs.Total, err)
+			}
+		}
+	}
+}
+
+func TestQuestionOtherRole(t *testing.T) {
+	const build = "Где формируется шифр маршрута?"
+	const lookup = "Покажи поиск ссылки маршрута по шифру."
+	for _, tc := range []struct {
+		q, target, other string
+		veto             bool
+	}{
+		{build, composeRoute, questionLookup, false},
+		{lookup, questionLookup, composeRoute, false},
+		{build, composeRoute + "\nТаблица.НайтиМаршрутПоШифру(Шифр);", questionLookup, true},
+		{build, composeRoute + "\n// Потом вызвать НайтиМаршрутПоШифру.", questionLookup, true},
+		{lookup, questionLookup + "\n// См. СформироватьШифр.", composeRoute, true},
+		{lookup, questionLookup, composeRoute + "\n// Вызвать НайтиМаршрутПоШифру.", true},
+		{build, composeRoute, strings.Replace(questionLookup, "Возврат Набор.Ссылка;", "Возврат Строка(Набор.Ссылка);", 1), true},
+		{lookup, questionLookup, strings.Replace(composeRoute, "Возврат Шифр;", "Возврат НайтиМаршрутПоШифру(Шифр);", 1), true},
+	} {
+		a, b := splitLines(tc.target), splitLines(tc.other)
+		ax, ab := AnalyzeMethods(t.Context(), tc.q, a)
+		bx, bb := AnalyzeMethods(t.Context(), tc.q, b)
+		if len(ax) != 1 || len(bx) != 1 || !ax[0].Confirmed {
+			t.Errorf("%s roles %v %v", tc.q, ax, bx)
+			continue
+		}
+		checking := MethodCheck{Target: RankedMethod{Module: "A"}, Candidate: RankedMethod{Module: "B"}, TargetName: ax[0].Name, CandidateName: bx[0].Name}
+		veto := MethodRemovalVetoes(t.Context(), tc.q, []MethodCheck{checking}, map[string]*MethodBody{"A": ab, "B": bb})[0]
+		if veto != MethodRemovalVeto(t.Context(), tc.q, ax[0].Name, a, bx[0].Name, b) || (!bx[0].Weak || veto) != tc.veto {
+			t.Errorf("%s weak=%t veto=%t want guard=%t", tc.q, bx[0].Weak, veto, tc.veto)
+		}
+	}
+}
+
+func TestScopedQuestion(t *testing.T) {
+	const q = "Покажи формирование шифра маршрута из города и квартала."
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/Маршрут/Ext/Module.bsl", composeRoute)
+	mkBSLFile(t, dir, "CommonModules/Поиск/Ext/Module.bsl", questionLookup)
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	l, _, s, _, err := idx.SearchHybridWithSelection(SearchParams{Query: q, Limit: 1}, false)
+	if err != nil || len(s.LexicalVotes(l)) != 2 {
+		t.Fatal(err)
+	}
+	ids := idx.ModuleNames()
+	slices.Sort(ids)
+	scope := idx.BindLiteralScope(ids)
+	keys := map[string][32]byte{}
+	ev := map[string][]MethodEvidence{}
+	var src []RankedMethod
+	for _, v := range s.LexicalVotes(l) {
+		id := v.Match.Module
+		text, ok := idx.GetContent(id)
+		if !ok {
+			t.Fatal(id)
+		}
+		keys[id] = sha256.Sum256([]byte(text))
+		ev[id] = AssessMethods(t.Context(), q, splitLines(text))
+		src = append(src, v.Method)
+	}
+	checks := []MethodCheck{{Target: src[0], Candidate: src[1], TargetName: "СформироватьШифрМаршрута", CandidateName: "НайтиМаршрутПоШифру"}}
+	generic, err := idx.CheckMethodVotes(t.Context(), s, idx.gensig, q, src, checks)
+	if err != nil || generic[0].Allowed || MethodConcepts(q) != nil {
+		t.Fatal("generic", generic, err)
+	}
+	for _, id := range ids {
+		original := ev[id][0]
+		if !original.QuestionProof() || original.GenericEvidence() != (MethodEvidence{}) {
+			t.Fatal("joined query without ordinary evidence", id)
+		}
+		// Public flags alone cannot attest an operation.
+		ev[id][0] = MethodEvidence{Name: original.Name, StartLine: original.StartLine, EndLine: original.EndLine, Confirmed: original.Confirmed, Weak: original.Weak}
+		if ok, _, err := idx.CheckScopedMethodVotes(t.Context(), s, scope, idx.gensig, q, src, keys, checks, ev); err != nil || ok {
+			t.Fatal("missing proof", id, err)
+		}
+		ev[id][0] = original
+	}
+	for _, right := range []bool{true, false} {
+		if !right {
+			delete(keys, src[1].Module)
+		}
+		ok, v, err := idx.CheckScopedMethodVotes(t.Context(), s, scope, idx.gensig, q, src, keys, checks, ev)
+		if err != nil || ok != right || ok && (len(v) != 1 || !v[0].Allowed || v[0].LexicalVote == nil || !*v[0].LexicalVote) {
+			t.Errorf("scoped ok=%v want=%v v=%v err=%v", ok, right, v, err)
+		}
+	}
+}
+
+func TestQuestionSafeguards(t *testing.T) {
+	const write = "Где сохраняют отчёт в поток?"
+	for _, other := range []string{
+		strings.Replace(saveRecord, "КонецПроцедуры", "ПередатьДальше(Отчёт); КонецПроцедуры", 1),
+		strings.Replace(saveRecord, ".Вложение =", ".имяпотока =", 1),
+		strings.Replace(questionLookup, "Для поиска необходим готовый шифр.", "См. Журнал.кодотчёта.", 1),
+		strings.Replace(saveRecord, ".Вложение =", ".Поток =", 1),
+		strings.Replace(saveRecord, ".Вложение =", ".ИмяПотока =", 1),
+		strings.Replace(saveRecord, "Карточка.Записать();", "Карточка.Записать(); // Для потока", 1),
+		strings.Replace(questionLookup, "Для поиска необходим готовый шифр.", "Для отчёта нужен поиск.", 1),
+		strings.Replace(questionLookup, "Для поиска необходим готовый шифр.", "См. Журнал.КодОтчёта.", 1),
+		strings.Replace(questionLookup, "Для поиска необходим готовый шифр.", "См. Журнал.КодПотока.", 1),
+	} {
+		ev := AssessMethods(t.Context(), write, splitLines(other))
+		if len(ev) > 0 && ev[0].Weak {
+			t.Errorf("unresolved role %s", strings.Split(other, "\n")[1:3])
+		}
+	}
+	for _, other := range []string{
+		strings.Replace(composeRoute, "из двух полей.", "из найденной ссылки.", 1),
+		strings.Replace(composeRoute, "из двух полей.", "из двух полей затем используйте поиск.", 1),
+		strings.Replace(composeRoute, "из двух полей.", "из двух полей см. Таблица.НайтиМаршрут.", 1),
+		strings.Replace(composeRoute, "из двух полей.", "из двух полей через поиск.", 1),
+	} {
+		ev := AssessMethods(t.Context(), "Покажи поиск ссылки маршрута по шифру.", splitLines(other))
+		if len(ev) > 0 && ev[0].Weak {
+			t.Errorf("retained instruction %s", strings.Split(other, "\n")[1])
+		}
+	}
+}
+
+func TestQuestionConcepts(t *testing.T) {
+	for q, want := range map[string]string{
+		"Где сохраняют отчёт в поток?":                              "отчёт поток",
+		"Где реализовано сохранение отчёта?":                        "сохранение отчёта",
+		"Где сохраняют отчёт в резервную запись?":                   "отчёт запись",
+		"Какие методы сохраняют отчёт в поток или карточку?":        "отчёт поток карточку",
+		"Покажи формирование шифра маршрута из города и квартала.":  "маршрута шифра",
+		"Где объявлен метод ПостроитьШифр?":                         "ПостроитьШифр",
+		"Покажи поиск ссылки маршрута по шифру.":                    "маршрута шифру",
+		"Где сравнивают ширину вагона с лимитом?":                   "вагона ширину лимитом",
+		"Какие проверки вагона сравнивают его параметры с лимитом?": "вагона лимитом",
+		"Где не сохраняют отчёт в поток?":                           "",
+		"Где сохраняют отчёт в поток и карточку?":                   "",
+		"ГДЕ":         "",
+		"Найти(Ключ)": "",
+	} {
+		if got := strings.Join(QuestionConcepts(q), " "); got != want {
+			t.Errorf("%s: %s", q, got)
+		}
+	}
+}
+
+func TestQuestionProof(t *testing.T) {
+	const query = "Где ищут маршрут по шифру"
+	role := AssessMethods(t.Context(), query, splitLines(questionLookup))[0]
+	prior := MethodEvidence{StartLine: 1, EndLine: 11, Anchor: 1, Name: "НайтиМаршрутПоШифру", Concepts: 2}
+	if !role.QuestionProof() || !role.Confirmed || role.Anchor != 4 || role.GenericEvidence() != prior {
+		t.Fatal(role, role.GenericEvidence())
+	}
+	for _, tc := range []struct {
+		q, other string
+		weak     bool
+	}{
+		{query, "Функция ИщутМаршрутПоШифру(Маршрут, Шифр)\nВозврат Маршрут + Шифр;\nКонецФункции", false},
+		{"Где сравнивают ширину вагона с лимитом?", "Функция КодВагона(Вагон)\nВозврат Строка(Вагон);\nКонецФункции", true},
+	} {
+		es, _ := AnalyzeMethods(t.Context(), tc.q, splitLines(tc.other))
+		if len(es) != 1 || es[0].QuestionProof() || es[0].GenericEvidence() != es[0] || es[0].Weak != tc.weak || es[0].Confirmed == tc.weak {
+			t.Errorf("%s %v", tc.q, es)
+		}
+	}
+}
+
+func TestQuestionCompoundPrefix(t *testing.T) {
+	if !disjointQuestion(smartExtraWords("запись"), splitLines(questionLookup)) {
+		t.Error("an unrelated query variable shares only the stem")
+	}
+	for _, tc := range []struct{ query, field, target string }{
+		{"Где сохраняют отчёт в карточку?", "КарточкаПользователя", saveRecord},
+		{"Где реализовано сохранение оттиска?", "ОттискДляПечати", strings.ReplaceAll(saveRecord, "Отчёт", "Оттиск")},
+	} {
+		for _, name := range []string{tc.field, strings.ToLower(tc.field)} {
+			source := strings.Replace(questionLookup, "Для поиска необходим готовый шифр.", "См. Журнал."+name+".", 1)
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Документ/Ext/Module.bsl", tc.target)
+			mkBSLFile(t, dir, "CommonModules/Остатки/Ext/Module.bsl", source)
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			v := AssessMethods(t.Context(), tc.query, splitLines(source))
+			if len(v) != 1 || v[0].Weak && v[0].QuestionProof() {
+				t.Errorf("%s weak role", name)
+			}
+			for _, k := range []int{1, 2, 40} {
+				r, st, _, err := idx.SearchWithSelection(SearchParams{Query: tc.query, Limit: k})
+				if err != nil || len(r) != min(k, 2) || st.Total != 2 || r[0].Line != 4 || !strings.Contains(r[0].Module, "Документ") {
+					t.Errorf("%s k=%d got %d,%d err=%v", name, k, st.Total, len(r), err)
+				}
+			}
+		}
 	}
 }

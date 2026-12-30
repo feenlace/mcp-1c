@@ -204,17 +204,15 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 		}
 	}
 	value := requestedValue(written)
-	if !fullName && !natural && literal == "" && value == nil || ctx.Err() != nil {
+	decl := declarationRequest(strings.Fields(written))
+	if !fullName && !natural && literal == "" && value == nil && decl == "" || ctx.Err() != nil {
 		return nil, nil
 	}
-	body := parseMethodBody(ctx, written, lines)
+	body, single := parseMethodBody(ctx, written, lines)
 	if body == nil {
 		return nil, nil
 	}
 	layout, lines := body.layout, body.lines
-	if natural && body.fieldProof != nil && len(layout.methods) == 1 {
-		return []MethodEvidence{body.fieldProof.MethodEvidence}, body
-	}
 	list := assessMethods(words, lines, layout, nil)
 	phrase, _ := smartPositionQueries(written)
 	var lookup *lookupRequest
@@ -232,24 +230,6 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 			continue
 		}
 		next++
-		if value != nil {
-			if x := value.evidence(lines, m); x.Confirmed {
-				*e = x
-			} else if !natural {
-				*e = MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end}
-			}
-			continue
-		}
-		if natural && body.fieldProof != nil && e.Name == body.fieldProof.Name {
-			*e = body.fieldProof.MethodEvidence
-			continue
-		}
-		if lookup != nil && m.nameLine != 0 {
-			if match := lookup.evidence(lines, m); match.Confirmed {
-				*e = match
-				continue
-			}
-		}
 		if literal != "" {
 			*e = MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end}
 			var quoted bool
@@ -293,6 +273,26 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 		}
 		if e.Weak || e.Confirmed {
 			e.DeclarationOnly = body.declarationOnly(e.Name)
+		}
+		// The ordinary pass and the explicit request share the same body.
+		// Keep the entire prior assessment until both channels agree.
+		role := single
+		if body.fieldProof != nil && m.name == body.fieldProof.Name {
+			role = body.fieldProof.MethodEvidence
+		}
+		if len(layout.methods) > 1 && (value != nil || lookup != nil || decl != "") {
+			role, _ = questionRole(lines, m, lookup, value, decl)
+		}
+		if !natural && (value != nil || decl != "") {
+			*e = MethodEvidence{}
+			if role.Name == "" {
+				role = MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end}
+			}
+		}
+		if role.Name != "" {
+			prior := *e
+			role.generic = &prior
+			*e = role
 		}
 	}
 	return list, body

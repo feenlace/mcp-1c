@@ -33,6 +33,10 @@ func requestedValue(written string) *valueRequest {
 	} else if len(p) > 1 && p[0] == "реализовано" {
 		p = p[1:]
 	}
+	return valueOperation(p)
+}
+
+func valueOperation(p []string) *valueRequest {
 	if len(p) < 2 {
 		return nil
 	}
@@ -155,10 +159,16 @@ func (q valueRequest) evidence(lines []string, m smartMethodRange) MethodEvidenc
 		}
 		anchor = at[len(rows)-2]
 	} else {
-		if len(args) != 2 || !strings.EqualFold(strings.Fields(header)[0], "процедура") || !matchesPart(q.value, valueParts(raw[0])[0]) || !q.destination(m.name, raw[1], len(rows) == 1) || !writesValue(args[0], args[1], rows) {
+		if len(args) != 2 || !strings.EqualFold(strings.Fields(header)[0], "процедура") || !matchesPart(q.value, valueParts(raw[0])[0]) || !writesValue(args[0], args[1], rows) {
 			return MethodEvidence{}
 		}
 		anchor = at[len(rows)-1]
+		if !q.destination(m.name, raw[1], len(rows) == 1) {
+			if q.otherDestination(lines, m, raw[1], len(rows) == 1) {
+				return MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end, Weak: true, Anchor: anchor}
+			}
+			return MethodEvidence{}
+		}
 	}
 	return MethodEvidence{StartLine: m.start, EndLine: m.end, Name: m.name, Anchor: anchor, Strength: 2, Concepts: 2, Confirmed: true}
 }

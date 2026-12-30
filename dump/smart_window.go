@@ -17,6 +17,7 @@ import (
 const methodProbeLimit = 4
 
 type methodCandidate struct {
+	keyRole                  keyRole
 	adviceLine, adviceAnchor int
 	hit                      *search.DocumentMatch
 	class                    smartClass
@@ -243,15 +244,20 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			}
 			continue
 		}
-		if r.lookup != nil || r.value != nil {
+		if r.lookup != nil || r.value != nil || r.requested != "" {
 			if !layout.incomplete {
 				var counts map[string]int
 				for j, m := range layout.methods {
-					var e MethodEvidence
-					if r.value != nil {
-						e = r.value.evidence(lines, m)
-					} else {
-						e = r.lookup.evidence(lines, m)
+					e, key := questionRole(lines, m, r.lookup, r.value, r.requested)
+					if len(layout.methods) == 1 {
+						c.keyRole = key
+						if !e.Confirmed && !e.Weak && c.class == smartDirect {
+							e = incidentalQuestion(written, words, lines, m)
+						}
+						if e.Weak && c.class == smartDirect {
+							c.evidence = e
+							weak = append(weak, c)
+						}
 					}
 					if e.Confirmed && layout.uniqueQuestionMethod(j, &counts) {
 						c.evidence = e
@@ -264,6 +270,12 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		}
 		if r.calculation && r.fieldRequest != nil {
 			c.fieldProof = r.fieldRequest.assess(lines, layout)
+			if c.fieldProof == nil && !layout.incomplete && len(layout.methods) == 1 {
+				if e := incidentalQuestion(written, words, lines, layout.methods[0]); e.Weak {
+					c.evidence = e
+					weak = append(weak, c)
+				}
+			}
 			if c.fieldProof != nil {
 				c.evidence = c.fieldProof.MethodEvidence
 				if c.evidence.Confirmed {
@@ -344,6 +356,21 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 	}
 	if r.fieldRequest != nil && r.calculation && (len(w.checks) != len(list) || slices.ContainsFunc(list, func(c *methodCandidate) bool { return c.read.id == "" })) {
 		return w, nil
+	}
+	if len(weak) > 0 && (r.lookup != nil || r.value != nil || r.requested != "") {
+		var direct uint64
+		for _, c := range list {
+			if c.read.id == "" {
+				weak = nil
+				break
+			}
+			if !c.tentative {
+				direct++
+			}
+		}
+		if direct != r.total {
+			weak = nil
+		}
 	}
 	if len(strong) == 0 {
 		return w, nil
@@ -611,13 +638,15 @@ func MethodRemovalVeto(ctx context.Context, query, targetName string, target []s
 	if !naturalMethods(query, words) {
 		words = nil
 	}
-	left := words.methodSide(parseMethodBody(ctx, query, target), targetName)
-	right := words.methodSide(parseMethodBody(ctx, query, candidate), candidateName)
+	a, _ := parseMethodBody(ctx, query, target)
+	b, _ := parseMethodBody(ctx, query, candidate)
+	left, right := words.methodSide(a, targetName), words.methodSide(b, candidateName)
 	return words.methodRemovalVeto(left, right) || ctx.Err() != nil
 }
 
 // MethodBody retains live input for the current batch only.
 type MethodBody struct {
+	keyRole    keyRole
 	written    string
 	lines      []string
 	layout     *smartMethodIndex
@@ -625,7 +654,7 @@ type MethodBody struct {
 	fieldProof *fieldProof
 }
 
-func parseMethodBody(ctx context.Context, written string, lines []string) *MethodBody {
+func parseMethodBody(ctx context.Context, written string, lines []string) (*MethodBody, MethodEvidence) {
 	text := strings.Join(lines, "\n")
 	if raw := stripBOM(text); text != raw {
 		text = raw
@@ -633,13 +662,28 @@ func parseMethodBody(ctx context.Context, written string, lines []string) *Metho
 	}
 	layout, _ := parseSmartMethods(ctx, text, len(lines))
 	if layout == nil || layout.incomplete {
-		return nil
+		return nil, MethodEvidence{}
 	}
 	body := &MethodBody{written: written, lines: lines, layout: layout, lower: smartTermWord(text)}
-	if q := requestedField(questionWords(strings.Fields(written))); q != nil {
-		body.fieldProof = q.assess(lines, layout)
+	fields := strings.Fields(written)
+	decl := declarationRequest(fields)
+	value := requestedValue(written)
+	parts := questionWords(fields)
+	field, lookup := requestedField(parts), requestedLookup(parts)
+	if field != nil {
+		body.fieldProof = field.assess(lines, layout)
 	}
-	return body
+	var question MethodEvidence
+	if len(layout.methods) == 1 && body.fieldProof == nil && (field != nil || lookup != nil || value != nil || decl != "") {
+		m := layout.methods[0]
+		if field == nil {
+			question, body.keyRole = questionRole(lines, m, lookup, value, decl)
+		}
+		if !question.Confirmed && !question.Weak {
+			question = incidentalQuestion(written, smartExtraWords(written), lines, m)
+		}
+	}
+	return body, question
 }
 
 type methodSide struct {
@@ -652,7 +696,7 @@ type methodSide struct {
 }
 
 func (words methodConcepts) candidateSide(c *methodCandidate) *methodSide {
-	body := &MethodBody{lines: c.lines, layout: c.read.entry.methods, lower: smartTermWord(c.read.entry.content), fieldProof: c.fieldProof}
+	body := &MethodBody{lines: c.lines, layout: c.read.entry.methods, lower: smartTermWord(c.read.entry.content), fieldProof: c.fieldProof, keyRole: c.keyRole}
 	return words.methodSide(body, c.evidence.Name)
 }
 
@@ -733,6 +777,9 @@ func (words methodConcepts) methodRemovalVeto(x, y *methodSide) bool {
 	if x.owned != name && len(parts) > 1 {
 		part := BSLWordStem(smartTermWord(parts[len(parts)-1]))
 		if part != "" && strings.Contains(a, part) && !words.differentComparison(x, y, part) {
+			if y.keyRole.other && !x.keyRole.other && x.keyRole.tail == part && y.keyRole.tail == part {
+				return false
+			}
 			if pairedFields && BSLWordStem(x.fieldProof.owner) == part {
 				return false
 			}

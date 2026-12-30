@@ -15,6 +15,23 @@ type MethodEvidence struct {
 	Strength, Concepts         int
 	Weak                       bool
 	Confirmed, DeclarationOnly bool
+	generic                    *MethodEvidence // Flat assessment of the same interval before role selection.
+
+}
+
+// QuestionProof distinguishes an operation proved on the source from
+// the generic evidence that can also have Confirmed or Weak set.
+func (e MethodEvidence) QuestionProof() bool {
+	return e.generic != nil && (e.Confirmed || e.Weak)
+}
+
+// GenericEvidence returns the original assessment for ordinary ranking.
+// A zero value means the question had no ordinary method assessment.
+func (e MethodEvidence) GenericEvidence() MethodEvidence {
+	if e.generic != nil {
+		return *e.generic
+	}
+	return e
 }
 
 // AssessMethods checks the physical module, not a quoted context or a title.

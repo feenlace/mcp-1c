@@ -117,12 +117,16 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 			return false, nil, nil
 		}
 	}
+	question := len(checks) > 0 && len(QuestionConcepts(written)) != 0
 	exact := func(m RankedMethod, name string, wantTarget, role bool) bool {
 		if !seen[m.Module] || m.Source == nil || *m.Source != keys[m.Module] || m.StartLine < 1 || m.EndLine < m.StartLine || m.LexicalLine != 0 && (m.LexicalLine < m.StartLine || m.LexicalLine > m.EndLine) {
 			return false
 		}
 		for _, e := range evidence[m.Module] {
 			if e.StartLine == m.StartLine && e.EndLine == m.EndLine && strings.EqualFold(name, e.Name) {
+				if question && !e.QuestionProof() {
+					return false
+				}
 				return role || wantTarget && e.Confirmed || !wantTarget && e.Weak && !e.Confirmed
 			}
 		}
@@ -147,7 +151,7 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 		}
 	}
 	// No inferred absence for syntax outside the supported query families.
-	if len(checks) > 0 && MethodConcepts(written) == nil && !compositeName(written) {
+	if len(checks) > 0 && MethodConcepts(written) == nil && !compositeName(written) && !question {
 		return false, nil, nil
 	}
 	votes, err := idx.methodVerdictsLocked(ctx, s, written, checks, evidence, roles...)

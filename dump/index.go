@@ -3721,11 +3721,13 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	var candidates []*methodCandidate
 	unfiltered := params.Namespace == "" && params.Category == "" && params.Module == ""
 	var value *valueRequest
+	var declaration string
 	if unfiltered && len(extraWords) > 1 {
 		value = requestedValue(written)
+		declaration = declarationRequest(strings.Fields(written))
 	}
 	ordinary := unfiltered && naturalMethods(written, extraWords)
-	checkMethods := value != nil || ordinary
+	checkMethods := value != nil || ordinary || declaration != ""
 	err := func() error {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
@@ -3743,7 +3745,16 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		}
 		ranked, err = idx.smartRanks(window, mq, order, extraWords, written, op)
 		if err == nil && checkMethods {
-			if value != nil && ranked.total != 0 && ranked.total == ranked.groups[smartDirect].Total && ranked.total <= methodProbeLimit {
+			direct := ranked.groups[smartDirect]
+			named := ranked.groups[smartDirectDeclaration]
+			exact := declaration != "" && strings.HasPrefix(ranked.declaration, smartNamePrefix) && named != nil && named.Total == 1 && named.Total+direct.Total == ranked.total
+			if direct.Total != 0 && ranked.total <= methodProbeLimit && (exact || value != nil && direct.Total == ranked.total) {
+				if exact {
+					ranked.requested = declaration
+					for _, hit := range named.Hits {
+						candidates = append(candidates, &methodCandidate{hit: hit, class: smartDirectDeclaration})
+					}
+				}
 				ranked.value = value
 				for _, hit := range ranked.groups[smartDirect].Hits {
 					candidates = append(candidates, &methodCandidate{hit: hit, class: smartDirect})

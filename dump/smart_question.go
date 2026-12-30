@@ -162,7 +162,12 @@ func (q *lookupRequest) evidence(lines []string, m smartMethodRange) MethodEvide
 	alias := sql[from+3]
 	field, qualified := strings.CutPrefix(sql[from+5], alias+".")
 	binding, bound := strings.CutPrefix(sql[from+7], "&")
-	if !table || !qualified || !bound || !validMethodName(binding) || !validMethodName(alias) || !lookupForm(q.owner, owner, m.name) || !lookupForm(q.field, field, m.name) {
+	if !table || !qualified || !bound || !validMethodName(binding) || !validMethodName(alias) {
+		return MethodEvidence{}
+	}
+	// With no requested operands this only identifies the actual
+	// WHERE in an executed query, never a stand-alone literal.
+	if q.owner != "" && (!lookupForm(q.owner, owner, m.name) || !lookupForm(q.field, field, m.name)) {
 		return MethodEvidence{}
 	}
 	projection := sql[:from]
