@@ -87,9 +87,6 @@ func (s SearchSelection) LexicalVerificationMatches(matches []Match) []Match {
 	}
 	restored := slices.Clone(matches)
 	if s.methods != nil {
-		for _, id := range s.methods.verificationOnly {
-			restored = append(restored, Match{Module: id})
-		}
 		for _, vote := range s.methods.votes {
 			if !slices.ContainsFunc(matches, func(m Match) bool { return m.Module == vote.Match.Module }) {
 				restored = append(restored, vote.Match)
@@ -103,6 +100,16 @@ func (s SearchSelection) LexicalVerificationMatches(matches []Match) []Match {
 		for i, m := range restored {
 			if original, ok := (*s.lexicalWindows)[m.Module]; ok {
 				restored[i].Context = original.context
+			}
+		}
+	}
+	// An off-window read can also be the restored direct hit. Prefer its
+	// physical citation. Source-only checks must never inherit excerpt text.
+	if s.methods != nil {
+		quoted := restored
+		for _, id := range s.methods.verificationOnly {
+			if !slices.ContainsFunc(quoted, func(m Match) bool { return m.Module == id }) {
+				restored = append(restored, Match{Module: id})
 			}
 		}
 	}

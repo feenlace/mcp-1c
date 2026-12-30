@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -380,6 +381,23 @@ func TestDeclarationSourceAgreement(t *testing.T) {
 	if !excluded || len(old) != 2 || len(check) != 2 || strings.HasPrefix(old[1].Context, "КонецПроцедуры") ||
 		!strings.HasPrefix(check[1].Context, "КонецПроцедуры\n"+old[1].Context) || !original.ConfirmsDeclarationPair(left, right) {
 		t.Fatalf("restored %+v verified %+v", old, check)
+	}
+	// The same direct hit is hidden at one and restored by the original
+	// declaration window at higher limits. Verify its real citation once.
+	for _, k := range []int{1, 2, 40} {
+		hits, st, selection, _, err := idx.SearchHybridWithSelection(SearchParams{Query: q, Limit: k}, false)
+		if err != nil || st.Total != 1 || !slices.Equal(hits, got) {
+			t.Fatalf("hybrid at %d: %v %+v", k, err, hits)
+		}
+		prior, restored, removed := selection.OriginalDeclarationWindow(hits)
+		if !removed || !slices.Equal(prior, old[:min(k, 2)]) {
+			t.Fatalf("original at %d: %+v", k, prior)
+		}
+		visible := selection.LexicalVerificationMatches(hits)
+		all := restored.LexicalVerificationMatches(prior)
+		if !slices.Equal(check, visible) || !slices.Equal(check, all) {
+			t.Errorf("verification windows at %d: %d and %d, want the two complete citations", k, len(visible), len(all))
+		}
 	}
 	verify := func(g string, a, b RankedMethod, want bool, wantErr error) {
 		t.Helper()
