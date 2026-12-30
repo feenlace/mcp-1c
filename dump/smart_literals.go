@@ -94,14 +94,21 @@ func (words methodConcepts) literalEvidence(lines []string, layout *smartMethodI
 		// component boundaries and the query's attested forms for inflections.
 		primary := newSmartLineSelector(words, nil)
 		forms := newSmartLineSelector(words, coverage)
-		var scratch [2]bool
+		var scratch [8]int
 		for i, s := range lines {
 			if i+1 == n {
 				s = row[:start] + " " + parts[0] + " " + row[end:]
 			}
 			// A qualified hint can protect a result without being a search hit.
 			s = strings.ReplaceAll(s, ".", " ")
-			if words.text(s) != 0 || primary.evidence(s, scratch[:]).end != 0 || forms.evidence(s, scratch[:]).end != 0 {
+			var veto bool
+			smartWordRanges(s, func(start, end int) bool {
+				raw := s[start:end]
+				veto = words.token(raw) != 0 || len(primary.names[smartTermWord(raw)]) != 0 ||
+					len(coverage) != 0 && len(forms.matchToken(raw, scratch[:0])) != 0
+				return !veto
+			})
+			if veto {
 				return MethodEvidence{}
 			}
 		}
@@ -173,7 +180,7 @@ func (idx *Index) literalReferences(w *methodWindow, weak []*methodCandidate, se
 			if other == nil {
 				other = &methodCandidate{}
 				w.checks[hit.ID] = other
-				read, ok := idx.readContent(hit.ID)
+				read, ok := idx.readContentAt(hit.ID, w.paths)
 				if !ok {
 					all = false
 					break

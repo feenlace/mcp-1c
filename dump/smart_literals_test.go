@@ -98,6 +98,7 @@ func TestSmartLiteralDeclarationBudget(t *testing.T) {
 
 func TestSmartLiteralRetainsOtherEvidence(t *testing.T) {
 	for _, tc := range []struct{ name, query, other string }{
+		{"decomposed", "лёгкий пакет", "Возврат \"новый пакет\"; // Поле.ЛЕ\u0308ГКИИ\u0306"},
 		{"wholeName", "штрихкод найден", "Возврат \"товар найден\"; // ШтрихКод"},
 		{"attestedForm", "заказ принят", "Возврат \"товар принят\"; // Для заказа"},
 		{"qualifiedName", "штрихкод найден", "Возврат \"товар найден\"; // См. Поле.ШтрихКод"},

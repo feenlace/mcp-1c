@@ -101,6 +101,10 @@ func (idx *Index) prepareSmartOperation(params SearchParams, written string) (sm
 }
 
 func (idx *Index) smartAnchorCurrentLocked(read smartContentRead) bool {
+	return idx.smartAnchorAtLocked(read, nil)
+}
+
+func (idx *Index) smartAnchorAtLocked(read smartContentRead, paths *literalPaths) bool {
 	if idx.attachmentNotice != read.notice || idx.ctx.Err() != nil {
 		return false
 	}
@@ -114,10 +118,10 @@ func (idx *Index) smartAnchorCurrentLocked(read smartContentRead) bool {
 		return true
 	}
 	path := read.entry.source.path
-	if idx.pathByName[read.id] != path || !pathWithinRoot(idx.dir, path) {
+	if idx.pathByName[read.id] != path {
 		return false
 	}
-	stamp, ok := statStamp(path)
+	stamp, ok := paths.stamp(idx.dir, path)
 	return ok && stamp == read.entry.stamp
 }
 

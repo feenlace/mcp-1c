@@ -1574,6 +1574,10 @@ func (idx *Index) GetContent(id string) (string, bool) {
 }
 
 func (idx *Index) readContent(id string) (smartContentRead, bool) {
+	return idx.readContentAt(id, nil)
+}
+
+func (idx *Index) readContentAt(id string, paths *literalPaths) (smartContentRead, bool) {
 	if !idx.ready.Load() {
 		return smartContentRead{}, false
 	}
@@ -1582,7 +1586,7 @@ func (idx *Index) readContent(id string) (smartContentRead, bool) {
 	// from a macOS path) resolves against the NFC-keyed maps. No-op on NFC input.
 	id = NFC(id)
 
-	source, entry, found := idx.cachedContentEntry(id)
+	source, entry, found := idx.cachedContentEntry(id, paths)
 	if found {
 		return smartContentRead{id, source.notice, entry}, true
 	}
@@ -1635,11 +1639,11 @@ func (idx *Index) readContent(id string) (smartContentRead, bool) {
 }
 
 func (idx *Index) cachedContent(id string) (moduleFileSource, string, bool) {
-	source, entry, found := idx.cachedContentEntry(id)
+	source, entry, found := idx.cachedContentEntry(id, nil)
 	return source, entry.content, found
 }
 
-func (idx *Index) cachedContentEntry(id string) (moduleFileSource, cachedModule, bool) {
+func (idx *Index) cachedContentEntry(id string, paths *literalPaths) (moduleFileSource, cachedModule, bool) {
 	idx.mu.RLock()
 	source := moduleFileSource{path: idx.pathByName[id], notice: idx.attachmentNotice}
 	idx.contentMu.RLock()
@@ -1650,8 +1654,12 @@ func (idx *Index) cachedContentEntry(id string) (moduleFileSource, cachedModule,
 		if !entry.fromFile {
 			return source, entry, true
 		}
-		if source.path != "" && entry.source == source && pathWithinRoot(idx.dir, source.path) {
-			if stamp, ok := statStamp(source.path); ok && stamp == entry.stamp {
+		if source.path != "" && entry.source == source {
+			stamp, ok := paths.stamp(idx.dir, source.path)
+			if !ok && paths != nil {
+				return moduleFileSource{}, cachedModule{}, false
+			}
+			if ok && stamp == entry.stamp {
 				return source, entry, true
 			}
 		}
@@ -3782,7 +3790,15 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
 	}
 
-	focus, err := idx.resolveMethods(candidates, &ranked, extraWords, written, params.Limit, selection)
+	var paths *literalPaths
+	if runtime.GOOS == "darwin" && len(candidates) > 0 && candidates[0].class == smartLiteral {
+		paths = &literalPaths{files: make(map[string]os.FileInfo)}
+		defer paths.close()
+	}
+	focus, err := idx.resolveMethods(candidates, &ranked, extraWords, written, params.Limit, selection, paths)
+	if paths != nil && paths.changed {
+		return nil, SearchStats{}, ErrDumpSourceChanged
+	}
 	if err != nil {
 		return nil, SearchStats{}, err
 	}

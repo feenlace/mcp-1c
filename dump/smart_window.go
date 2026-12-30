@@ -32,6 +32,7 @@ type methodCandidate struct {
 }
 
 type methodWindow struct {
+	paths  *literalPaths
 	checks map[string]*methodCandidate
 	order  []*methodCandidate
 }
@@ -116,11 +117,11 @@ func (idx *Index) methodRevisions(list []*methodCandidate) {
 
 // The first two joint positions and first weak alternatives are fixed before
 // reading. A missing optional body is not replaced by a look farther down.
-func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, words methodConcepts, written string, limit int, sel *SearchSelection) (*methodWindow, error) {
+func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, words methodConcepts, written string, limit int, sel *SearchSelection, paths *literalPaths) (*methodWindow, error) {
 	if len(list) == 0 {
 		return nil, nil
 	}
-	w := &methodWindow{checks: make(map[string]*methodCandidate)}
+	w := &methodWindow{paths: paths, checks: make(map[string]*methodCandidate)}
 	literal := list[0].class == smartLiteral
 	if literal && sel.methods != nil && sel.methods.hybrid {
 		if r.total != 2 {
@@ -141,7 +142,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			continue
 		}
 		w.checks[c.hit.ID] = c
-		read, ok := idx.readContent(c.hit.ID)
+		read, ok := idx.readContentAt(c.hit.ID, w.paths)
 		if !ok {
 			continue
 		}
@@ -328,7 +329,7 @@ func (w *methodWindow) current(idx *Index) bool {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 	for _, c := range w.checks {
-		if c.read.id != "" && !idx.smartAnchorCurrentLocked(c.read) {
+		if c.read.id != "" && !idx.smartAnchorAtLocked(c.read, w.paths) {
 			return false
 		}
 	}
