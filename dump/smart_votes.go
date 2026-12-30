@@ -166,7 +166,17 @@ func (idx *Index) checkMethodSourcesLocked(s SearchSelection, sources []RankedMe
 		return ErrDumpSourceChanged
 	}
 	if s.methods != nil {
+		// A sole declaration outside a method window still supplied the
+		// citation, even when no role survived to the final checks.
+		var singleID string
 		idx.contentMu.RLock()
+		if single := s.methods.single; single != nil && len(s.methods.roleVotes) == 1 {
+			singleID = s.methods.roleVotes[0].Match.Module
+			if idx.contentByName[singleID].revision != single.revision {
+				idx.contentMu.RUnlock()
+				return ErrDumpSourceChanged
+			}
+		}
 		for id, source := range s.methods.sources {
 			if idx.contentByName[id].revision != source.revision {
 				idx.contentMu.RUnlock()
@@ -175,7 +185,13 @@ func (idx *Index) checkMethodSourcesLocked(s SearchSelection, sources []RankedMe
 		}
 		idx.contentMu.RUnlock()
 		for _, read := range sources {
-			if source, ok := s.methods.sources[read.Module]; ok && read.Source != nil && *read.Source != source.digest {
+			if read.Source == nil {
+				continue
+			}
+			if singleID != "" && read.Module == singleID && *read.Source != s.methods.single.digest {
+				return ErrDumpSourceChanged
+			}
+			if source, ok := s.methods.sources[read.Module]; ok && *read.Source != source.digest {
 				return ErrDumpSourceChanged
 			}
 		}

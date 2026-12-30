@@ -2,6 +2,8 @@ package dump
 
 import (
 	"crypto/sha256"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -104,6 +106,55 @@ func checkRole(t *testing.T, idx *Index, q string, target, candidate string, i, 
 	}
 }
 
+// A sole declaration can lose its proposed role before agreement. Both
+// the current read and the cached revision still belong to this selection.
+func checkSingleDeclarationSource(t *testing.T, path, id, query, source, changed string) {
+	t.Helper()
+	dir := t.TempDir()
+	mkBSLFile(t, dir, path, source)
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	scope := idx.BindLiteralScope(idx.ModuleNames())
+	selectOne := func() SearchSelection {
+		rows, st, s, _, err := idx.SearchHybridWithSelection(SearchParams{Query: query, Limit: 40}, false)
+		votes := s.LexicalVotes(rows)
+		if err != nil || st.Total != 1 || len(votes) != 1 || votes[0].Method.StartLine != 0 || votes[0].Method.Source != nil || !strings.Contains(changed, votes[0].Match.Context) {
+			t.Fatal("expected an unchanged citation without a method interval", err)
+		}
+		return s
+	}
+	read := func() []RankedMethod {
+		raw, err := os.ReadFile(filepath.Join(dir, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := sha256.Sum256(raw)
+		return []RankedMethod{{Module: id, Source: &key}}
+	}
+	s := selectOne()
+	verify := func(current []RankedMethod, want error) {
+		t.Helper()
+		if _, err := idx.CheckMethodVotes(t.Context(), s, idx.gensig, query, current, nil); err != want {
+			t.Errorf("no role: %v, want %v", err, want)
+		}
+	}
+	original := read()
+	verify(original, nil)
+	for _, keys := range []map[string][32]byte{nil, {id: sha256.Sum256([]byte(changed))}} {
+		if ok, _, err := idx.CheckScopedMethodVotes(t.Context(), s, scope, idx.gensig, query, original, keys, nil, nil); ok || err != nil {
+			t.Fatal("historical key alone", ok, err)
+		}
+	}
+	mkBSLFile(t, dir, path, changed)
+	verify(read(), ErrDumpSourceChanged)
+	if raw, ok := idx.GetContent(id); !ok || raw != changed {
+		t.Fatal("changed source not read")
+	}
+	verify(original, ErrDumpSourceChanged)
+	mkBSLFile(t, dir, path, source)
+	s = selectOne()
+	verify(read(), nil)
+}
+
 func TestIndependentKeyLookup(t *testing.T) {
 	const name = "Документ.Рейсы.МодульОбъекта"
 	const source = `Функция СобратьНомер(Маршрут) Экспорт
@@ -133,6 +184,9 @@ func TestIndependentKeyLookup(t *testing.T) {
 			}
 		})
 	}
+	t.Run("noRole", func(t *testing.T) {
+		checkSingleDeclarationSource(t, "Documents/Рейсы/Ext/ObjectModule.bsl", name, "СобратьНомер", source, source+"\n// Новая версия")
+	})
 	t.Run("changedSource", func(t *testing.T) {
 		dir := t.TempDir()
 		const file = "Documents/Рейсы/Ext/ObjectModule.bsl"
