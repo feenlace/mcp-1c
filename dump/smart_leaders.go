@@ -331,3 +331,70 @@ func (s SearchSelection) ConfirmsDeclarationPair(direct, declaration RankedMetho
 	return declaration.StartLine == 0 && declaration.EndLine == 0 ||
 		declaration.Source != nil && declaration.StartLine == p.extra.start && declaration.EndLine == p.extra.end
 }
+
+// An explicit instruction outside a method can explain an existing hit.
+// It changes only the displayed smart line, never the rank or a call vote.
+func (idx *Index) adviceAnchor(c *methodCandidate, phrase [][]string, written string, words methodConcepts) error {
+	layout := c.read.entry.methods
+	if layout.incomplete || !strings.HasPrefix(c.read.id, "ОбщийМодуль.") {
+		return nil
+	}
+	for i, line := range c.lines {
+		note, ok := strings.CutPrefix(strings.TrimSpace(line), "//")
+		if !ok {
+			continue
+		}
+		note = smartTermWord(strings.TrimSpace(note))
+		_, end := findSmartPhrase(note, phrase)
+		comma := strings.LastIndexByte(note, ',')
+		if end == 0 || comma < end || strings.ContainsAny(note, "?!;") {
+			continue
+		}
+		action := strings.Fields(strings.TrimSuffix(note[comma+1:], "."))
+		if len(action) > 3 && action[0] == "при" && action[len(action)-3] == "обязательно" {
+			action = action[len(action)-3:]
+		}
+		if len(action) == 3 && action[0] == "обязательно" {
+			action = action[1:]
+		}
+		if len(action) != 2 || action[0] != "вызовите" && action[0] != "используйте" && action[0] != "call" && action[0] != "use" {
+			continue
+		}
+		module, name, ok := strings.Cut(action[1], ".")
+		if !ok || !strings.EqualFold(c.read.id, "ОбщийМодуль."+module+".Модуль") {
+			continue
+		}
+		allowed := true
+		smartWordRanges(note, func(a, b int) bool {
+			switch note[a:b] {
+			case "не", "без", "нет", "либо", "или", "кроме", "not", "except", "or":
+				allowed = false
+			}
+			return allowed
+		})
+		for _, m := range layout.methods {
+			if m.start <= i+1 && i+1 <= m.end {
+				allowed = false
+			}
+		}
+		m := layout.uniqueNamedMethod(name)
+		if !allowed || m.nameLine == 0 || m.nameLine >= m.end-1 {
+			continue
+		}
+		hit := chooseLine(smartSourceLines(c.lines[m.nameLine:m.end-1], nil), newSmartQuery(written, false), false)
+		if hit.line == 0 || hit.rank[0] == 0 || hit.rank[1] == 0 || words.text(c.lines[m.nameLine+hit.line-1]) == 0 {
+			continue
+		}
+		idx.mu.RLock()
+		id, err := idx.uniqueSmartID(idx.smartFilter(SearchParams{Category: "ОбщийМодуль"})(smartTerm(smartExactField, smartNamePrefix+name)))
+		idx.mu.RUnlock()
+		if err != nil {
+			return err
+		}
+		if id == c.read.id {
+			c.adviceLine, c.adviceAnchor = i+1, m.nameLine+hit.line
+		}
+		break
+	}
+	return nil
+}

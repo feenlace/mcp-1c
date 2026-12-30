@@ -75,7 +75,7 @@ func (w *methodWindow) finish(s *SearchSelection, matches []Match, limit int) []
 	s.methods.sources = make(map[string]methodSource, len(w.checks))
 	for _, c := range w.checks {
 		if read := c.read; read.id != "" {
-			if c.hit == nil || s.methods.literal != nil && len(w.order) == 0 && !slices.ContainsFunc(matches, func(m Match) bool { return m.Module == read.id }) {
+			if c.hit == nil || c.tentative && c.evidence.Strength == 0 || len(w.order) == 0 && !slices.ContainsFunc(matches, func(m Match) bool { return m.Module == read.id }) {
 				s.methods.verificationOnly = append(s.methods.verificationOnly, read.id)
 			}
 			s.methods.sources[read.id] = methodSource{read.entry.revision, rankedSourceDigest(read.entry.content)}
@@ -138,9 +138,12 @@ type MethodVerdict struct {
 }
 
 func referenceVeto(name, id string) *evidenceQuery {
+	return referenceExcept(name, []string{id})
+}
+func referenceExcept(name string, ids []string) *evidenceQuery {
 	veto := bleve.NewBooleanQuery()
 	veto.AddMust(smartAnyTerm(referenceTerms(name)))
-	veto.AddMustNot(bleve.NewDocIDQuery([]string{id}))
+	veto.AddMustNot(bleve.NewDocIDQuery(ids))
 	return &evidenceQuery{Query: smartAnyTerm([]query.Query{veto, smartTerm(smartExactField, smartQualifiedTerm)})}
 }
 
@@ -181,11 +184,31 @@ func (idx *Index) CheckMethodVotes(ctx context.Context, s SearchSelection, gener
 	if err := idx.checkMethodSourcesLocked(s, sources); err != nil {
 		return nil, err
 	}
-	result := make([]MethodVerdict, len(checks))
-	votes := s.genericVotes()
+
 	if len(checks) == 0 || !idx.declarationBase(generation) || MethodConcepts(written) == nil {
-		return result, nil
+		return make([]MethodVerdict, len(checks)), nil
 	}
+	return idx.methodVerdictsLocked(ctx, s, written, checks, nil)
+}
+
+func (idx *Index) methodVerdictsLocked(ctx context.Context, s SearchSelection, written string, checks []MethodCheck, evidence map[string][]MethodEvidence) ([]MethodVerdict, error) {
+	result := make([]MethodVerdict, len(checks))
+	lines := make(map[string]int)
+	for _, v := range s.genericVotes() {
+		if v.Match.Line != 0 {
+			lines[v.Match.Module] = v.Match.Line
+		}
+	}
+	declarations := map[string][]string{}
+	for id, methods := range evidence {
+		for _, e := range methods {
+			if e.DeclarationOnly {
+				name := smartTermWord(e.Name)
+				declarations[name] = append(declarations[name], id)
+			}
+		}
+	}
+	probes := map[[2]string]*evidenceQuery{}
 	var clauses []query.Query
 	veto := make([]*evidenceQuery, len(checks))
 	missing := map[string]bool{}
@@ -194,17 +217,28 @@ func (idx *Index) CheckMethodVotes(ctx context.Context, s SearchSelection, gener
 		if idx.pathByName[d.Module] == "" || idx.pathByName[c.Target.Module] == "" || c.CandidateName == "" || c.TargetName == "" || d.Source == nil || c.Target.Source == nil {
 			continue
 		}
-		for _, v := range votes {
-			if v.Match.Module == d.Module && v.Match.Line != 0 {
-				present := v.Match.Line >= d.StartLine && v.Match.Line <= d.EndLine
-				result[i].LexicalVote = &present
-			}
-		}
-		if result[i].LexicalVote == nil {
+		if line := lines[d.Module]; line != 0 {
+			present := line >= d.StartLine && line <= d.EndLine
+			result[i].LexicalVote = &present
+		} else {
 			missing[d.Module] = true
 		}
-		veto[i] = referenceVeto(c.CandidateName, d.Module)
-		clauses = append(clauses, veto[i])
+		// All declarations known to be the sole occurrence can share a probe.
+		// Otherwise the candidate itself remains the sole extra exemption.
+		name := smartTermWord(c.CandidateName)
+		excluded := declarations[name]
+		key := [2]string{name, d.Module}
+		if slices.Contains(excluded, d.Module) {
+			key[1] = ""
+		}
+		if probes[key] == nil {
+			if key[1] != "" {
+				excluded = append(slices.Clone(excluded), d.Module)
+			}
+			probes[key] = referenceExcept(c.CandidateName, excluded)
+			clauses = append(clauses, probes[key])
+		}
+		veto[i] = probes[key]
 	}
 	if len(clauses) == 0 {
 		return result, nil
@@ -214,7 +248,9 @@ func (idx *Index) CheckMethodVotes(ctx context.Context, s SearchSelection, gener
 		original, _ := originalSmartQuery(addComposedWords(written))
 		probes := []query.Query{original}
 		_, decl := smartPositionQueries(written)
-		if strings.HasPrefix(decl, smartPartsPrefix) {
+		if strings.HasPrefix(decl, smartNamePrefix) {
+			probes = append(probes, smartTerm(smartExactField, decl))
+		} else if strings.HasPrefix(decl, smartPartsPrefix) {
 			probes = append(probes, smartTerm(smartTermsField, decl))
 		}
 		words := smartExtraWords(written)

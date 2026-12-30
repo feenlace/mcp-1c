@@ -16,19 +16,21 @@ import (
 const methodProbeLimit = 4
 
 type methodCandidate struct {
-	hit        *search.DocumentMatch
-	class      smartClass
-	joint      bool
-	tentative  bool
-	revision   uint64
-	read       smartContentRead
-	lines      []string
-	evidence   MethodEvidence
-	drop       bool
-	call       methodCall
-	visible    bool
-	linked     bool
-	referenced bool
+	adviceLine, adviceAnchor int
+	hit                      *search.DocumentMatch
+	class                    smartClass
+	joint                    bool
+	tentative                bool
+	plural                   bool
+	revision                 uint64
+	read                     smartContentRead
+	lines                    []string
+	evidence                 MethodEvidence
+	drop                     bool
+	call                     methodCall
+	visible                  bool
+	linked                   bool
+	referenced               bool
 }
 
 type methodWindow struct {
@@ -82,6 +84,15 @@ func (idx *Index) methodCandidates(r *smartRankedSearch, original query.Query, o
 		}
 	}
 	add(smartDirectDeclaration, r.groups[smartDirectDeclaration], true)
+	if len(terms) == 2 && joint.Total == 0 && r.direct == r.total && len(list) == int(r.total-r.groups[smartDirect].Total) {
+		group, err := idx.qualifiedGroup(r, original, order)
+		if err != nil {
+			return nil, err
+		}
+		if group != nil {
+			add(smartDirect, group, true)
+		}
+	}
 	add(smartOtherDeclaration, r.groups[smartOtherDeclaration], true)
 	add(smartDirect, joint, true)
 	add(smartSupplemental, &bleve.SearchResult{Hits: r.jointSupplement}, true)
@@ -99,10 +110,16 @@ func (idx *Index) methodCandidates(r *smartRankedSearch, original query.Query, o
 			c.tentative = true
 		}
 	}
+	if len(list) == 0 && len(terms) >= 3 && r.total == r.groups[smartDirect].Total && r.total <= methodProbeLimit {
+		add(smartDirect, r.groups[smartDirect], false)
+		r.calculation = true
+	}
 	if len(list) == 0 {
 		return nil, nil
 	}
-	add(smartDirect, r.groups[smartDirect], false)
+	if r.comparison == nil {
+		add(smartDirect, r.groups[smartDirect], false)
+	}
 	idx.methodRevisions(list)
 	return list, nil
 }
@@ -132,10 +149,10 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 	var strong, weak []*methodCandidate
 	for i := 0; i < len(list); i++ {
 		c := list[i]
-		if len(w.checks) == methodProbeLimit {
+		if r.comparison == nil && len(w.checks) == methodProbeLimit {
 			break
 		}
-		if c.joint && i >= 2 {
+		if r.comparison == nil && c.joint && i >= 2 {
 			continue
 		}
 		if c.call.method == "" && len(w.checks) == methodProbeLimit-1 && list[len(list)-1].call.method != "" {
@@ -144,6 +161,9 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		w.checks[c.hit.ID] = c
 		read, ok := idx.readContentAt(c.hit.ID, w.paths)
 		if !ok {
+			if r.comparison != nil {
+				return w, nil
+			}
 			continue
 		}
 		if read.notice != sel.notice || read.entry.revision != c.revision && (c.revision != 0 || !read.entry.fromFile) {
@@ -172,6 +192,45 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			}
 			continue
 		}
+		if r.comparison != nil {
+			c.evidence = words.comparisonEvidence(lines, layout)
+			if c.evidence.Confirmed {
+				strong = append(strong, c)
+			} else if c.evidence.Weak && c.class == smartDirect {
+				weak = append(weak, c)
+			}
+			if i+1 == len(list) && len(strong) > 0 && len(list) < int(r.total) {
+				completed, err := idx.comparisonRest(r, list, sel)
+				if err != nil || completed == nil {
+					return w, err
+				}
+				list = completed
+			}
+			continue
+		}
+		if r.calculation || c.plural {
+			if !layout.incomplete {
+				for j, m := range layout.methods {
+					if !layout.separateMethod(j) || layout.uniqueNamedMethod(m.name).nameLine == 0 {
+						continue
+					}
+					var anchor, count int
+					if c.plural {
+						if words.pluralSupport(lines, m) {
+							anchor, count = m.nameLine, 2
+						}
+					} else {
+						anchor, count = words.calculation(lines, m)
+					}
+					if anchor != 0 {
+						c.evidence = MethodEvidence{StartLine: m.start, EndLine: m.end, Anchor: anchor, Name: m.name, Strength: 2, Concepts: count, Confirmed: true}
+						strong = append(strong, c)
+						break
+					}
+				}
+			}
+			continue
+		}
 		var partial []string
 		if c.tentative {
 			partial = r.coverage
@@ -180,6 +239,11 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		for _, m := range methods {
 			if m.Strength > c.evidence.Strength || m.Strength == c.evidence.Strength && m.Concepts > c.evidence.Concepts {
 				c.evidence = m
+			}
+		}
+		if c.class == smartDirect && c.evidence.Strength == 0 && c.joint && (sel.methods == nil || !sel.methods.hybrid) && len(r.phrase) > 1 {
+			if err := idx.adviceAnchor(c, r.phrase, written, words); err != nil {
+				return nil, err
 			}
 		}
 		if c.evidence.Strength != 0 && c.joint {
@@ -200,14 +264,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 				}
 				// A module is one lexical vote. A second occurrence, even
 				// outside a method, may carry a separate useful answer.
-				other := false
-				for n, line := range lines {
-					if (n+1 < m.StartLine || n+1 > m.EndLine) && words.text(line) != 0 {
-						other = true
-						break
-					}
-				}
-				if !other {
+				if !words.otherHit(lines, m) {
 					c.evidence = m
 					weak = append(weak, c)
 				}
@@ -226,8 +283,13 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			return w, nil
 		}
 	}
-	if err := idx.checkWeakMethods(words, strong, weak, literal || sel.methods != nil && sel.methods.hybrid); err != nil {
+	if err := idx.checkWeakMethods(words, strong, weak, literal || r.comparison != nil || sel.methods != nil && sel.methods.hybrid); err != nil {
 		return nil, err
+	}
+	if r.comparison != nil {
+		if err := idx.comparisonReferences(w, weak); err != nil {
+			return nil, err
+		}
 	}
 	if literal {
 		if err := idx.literalReferences(w, weak, sel); err != nil {
@@ -241,7 +303,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 	// joint posting is not a second implementation or an executable call.
 	for _, c := range weak {
 		for _, other := range w.checks {
-			if !other.joint || other.read.id == "" || other.evidence.Strength != 0 {
+			if r.comparison != nil || !other.joint || other.read.id == "" || other.evidence.Strength != 0 {
 				continue
 			}
 			text := other.read.entry.content
@@ -276,6 +338,15 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 				return -1
 			}
 			return 1
+		}
+		if r.comparison != nil {
+			if a.hit.Score > b.hit.Score {
+				return -1
+			}
+			if a.hit.Score < b.hit.Score {
+				return 1
+			}
+			return strings.Compare(a.hit.ID, b.hit.ID)
 		}
 		if a.joint != b.joint {
 			if a.joint {
@@ -375,6 +446,10 @@ func (idx *Index) checkWeakMethods(words methodConcepts, strong, weak []*methodC
 	}
 	var clauses []query.Query
 	var tests []*evidenceQuery
+	targets := make([]*methodSide, len(strong))
+	for i, c := range strong {
+		targets[i] = words.candidateSide(c)
+	}
 	for _, c := range weak {
 		name := smartTermWord(c.evidence.Name)
 		if !deferVeto {
@@ -383,8 +458,9 @@ func (idx *Index) checkWeakMethods(words methodConcepts, strong, weak []*methodC
 			clauses = append(clauses, test)
 		}
 		c.drop = true
-		for _, s := range strong {
-			if words.methodRemovalVeto(s.evidence.Name, s.read.entry.content, s.read.entry.methods, c.evidence.Name, c.read.entry.content, c.read.entry.methods, c.lines) {
+		candidate := words.candidateSide(c)
+		for _, target := range targets {
+			if words.methodRemovalVeto(target, candidate) {
 				c.drop = false
 				break
 			}
@@ -417,27 +493,102 @@ func MethodRemovalVeto(ctx context.Context, query, targetName string, target []s
 	if !naturalMethods(query, words) {
 		words = nil
 	}
-	a, b := stripBOM(strings.Join(target, "\n")), stripBOM(strings.Join(candidate, "\n"))
-	left, _ := parseSmartMethods(ctx, a, len(target))
-	right, _ := parseSmartMethods(ctx, b, len(candidate))
-	return words.methodRemovalVeto(targetName, a, left, candidateName, b, right, nil) || ctx.Err() != nil
+	left := words.methodSide(parseMethodBody(ctx, query, target), targetName)
+	right := words.methodSide(parseMethodBody(ctx, query, candidate), candidateName)
+	return words.methodRemovalVeto(left, right) || ctx.Err() != nil
 }
 
-func (words methodConcepts) methodRemovalVeto(targetName, target string, left *smartMethodIndex, candidateName, candidate string, right *smartMethodIndex, lines []string) bool {
-	if left.incomplete || right.incomplete || left.uniqueNamedMethod(targetName).nameLine == 0 {
+// MethodBody retains live input for the current batch only.
+type MethodBody struct {
+	written string
+	lines   []string
+	layout  *smartMethodIndex
+	lower   string
+}
+
+func parseMethodBody(ctx context.Context, written string, lines []string) *MethodBody {
+	text := strings.Join(lines, "\n")
+	if raw := stripBOM(text); text != raw {
+		text = raw
+		lines = splitLines(raw)
+	}
+	layout, _ := parseSmartMethods(ctx, text, len(lines))
+	if layout == nil || layout.incomplete {
+		return nil
+	}
+	return &MethodBody{written, lines, layout, smartTermWord(text)}
+}
+
+type methodSide struct {
+	*MethodBody
+	method     smartMethodRange
+	name       string
+	self       bool
+	comparison MethodEvidence
+}
+
+func (words methodConcepts) candidateSide(c *methodCandidate) *methodSide {
+	body := &MethodBody{lines: c.lines, layout: c.read.entry.methods, lower: smartTermWord(c.read.entry.content)}
+	return words.methodSide(body, c.evidence.Name)
+}
+
+func (words methodConcepts) methodSide(body *MethodBody, name string) *methodSide {
+	if body == nil || body.layout == nil || body.layout.incomplete {
+		return nil
+	}
+	m := body.layout.uniqueNamedMethod(name)
+	if m.nameLine == 0 {
+		return nil
+	}
+	s := &methodSide{MethodBody: body, method: m, name: smartTermWord(name), self: selfReference(m, body.lines)}
+	if len(words) == 2 {
+		s.comparison = words.comparisonEvidence(body.lines, body.layout)
+		if s.comparison.Name == m.name {
+			c := &methodCandidate{lines: body.lines}
+			c.read.entry.methods = body.layout
+			s.comparison.DeclarationOnly = declarationOnly(c, m.name)
+		}
+	}
+	return s
+}
+
+// MethodRemovalVetoes applies the same checks to every pair, while
+// preparing each named method once. Missing or unrelated bodies veto.
+func MethodRemovalVetoes(ctx context.Context, written string, checks []MethodCheck, bodies map[string]*MethodBody) []bool {
+	words := methodConcepts(smartExtraWords(written))
+	if !naturalMethods(written, words) {
+		words = nil
+	}
+	known := map[[2]string]*methodSide{}
+	side := func(id, name string) *methodSide {
+		body := bodies[id]
+		if body == nil || body.written != written {
+			return nil
+		}
+		key := [2]string{id, name}
+		if s, ok := known[key]; ok {
+			return s
+		}
+		known[key] = words.methodSide(body, name)
+		return known[key]
+	}
+	result := make([]bool, len(checks))
+	for i, c := range checks {
+		result[i] = ctx.Err() != nil || words.methodRemovalVeto(side(c.Target.Module, c.TargetName), side(c.Candidate.Module, c.CandidateName))
+	}
+	return result
+}
+
+func (words methodConcepts) methodRemovalVeto(x, y *methodSide) bool {
+	if x == nil || y == nil || y.self || y.comparison.Anchor != 0 && !y.comparison.Weak {
 		return true
 	}
-	m := right.uniqueNamedMethod(candidateName)
-	if lines == nil {
-		lines = splitLines(stripBOM(candidate))
-	}
-	if m.nameLine == 0 || selfReference(m, lines) {
-		return true
-	}
-	a, b := smartTermWord(target), smartTermWord(candidate)
-	name := smartTermWord(candidateName)
-	if strings.Contains(a, name) || strings.Contains(b, smartTermWord(targetName)) {
-		return true
+	targetName, candidateName := x.method.name, y.method.name
+	a, b, name, m, lines := x.lower, y.lower, y.name, y.method, y.lines
+	if strings.Contains(a, name) || strings.Contains(b, x.name) {
+		if !strings.EqualFold(targetName, candidateName) || !words.differentComparison(x, y, "") {
+			return true
+		}
 	}
 	for _, alias := range BSLSearchAliases(name) {
 		term := smartTermWord(memberName(alias))
@@ -448,7 +599,7 @@ func (words methodConcepts) methodRemovalVeto(targetName, target string, left *s
 	parts := SplitBSLIdentifier(m.name)
 	if len(parts) > 1 {
 		part := BSLWordStem(smartTermWord(parts[len(parts)-1]))
-		if part != "" && strings.Contains(a, part) {
+		if part != "" && strings.Contains(a, part) && !words.differentComparison(x, y, part) {
 			// A hint about a different subject protects the candidate.
 			// A shared query subject alone cannot link its plain conversion
 			// to a method implementing the requested operation.

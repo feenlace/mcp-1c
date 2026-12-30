@@ -14,17 +14,14 @@ type MethodEvidence struct {
 	Name                       string
 	Strength, Concepts         int
 	Weak                       bool
+	Confirmed, DeclarationOnly bool
 }
 
 // AssessMethods checks the physical module, not a quoted context or a title.
 // Strength orders a joint method (1), statement (2) and supported name (3).
 func AssessMethods(ctx context.Context, query string, lines []string) []MethodEvidence {
-	words := smartExtraWords(query)
-	if !naturalMethods(query, words) || ctx.Err() != nil {
-		return nil
-	}
-	parsed, _ := parseSmartMethods(ctx, strings.Join(lines, "\n"), len(lines))
-	return assessMethods(words, lines, parsed, nil)
+	list, _ := AnalyzeMethods(ctx, query, lines)
+	return list
 }
 
 // MethodConcepts returns normalized independent terms for a natural query.

@@ -197,6 +197,23 @@ func (s smartLineSelector) selectDirectLine(lines []string, q smartQuery, expand
 			}
 		}
 	}
+	// A trailing question mark on a single complete word is prose.
+	// Keep a literal hit, and never relax call or argument punctuation.
+	if old.line == 0 && len(q.parts) == 1 {
+		p := q.parts[0]
+		if word, ok := strings.CutSuffix(p.text, "?"); ok && len(p.words) == 1 && smartComponent(smartTermWord(word)) {
+			for i, raw := range lines {
+				if standsApart(smartTermWord(raw), spelled{text: smartTermWord(word)}) {
+					if best.line == 0 {
+						best.line, best.anchorName = i+1, true
+						best.first, best.length = locateSmart(word, raw)
+					}
+					best.matches++
+				}
+			}
+			return best
+		}
+	}
 	if old.line == 0 || q.hasCodePunctuation() {
 		return smartLineChoice{line: old.line, matches: old.matched}
 	}

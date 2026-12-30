@@ -209,7 +209,7 @@ func TestSmartDeclarationConflict(t *testing.T) {
 		{"singular", "сверить запись по договорам", d, s, "", "", []hit{target, {partners, 1}}},
 		{"trailing", q, trailing, s, "", "", []hit{target}},
 		{"external-instruction", q, d, s, "Регламент", rule + instruction, []hit{target, comment, {"ОбщийМодуль.Регламент.Модуль", 5}}},
-		{"after-method", q, d + "\n" + instruction, s, "Регламент", rule + "// Отчетный месяц определяет дата закрытия периода.\n", []hit{target, {partners, 6}}},
+		{"after-method", q, d + "\n" + instruction, s, "Регламент", rule + "// Отчетный месяц определяет дата закрытия периода.\n", []hit{target, comment}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -242,6 +242,31 @@ func TestSmartDeclarationConflict(t *testing.T) {
 				}
 				if _, _, excluded := sel.OriginalDeclarationWindow(got); tc.third != "Сроки" && excluded != (tc.name == "unrelated") {
 					t.Errorf("limit %d: exclusion %v", limit, excluded)
+				}
+				if tc.name == "after-method" {
+					if limit > 1 && (got[1].Context != strings.TrimSuffix(d, "\n") || got[1].LinesMatched != 2) {
+						t.Errorf("comment and method: %+v", got[1])
+					}
+					exact, st, err := idx.SearchWithStats(SearchParams{Query: q, Mode: SearchModeExact, Limit: limit})
+					if err != nil || st.Total != 1 || len(exact) != 1 || exact[0].Module != partners || exact[0].Line != 6 || !strings.Contains(exact[0].Context, strings.TrimSpace(instruction)) {
+						t.Errorf("instruction exact: %v %+v", err, exact)
+					}
+					rows, stats, sel, _, err := idx.SearchHybridWithSelection(SearchParams{Query: q, Limit: limit}, false)
+					if err != nil || stats.Total != 2 || len(rows) != min(limit, 2) {
+						t.Fatal(err, stats)
+					}
+					found := false
+					for _, v := range sel.LexicalVotes(rows) {
+						if v.Method.Module == partners {
+							found = true
+							if v.Linked || v.ProposedRemoval || v.Match.Line != 6 || v.Method.StartLine != 0 || !strings.Contains(v.Match.Context, strings.TrimSpace(instruction)) {
+								t.Errorf("hybrid merged instruction: %+v", v)
+							}
+						}
+					}
+					if !found {
+						t.Error("hybrid instruction absent")
+					}
 				}
 				// For an exchanged pair, even a hidden comment must be verified.
 				if tc.want[0] == target && tc.third == "" && tc.direct == d && tc.name != "singular" {

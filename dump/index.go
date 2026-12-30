@@ -3737,7 +3737,11 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		}
 		ranked, err = idx.smartRanks(window, mq, order, extraWords, written, op)
 		if err == nil && checkMethods {
-			candidates, err = idx.methodCandidates(&ranked, mq, order)
+			if ranked.total == 0 {
+				candidates, err = idx.pluralCandidates(extraWords, &ranked, order)
+			} else {
+				candidates, err = idx.methodCandidates(&ranked, mq, order)
+			}
 			remaining := params.Limit
 			for i, g := range ranked.groups {
 				if g == nil {
@@ -3803,6 +3807,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		return nil, SearchStats{}, err
 	}
 	if focus != nil && len(focus.order) > 0 {
+		scoped = 0
 		ranked.probe = false
 	}
 	type renderedMatch struct {
@@ -3878,7 +3883,9 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 					}
 					best = selector.classLine(lines, smart, expanded, compare, smartClass(class), ranked, layout)
 					if focus != nil && len(focus.order) > 0 && smartClass(class) >= smartDirect {
-						if c := focus.checks[hit.ID]; c != nil && (c.evidence.Strength > 0 || c.linked) {
+						if c := focus.checks[hit.ID]; c != nil && c.adviceAnchor != 0 && best.line == c.adviceLine {
+							best.line = c.adviceAnchor
+						} else if c != nil && (c.evidence.Strength > 0 || c.linked) {
 							line := c.evidence.Anchor
 							if c.linked {
 								best.matches = 1
@@ -3886,8 +3893,8 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 							if c.tentative {
 								scratch := make([]bool, len(ranked.coverage))
 								best.matches = 0
-								for _, row := range lines[c.evidence.StartLine-1 : c.evidence.EndLine] {
-									if selector.evidence(row, scratch).end != 0 {
+								for n, row := range lines[c.evidence.StartLine-1 : c.evidence.EndLine] {
+									if c.plural && c.evidence.StartLine+n == line || selector.evidence(row, scratch).end != 0 {
 										best.matches++
 									}
 								}

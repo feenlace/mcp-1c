@@ -34,6 +34,8 @@ const (
 )
 
 type smartRankedSearch struct {
+	calculation                           bool
+	comparison                            *comparisonGroup
 	groups                                [smartClasses]*bleve.SearchResult
 	anchor                                smartContentRead
 	jointSupplement                       search.DocumentMatchCollection
