@@ -296,3 +296,137 @@ func TestQuestionOperandDuplicateNames(t *testing.T) {
 		}
 	}
 }
+
+const composeRoute = `Функция СформироватьШифрМаршрута(ПоляМаршрута) Экспорт
+    // Формирование шифра маршрута из двух полей.
+    Город = ПоляМаршрута.Город;
+    Деление = ПоляМаршрута.Квартал;
+    Шифр = Город + "-" + Строка(Деление);
+    Возврат Шифр;
+КонецФункции`
+const saveStream = `Процедура СохранитьОтчётВПоток(Отчёт, Поток) Экспорт
+    // Сохранение отчёта в поток.
+    Отчёт.Записать(Поток);
+КонецПроцедуры`
+const saveRecord = `Процедура СохранитьОтчётВКарточку(Отчёт, Карточка) Экспорт
+    // Сохранение отчёта в карточку.
+    Карточка.Вложение = Новый ХранилищеЗначения(Отчёт);
+    Карточка.Записать();
+КонецПроцедуры`
+
+func TestQuestionValue(t *testing.T) {
+	dir := t.TempDir()
+	for id, body := range map[string]string{"Город": composeRoute, "Таблица": questionLookup, "Вывод": saveStream, "Вложение": saveRecord} {
+		mkBSLFile(t, dir, "CommonModules/"+id+"/Ext/Module.bsl", body)
+	}
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	for _, tc := range []struct {
+		q, ids string
+		line   int
+	}{
+		{"Где формируется шифр маршрута?", "Город", 5},
+		{"Покажи формирование шифра маршрута из города и квартала.", "Город", 5},
+		{"Где из данных маршрута формируют и возвращают шифр?", "Город", 5},
+		{"Где ищут маршрут по готовому шифру?", "Таблица", 4},
+		{"Где в коде сохраняют отчёт в поток?", "Вывод", 3},
+		{"Покажи сохранение отчёта в карточку.", "Вложение", 4},
+		{"Где реализовано сохранение отчёта?", "Вывод Вложение", 0},
+		{"Какие методы сохраняют отчёт в поток или карточку?", "Вывод Вложение", 0},
+	} {
+		for _, k := range []int{1, 2, 40} {
+			p := SearchParams{Query: tc.q, Limit: k}
+			rows, st, _, err := idx.SearchWithSelection(p)
+			if err != nil || len(rows) == 0 {
+				t.Errorf("%s k=%d: %v %v", tc.q, k, st, err)
+				continue
+			}
+			ids := strings.Fields(tc.ids)
+			found := 0
+			for _, id := range ids {
+				for _, hit := range rows[:min(k, len(ids), len(rows))] {
+					if hit.Module != "ОбщийМодуль."+id+".Модуль" {
+						continue
+					}
+					if hit.Line < 1 || hit.LinesMatched == 0 || tc.line != 0 && hit.Line != tc.line || tc.line == 0 && !strings.Contains(hit.Context, ".Записать(") {
+						t.Errorf("%s k=%d: %s L%d", tc.q, k, id, hit.Line)
+					}
+					found++
+					break
+				}
+			}
+			if found != min(k, len(ids)) {
+				t.Errorf("%s k=%d: got %d eligible, first %s", tc.q, k, found, rows[0].Module)
+			}
+			l, _, s, _, err := idx.SearchHybridWithSelection(p, false)
+			v := s.LexicalVotes(l)
+			if err != nil || len(v) == 0 || v[0].Method.StartLine != 1 || v[0].Method.Source == nil || v[0].Match.Module != rows[0].Module || v[0].ProposedRemoval {
+				t.Errorf("%s k=%d: first L", tc.q, k)
+			}
+		}
+	}
+}
+
+func TestQuestionValueProof(t *testing.T) {
+	const compose = "Покажи формирование шифра маршрута из города и квартала."
+	const write = "Где сохраняют отчёт в карточку?"
+	const qualified = "Покажи сохранение отчёта в резервную запись."
+	reserve := strings.NewReplacer("СохранитьОтчётВКарточку", "СохранитьОтчётВРезерв", "Карточка", "ЗаписьРезерва").Replace(saveRecord)
+	code := strings.NewReplacer("(Отчёт, Карточка)", "(КодОтчёта, Карточка)", "Вложение = Новый ХранилищеЗначения(Отчёт)", "Код = КодОтчёта").Replace(saveRecord)
+	card := strings.NewReplacer("СохранитьОтчётВКарточку", "СохранитьОтчётВПоток", "Карточка", "КарточкаПотока").Replace(saveRecord)
+	named := strings.NewReplacer("СохранитьОтчётВПоток", "СохранитьОтчётВКонтейнер", "Поток", "ИмяКонтейнера").Replace(saveStream)
+	for _, tc := range []struct {
+		q, body, from, to string
+		line              int
+	}{
+		{compose, composeRoute, "", "", 5},
+		{compose, strings.ReplaceAll(composeRoute, " Шифр", " ШифрМаршрута"), "", "", 5},
+		{compose, strings.ReplaceAll(composeRoute, " Шифр", " Шифр_Маршрута"), "", "", 5},
+		{"Покажи сохранение отчёта в карточку", code, "", "", 0},
+		{"Где сохраняют отчёт в поток?", card, "", "", 0},
+		{write, card, "", "", 4},
+		{"Где сохраняют отчёт в контейнер?", named, "", "", 3},
+		{"Где сохраняют отчёт в резерв?", reserve, "", "", 4},
+		{"Где сохраняют отчёт в резерв?", strings.ReplaceAll(reserve, "ЗаписьРезерва", "КарточкаРезерва"), "", "", 0},
+		{"Где сохраняют отчёт в резерв?", strings.ReplaceAll(reserve, "ЗаписьРезерва", "ПерезаписьРезерва"), "", "", 0},
+		{compose, composeRoute, ".Квартал", ".Неделя", 0},
+		{compose, composeRoute, "ПоляМаршрута.Квартал", "Другой.Квартал", 0},
+		{compose, composeRoute, "Возврат Шифр;", "Возврат НайтиМаршрутПоШифру(Шифр);", 0},
+		{compose, composeRoute, "Шифр =", "Город = Другой.Город;\nШифр =", 0},
+		{compose, composeRoute, "Строка(Деление)", "Найти(Деление)", 0},
+		{qualified, reserve, "", "", 4},
+		{qualified, strings.ReplaceAll(reserve, "ЗаписьРезерва", "ЗаписьБанка"), "", "", 0},
+		{"Какие методы сохраняют отчёт в поток или запись?", saveStream, "", "", 3},
+		{write, saveRecord, "", "", 4},
+		{write, saveRecord, "Новый ХранилищеЗначения(Отчёт)", "Отчёт", 4},
+		{write, saveRecord, "Карточка.Записать", "Иная.Записать", 0},
+		{write, saveRecord, "Карточка.Записать", "Карточка = Иная;\nКарточка.Записать", 0},
+		{write, saveRecord, "(Отчёт);", "(Иной);", 0},
+		{write, saveRecord, "КонецПроцедуры", "", 0},
+		{"Где сохраняют отчёт в поток?", saveStream, "", "", 3},
+		{"Где сохраняют отчёт в поток?", saveStream, "(Поток);", "(Ссылка);", 0},
+		{"Где не сохраняют отчёт в поток?", saveStream, "", "", 0},
+		{"Где используют шифр маршрута?", composeRoute, "", "", 0},
+		{"Где ищут маршрут по шифру?", questionLookup, "Набор.Ссылка", "Набор.Ссылка + Значение", 0},
+	} {
+		body := strings.Replace(tc.body, tc.from, tc.to, 1)
+		ev := AssessMethods(t.Context(), tc.q, splitLines(body))
+		if tc.line == 0 && len(ev) > 0 && (ev[0].Confirmed || ev[0].Weak) || tc.line > 0 && (len(ev) != 1 || !ev[0].Confirmed || ev[0].Anchor != tc.line) {
+			t.Errorf("%s %q: %v", tc.q, tc.to, ev)
+		}
+	}
+}
+
+func TestQuestionValueNames(t *testing.T) {
+	var names []string
+	for _, name := range []string{"Расчёт", "Расче\u0308т", "Другой"} {
+		names = append(names, strings.Replace(saveStream, "СохранитьОтчётВПоток", name, 1))
+	}
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/Запись/Ext/Module.bsl", strings.Join(names, "\n"))
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	rows, _, s, _, err := idx.SearchHybridWithSelection(SearchParams{Query: "Где сохраняют отчёт в поток?", Limit: 1}, false)
+	votes := s.LexicalVotes(rows)
+	if err != nil || len(votes) != 1 || votes[0].Method.StartLine != 9 || votes[0].Match.Line != 11 {
+		t.Fatalf("rows %v, err %v", rows, err)
+	}
+}

@@ -31,7 +31,9 @@ func (words methodConcepts) comparedParameter(lines []string, m smartMethodRange
 	return words.comparedField(lines[m.nameLine:m.end-1], args, p, name)
 }
 
-func simpleParameters(line, name string) []string {
+func simpleParameters(line, name string) []string { return readParameters(line, name, nil) }
+
+func readParameters(line, name string, raw *[]string) []string {
 	var inString bool
 	tokens, _, ok := methodTokens(line, &inString, nil)
 	if !ok || inString || len(tokens) < 5 || !strings.EqualFold(tokens[1].word, name) || tokens[2].word != "(" {
@@ -43,6 +45,9 @@ func simpleParameters(line, name string) []string {
 		arg := smartTermWord(line[t.start:t.end])
 		if !t.identifier || !validMethodName(arg) || slices.Contains(result, arg) {
 			return nil
+		}
+		if raw != nil {
+			*raw = append(*raw, line[t.start:t.end])
 		}
 		result = append(result, arg)
 		switch tokens[i+1].word {

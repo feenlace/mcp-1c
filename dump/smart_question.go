@@ -6,7 +6,9 @@ import (
 )
 
 // Question punctuation is prose only after a request, never inside BSL.
-func questionWords(parts []string) []string {
+func questionWords(parts []string) []string { return requestWords(parts, false) }
+
+func requestWords(parts []string, branches bool) []string {
 	if len(parts) < 3 {
 		return nil
 	}
@@ -19,17 +21,23 @@ func questionWords(parts []string) []string {
 	if strings.HasSuffix(last, "?") || strings.HasSuffix(last, ".") {
 		parts[len(parts)-1] = last[:len(last)-1]
 	}
-	return plainWords(parts)
+	return normalizedWords(parts, branches)
 }
 
-func plainWords(parts []string) []string {
+func plainWords(parts []string) []string { return normalizedWords(parts, false) }
+
+func normalizedWords(parts []string, branches bool) []string {
 	for i, p := range parts {
 		if !validMethodName(p) || strings.IndexFunc(p, func(r rune) bool { return !identifierRune(r) }) >= 0 {
 			return nil
 		}
 		parts[i] = smartTermWord(p)
 		switch parts[i] {
-		case "не", "без", "нет", "и", "или", "но", "ни", "либо", "кроме", "not", "without", "and", "or", "except":
+		case "и", "или":
+			if !branches {
+				return nil
+			}
+		case "не", "без", "нет", "но", "ни", "либо", "кроме", "not", "without", "and", "or", "except":
 			return nil
 		}
 	}
@@ -272,17 +280,21 @@ func (q fieldQuestion) assess(lines []string, layout *smartMethodIndex) *fieldPr
 		}
 		// Count only for a usable role, with the same spelling rules as
 		// assessMethods even on the first match.
-		if len(layout.methods) == 1 {
-			return e
-		}
-		if counts == nil {
-			counts = layout.nameCounts()
-		}
-		if layout.separateMethod(i) && counts[methodNameKey(m.name)] == 1 {
+		if layout.uniqueQuestionMethod(i, &counts) {
 			return e
 		}
 	}
 	return nil
+}
+
+func (layout *smartMethodIndex) uniqueQuestionMethod(i int, counts *map[string]int) bool {
+	if len(layout.methods) == 1 {
+		return true
+	}
+	if *counts == nil {
+		*counts = layout.nameCounts()
+	}
+	return layout.separateMethod(i) && (*counts)[methodNameKey(layout.methods[i].name)] == 1
 }
 
 // Follow an optional field read and a comparison result to the return.

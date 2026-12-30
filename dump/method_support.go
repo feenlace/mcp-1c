@@ -203,7 +203,8 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 			}
 		}
 	}
-	if !fullName && !natural && literal == "" || ctx.Err() != nil {
+	value := requestedValue(written)
+	if !fullName && !natural && literal == "" && value == nil || ctx.Err() != nil {
 		return nil, nil
 	}
 	body := parseMethodBody(ctx, written, lines)
@@ -231,6 +232,14 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 			continue
 		}
 		next++
+		if value != nil {
+			if x := value.evidence(lines, m); x.Confirmed {
+				*e = x
+			} else if !natural {
+				*e = MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end}
+			}
+			continue
+		}
 		if natural && body.fieldProof != nil && e.Name == body.fieldProof.Name {
 			*e = body.fieldProof.MethodEvidence
 			continue

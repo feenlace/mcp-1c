@@ -243,10 +243,17 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			}
 			continue
 		}
-		if r.lookup != nil {
+		if r.lookup != nil || r.value != nil {
 			if !layout.incomplete {
-				for _, m := range layout.methods {
-					if e := r.lookup.evidence(lines, m); e.Confirmed && layout.uniqueNamedMethod(m.name).nameLine != 0 {
+				var counts map[string]int
+				for j, m := range layout.methods {
+					var e MethodEvidence
+					if r.value != nil {
+						e = r.value.evidence(lines, m)
+					} else {
+						e = r.lookup.evidence(lines, m)
+					}
+					if e.Confirmed && layout.uniqueQuestionMethod(j, &counts) {
 						c.evidence = e
 						strong = append(strong, c)
 						break

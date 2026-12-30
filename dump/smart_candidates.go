@@ -34,6 +34,7 @@ const (
 )
 
 type smartRankedSearch struct {
+	value                                 *valueRequest
 	lookup                                *lookupRequest
 	fieldRequest                          *fieldQuestion
 	tail                                  string

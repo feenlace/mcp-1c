@@ -3719,7 +3719,13 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	op, probeErr := idx.prepareSmartOperation(params, written)
 	var ranked smartRankedSearch
 	var candidates []*methodCandidate
-	checkMethods := params.Namespace == "" && params.Category == "" && params.Module == "" && naturalMethods(written, extraWords)
+	unfiltered := params.Namespace == "" && params.Category == "" && params.Module == ""
+	var value *valueRequest
+	if unfiltered && len(extraWords) > 1 {
+		value = requestedValue(written)
+	}
+	ordinary := unfiltered && naturalMethods(written, extraWords)
+	checkMethods := value != nil || ordinary
 	err := func() error {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
@@ -3737,7 +3743,13 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		}
 		ranked, err = idx.smartRanks(window, mq, order, extraWords, written, op)
 		if err == nil && checkMethods {
-			if ranked.total == 0 {
+			if value != nil && ranked.total != 0 && ranked.total == ranked.groups[smartDirect].Total && ranked.total <= methodProbeLimit {
+				ranked.value = value
+				for _, hit := range ranked.groups[smartDirect].Hits {
+					candidates = append(candidates, &methodCandidate{hit: hit, class: smartDirect})
+				}
+				idx.methodRevisions(candidates)
+			} else if ordinary && ranked.total == 0 {
 				candidates, err = idx.pluralCandidates(extraWords, &ranked, order)
 				if err == nil && len(candidates) == 0 && ranked.lookup != nil && len(ranked.coverage) >= 3 {
 					candidates, err = idx.lookupGroup(ranked.lookup, nil, order)
@@ -3745,7 +3757,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 				} else {
 					ranked.lookup = nil
 				}
-			} else {
+			} else if ordinary {
 				candidates, err = idx.methodCandidates(&ranked, mq, order)
 			}
 			remaining := params.Limit
