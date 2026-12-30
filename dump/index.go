@@ -3814,6 +3814,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		match   Match
 		window  lexicalWindow
 		quality smartQuality
+		single  *methodSource
 	}
 	unreadable, groups := 0, 0
 	for _, result := range ranked.groups {
@@ -3944,6 +3945,11 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 					}
 				}
 				shown[i] = renderedMatch{match: match, window: window, quality: best.quality}
+				// A sole declaration can have a real line without a method
+				// vote. Bind the very bytes quoted, without inventing a vote.
+				if ranked.total == 1 && selection.methods != nil && selection.methods.hybrid && (focus == nil || len(focus.order) == 0) && !ranked.filtered && (len(extraWords) == 3 || compositeName(written)) && read.entry.fromFile {
+					shown[i].single = &methodSource{read.entry.revision, rankedSourceDigest(read.entry.content)}
+				}
 			}
 		}
 		if workers == 1 {
@@ -3966,6 +3972,9 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			if result.match.Module == "" {
 				unreadable++
 				continue
+			}
+			if result.single != nil {
+				selection.methods.single = result.single
 			}
 			if result.window.start != 0 {
 				selection.rememberLexicalWindow(result.match.Module, result.window)

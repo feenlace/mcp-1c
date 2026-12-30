@@ -30,6 +30,10 @@ type methodSelection struct {
 	sources          map[string]methodSource
 	verificationOnly []string
 	literal          *literalVotePair
+	roleVotes        []LexicalVote
+	roleProposals    []string
+	roleQuery        string
+	single           *methodSource
 }
 
 func (idx *Index) SearchHybridWithSelection(params SearchParams, includeAllowed bool) ([]Match, SearchStats, SearchSelection, []string, error) {
@@ -40,6 +44,13 @@ func (idx *Index) SearchHybridWithSelection(params SearchParams, includeAllowed 
 		allowed = &ids
 	}
 	matches, stats, err := idx.searchWithSelection(params, "", 0, &sel, allowed)
+	// Retain the original complete group, never an inferred absence past k.
+	if err == nil && sel.methods != nil && !sel.empty && params.Namespace == "" && params.Category == "" && params.Module == "" && stats.Unreadable == 0 && stats.Unscanned == 0 && stats.Total > 0 && stats.Total <= methodProbeLimit {
+		if votes := sel.LexicalVotes(matches); len(votes) == stats.Total {
+			sel.methods.roleVotes = votes
+			sel.methods.roleQuery = strings.TrimSpace(params.Query)
+		}
+	}
 	return matches, stats, sel, ids, err
 }
 
@@ -191,7 +202,7 @@ func (idx *Index) CheckMethodVotes(ctx context.Context, s SearchSelection, gener
 	return idx.methodVerdictsLocked(ctx, s, written, checks, nil)
 }
 
-func (idx *Index) methodVerdictsLocked(ctx context.Context, s SearchSelection, written string, checks []MethodCheck, evidence map[string][]MethodEvidence) ([]MethodVerdict, error) {
+func (idx *Index) methodVerdictsLocked(ctx context.Context, s SearchSelection, written string, checks []MethodCheck, evidence map[string][]MethodEvidence, roles ...*MethodRole) ([]MethodVerdict, error) {
 	result := make([]MethodVerdict, len(checks))
 	lines := make(map[string]int)
 	for _, v := range s.genericVotes() {
@@ -222,6 +233,15 @@ func (idx *Index) methodVerdictsLocked(ctx context.Context, s SearchSelection, w
 			result[i].LexicalVote = &present
 		} else {
 			missing[d.Module] = true
+		}
+		// A catalog proposal has independently resolved all occurrences
+		// in both objects and all hidden declarations on those same bytes.
+		// Every other ID and the malformed-reference sentinel still veto.
+		if j := i - len(checks) + len(roles); j >= 0 && roles[j] != nil && roles[j].catalogReferences {
+			ids := append([]string{d.Module, c.Target.Module}, s.methods.verificationOnly...)
+			veto[i] = referenceExcept(c.CandidateName, ids)
+			clauses = append(clauses, veto[i])
+			continue
 		}
 		// All declarations known to be the sole occurrence can share a probe.
 		// Otherwise the candidate itself remains the sole extra exemption.

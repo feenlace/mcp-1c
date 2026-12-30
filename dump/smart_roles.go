@@ -113,10 +113,10 @@ type catalogRole struct {
 	rows        []roleLine
 }
 
-func (words methodConcepts) catalog(c *methodCandidate) (string, []catalogRole) {
+func (words methodConcepts) objectRoles(c *methodCandidate, kind string) (string, []catalogRole) {
 	id := strings.Split(c.read.id, ".")
 	layout := c.read.entry.methods
-	if len(id) != 3 || id[0] != "Справочник" || id[2] != "МодульОбъекта" || !validMethodName(id[1]) || strings.IndexFunc(id[1], func(r rune) bool { return !identifierRune(r) }) != -1 || layout == nil || layout.incomplete {
+	if len(id) != 3 || id[0] != kind || id[2] != "МодульОбъекта" || !validMethodName(id[1]) || strings.IndexFunc(id[1], func(r rune) bool { return !identifierRune(r) }) != -1 || layout == nil || layout.incomplete {
 		return "", nil
 	}
 	var roles []catalogRole
@@ -146,7 +146,7 @@ func (words methodConcepts) catalog(c *methodCandidate) (string, []catalogRole) 
 		switch {
 		case n+1 == m.nameLine:
 			args := simpleParameters(line, m.name)
-			if len(args) != 1 || args[0] == "справочники" || args[0] == "этотобъект" || m.start != m.nameLine || !layout.separateMethod(index) || layout.uniqueNamedMethod(m.name).nameLine == 0 {
+			if len(args) != 1 || args[0] == "справочники" || args[0] == "документы" || args[0] == "этотобъект" || m.start != m.nameLine || !layout.separateMethod(index) || layout.uniqueNamedMethod(m.name).nameLine == 0 {
 				return "", nil
 			}
 			roles = append(roles, catalogRole{method: m, param: args[0], kind: row[0]})
@@ -193,7 +193,7 @@ func lookupCaption(note, owner, name string) bool {
 
 // Follow the composed value through its guards to the actual return.
 // The optional lookup must test that same value in the same object.
-func (m catalogRole) composition(local string) (bool, bool) {
+func (m catalogRole) composition(local, key string) (bool, bool) {
 	var first, field, result string
 	called := false
 	for i := 0; i < len(m.rows); i++ {
@@ -237,6 +237,13 @@ func (m catalogRole) composition(local string) (bool, bool) {
 				if strings.HasPrefix(expr[0], "\"") && expr[1] == "+" {
 					expr = expr[2:]
 				}
+			}
+			if key != "" && first != "" {
+				if row[0] != key || !expr.formats(m.param) || expr[4] == field {
+					return false, false
+				}
+				result = row[0]
+				continue
 			}
 			if len(expr) != 7 || !validMethodName(expr[4]) || !expr.is("сокрлп", "(", m.param, ".", expr[4], ")", ";") {
 				return false, false
@@ -286,13 +293,13 @@ func (m catalogRole) consumes(field string, words methodConcepts) bool {
 
 // A lookup takes the key as input, binds it to the same table's attribute,
 // and returns only a reference on both paths.
-func (m catalogRole) lookup(owner, field string) bool {
+func (m catalogRole) lookup(owner, field string, sameKey bool) bool {
 	r := m.rows
 	if m.kind != "функция" || len(r) != 8 || len(r[1]) != 6 {
 		return false
 	}
 	q, result := r[0][0], r[3][0]
-	if q == field || result == field || m.param == field || q == "справочники" || result == "справочники" || !validMethodName(q) || !validMethodName(result) || q == result || q == m.param || result == m.param {
+	if q == field || result == field || (m.param == field) != sameKey || q == "справочники" || result == "справочники" || !validMethodName(q) || !validMethodName(result) || q == result || q == m.param || result == m.param {
 		return false
 	}
 	sql := strings.Join(strings.Fields(r[1][4]), " ")
@@ -309,10 +316,9 @@ func (m catalogRole) lookup(owner, field string) bool {
 
 // Prove that the target's local name, optional direct call and manager
 // lookup do not denote the other catalog. No vote is transferred to fusion.
-func (idx *Index) catalogRoles(w *methodWindow, words methodConcepts, written string, target, other *methodCandidate, sel *SearchSelection) error {
-	owner, a := words.catalog(target)
-	foreign, b := words.catalog(other)
-	if owner == "" || foreign == "" || owner == foreign || len(a) != 2 || len(b) < 2 {
+func (words methodConcepts) titleSource(written string, target *methodCandidate) *methodSide {
+	owner, a := words.objectRoles(target, "Справочник")
+	if owner == "" || len(a) != 2 {
 		return nil
 	}
 	if a[1].method.name == target.evidence.Name {
@@ -323,7 +329,7 @@ func (idx *Index) catalogRoles(w *methodWindow, words methodConcepts, written st
 	if source.kind != "функция" || neighbor.kind != "функция" || source.method.name != target.evidence.Name || words.token(source.method.name) != 3 || !completeSmartParameter(words, source.param) || len(neighbor.rows) != 1 {
 		return nil
 	}
-	ok, called := source.composition(local)
+	ok, called := source.composition(local, "")
 	if !ok {
 		return nil
 	}
@@ -340,7 +346,6 @@ func (idx *Index) catalogRoles(w *methodWindow, words methodConcepts, written st
 	} else if called || len(row) != 12 || !validMethodName(row[3]) || !strings.HasPrefix(row[9], "\"") || !row.is("возврат", "этотобъект", ".", row[3], ".", "найти", "(", neighbor.param, ",", row[9], ")", ";") {
 		return nil
 	}
-	field := words[1].term
 	x := words.candidateSide(target)
 	if x == nil || strings.Count(x.lower, local) != count {
 		return nil
@@ -358,6 +363,16 @@ func (idx *Index) catalogRoles(w *methodWindow, words methodConcepts, written st
 	// The two same-named declarations denote different owners. The remaining
 	// vetoes (including aliases, reverse references and self-use) still apply.
 	x.owned = local
+	return x
+}
+
+func (words methodConcepts) independentCatalog(written string, target, other *methodCandidate) []*methodCandidate {
+	x := words.titleSource(written, target)
+	foreign, b := words.objectRoles(other, "Справочник")
+	if x == nil || foreign == "" || strings.EqualFold(target.read.id, other.read.id) || len(b) < 2 {
+		return nil
+	}
+	local, field := x.owned, words[1].term
 	y := &MethodBody{lines: other.lines, layout: other.read.entry.methods, lower: smartTermWord(other.read.entry.content)}
 	var checks []*methodCandidate
 	var key, input bool
@@ -377,7 +392,7 @@ func (idx *Index) catalogRoles(w *methodWindow, words methodConcepts, written st
 			return nil
 		}
 		switch {
-		case !key && name == local && m.lookup(foreign, field):
+		case !key && name == local && m.lookup(foreign, field, false):
 			key = true
 		case !input && m.consumes(field, words):
 			input = true
@@ -390,6 +405,14 @@ func (idx *Index) catalogRoles(w *methodWindow, words methodConcepts, written st
 		checks = append(checks, &methodCandidate{read: other.read, drop: true, evidence: MethodEvidence{Name: name}})
 	}
 	if !key || !input {
+		return nil
+	}
+	return checks
+}
+
+func (idx *Index) catalogRoles(w *methodWindow, words methodConcepts, written string, target, other *methodCandidate, sel *SearchSelection) error {
+	checks := words.independentCatalog(written, target, other)
+	if len(checks) == 0 {
 		return nil
 	}
 	if err := idx.checkedReferences(w, checks, sel, target.read.id); err != nil {

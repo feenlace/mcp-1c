@@ -292,7 +292,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 	// The role proof applies to a complete, unfiltered lexical group
 	// only. Fusion keeps its original candidates and independent vetoes.
 	if len(strong) == 1 && len(weak) == 0 && len(list) == int(r.total) && len(w.checks) == len(list) &&
-		!r.filtered && (sel.methods == nil || !sel.methods.hybrid) && !slices.ContainsFunc(list, func(c *methodCandidate) bool { return c.read.id == "" }) {
+		!r.filtered && !slices.ContainsFunc(list, func(c *methodCandidate) bool { return c.read.id == "" }) {
 		partial := core != 0 && bits.OnesCount64(core) < len(words)
 		catalog := core == 0 && len(words) == 3 && len(list) == 2 && strings.HasPrefix(strong[0].read.id, "Справочник.")
 		if partial || catalog {
@@ -303,6 +303,12 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 				if !plain || c == strong[0] || c.class != smartDirect || c.joint {
 					continue
 				}
+				if sel.methods != nil && sel.methods.hybrid {
+					// The hypothesis must not alter any rank, flag, interval or
+					// the ordinary fusion decision if the second proof fails.
+					proposal := *c
+					c = &proposal
+				}
 				if partial && words.unrelatedAccessor(c, strong[0], core) {
 					weak = append(weak, c)
 				}
@@ -311,6 +317,20 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 						return nil, err
 					}
 				}
+				if catalog && c.drop && sel.methods != nil && sel.methods.hybrid {
+					sel.methods.roleProposals = append(sel.methods.roleProposals, c.read.id)
+				}
+			}
+			if partial && len(weak) > 0 && sel.methods != nil && sel.methods.hybrid {
+				if err := idx.checkWeakMethods(words, strong, weak, false); err != nil {
+					return nil, err
+				}
+				for _, c := range weak {
+					if c.drop {
+						sel.methods.roleProposals = append(sel.methods.roleProposals, c.read.id)
+					}
+				}
+				weak = nil
 			}
 		}
 	}

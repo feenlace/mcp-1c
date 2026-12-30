@@ -72,6 +72,9 @@ func TestPartialCalculationRoles(t *testing.T) {
 					t.Fatal("unexpected removal in fusion")
 				}
 			}
+			if tc.name == "different" || tc.name == "operand" {
+				checkRole(t, idx, question, "ОбщийМодуль.Вычисления.Модуль", "ОбщийМодуль.Сводки.Модуль", 0, 0, !tc.keep)
+			}
 		})
 	}
 }
@@ -170,6 +173,9 @@ func TestCatalogAttributeRoles(t *testing.T) {
 				if v.ProposedRemoval {
 					t.Fatal("unexpected removal in fusion")
 				}
+			}
+			if tc.name == "independent" || tc.name == "otherOwner" || tc.name == "alias" {
+				checkRole(t, idx, question, "Справочник.Сырье.МодульОбъекта", "Справочник.Адреса.МодульОбъекта", 0, 0, want == 1)
 			}
 			if tc.name == "independent" {
 				mq, _ := originalSmartQuery(addComposedWords(question))

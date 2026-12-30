@@ -3,6 +3,7 @@ package dump
 import (
 	"context"
 	"crypto/sha256"
+	"slices"
 	"strings"
 )
 
@@ -85,7 +86,7 @@ func (idx *Index) CheckLiteralPair(ctx context.Context, s SearchSelection, scope
 // CheckScopedMethodVotes verifies every consulted source against an already
 // bound inventory. Standalone semantic search supplies a zero selection.
 // The caller has evaluated the complete modules before releasing their text.
-func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection, scope *LiteralScope, generation, written string, sources []RankedMethod, keys map[string][sha256.Size]byte, checks []MethodCheck, evidence map[string][]MethodEvidence) (bool, []MethodVerdict, error) {
+func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection, scope *LiteralScope, generation, written string, sources []RankedMethod, keys map[string][sha256.Size]byte, checks []MethodCheck, evidence map[string][]MethodEvidence, roles ...*MethodRole) (bool, []MethodVerdict, error) {
 	if err := ctx.Err(); err != nil {
 		return false, nil, err
 	}
@@ -116,28 +117,64 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 			return false, nil, nil
 		}
 	}
-	exact := func(m RankedMethod, name string, wantTarget bool) bool {
+	exact := func(m RankedMethod, name string, wantTarget, role bool) bool {
 		if !seen[m.Module] || m.Source == nil || *m.Source != keys[m.Module] || m.StartLine < 1 || m.EndLine < m.StartLine || m.LexicalLine != 0 && (m.LexicalLine < m.StartLine || m.LexicalLine > m.EndLine) {
 			return false
 		}
 		for _, e := range evidence[m.Module] {
 			if e.StartLine == m.StartLine && e.EndLine == m.EndLine && strings.EqualFold(name, e.Name) {
-				return wantTarget && e.Confirmed || !wantTarget && e.Weak && !e.Confirmed
+				return role || wantTarget && e.Confirmed || !wantTarget && e.Weak && !e.Confirmed
 			}
 		}
 		return false
 	}
-	for _, check := range checks {
-		if !exact(check.Target, check.TargetName, true) || !exact(check.Candidate, check.CandidateName, false) {
-			return false, nil, nil
+	// The role-specific checks are a suffix. Missing proof invalidates
+	// only that proposal and never enters the ordinary confirmation path.
+	base := len(checks) - len(roles)
+	if base < 0 {
+		return false, nil, nil
+	}
+	if len(roles) != 0 {
+		checks = slices.Clone(checks)
+	}
+	for i, check := range checks {
+		role := i >= base
+		if role && !roles[i-base].matches(scope, s, written, check) || !exact(check.Target, check.TargetName, true, role) || !exact(check.Candidate, check.CandidateName, false, role) {
+			if !role {
+				return false, nil, nil
+			}
+			checks[i] = MethodCheck{}
 		}
 	}
 	// No inferred absence for syntax outside the supported query families.
 	if len(checks) > 0 && MethodConcepts(written) == nil && !compositeName(written) {
 		return false, nil, nil
 	}
-	votes, err := idx.methodVerdictsLocked(ctx, s, written, checks, evidence)
-	return err == nil, votes, err
+	votes, err := idx.methodVerdictsLocked(ctx, s, written, checks, evidence, roles...)
+	if err != nil {
+		return false, nil, err
+	}
+	for i, role := range roles {
+		j := base + i
+		if checks[j].Target.Source == nil {
+			continue
+		}
+		if role.selection != nil && votes[j].Allowed {
+			// The sole declaration has no original method vote. Its
+			// quoted bytes were bound separately by roleLine.
+			if source := role.selection.single; source != nil {
+				idx.contentMu.RLock()
+				changed := idx.contentByName[role.pair.Target.Module].revision != source.revision
+				idx.contentMu.RUnlock()
+				if changed {
+					return false, nil, ErrDumpSourceChanged
+				}
+			}
+			present := role.pair.Candidate.LexicalLine != 0
+			votes[j].LexicalVote = &present
+		}
+	}
+	return true, votes, nil
 }
 
 func (idx *Index) validScopeLocked(scope *LiteralScope, generation string) bool {
