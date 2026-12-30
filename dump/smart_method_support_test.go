@@ -455,3 +455,110 @@ func TestDifferentRole(t *testing.T) {
 		}
 	}
 }
+
+func TestDeclarationQuestion(t *testing.T) {
+	dir := t.TempDir()
+	add := func(module, text string) {
+		mkBSLFile(t, dir, "CommonModules/"+module+"/Ext/Module.bsl", text)
+	}
+	for _, module := range []string{"Сетка", "Полотно"} {
+		add(module, "// Точки\n\nПроцедура РазметитьГраницу() Экспорт\nКонецПроцедуры\n")
+	}
+	add("Читатель", "Функция Вид()\nВозврат \"ГДЕ Строка = 2\";\nКонецФункции\n")
+	add("Справка", "// Где объявлен метод РазметитьГраницу?\n// Используйте Сетка.РазметитьГраницу.\n")
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	for _, q := range []string{"Где объявлен метод РазметитьГраницу?", "Покажи объявление метода РазметитьГраницу.", "Найди определение РазметитьГраницу", "РазметитьГраницу"} {
+		for _, k := range []int{1, 2, 40} {
+			p := SearchParams{Query: q, Limit: k}
+			rows, stats, _, err := idx.SearchWithSelection(p)
+			if err != nil || len(rows) < min(k, 2) {
+				t.Fatal(q, k, stats, err)
+			}
+			for _, m := range rows[:min(k, 2)] {
+				if m.Line != 3 || m.LinesMatched != 1 || !strings.Contains(m.Context, "Процедура РазметитьГраницу()") {
+					t.Errorf("%s k=%d %s line=%d count=%d", q, k, m.Module, m.Line, m.LinesMatched)
+				}
+			}
+			l, st, sel, _, err := idx.SearchHybridWithSelection(p, false)
+			if err != nil || st.Total != stats.Total || !slices.Equal(l, rows) || !sel.LexicalVotes(l)[0].Protected {
+				t.Errorf("hybrid %s k=%d stats=%v %v", q, k, st, err)
+			}
+		}
+	}
+}
+func TestDeclarationQuestionLiteral(t *testing.T) {
+	for _, sign := range []string{"", "?", "."} {
+		dir := t.TempDir()
+		q := "Где объявлен метод НанестиРисунок" + sign
+		mkBSLFile(t, dir, "CommonModules/Печать/Ext/Module.bsl", "Процедура Печать()\nСообщить(\""+q+"\");\nКонецПроцедуры\n")
+		mkBSLFile(t, dir, "CommonModules/Набивка/Ext/Module.bsl", "Процедура НанестиРисунок()\nКонецПроцедуры\n")
+		idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+		for _, k := range []int{1, 2, 40} {
+			rows, st, _, err := idx.SearchWithSelection(SearchParams{Query: q, Limit: k})
+			if err != nil || st.Total != 2 || len(rows) != min(k, 2) || rows[0].Line != 2 || !strings.Contains(rows[0].Context, q) || k > 1 && (rows[1].Line != 1 || !strings.Contains(rows[1].Context, "Процедура НанестиРисунок")) {
+				t.Errorf("literal %q k=%d order %v: %v", sign, k, rows, err)
+			}
+		}
+	}
+}
+
+func TestDeclarationQuestionSpelling(t *testing.T) {
+	dir := t.TempDir()
+	const raw = "ЗадатьКраи\u0306"
+	for module, name := range map[string]string{"Граница": raw, "Орнамент": "ЗадатьКрай"} {
+		mkBSLFile(t, dir, "CommonModules/"+module+"/Ext/Module.bsl", "// Размер полотна\nФункция "+name+"(Ширина)\nВозврат Ширина;\nКонецФункции")
+	}
+	mkBSLFile(t, dir, "CommonModules/Записи/Ext/Module.bsl", "Функция Вид()\nВозврат \"ГДЕ Строка = 2\";\nКонецФункции\n")
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	for _, k := range []int{1, 2, 40} {
+		rows, st, _, err := idx.SearchWithSelection(SearchParams{Query: "Где объявлен метод " + raw + "?", Limit: k})
+		if err != nil || st.Total != 3 || len(rows) != min(k, 3) {
+			t.Fatal(k, st, err)
+		}
+		for _, m := range rows[:min(k, 2)] {
+			name := raw
+			if strings.Contains(m.Module, "Орнамент") {
+				name = NFC(raw)
+			}
+			if m.Line != 2 || m.LinesMatched != 1 || !strings.Contains(m.Context, "Функция "+name+"(Ширина)") {
+				t.Errorf("k=%d %s L%d matches=%d", k, m.Module, m.Line, m.LinesMatched)
+			}
+		}
+	}
+}
+
+func TestDeclarationQuestionBoundaries(t *testing.T) {
+	for _, q := range []string{
+		"ГДЕ", "Кварц?", "Кварц()", "Кварц(Тип)", "Где объявлен метод?",
+		"Где объявлен метод Поле.Имя?", "Где объявлен метод Явка()?", "Где объявлен метод Явка(Тип)?",
+		"Где объявлен метод \"Явка\"?", "Где объявлен метод Явка??", "Где объявлен метод Явка.?",
+		"Где не объявлен метод Явка?", "Где объявлен метод Явка или Отказ?",
+		"Где объявлен метод Явка = Отказ?", "Покажи вызов метода Явка.",
+	} {
+		if got := declarationRequest(strings.Fields(q)); got != "" {
+			t.Errorf("%s: %s", q, got)
+		}
+	}
+}
+
+func TestDeclarationQuestionFallback(t *testing.T) {
+	const q = "Покажи определение метода Формы"
+	for _, exact := range []bool{false, true} {
+		dir := t.TempDir()
+		mkBSLFile(t, dir, "CommonModules/Документ/Ext/Module.bsl", "// Вид\nПроцедура ПокажиОпределениеМетодаФормы()\nКонецПроцедуры")
+		mkBSLFile(t, dir, "CommonModules/Справка/Ext/Module.bsl", "// Определение метода Формы")
+		want := "ПокажиОпределениеМетодаФормы"
+		if exact {
+			want = "Формы"
+			mkBSLFile(t, dir, "CommonModules/Рисунок/Ext/Module.bsl", "// Шаблон\nПроцедура Формы()\nКонецПроцедуры")
+		}
+		idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+		for _, k := range []int{1, 2, 40} {
+			p := SearchParams{Query: q, Limit: k}
+			rows, st, s, _, err := idx.SearchHybridWithSelection(p, false)
+			if err != nil || len(rows) == 0 || rows[0].Line != 2 || !strings.Contains(rows[0].Context, "Процедура "+want+"()") || !s.LexicalVotes(rows)[0].Protected {
+				t.Errorf("exact=%v k=%d %v %v %v", exact, k, st, rows, err)
+			}
+		}
+	}
+}

@@ -3844,7 +3844,10 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 				coverage = ranked.coverage
 			}
 			selector := newSmartLineSelector(extraWords, coverage)
-			if hits > 1 {
+			// A question about a full name can split the direct results
+			// into singletons. Keep the same bounded row memo across
+			// repeated lines within each of those modules.
+			if hits > 1 || len(smart.parts) > 1 && strings.HasPrefix(ranked.declaration, smartNamePrefix) {
 				share := groups * workers
 				selector.memo = newSmartRowMemo(smartMemoEntries/share, smartMemoBytes/share)
 			}

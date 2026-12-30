@@ -302,10 +302,50 @@ func encodeSmartPositions(groups, phraseWords map[string]bool, blocks []map[stri
 	return data
 }
 
+// declarationRequest recognizes an explicit declaration request with one
+// unqualified identifier. Keep punctuation in the original text search.
+func declarationRequest(parts []string) string {
+	if len(parts) < 3 || len(parts) > 4 {
+		return ""
+	}
+	action := strings.ToLower(parts[1])
+	var kinds []string
+	switch strings.ToLower(parts[0]) {
+	case "где":
+		if !slices.Contains([]string{"объявлен", "объявлена", "определён", "определен", "определена"}, action) {
+			return ""
+		}
+		kinds = []string{"метод", "процедура", "функция"}
+	case "покажи", "найди":
+		if action != "объявление" && action != "определение" {
+			return ""
+		}
+		kinds = []string{"метода", "процедуры", "функции"}
+	default:
+		return ""
+	}
+	name := parts[len(parts)-1]
+	if strings.HasSuffix(name, "?") || strings.HasSuffix(name, ".") {
+		name = name[:len(name)-1]
+	}
+	// Without an explicit method noun a lone word could itself be the
+	// subject of a general question ("где объявлен метод?").
+	if len(parts) == 3 && !compositeName(name) || len(parts) == 4 && !slices.Contains(kinds, strings.ToLower(parts[2])) {
+		return ""
+	}
+	if !validMethodName(name) || strings.IndexFunc(name, func(r rune) bool { return !identifierRune(r) }) >= 0 {
+		return ""
+	}
+	return name
+}
+
 // The original word order and repetitions are needed before smartExtraWords
 // deduplicates and removes stop words.
 func smartPositionQueries(written string) (phrase [][]string, declaration string) {
-	words := strings.Fields(written)
+	return smartWordPositions(strings.Fields(written))
+}
+
+func smartWordPositions(words []string) (phrase [][]string, declaration string) {
 	if len(words) == 0 {
 		return nil, ""
 	}

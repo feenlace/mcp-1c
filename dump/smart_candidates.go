@@ -86,9 +86,23 @@ func smartQueryWithPostings(source query.Query, include smartPostingFilter, excl
 // Search the disjoint classes under the caller's generation lock. The direct
 // total used for word attestation includes the full direct query, at any limit.
 func (idx *Index) smartRanks(params SearchParams, original query.Query, order search.SortOrder, words []smartExtraWord, written string, op smartOperation) (smartRankedSearch, error) {
-	phrase, declaration := smartPositionQueries(written)
-	out := smartRankedSearch{phrase: phrase, declaration: declaration}
-	out.filtered = params.Namespace != "" || params.Category != "" || params.Module != ""
+	parts := strings.Fields(written)
+	filtered := params.Namespace != "" || params.Category != "" || params.Module != ""
+	var requested string
+	if !filtered {
+		requested = declarationRequest(parts)
+	}
+	phrase, declaration := smartWordPositions(parts)
+	out := smartRankedSearch{phrase: phrase, declaration: declaration, filtered: filtered}
+	if requested != "" {
+		declaration = smartNamePrefix + strings.ToLower(requested)
+		if len(phrase) == 0 {
+			// A terminal prose mark is not part of the last word of a
+			// literal either. Keep the original fallback if neither hits.
+			parts[len(parts)-1] = requested
+			phrase, _ = smartWordPositions(parts)
+		}
+	}
 	remaining := params.Limit
 	filter := idx.smartFilter(params)
 	run := func(class smartClass, source query.Query, include smartPostingFilter, excludes []smartPostingFilter, grouped smartGroup) error {
@@ -114,6 +128,7 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 			return out, err
 		}
 		if out.groups[smartLiteral].Total != 0 {
+			out.phrase = phrase
 			excludes = append(excludes, literal)
 		}
 	}
@@ -124,8 +139,20 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 			field = smartExactField
 		}
 		declared.query = smartTerm(field, declaration)
+		if requested != "" && NFC(declaration) != declaration {
+			declared.query = bleve.NewDisjunctionQuery(declared.query, smartTerm(field, NFC(declaration)))
+		}
 		if err := run(smartDirectDeclaration, original, declared, excludes, smartGroup{}); err != nil {
 			return out, err
+		}
+		// If there is no such full name, a declaration formed by all
+		// of the written words still has its ordinary priority.
+		if requested != "" && out.groups[smartDirectDeclaration].Total == 0 && strings.HasPrefix(out.declaration, smartPartsPrefix) {
+			declaration = out.declaration
+			declared.query = smartTerm(smartTermsField, declaration)
+			if err := run(smartDirectDeclaration, original, declared, excludes, smartGroup{}); err != nil {
+				return out, err
+			}
 		}
 		if strings.HasPrefix(declaration, smartPartsPrefix) {
 			if err := run(smartOtherDeclaration, declared.query, smartPostingFilter{}, []smartPostingFilter{{query: original}}, smartGroup{}); err != nil {
@@ -133,6 +160,7 @@ func (idx *Index) smartRanks(params SearchParams, original query.Query, order se
 			}
 		}
 		if out.groups[smartDirectDeclaration].Total != 0 {
+			out.declaration = declaration
 			excludes = append(excludes, declared)
 		}
 	}

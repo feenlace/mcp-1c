@@ -29,10 +29,13 @@ func (s smartLineSelector) classLine(lines []string, q smartQuery, expanded, com
 		}
 	case smartDirectDeclaration, smartOtherDeclaration:
 		for _, method := range layout().methods {
-			if ranks.declaration == smartNamePrefix+strings.ToLower(method.name) || ranks.declaration == smartDeclarationParts(method.name) {
+			key := smartNamePrefix + strings.ToLower(method.name)
+			if ranks.declaration == key || len(q.parts) > 1 && NFC(ranks.declaration) == key || ranks.declaration == smartDeclarationParts(method.name) {
 				chosen := method.nameLine
 				include := 0
-				if strings.HasPrefix(ranks.declaration, smartPartsPrefix) {
+				// An explicit question can end in "Name?". Count the verified
+				// declaration even if that spelling never occurs on its line.
+				if len(q.parts) > 1 || strings.HasPrefix(ranks.declaration, smartPartsPrefix) {
 					include = chosen
 				}
 				count := s.directLineCount(lines, q, expanded, include)
