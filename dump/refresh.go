@@ -82,11 +82,14 @@ func (s SearchSelection) LexicalVerificationMatches(matches []Match) []Match {
 	if s.exchange != nil {
 		hidden = s.exchange.hidden
 	}
-	if s.lexicalWindows == nil && hidden == nil && (s.methods == nil || len(s.methods.votes) == 0) {
+	if s.lexicalWindows == nil && hidden == nil && (s.methods == nil || len(s.methods.votes) == 0 && len(s.methods.verificationOnly) == 0) {
 		return matches
 	}
 	restored := slices.Clone(matches)
 	if s.methods != nil {
+		for _, id := range s.methods.verificationOnly {
+			restored = append(restored, Match{Module: id})
+		}
 		for _, vote := range s.methods.votes {
 			if !slices.ContainsFunc(matches, func(m Match) bool { return m.Module == vote.Match.Module }) {
 				restored = append(restored, vote.Match)

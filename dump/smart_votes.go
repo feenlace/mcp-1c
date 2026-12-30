@@ -25,9 +25,11 @@ type methodSource struct {
 }
 
 type methodSelection struct {
-	hybrid  bool
-	votes   []LexicalVote
-	sources map[string]methodSource
+	hybrid           bool
+	votes            []LexicalVote
+	sources          map[string]methodSource
+	verificationOnly []string
+	literal          *literalVotePair
 }
 
 func (idx *Index) SearchHybridWithSelection(params SearchParams, includeAllowed bool) ([]Match, SearchStats, SearchSelection, []string, error) {
@@ -41,9 +43,18 @@ func (idx *Index) SearchHybridWithSelection(params SearchParams, includeAllowed 
 	return matches, stats, sel, ids, err
 }
 
+// Literal proposals require their own positive agreement. Ordinary fusion
+// must see exactly its old window even when a proposal is rejected.
+func (s SearchSelection) genericVotes() []LexicalVote {
+	if s.methods == nil || s.methods.literal != nil {
+		return nil
+	}
+	return s.methods.votes
+}
+
 func (s SearchSelection) LexicalVotes(matches []Match) []LexicalVote {
-	if s.methods != nil && len(s.methods.votes) != 0 {
-		return slices.Clone(s.methods.votes)
+	if votes := s.genericVotes(); len(votes) != 0 {
+		return slices.Clone(votes)
 	}
 	old, _, removed := s.OriginalDeclarationWindow(matches)
 	votes := make([]LexicalVote, len(old))
@@ -64,9 +75,13 @@ func (w *methodWindow) finish(s *SearchSelection, matches []Match, limit int) []
 	s.methods.sources = make(map[string]methodSource, len(w.checks))
 	for _, c := range w.checks {
 		if read := c.read; read.id != "" {
+			if c.hit == nil || s.methods.literal != nil && len(w.order) == 0 && !slices.ContainsFunc(matches, func(m Match) bool { return m.Module == read.id }) {
+				s.methods.verificationOnly = append(s.methods.verificationOnly, read.id)
+			}
 			s.methods.sources[read.id] = methodSource{read.entry.revision, rankedSourceDigest(read.entry.content)}
 		}
 	}
+	slices.Sort(s.methods.verificationOnly)
 	if len(w.order) == 0 {
 		return matches
 	}
@@ -129,6 +144,31 @@ func referenceVeto(name, id string) *evidenceQuery {
 	return &evidenceQuery{Query: smartAnyTerm([]query.Query{veto, smartTerm(smartExactField, smartQualifiedTerm)})}
 }
 
+func (idx *Index) checkMethodSourcesLocked(s SearchSelection, sources []RankedMethod) error {
+	if err := idx.ctx.Err(); err != nil {
+		return err
+	}
+	if s.notice != nil && s.notice != idx.attachmentNotice {
+		return ErrDumpSourceChanged
+	}
+	if s.methods != nil {
+		idx.contentMu.RLock()
+		for id, source := range s.methods.sources {
+			if idx.contentByName[id].revision != source.revision {
+				idx.contentMu.RUnlock()
+				return ErrDumpSourceChanged
+			}
+		}
+		idx.contentMu.RUnlock()
+		for _, read := range sources {
+			if source, ok := s.methods.sources[read.Module]; ok && read.Source != nil && *read.Source != source.digest {
+				return ErrDumpSourceChanged
+			}
+		}
+	}
+	return nil
+}
+
 // CheckMethodVotes checks source agreement even without pending removals.
 // The caller checks method bodies. All external references and missing
 // lexical votes are resolved together, without loading another body.
@@ -138,30 +178,11 @@ func (idx *Index) CheckMethodVotes(ctx context.Context, s SearchSelection, gener
 	}
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
-	if err := idx.ctx.Err(); err != nil {
+	if err := idx.checkMethodSourcesLocked(s, sources); err != nil {
 		return nil, err
 	}
-	if s.notice != nil && s.notice != idx.attachmentNotice {
-		return nil, ErrDumpSourceChanged
-	}
 	result := make([]MethodVerdict, len(checks))
-	var votes []LexicalVote
-	if s.methods != nil {
-		votes = s.methods.votes
-		idx.contentMu.RLock()
-		for id, source := range s.methods.sources {
-			if idx.contentByName[id].revision != source.revision {
-				idx.contentMu.RUnlock()
-				return nil, ErrDumpSourceChanged
-			}
-		}
-		idx.contentMu.RUnlock()
-		for _, read := range sources {
-			if source, ok := s.methods.sources[read.Module]; ok && read.Source != nil && *read.Source != source.digest {
-				return nil, ErrDumpSourceChanged
-			}
-		}
-	}
+	votes := s.genericVotes()
 	if len(checks) == 0 || !idx.declarationBase(generation) || MethodConcepts(written) == nil {
 		return result, nil
 	}

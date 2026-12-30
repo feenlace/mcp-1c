@@ -13,6 +13,8 @@ import (
 	index "github.com/blevesearch/bleve_index_api"
 )
 
+const methodProbeLimit = 4
+
 type methodCandidate struct {
 	hit        *search.DocumentMatch
 	class      smartClass
@@ -37,8 +39,21 @@ type methodWindow struct {
 // A capped original prefix supplies both fallbacks and replacements. The
 // direct intersection carries the original scores even past that prefix.
 func (idx *Index) methodCandidates(r *smartRankedSearch, original query.Query, order search.SortOrder) ([]*methodCandidate, error) {
-	if len(r.coverage) < 2 || r.total < 2 && len(r.coverage) < 3 || r.groups[smartDirect].Total == 0 || r.groups[smartLiteral] != nil && r.groups[smartLiteral].Total != 0 {
+	if len(r.coverage) < 2 || r.total < 2 && len(r.coverage) < 3 || r.groups[smartDirect].Total == 0 {
 		return nil, nil
+	}
+	if literal := r.groups[smartLiteral]; literal != nil && literal.Total != 0 {
+		// Literal conflicts need neither a joint query nor promotion.
+		direct := r.groups[smartDirect]
+		if len(r.phrase) != 2 || literal.Total != 1 || r.total != literal.Total+direct.Total || r.total > methodProbeLimit || idx.overlay != nil || len(idx.overlayMeta) != 0 {
+			return nil, nil
+		}
+		list := []*methodCandidate{{hit: literal.Hits[0], class: smartLiteral, joint: true}}
+		for _, hit := range direct.Hits {
+			list = append(list, &methodCandidate{hit: hit, class: smartDirect})
+		}
+		idx.methodRevisions(list)
+		return list, nil
 	}
 	var terms []query.Query
 	for _, term := range r.coverage {
@@ -48,7 +63,7 @@ func (idx *Index) methodCandidates(r *smartRankedSearch, original query.Query, o
 	if g := r.groups[smartDirectDeclaration]; g != nil && g.Total != 0 {
 		excludes = []smartPostingFilter{{query: smartTerm(smartTermsField, r.declaration)}}
 	}
-	joint, err := idx.searchSmartRequest(smartQueryWithPostings(idx.smartFilter(SearchParams{})(original), smartPostingFilter{query: bleve.NewConjunctionQuery(terms...)}, excludes, smartGroup{terms: r.coverage}), len(r.groups[smartDirect].Hits)+4, order)
+	joint, err := idx.searchSmartRequest(smartQueryWithPostings(idx.smartFilter(SearchParams{})(original), smartPostingFilter{query: bleve.NewConjunctionQuery(terms...)}, excludes, smartGroup{terms: r.coverage}), len(r.groups[smartDirect].Hits)+methodProbeLimit, order)
 	if err != nil {
 		return nil, err
 	}
@@ -87,12 +102,16 @@ func (idx *Index) methodCandidates(r *smartRankedSearch, original query.Query, o
 		return nil, nil
 	}
 	add(smartDirect, r.groups[smartDirect], false)
+	idx.methodRevisions(list)
+	return list, nil
+}
+
+func (idx *Index) methodRevisions(list []*methodCandidate) {
 	idx.contentMu.RLock()
 	for _, c := range list {
 		c.revision = idx.contentByName[c.hit.ID].revision
 	}
 	idx.contentMu.RUnlock()
-	return list, nil
 }
 
 // The first two joint positions and first weak alternatives are fixed before
@@ -102,16 +121,23 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		return nil, nil
 	}
 	w := &methodWindow{checks: make(map[string]*methodCandidate)}
+	literal := list[0].class == smartLiteral
+	if literal && sel.methods != nil && sel.methods.hybrid {
+		if r.total != 2 {
+			return nil, nil
+		}
+		sel.methods.literal = &literalVotePair{written: written}
+	}
 	var strong, weak []*methodCandidate
 	for i := 0; i < len(list); i++ {
 		c := list[i]
-		if len(w.checks) == 4 {
+		if len(w.checks) == methodProbeLimit {
 			break
 		}
 		if c.joint && i >= 2 {
 			continue
 		}
-		if c.call.method == "" && len(w.checks) == 3 && list[len(list)-1].call.method != "" {
+		if c.call.method == "" && len(w.checks) == methodProbeLimit-1 && list[len(list)-1].call.method != "" {
 			continue
 		}
 		w.checks[c.hit.ID] = c
@@ -127,6 +153,16 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		layout := idx.scanSmartMethods(text, len(lines), read)
 		read.entry.methods = layout
 		c.read, c.lines = read, lines
+		if literal {
+			c.evidence = words.literalEvidence(lines, layout, r.coverage)
+			if c.joint && c.evidence.Strength != 0 {
+				strong = append(strong, c)
+			}
+			if !c.joint && c.evidence.Weak {
+				weak = append(weak, c)
+			}
+			continue
+		}
 		if c.call.method != "" {
 			called := layout.uniqueNamedMethod(c.call.method)
 			if !layout.incomplete && called.start > 0 && c.call.accepts(lines[called.start-1:called.end]) {
@@ -189,8 +225,16 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			return w, nil
 		}
 	}
-	if err := idx.checkWeakMethods(words, strong, weak, sel.methods != nil && sel.methods.hybrid); err != nil {
+	if err := idx.checkWeakMethods(words, strong, weak, literal || sel.methods != nil && sel.methods.hybrid); err != nil {
 		return nil, err
+	}
+	if literal {
+		if err := idx.literalReferences(w, weak, sel); err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(weak, func(c *methodCandidate) bool { return c.drop }) {
+			return w, nil
+		}
 	}
 	// A checked instruction can support an existing method. Its own
 	// joint posting is not a second implementation or an executable call.
@@ -272,6 +316,10 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		}
 		w.order = append(w.order, c)
 		r.groups[c.class].Hits = append(r.groups[c.class].Hits, c.hit)
+	}
+	if literal && sel.methods != nil && sel.methods.literal != nil && len(w.order) == 2 {
+		sel.methods.literal.target = w.order[0].evidence
+		sel.methods.literal.candidate = w.order[1].evidence
 	}
 	return w, nil
 }
