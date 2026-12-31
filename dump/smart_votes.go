@@ -27,8 +27,7 @@ type methodSource struct {
 type methodSelection struct {
 	operations       map[LexicalVote]MethodEvidence
 	operationQuery   string
-	rareWords        methodConcepts
-	rareRequired     uint64
+	rareQuery        *proseQuery
 	hybrid           bool
 	votes            []LexicalVote
 	sources          map[string]methodSource
@@ -364,10 +363,13 @@ func (s SearchSelection) bindOperations(written string, w *methodWindow, p *pros
 		// Only a promoted hit binds the exact components. A failed
 		// posting probe can leave a partial mask behind.
 		if p.promoted(m.Module) {
-			s.methods.rareWords, s.methods.rareRequired = p.words, p.required
+			s.methods.rareQuery = &proseQuery{words: p.words, main: p.main, required: p.required}
 		}
 		e := c.evidence
-		if e.StartLine <= 0 || e.StartLine > m.Line || e.EndLine < m.Line || e.Name == "" || p.condition == nil && !e.operandWrite(c.lines) {
+		if e.StartLine <= 0 || e.StartLine > m.Line || e.EndLine < m.Line || e.Name == "" {
+			continue
+		}
+		if p.condition == nil && !e.operandWrite(&MethodBody{lines: c.lines, layout: c.read.entry.methods}, p.main) {
 			continue
 		}
 		if s.methods.operations == nil {

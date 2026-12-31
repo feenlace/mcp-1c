@@ -1182,13 +1182,27 @@ func AnalyzeOperation(ctx context.Context, written string, lines []string) *Meth
 
 // A statement witness can be only partial. Require a real assignment
 // between separate operands, rather than a heading, guard or self-copy.
-func (e MethodEvidence) operandWrite(lines []string) bool {
+func (e MethodEvidence) operandWrite(b *MethodBody, main []string) bool {
+	lines := b.lines
 	if e.Concepts < 2 || e.Anchor < 1 || e.Anchor > len(lines) {
 		return false
 	}
-	r := roleTokens(lines[e.Anchor-1])
+	line := lines[e.Anchor-1]
+	r, spans := roleSpans(line)
 	if len(r) < 6 || r[1] != "." || r[3] != "=" || r[len(r)-1] != ";" {
 		return false
+	}
+	if i := slices.IndexFunc(main, limitAction); i >= 0 {
+		if len(r) != 6 || i > 0 && main[0] != "при" {
+			return false
+		}
+		m := b.layout.uniqueNamedMethod(e.Name)
+		if m.nameLine == 0 || m.start != e.StartLine || m.end != e.EndLine {
+			return false
+		}
+		var raw []string
+		args := readParameters(lines[m.nameLine-1], m.name, &raw)
+		return len(args) >= 3 && b.operationTokens(m).boundedUpdate(args) && limitedField(main[i+1:], line[spans[2].start:spans[2].end], raw)
 	}
 	right := r[4 : len(r)-1]
 	if len(right) == 1 {
@@ -1200,7 +1214,7 @@ func (e MethodEvidence) operandWrite(lines []string) bool {
 // Operation reports a locally proved answer or a distinct operation.
 // An unknown result is (0,false). Neither outcome authorizes removal.
 func (b *MethodBody) Operation(start, end int) (int, bool) {
-	anchor, other, _ := b.operation(start, end, nil, 0)
+	anchor, other, _ := b.operation(start, end, nil)
 	return anchor, other
 }
 
@@ -1210,11 +1224,11 @@ func (s SearchSelection) TieOperation(written string, b *MethodBody, start, end 
 	if s.methods == nil || !s.methods.hybrid || s.methods.operationQuery != written || b == nil || b.written != written {
 		return 0, false
 	}
-	anchor, _, resolved = b.operation(start, end, s.methods.rareWords, s.methods.rareRequired)
+	anchor, _, resolved = b.operation(start, end, s.methods.rareQuery)
 	return anchor, resolved
 }
 
-func (b *MethodBody) operation(start, end int, words methodConcepts, required uint64) (anchor int, other, resolved bool) {
+func (b *MethodBody) operation(start, end int, q *proseQuery) (anchor int, other, resolved bool) {
 	if b == nil || b.layout == nil || b.layout.incomplete {
 		return 0, false, false
 	}
@@ -1222,8 +1236,8 @@ func (b *MethodBody) operation(start, end int, words methodConcepts, required ui
 		if m.start != start || m.end != end || b.layout.uniqueNamedMethod(m.name).nameLine != m.nameLine {
 			continue
 		}
-		if required == 0 {
-			q := proseWords(b.written, smartQuery{})
+		if q == nil {
+			q = proseWords(b.written, smartQuery{})
 			if q == nil {
 				return 0, false, true
 			}
@@ -1235,12 +1249,11 @@ func (b *MethodBody) operation(start, end int, words methodConcepts, required ui
 				}
 				return anchor, other && !b.leadingComment(m), true
 			}
-			words = q.words
 		}
 		one := *b.layout
 		one.methods = []smartMethodRange{m}
-		e, _ := words.statement(b.lines, &one, required)
-		if e.operandWrite(b.lines) {
+		e, _ := q.words.statement(b.lines, &one, q.required)
+		if e.operandWrite(&MethodBody{lines: b.lines, layout: &one}, q.main) {
 			return e.Anchor, false, true
 		}
 		return 0, false, true

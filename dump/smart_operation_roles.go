@@ -184,6 +184,86 @@ func (r roleLine) projection(arg string) bool {
 	return r.is(")")
 }
 
+func limitAction(word string) bool {
+	return word == "ограничивают" || word == "ограничить" || word == "ограничивается"
+}
+
+// A modifier or the name of the object alone does not identify the
+// quantity being increased. Check the actual field, not the temporary.
+func limitedField(terms []string, field string, args []string) bool {
+	if slices.Contains(terms, "и") || slices.Contains(terms, "или") || slices.Contains(terms, "не") {
+		return false
+	}
+	if len(terms) > 0 && BSLWordStem(terms[0]) == BSLWordStem("новый") {
+		terms = terms[1:]
+	}
+	subject := terms
+	var tail []string
+	for i, term := range terms {
+		if term == "тем" || term == "до" || term == "по" || term == "при" {
+			subject, tail = terms[:i], terms[i:]
+			break
+		}
+	}
+	parts := valueParts(field)
+	if len(subject) != len(parts) {
+		return false
+	}
+	for i := 1; i < len(subject); i++ {
+		if !matchesPart(subject[i], parts[i]) {
+			return false
+		}
+	}
+	if matchesPart(subject[0], parts[0]) {
+		return true
+	}
+
+	// A request for an upper time bound can establish a deadline
+	// extension, not a calendar type. Both actual inputs to Min must
+	// describe that role for the same subject.
+	if len(tail) > 0 && tail[0] == "тем" {
+		tail = tail[1:]
+	}
+	if len(subject) < 2 || BSLWordStem(subject[0]) != BSLWordStem("дата") || len(tail) < 3 || tail[0] != "до" || tail[1] != "какого" {
+		return false
+	}
+	switch tail[2] {
+	case "дня", "часа", "момента":
+		// With exactly two scalar arguments boundedUpdate proves
+		// their use in either order. Reject conflicting qualifiers.
+		if len(args) != 3 || !matchesPart("срок", parts[0]) {
+			return false
+		}
+		a, b := deadlineRole(args[1], field), deadlineRole(args[2], field)
+		return a != "" && b != "" && a != b
+	}
+	return false
+}
+
+func deadlineRole(arg, field string) string {
+	if !matchesPart("срок", arg) {
+		return ""
+	}
+	var role string
+	for _, part := range valueParts(arg) {
+		word := smartTermWord(part)
+		switch word {
+		case "срок":
+			continue
+		case "запрошенный", "предельный":
+			if role != "" {
+				return ""
+			}
+			role = word
+		default:
+			if !matchesPart(word, field) {
+				return ""
+			}
+		}
+	}
+	return role
+}
+
 // The computed bound may update just one input field. Check the guard,
 // both operands, the tested field and the final recipient.
 func (r roleLine) boundedUpdate(args []string) bool {

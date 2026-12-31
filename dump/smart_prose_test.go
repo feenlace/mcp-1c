@@ -532,6 +532,20 @@ func TestSmartQuestionRareDirect(t *testing.T) {
 			}
 			mkBSLFile(t, d, "CommonModules/Якорь/Ext/Module.bsl", body)
 			idx := newReadOnlyGenIndex(t, d, t.TempDir())
+			if tc.name == "literal" {
+				const bound = "Где ограничивают высоту кузова при загрузке из формы через ключ Cerulean?"
+				rows, stats, sel, _, err := idx.SearchHybridWithSelection(SearchParams{Query: bound, Limit: 1}, false)
+				votes := sel.LexicalVotes(rows)
+				if err != nil || stats.Total != 11 || len(votes) != 1 || votes[0].Match.Module != id || votes[0].Match.Line != 3 || sel.methods.rareQuery == nil || sel.methods.rareQuery.required == 0 {
+					t.Fatal("lost direct vote or marker", stats, votes, err)
+				}
+				b := AnalyzeOperation(t.Context(), bound, splitLines(body))
+				a, other := b.Operation(1, 4)
+				tie, ok := sel.TieOperation(bound, b, 1, 4)
+				if !ok || a != 0 || other || tie != 0 || sel.ProvesOperation(bound, votes[0]) {
+					t.Errorf("unbounded copy local=%d tie=%d,%t lexical=%t", a, tie, ok, sel.ProvesOperation(bound, votes[0]))
+				}
+			}
 			for _, written := range []string{q, "Где при загрузке груза переносят высоту из формы в строку кузова, добавляют в пакет ключ cerulean?"} {
 				wantTotal := 11
 				if tc.name == "without direct" {
@@ -1247,6 +1261,100 @@ func TestOperationCitation(t *testing.T) {
 			role, err := scope.ConfirmOperation(t.Context(), SearchSelection{}, idx.gensig, plain, c, bodies, sources)
 			if err != nil || (role != nil) != (tc.beforeChange == "") {
 				t.Errorf("semantic pair allowed=%t err=%v", role != nil, err)
+			}
+		})
+	}
+}
+
+func TestOperationUpperBound(t *testing.T) {
+	const original = "Где ограничивают новую ширину кузова при погрузке?"
+	const code = `Функция Применить(Груз, Ввод, Предел)
+ НоваяШирина = Мин(Ввод, Предел);
+ Если НоваяШирина <= Груз.ШиринаКузова Тогда
+  Возврат Ложь;
+ КонецЕсли;
+ Груз.ШиринаКузова = НоваяШирина;
+ Возврат Истина;
+КонецФункции`
+	for _, tc := range []struct {
+		name, from, to string
+		want           int
+	}{
+		{"minimum", "Мин", "Мин", 6},
+		{"reversed", "Мин(Ввод, Предел)", "Мин(Предел, Ввод)", 6},
+		{"maximum", "Мин", "Макс", 0},
+		{"context maximum", "Мин", "Макс", 0},
+		{"context minimum", "Мин", "Мин", 6},
+		{"duplicate", "Мин(Ввод, Предел)", "Мин(Ввод, Ввод)", 0},
+		{"property", "Мин(Ввод, Предел)", "Мин(Груз.Вес, Предел)", 0},
+		{"call", "Мин", "Склад.Рассчитать", 0},
+		{"assignment", "Мин(Ввод, Предел)", "Ввод", 0},
+		{"inverse", "<=", ">=", 0},
+		{"unrelated guard", "ШиринаКузова Тогда", "Высота Тогда", 0},
+		{"copy", "Груз.ШиринаКузова =", "Копия.ШиринаКузова =", 0},
+		{"other bound", "ШиринаКузова", "ШиринаПрицепа", 0},
+		{"derived quantity", "ШиринаКузова", "ПревышениеШириныКузова", 0},
+		{"other quantity", "ШиринаКузова", "ВысотаКузова", 0},
+		{"renamed quantity", "Ширина", "Высота", 0},
+		{"local name", "НоваяШирина", "НовоеЗначение", 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			question := original
+			if strings.HasPrefix(tc.name, "context ") {
+				question = "Где при погрузке ограничивают новую ширину кузова?"
+			}
+			text := strings.ReplaceAll(code, tc.from, tc.to)
+			b := AnalyzeOperation(t.Context(), question, splitLines(text))
+			a, other := b.Operation(1, 8)
+			if a != tc.want || other {
+				t.Errorf("operation=%d other=%t", a, other)
+			}
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Маршруты/Ext/Module.bsl", text)
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			p := SearchParams{Query: question, Limit: 1}
+			rows, st, s, _, err := idx.SearchHybridWithSelection(p, false)
+			v := s.LexicalVotes(rows)
+			if err != nil || st.Total != 1 || len(v) != 1 || v[0].Match.Line != 6 {
+				t.Fatal("lost partial statement", st, v, err)
+			}
+			tied, ok := s.TieOperation(question, b, 1, 8)
+			if !ok || tied != tc.want || s.ProvesOperation(question, v[0]) != (tc.want != 0) {
+				t.Error("wrong tie", tied, ok, s.ProvesOperation(question, v[0]))
+			}
+		})
+	}
+}
+
+func TestOperationDeadline(t *testing.T) {
+	const query = "Где ограничивают новую дату доставки тем, до какого дня открыт склад?"
+	const code = `Функция Продлить(Отправка, СрокПредельный, СрокЗапрошенный)
+ НовоеЗначение = Мин(СрокЗапрошенный, СрокПредельный);
+ Если НовоеЗначение <= Отправка.СрокДоставки Тогда
+  Возврат Ложь;
+ КонецЕсли;
+ Отправка.СрокДоставки = НовоеЗначение;
+ Возврат Истина;
+КонецФункции`
+	for _, tc := range []struct {
+		name, question, body string
+		want                 int
+	}{
+		{"deadline", query, code, 6},
+		{"unknown cap", query, strings.ReplaceAll(code, "СрокПредельный", "СрокПеревозчика"), 0},
+		{"two roles", query, strings.ReplaceAll(code, "СрокПредельный", "СрокЗапрошенныйПредельный"), 0},
+		{"other subject", query, strings.ReplaceAll(code, "СрокПредельный", "ПредельныйСрокОплаты"), 0},
+		{"named subject", query, strings.ReplaceAll(code, "СрокПредельный", "ПредельныйСрокДоставки"), 6},
+		{"wrong measure", query, strings.ReplaceAll(code, "Срок", "Вес"), 0},
+		{"qualified field", query, strings.ReplaceAll(code, "СрокДоставки", "СрокОплатыДоставки"), 0},
+		{"other quantity", strings.Replace(query, "дату", "цену", 1), code, 0},
+		{"unrelated deadline", "Где ограничивают новую дату доставки при заказе до конца дня?", code, 0},
+		{"no deadline", "Где ограничивают новую дату доставки?", code, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := AnalyzeOperation(t.Context(), tc.question, splitLines(tc.body))
+			if a, other := b.Operation(1, 8); a != tc.want || other {
+				t.Errorf("operation=%d other=%t", a, other)
 			}
 		})
 	}
