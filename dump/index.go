@@ -3728,11 +3728,14 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		declaration = declarationRequest(strings.Fields(written))
 	}
 	ordinary := unfiltered && naturalMethods(written, extraWords)
-	var prose *proseQuery
+	var prose, rowFocus *proseQuery
 	if unfiltered && len(extraWords) >= 3 && len(extraWords) <= 64 && value == nil && declaration == "" {
 		prose = proseWords(written, smart)
 		if prose != nil && specificQuestionConcepts(written) != nil {
 			prose = nil
+		}
+		if prose != nil && prose.pick != nil {
+			rowFocus, prose = prose, nil
 		}
 		if prose != nil {
 			prose.original, prose.order = mq, order
@@ -4026,6 +4029,12 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 						best = selector.classLine(lines, smart, expanded, compare, smartClass(class), ranked, layout)
 						if ranked.prose != nil && c != nil && c.evidence.Anchor > 0 && !c.evidence.Confirmed {
 							best.line = c.evidence.Anchor
+						}
+					}
+					if rowFocus != nil && focus == nil && smartClass(class) == smartDirect && i < methodProbeLimit && best.line > 0 && best.quality[1] <= 1 {
+						if n := rowFocus.pickedLine(lines, layout()); n > 0 {
+							best.line, best.matches = n, selector.directLineCount(lines, smart, expanded, n)
+							best.anchorName, best.first, best.length = true, 0, 0
 						}
 					}
 					if focus != nil && len(focus.order) > 0 && smartClass(class) >= smartDirect {

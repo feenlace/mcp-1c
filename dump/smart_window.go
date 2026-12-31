@@ -190,6 +190,50 @@ func (p *proseQuery) promoted(id string) bool {
 	return p.rare != nil && p.rare.statementLines > 0 && p.rare.read.id == id
 }
 
+// Keep every inspected source in w.checks, including suppressed loop hits.
+// One index probe vetoes references to any of the candidate's methods.
+func (idx *Index) loopHits(list []*methodCandidate, r *smartRankedSearch, words methodConcepts) error {
+	tests := make(map[*methodCandidate]*evidenceQuery)
+	var clauses []query.Query
+	for _, c := range list {
+		// Circumstances omitted from the operation are still grounds
+		// to retain a hit. For a veto even an unattested stem matters.
+		if c.evidence.Anchor != 0 || !disjointQuestion(words, []string{c.read.id, c.read.entry.content}) || !r.prose.syntaxHit(c, true) {
+			continue
+		}
+		var methods []query.Query
+		body := MethodBody{lower: smartTermWord(c.read.entry.content), layout: c.read.entry.methods}
+		var counts map[string]int
+		for i, m := range body.layout.methods {
+			if !body.layout.uniqueQuestionMethod(i, &counts) || !body.declarationOnly(m.name) {
+				methods = nil
+				break
+			}
+			methods = append(methods, referenceVeto(smartTermWord(m.name), c.read.id))
+		}
+		if len(methods) > 0 {
+			test := &evidenceQuery{Query: smartAnyTerm(methods)}
+			clauses = append(clauses, test)
+			tests[c] = test
+		}
+	}
+	if len(clauses) == 0 {
+		return nil
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if _, err := idx.searchSmartRequest(smartAnyTerm(clauses), 0, nil); err != nil {
+		return err
+	}
+	for c, test := range tests {
+		if !test.matched.Load() {
+			c.hit = nil
+			r.total--
+		}
+	}
+	return nil
+}
+
 // The first two joint positions and first weak alternatives are fixed before
 // reading. A missing optional body is not replaced by a look farther down.
 func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, words methodConcepts, written string, limit int, sel *SearchSelection, paths *literalPaths) (*methodWindow, error) {
@@ -483,6 +527,11 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 						found = true
 						break
 					}
+				}
+			}
+			if p := r.prose; p.moving && len(p.probes) == 4 && p.direct["из"] {
+				if err := idx.loopHits(list, r, words); err != nil {
+					return nil, err
 				}
 			}
 			if found || r.prose.adjunct {

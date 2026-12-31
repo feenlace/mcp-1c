@@ -395,3 +395,92 @@ func TestQuestionServiceVote(t *testing.T) {
 		})
 	}
 }
+
+func TestQuestionSelectionFocus(t *testing.T) {
+	const q = "Каким способом по шифру клиента и устройству, на котором её приняли, выбрать нужную поставку среди операций из журнала?"
+	const body = `Функция ПодобратьПартию(ПозицииЖурнала, Серия, Пункт) Экспорт
+    Для Каждого ЗаписьЖурнала Из ПозицииЖурнала Цикл
+        Если ЗаписьЖурнала.Пункт = Пункт
+            И ЗаписьЖурнала.Серия = Серия
+            И ЗаписьЖурнала.ВидОперации = "Поставка" Тогда
+            Возврат ЗаписьЖурнала;
+        КонецЕсли;
+    КонецЦикла;
+    Возврат Неопределено;
+КонецФункции
+
+Процедура ЗакрытьПросроченныеСсылки(СсылкиНаПоставку, Момент) Экспорт
+    Для Каждого СсылкаНаПоставку Из СсылкиНаПоставку Цикл
+        Если СсылкаНаПоставку.СрокДействия > Момент Тогда
+            Продолжить;
+        КонецЕсли;
+        СсылкаНаПоставку.Состояние = "Закрыта";
+    КонецЦикла;
+КонецПроцедуры`
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/Маршруты/Ext/Module.bsl", body)
+	idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+	for _, tc := range []struct {
+		question string
+		focus    bool
+	}{
+		{q, true},
+		{strings.TrimSuffix(q, "?"), true},
+		{strings.Replace(q, "нужную поставку", "отмену поставки", 1), false},
+		{strings.Replace(q, "нужную поставку", "номер поставки", 1), false},
+		{strings.Replace(q, "поставку среди", "оплату по поставке среди", 1), false},
+		{"Каким способом по шифру клиента отменить платёж и выбрать нужную поставку среди операций из журнала?", false},
+	} {
+		p := SearchParams{Query: tc.question, Limit: 1}
+		m, st, _, err := idx.SearchWithSelection(p)
+		l, ls, sel, _, lerr := idx.SearchHybridWithSelection(p, false)
+		if err != nil || lerr != nil || st.Total != 1 || ls != st || len(m) != 1 || !slices.Equal(l, m) || (m[0].Line == 5) != tc.focus {
+			t.Errorf("%s: focus=%t rows=%v errors=%v %v", tc.question, tc.focus, m, err, lerr)
+			continue
+		}
+		if votes := sel.LexicalVotes(l); len(votes) != 1 || sel.ProvesOperation(tc.question, votes[0]) {
+			t.Error("a lexical focus does not establish both criteria")
+		}
+	}
+}
+
+func TestQuestionLoopPreposition(t *testing.T) {
+	const q = "Где резерв переносится из текущего отсека в другой свободный отсек того же склада?"
+	const loop = "Функция Вид(Данные) Экспорт\n Для Каждого Запись Из Данные Цикл\n  Возврат Запись.Код;\n КонецЦикла;\nКонецФункции"
+	const copyFields = "\nФункция Карточка(Деталь) Экспорт\n Возврат Новый Структура(\"Код,Сумма\", Деталь.Код, Деталь.Сумма);\nКонецФункции"
+	for _, tc := range []struct {
+		name, question, code, caller string
+		want                         int
+	}{
+		{"loop and projection", q, loop + copyFields, "", 0},
+		{"prefix", "Код клиента проверен. " + q, strings.Replace(loop, "Запись.Код", "Запись.КодКлиента", 1), "", 1},
+		{"possible stem", q, strings.ReplaceAll(loop, "Данные", "Резервы"), "", 1},
+		{"qualified", q, strings.Replace(loop, "Запись.Код", "Запись.Из", 1), "", 1},
+		{"advice", q, loop + "\n// Обратитесь к диспетчеру", "", 1},
+		{"incoming", q, loop + copyFields, "Функция Прочитать(П)\n Возврат Группа.Карточка(П);\nКонецФункции", 1},
+		{"outgoing", q, strings.Replace(loop, "Запись.Код", "Справка.Номер(Запись)", 1), "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Группа/Ext/Module.bsl", tc.code)
+			if tc.caller != "" {
+				mkBSLFile(t, dir, "CommonModules/Сосед/Ext/Module.bsl", tc.caller)
+			}
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			p := SearchParams{Query: tc.question, Limit: 1}
+			m, st, _, err := idx.SearchWithSelection(p)
+			l, ls, sel, _, lerr := idx.SearchHybridWithSelection(p, false)
+			if err != nil || lerr != nil || st.Total != tc.want || ls != st || len(m) != tc.want || !slices.Equal(l, m) || len(sel.LexicalVotes(l)) != tc.want {
+				t.Fatalf("total=%d/%d want=%d errors=%v %v", st.Total, ls.Total, tc.want, err, lerr)
+			}
+			if tc.want == 0 {
+				if err := idx.IndexDocWithMeta("ОбщийМодуль.Группа.Модуль", tc.code, "ОбщийМодуль", "Модуль"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := idx.CheckMethodVotes(t.Context(), sel, idx.gensig, tc.question, nil, nil); err != ErrDumpSourceChanged {
+					t.Errorf("hidden loop revision: %v", err)
+				}
+			}
+		})
+	}
+}

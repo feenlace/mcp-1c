@@ -409,6 +409,7 @@ func (q fieldQuestion) returnedField(lines []string, m smartMethodRange, args []
 // question about a location can supply additional evidence from statements.
 type proseQuery struct {
 	module, declaration string
+	pick                []string
 	adjunct             bool
 	reject              string
 	bound               int
@@ -473,7 +474,7 @@ func questionHead(text string, frame bool) bool {
 
 func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 	text, suffix, marked := strings.Cut(strings.TrimSpace(written), "?")
-	if !marked && !questionHead(text, frame) {
+	if !marked && !questionHead(text, frame) && (frame || len(smart.parts) == 0 || !strings.HasPrefix(strings.ToLower(text), "каким ")) {
 		return nil
 	}
 	parts := strings.Fields(text)
@@ -527,6 +528,18 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 			return nil
 		}
 		switch smartTermWord(part) {
+		case "каким":
+			if i == 0 && suffix == "" && !frame && len(smart.parts) > 0 {
+				set := slices.Index(parts, "среди")
+				by := slices.Index(parts, "по")
+				action := slices.IndexFunc(parts, func(w string) bool {
+					return w == "найти" || w == "отобрать" || w == "выбрать" || w == "подобрать"
+				})
+				if by >= 2 && action > by+2 && (set == action+2 || set == action+3 && matchesPart(parts[action+1], "нужный")) && set+1 < len(parts) && !slices.Contains(parts[action-1:], "и") && !slices.ContainsFunc(parts[by+1:action], func(w string) bool { return strings.HasSuffix(strings.TrimSuffix(w, ","), "ть") }) && !slices.Contains(parts, "или") {
+					where = i
+					q.pick = parts[set-1 : set]
+				}
+			}
 		case "какая":
 			// A question about the responsible subject can identify a
 			// grammatical preposition, but never proves the predicate.
@@ -697,7 +710,7 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 	}
 	// A bare word sequence is not a request. Without the delimiter
 	// require a complete operation or condition, not just "где".
-	if (!marked || frame) && !bySubject && q.probes == nil && q.condition == nil && len(q.operationTerms()) == 0 {
+	if q.pick == nil && (!marked || frame) && !bySubject && q.probes == nil && q.condition == nil && len(q.operationTerms()) == 0 {
 		if terms, _ := q.semanticTerms(); len(terms) == 0 {
 			return nil
 		}
@@ -1217,7 +1230,36 @@ func opensCall(lines []string, layout *smartMethodIndex, next, end int) bool {
 // Every matching indexed word must be an actual BSL operator. In particular
 // raw index matches in comments and strings cannot be dismissed this way.
 func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
+	return q.syntaxHit(c, false)
+}
+
+// A returned structure can be checked locally only when the entire
+// method does nothing but copy named fields of its single argument.
+func projectionEnd(c *methodCandidate, n int) int {
+	b := MethodBody{lines: c.lines, layout: c.read.entry.methods}
+	for _, m := range b.layout.methods {
+		if n < m.nameLine || n >= m.end-1 {
+			continue
+		}
+		args := simpleParameters(c.lines[m.nameLine-1], m.name)
+		code := b.operationTokens(m)
+		if len(args) == 1 && len(code) > 2 && code[0] == "возврат" && code[len(code)-1] == ";" && code[1:len(code)-1].projection(args[0]) {
+			for _, label := range strings.Split(strings.Trim(code[4], "\""), ",") {
+				if !validMethodName(strings.TrimSpace(label)) {
+					return 0
+				}
+			}
+			return m.end - 1
+		}
+		break
+	}
+	return 0
+}
+
+func (q *proseQuery) syntaxHit(c *methodCandidate, from bool) bool {
 	layout := c.read.entry.methods
+	strict := q.condition != nil || from
+	endCopy := 0
 	if layout.incomplete {
 		return false
 	}
@@ -1227,7 +1269,7 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 		var ok bool
 		var end int
 		tokens, end, ok = methodTokens(line, &quoted, tokens)
-		if !ok || q.condition != nil && end < len(line) {
+		if !ok || strict && end < len(line) || from && (strings.HasPrefix(strings.TrimSpace(line), "&") || strings.HasPrefix(strings.TrimSpace(line), "#")) {
 			return false
 		}
 		// Match physical offsets too. A quoted or qualified mention of the
@@ -1253,16 +1295,24 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 			qualified := dot
 			dot = tok.word == "."
 			word := smartTermWord(tok.word)
-			if q.condition != nil {
+			if strict {
 				// Check original identifier components and literal values in
 				// every method, including code outside the winning excerpt.
 				raw := line[tok.start:tok.end]
-				if word == "[" || word == "выполнить" || word == "execute" || tok.identifier && q.words.token(raw) != 0 || tok.word == "" && (!scalarLabel(raw) || q.words.text(raw) != 0) {
+				if from {
+					if word == "структура" {
+						endCopy = projectionEnd(c, n)
+					}
+					if word == "добавитьобработчик" || word == "удалитьобработчик" || word == "addhandler" || word == "removehandler" || word != "из" && active[tok.start] == tok.end || slices.ContainsFunc(SplitBSLIdentifier(raw), func(p string) bool { return smartTermWord(p) == "из" }) {
+						return false
+					}
+				}
+				if word == "[" || word == "выполнить" || word == "execute" || tok.identifier && q.words.token(raw) != 0 || tok.word == "" && (n >= endCopy && !scalarLabel(raw) || q.words.text(raw) != 0) {
 					return false
 				}
 				if tok.identifier && (j+1 < len(tokens) && tokens[j+1].word == "(" || j+1 == len(tokens) && opensCall(c.lines, layout, n+1, len(c.lines))) {
 					kind, _ := methodKind(tokens[0].word)
-					if !(kind != 0 && j == 1) && (qualified || !proseBuiltin(word)) {
+					if !(kind != 0 && j == 1) && (qualified || n >= endCopy && !proseBuiltin(word)) {
 						return false
 					}
 				}
@@ -1278,6 +1328,8 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 			}
 			service := false
 			switch word {
+			case "из":
+				service = from && len(tokens) == 6 && j == 3 && tokens[2].identifier && tokens[4].identifier && strings.EqualFold(tokens[0].word, "для") && strings.EqualFold(tokens[1].word, "каждого") && strings.EqualFold(tokens[5].word, "цикл")
 			case "возврат", "return", "если", "иначеесли", "if", "elsif":
 				condition = true
 				service = q.condition != nil && j == 0 && (word == "если" || word == "if") && j+1 < len(tokens)
@@ -1313,7 +1365,7 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 	if !seen || quoted || condition {
 		return false
 	}
-	if q.condition != nil {
+	if strict {
 		return true
 	} // No operand in any statement.
 	c.evidence, _ = q.words.statement(c.lines, layout, 0)
@@ -1653,4 +1705,22 @@ func (q *proseQuery) conditionalWrite(lines []string, m smartMethodRange) int {
 		}
 	}
 	return 0
+}
+
+// A lexical focus only: support for the requested kind of returned
+// row is not evidence that every additional selection criterion holds.
+func (q *proseQuery) pickedLine(lines []string, layout *smartMethodIndex) int {
+	e, _ := q.words.statement(lines, layout, 0)
+	if e.Concepts < 2 || e.Anchor+1 >= e.EndLine {
+		return 0
+	}
+	r, t := roleSpans(lines[e.Anchor-1])
+	if len(r) != 7 || !r.is("и", r[1], ".", r[3], "=", r[5], "тогда") || !rowOperationField(r[3]) || !scalarLabel(r[5]) || !roleTokens(lines[e.Anchor]).is("возврат", r[1], ";") {
+		return 0
+	}
+	row := lines[e.Anchor-1][t[1].start:t[1].end]
+	if q.words.token(row) == 0 || !matchesPart(q.pick[0], r[5][1:len(r[5])-1]) {
+		return 0
+	}
+	return e.Anchor
 }
