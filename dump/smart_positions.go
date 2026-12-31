@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -383,6 +384,12 @@ func findSmartPhrase(line string, phrase [][]string) (start, end int) {
 	matched, lastEnd := 0, 0
 	// Walk possible starts so overlapping repeated words do not hide a match.
 	smartPhraseRuns(line, func(first, wordEnd int) bool {
+		if len(phrase) > 1 {
+			next, _ := utf8.DecodeRuneInString(line[wordEnd:])
+			if !unicode.IsSpace(next) {
+				return true
+			}
+		}
 		if !slices.Contains(phrase[0], strings.ToLower(line[first:wordEnd])) {
 			return true
 		}

@@ -139,6 +139,12 @@ func assessMethods(words methodConcepts, lines []string, layout *smartMethodInde
 	all := uint64(1)<<len(words) - 1
 	var methods []MethodEvidence
 	counts := layout.nameCounts()
+	// Reuse a mask only for the exact spelling within this question.
+	// An identifier always consumes at least one rune.
+	var masks [256]struct {
+		raw  string
+		mask uint64
+	}
 	var scratch []methodToken
 	for i, m := range layout.methods {
 		if !layout.separateMethod(i) || counts[methodNameKey(m.name)] != 1 {
@@ -187,7 +193,12 @@ func assessMethods(words methodConcepts, lines []string, layout *smartMethodInde
 				if !tok.identifier || n == m.nameLine && (tok.word == "экспорт" || tok.word == "export") {
 					continue
 				}
-				mask := words.token(line[tok.start:tok.end])
+				raw := line[tok.start:tok.end]
+				slot := &masks[raw[len(raw)-1]^byte(len(raw))]
+				if slot.raw != raw {
+					slot.raw, slot.mask = raw, words.token(raw)
+				}
+				mask := slot.mask
 				// A callee name alone does not identify the data operated on.
 				if j+1 == len(tokens) || tokens[j+1].word != "(" {
 					data |= mask

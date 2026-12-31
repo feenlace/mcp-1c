@@ -586,3 +586,33 @@ func TestSmartOperationEvidence(t *testing.T) {
 	replace(target, "Возврат;\n")
 	check(5, true)
 }
+
+func TestMethodMaskSpelling(t *testing.T) {
+	// Same byte length and suffix, different component boundaries.
+	lines := []string{"Функция Проба()", " тарифзона;", " ТарифЗона;", " тарифзона;", "КонецФункции"}
+	layout, _ := parseSmartMethods(t.Context(), strings.Join(lines, "\n"), len(lines))
+	for _, q := range []string{"тариф зона", "размер ячейки", "тариф зона"} {
+		got := assessMethods(smartExtraWords(q), lines, layout, nil)
+		if len(got) != 1 {
+			t.Fatal(q, got)
+		}
+		if q == "тариф зона" {
+			if got[0].Anchor != 3 || got[0].Strength != 2 {
+				t.Fatal(q, got)
+			}
+		} else if got[0].Concepts != 0 {
+			t.Fatal(q, got)
+		}
+	}
+}
+
+func TestSmartPhraseFirstSeparator(t *testing.T) {
+	prefix, match := "свет.свет луч.свет ", "СВЕТ\u2003свет\tлуч"
+	phrase, _ := smartPositionQueries("свет свет луч")
+	if a, b := findSmartPhrase(prefix+match, phrase); a != len(prefix) || b != len(prefix+match) {
+		t.Fatal(a, b)
+	}
+	if a, b := findSmartPhrase("свет", [][]string{{"свет"}}); a != 0 || b != len("свет") {
+		t.Fatal(a, b)
+	}
+}
