@@ -1227,13 +1227,13 @@ func (b *MethodBody) operation(start, end int, words methodConcepts, required ui
 			if q == nil {
 				return 0, false, true
 			}
-			if terms := q.operationTerms(); len(terms) > 0 {
-				anchor, other = b.distinctOperation(q, terms, m)
-				return anchor, other, true
-			}
-			if q.condition != nil {
-				anchor, other = q.operation(b.lines, m)
-				return anchor, other, true
+			if terms := q.operationTerms(); len(terms) > 0 || q.condition != nil {
+				if len(terms) > 0 {
+					anchor, other = b.distinctOperation(q, terms, m)
+				} else {
+					anchor, other = q.operation(b.lines, m)
+				}
+				return anchor, other && !b.leadingComment(m), true
 			}
 			words = q.words
 		}

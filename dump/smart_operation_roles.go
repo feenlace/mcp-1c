@@ -290,7 +290,7 @@ func (b *MethodBody) distinctOperation(q *proseQuery, terms []string, m smartMet
 			words = append(words, smartExtraWord{term: form, stem: BSLWordStem(form), expanded: true})
 		}
 	}
-	if len(words) == 0 || b.leadingComment(m) || !disjointQuestion(words, b.lines[m.start-1:m.end]) {
+	if len(words) == 0 || !disjointQuestion(words, b.lines[m.start-1:m.end]) {
 		return 0, false
 	}
 	r := b.operationTokens(m)

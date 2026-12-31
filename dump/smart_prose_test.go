@@ -1169,4 +1169,43 @@ func TestOperationCitation(t *testing.T) {
 			}
 		}
 	}
+	// A semantic pair has no lexical vote whose checks can protect advice.
+	const advice = "// Для сверки сначала соберите список, не меняя партии.\n"
+	for _, tc := range []struct{ name, beforeTarget, beforeChange string }{
+		{"bare", "", ""},
+		{"advice", "", advice},
+		{"annotated", "", advice + "&НаСервере\n"},
+		{"positive", advice, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			mkBSLFile(t, d, "CommonModules/Отбор/Ext/Module.bsl", tc.beforeTarget+target)
+			mkBSLFile(t, d, "CommonModules/Сроки/Ext/Module.bsl", tc.beforeChange+change)
+			idx := newReadOnlyGenIndex(t, d, t.TempDir())
+			ids := idx.ModuleNames()
+			slices.Sort(ids)
+			scope := idx.BindLiteralScope(ids)
+			bodies := map[string]*MethodBody{}
+			var sources []RankedMethod
+			var c MethodCheck
+			for _, id := range ids {
+				raw, _ := idx.GetContent(id)
+				key := rankedSourceDigest(raw)
+				b := AnalyzeOperation(t.Context(), plain, splitLines(raw))
+				bodies[id] = b
+				m := b.layout.methods[0]
+				x := RankedMethod{Module: id, StartLine: m.start, EndLine: m.end, Source: &key}
+				sources = append(sources, x)
+				if m.name == "Выбрать" {
+					c.Target, c.TargetName = x, m.name
+				} else {
+					c.Candidate, c.CandidateName = x, m.name
+				}
+			}
+			role, err := scope.ConfirmOperation(t.Context(), SearchSelection{}, idx.gensig, plain, c, bodies, sources)
+			if err != nil || (role != nil) != (tc.beforeChange == "") {
+				t.Errorf("semantic pair allowed=%t err=%v", role != nil, err)
+			}
+		})
+	}
 }
