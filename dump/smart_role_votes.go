@@ -11,7 +11,7 @@ import (
 // contains no module body, proposed replacement or ranking information.
 type MethodRole struct {
 	operation         map[string]methodSource
-	scope             LiteralScope
+	scope             literalBinding
 	selection         *methodSelection
 	written           string
 	pair              MethodCheck
@@ -25,7 +25,7 @@ func (s SearchSelection) ProposesRoleRemoval(v LexicalVote) bool {
 }
 
 func (r *MethodRole) matches(scope *LiteralScope, s SearchSelection, written string, c MethodCheck) bool {
-	if r == nil || r.scope != *scope || r.selection != s.methods || written != r.written || c.Target.Source == nil || c.Candidate.Source == nil ||
+	if r == nil || r.scope != scope.literalBinding || r.selection != s.methods || written != r.written || c.Target.Source == nil || c.Candidate.Source == nil ||
 		*c.Target.Source != *r.pair.Target.Source || *c.Candidate.Source != *r.pair.Candidate.Source {
 		return false
 	}
@@ -205,7 +205,7 @@ func (scope *LiteralScope) ConfirmMethodRole(ctx context.Context, s SearchSelect
 	}
 	ta, db := *t.Source, *d.Source
 	check.Target.Source, check.Candidate.Source = &ta, &db
-	return &MethodRole{scope: *scope, selection: s.methods, written: written, pair: check, catalogReferences: proposed && len(words) == 3}, nil
+	return &MethodRole{scope: scope.literalBinding, selection: s.methods, written: written, pair: check, catalogReferences: proposed && len(words) == 3}, nil
 }
 
 // A formatted property is a value operand, not a call argument or a
@@ -435,15 +435,8 @@ func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelecti
 			if s.methods != nil {
 				source.revision = s.methods.sources[x.Module].revision
 			}
-			// A vector-only reader may bypass the lexical cache. Bind a
-			// local revision only when it represents this exact read.
 			if source.revision == 0 {
-				idx.contentMu.RLock()
-				entry := idx.contentByName[x.Module]
-				idx.contentMu.RUnlock()
-				if entry.revision != 0 && rankedSourceDigest(entry.content) == source.digest {
-					source.revision = entry.revision
-				}
+				source.revision = idx.matchingRevision(x.Module, source.digest)
 			}
 			keys[x.Module] = source
 		}
@@ -457,5 +450,17 @@ func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelecti
 	if _, ok := keys[id]; id != "" && !ok {
 		return nil, nil
 	}
-	return &MethodRole{scope: *scope, selection: s.methods, written: written, pair: c, operation: keys}, nil
+	return &MethodRole{scope: scope.literalBinding, selection: s.methods, written: written, pair: c, operation: keys}, nil
+}
+
+// A vector-only reader may bypass the lexical cache. Bind a local
+// revision only when it represents this exact read.
+func (idx *Index) matchingRevision(id string, digest [32]byte) uint64 {
+	idx.contentMu.RLock()
+	entry := idx.contentByName[id]
+	idx.contentMu.RUnlock()
+	if entry.revision != 0 && rankedSourceDigest(entry.content) == digest {
+		return entry.revision
+	}
+	return 0
 }

@@ -1486,11 +1486,46 @@ func TestSemanticPrioritySource(t *testing.T) {
 		t.Fatal("missing source")
 	}
 	keys[hidden] = saved
+	// Capture all reads even if ranking produced no role or only one
+	// covering a subset of the modules consulted.
+	partial, err := scope.ConfirmOperation(t.Context(), s, idx.gensig, query, c, bodies, []RankedMethod{c.Target})
+	if err != nil || partial == nil {
+		t.Fatal("partial coverage", err)
+	}
+	pending := scope.WithMethodSources(idx.gensig, sources)
+	some := scope.WithMethodSources(idx.gensig, sources, partial)
+	all := scope.WithMethodSources(idx.gensig, sources, role)
+	verify := func(label string, observed *LiteralScope, proof *MethodRole, want bool, conflict error) {
+		t.Helper()
+		var checks []MethodCheck
+		var roles []*MethodRole
+		if proof != nil {
+			checks, roles = []MethodCheck{c}, []*MethodRole{proof}
+		}
+		ok, v, err := idx.CheckScopedMethodVotes(t.Context(), s, observed, idx.gensig, query, sources, keys, checks, nil, roles...)
+		if ok != want || err != conflict || ok && (len(v) != len(checks) || proof != nil && !v[0].Allowed) {
+			t.Errorf("%s agreement %t, verdicts %v, error %v", label, ok, v, err)
+		}
+	}
+	verify("no proposal", pending, nil, true, nil)
+	verify("partial", some, partial, true, nil)
+	verify("complete", all, role, true, nil)
+	keys[c.Target.Module] = saved
+	verify("historical", pending, nil, false, nil)
+	keys[c.Target.Module] = *c.Target.Source
 	fresh := neighbor + "\n"
 	mkBSLFile(t, d, path, fresh)
 	if raw, _ := idx.GetContent(hidden); raw != fresh {
 		t.Fatal("hidden refresh")
 	}
+	verify("uncaptured", scope, nil, true, nil)
+	verify("changed", pending, nil, false, ErrDumpSourceChanged)
+	verify("uncovered", some, partial, false, ErrDumpSourceChanged)
+	keys[c.Target.Module] = saved
+	verify("mixed", pending, nil, false, ErrDumpSourceChanged)
+	verify("mixed with role", all, role, false, ErrDumpSourceChanged)
+	keys[c.Target.Module] = *c.Target.Source
+	unbound := scope.WithMethodSources(idx.gensig, sources)
 	if ok, err := check(query, c); ok || err != ErrDumpSourceChanged {
 		t.Fatal("stale hidden source", err)
 	}
@@ -1498,6 +1533,9 @@ func TestSemanticPrioritySource(t *testing.T) {
 	if raw, _ := idx.GetContent(hidden); raw != neighbor {
 		t.Fatal("hidden restore")
 	}
+	verify("restored bytes", pending, nil, false, ErrDumpSourceChanged)
+	verify("unknown revision", unbound, nil, true, nil)
+	verify("new capture", scope.WithMethodSources(idx.gensig, sources), nil, true, nil)
 	role, err = scope.ConfirmOperation(t.Context(), s, idx.gensig, query, c, bodies, sources)
 	if err != nil || role == nil {
 		t.Fatal("no new role", err)
@@ -1505,6 +1543,35 @@ func TestSemanticPrioritySource(t *testing.T) {
 	if ok, err := check(query, c); !ok || err != nil {
 		t.Fatal("fresh confirmation", err)
 	}
+
+	// A rejected inventory is not a change. Replacing the attachment
+	// after this search captured its reads is.
+	current := scope.WithMethodSources(idx.gensig, sources)
+	generation := idx.gensig
+	against := func(binding *LiteralScope, gen string, want error) {
+		t.Helper()
+		ok, _, err := idx.CheckScopedMethodVotes(t.Context(), s, binding, gen, query, sources, keys, nil, nil)
+		if ok || err != want {
+			t.Errorf("attachment agreement %t, error %v, want %v", ok, err, want)
+		}
+	}
+	against(current, generation+"-other", nil)
+	mkBSLFile(t, d, path, fresh)
+	mustReload(t, idx)
+	if current.notice == idx.attachmentNotice {
+		t.Fatal("attachment not replaced")
+	}
+	against(scope, generation, nil)
+	against(current, generation, ErrDumpSourceChanged)
+	for i, source := range sources {
+		raw, ok := idx.GetContent(source.Module)
+		if !ok {
+			t.Fatal("source after reload")
+		}
+		key := rankedSourceDigest(raw)
+		sources[i].Source, keys[source.Module] = &key, key
+	}
+	verify("new attachment", idx.BindLiteralScope(ids).WithMethodSources(idx.gensig, sources), nil, true, nil)
 }
 
 func TestSemanticPartialVote(t *testing.T) {

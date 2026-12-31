@@ -10,6 +10,11 @@ import (
 // LiteralScope attests one vector inventory against one read-only attachment.
 // The caller keeps it with that inventory and discards it on replacement.
 type LiteralScope struct {
+	literalBinding
+	reads *methodSelection
+}
+
+type literalBinding struct {
 	index      *Index
 	paths      *PathIndex
 	notice     *attachmentNotice
@@ -33,7 +38,43 @@ func (idx *Index) BindLiteralScope(names []string) *LiteralScope {
 			return nil
 		}
 	}
-	return &LiteralScope{idx, idx.pathIndex, idx.attachmentNotice, idx.gensig}
+	return &LiteralScope{literalBinding: literalBinding{idx, idx.pathIndex, idx.attachmentNotice, idx.gensig}}
+}
+
+// WithMethodSources returns a request-local scope for the reads actually
+// used in ranking, even when no proposal survived. The inventory stays shared.
+func (scope *LiteralScope) WithMethodSources(generation string, sources []RankedMethod, roles ...*MethodRole) *LiteralScope {
+	if scope == nil || scope.index == nil || len(sources) == 0 {
+		return scope
+	}
+	idx := scope.index
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if !idx.validScopeLocked(scope, generation) {
+		return scope
+	}
+	known := make(map[string]methodSource, len(sources))
+	for _, x := range sources {
+		if x.Source == nil || idx.pathByName[x.Module] == "" {
+			continue
+		}
+		source := methodSource{digest: *x.Source}
+		for _, role := range roles {
+			if role != nil && role.scope == scope.literalBinding {
+				if r := role.operation[x.Module]; r.revision != 0 && r.digest == source.digest {
+					source = r
+					break
+				}
+			}
+		}
+		if source.revision == 0 {
+			source.revision = idx.matchingRevision(x.Module, source.digest)
+		}
+		if source.revision != 0 {
+			known[x.Module] = source
+		}
+	}
+	return &LiteralScope{literalBinding: scope.literalBinding, reads: &methodSelection{sources: known}}
 }
 
 type literalVotePair struct {
@@ -95,8 +136,20 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 	if err := idx.checkMethodSourcesLocked(s, sources); err != nil {
 		return false, nil, err
 	}
+	// Only a request-local capture proves the attachment was current
+	// at selection when standalone semantic search had no lexical notice.
+	if scope != nil && scope.reads != nil && scope.index == idx && scope.notice != idx.attachmentNotice {
+		return false, nil, ErrDumpSourceChanged
+	}
 	if !idx.validScopeLocked(scope, generation) || len(sources) == 0 || s != (SearchSelection{}) && s.notice != scope.notice {
 		return false, nil, nil
+	}
+	// A historical key mismatch must not mask a confirmed change to
+	// another source during this search.
+	if scope.reads != nil {
+		if err := idx.checkMethodSourcesLocked(SearchSelection{methods: scope.reads}, sources); err != nil {
+			return false, nil, err
+		}
 	}
 	if s.methods != nil {
 		for id, source := range s.methods.sources {
@@ -222,7 +275,7 @@ func (idx *Index) validScopeLocked(scope *LiteralScope, generation string) bool 
 // Bind the same IDs and keys at the late scoped check, including the
 // hidden side of a one-hop call. Never infer absence of a lexical vote.
 func (r *MethodRole) operationAllowed(scope *LiteralScope, s SearchSelection, written string, c MethodCheck, seen map[string]bool, keys map[string][32]byte) bool {
-	if r.scope != *scope || r.selection != s.methods || written != r.written {
+	if r.scope != scope.literalBinding || r.selection != s.methods || written != r.written {
 		return false
 	}
 	if r.pair.Candidate == (RankedMethod{}) {
