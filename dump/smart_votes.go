@@ -99,6 +99,26 @@ func (w *methodWindow) finish(s *SearchSelection, matches []Match, limit int, ra
 	if len(w.order) == 0 {
 		return matches
 	}
+	// Keep the rendered direct prefix in its original order, including
+	// uncertain votes. Only an independently witnessed extension can
+	// precede a complete prefix of grammatical operators.
+	if p := ranked.prose; p != nil && p.probes != nil && ranked.groups[smartDirect].Total != 0 {
+		var direct []*methodCandidate
+		promote := w.order[0].implementation
+		for _, m := range matches {
+			c := w.checks[m.Module]
+			if c.class == smartDirect {
+				c.visible = true
+				direct = append(direct, c)
+				promote = promote && !c.implementation && c.read.id != "" && p.onlySyntax(c)
+			}
+		}
+		if promote && uint64(len(direct)) == ranked.groups[smartDirect].Total {
+			w.order = append(w.order, direct...)
+		} else {
+			w.order = append(direct, w.order...)
+		}
+	}
 	byID := make(map[string]Match, len(matches))
 	for _, m := range matches {
 		byID[m.Module] = m
@@ -363,13 +383,13 @@ func (s SearchSelection) bindOperations(written string, w *methodWindow, p *pros
 		// Only a promoted hit binds the exact components. A failed
 		// posting probe can leave a partial mask behind.
 		if p.promoted(m.Module) {
-			s.methods.rareQuery = &proseQuery{words: p.words, main: p.main, required: p.required}
+			s.methods.rareQuery = &proseQuery{words: p.words, main: p.main, required: p.required, probes: p.probes}
 		}
 		e := c.evidence
 		if e.StartLine <= 0 || e.StartLine > m.Line || e.EndLine < m.Line || e.Name == "" {
 			continue
 		}
-		if p.condition == nil && !e.operandWrite(&MethodBody{lines: c.lines, layout: c.read.entry.methods}, p.main) {
+		if p.probes != nil && !c.implementation || p.probes == nil && p.condition == nil && !e.operandWrite(&MethodBody{lines: c.lines, layout: c.read.entry.methods}, p.main) {
 			continue
 		}
 		if s.methods.operations == nil {

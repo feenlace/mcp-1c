@@ -277,7 +277,7 @@ func (r roleLine) boundedUpdate(args []string) bool {
 	if len(r) >= 13 && r[:13].is("если", obj, ".", r[3], "<", ">", r[6], "тогда", "возврат", "ложь", ";", "конецесли", ";") && scalarLabel(r[6]) {
 		r = r[13:]
 	}
-	if len(r) < 16 || !r[1:4].is("=", "мин", "(") || r[4] == r[6] || !slices.Contains(args[1:], r[4]) || !slices.Contains(args[1:], r[6]) || !r[7:9].is(")", ";") || r[5] != "," || slices.Contains(args, r[0]) {
+	if len(r) < 16 || !r[1:4].is("=", "мин", "(") && !r[1:4].is("=", "min", "(") || r[4] == r[6] || !slices.Contains(args[1:], r[4]) || !slices.Contains(args[1:], r[6]) || !r[7:9].is(")", ";") || r[5] != "," || slices.Contains(args, r[0]) {
 		return false
 	}
 	tmp, field := r[0], r[15]

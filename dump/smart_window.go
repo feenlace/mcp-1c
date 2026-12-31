@@ -17,6 +17,7 @@ import (
 const methodProbeLimit = 4
 
 type methodCandidate struct {
+	implementation           bool
 	statementLines           int
 	questionLink             questionLink
 	adviceLine, adviceAnchor int
@@ -204,7 +205,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		sel.methods.literal = &literalVotePair{written: written}
 	}
 	probeLimit := methodProbeLimit
-	if r.prose != nil && r.prose.condition != nil {
+	if r.prose != nil && (r.prose.condition != nil || r.prose.moving) {
 		probeLimit = len(list)
 	}
 	var strong, weak []*methodCandidate
@@ -336,15 +337,44 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			}
 		}
 		if p := r.prose; p != nil {
-			if p.condition != nil {
+			if p.condition != nil || p.moving && c.class == smartDirect {
 				continue
 			}
+			if p.declaration != "" {
+				if !layout.incomplete {
+					if m := layout.uniqueNamedMethod(p.declaration); m.nameLine != 0 {
+						c.evidence = MethodEvidence{StartLine: m.start, EndLine: m.end, Anchor: m.nameLine, Name: m.name}
+						if c.class == smartSupplemental {
+							c.tentative, c.visible = false, true
+							w.order = append(w.order, c)
+						}
+					}
+				}
+				continue
+			}
+			if p.probes != nil && !layout.incomplete {
+				b := MethodBody{lines: lines, layout: layout}
+				for _, m := range layout.methods {
+					if a := p.probeAnchor(&b, m); a != 0 && layout.uniqueNamedMethod(m.name).nameLine == m.nameLine {
+						c.evidence = MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end, Anchor: a, Concepts: len(p.probes)}
+						c.implementation = true
+						break
+					}
+				}
+			}
 			if c.class == smartSupplemental {
-				c.evidence, c.statementLines = p.words.statement(lines, layout, 0)
+				if c.implementation {
+					c.statementLines = 1
+				} else if len(p.probes) != 2 && !p.moving && !p.boundary {
+					c.evidence, c.statementLines = p.words.statement(lines, layout, 0)
+				}
 				if c.statementLines > 0 {
 					c.tentative, c.visible = false, true
 					w.order = append(w.order, c)
 				}
+				continue
+			}
+			if p.probes != nil {
 				continue
 			}
 			if len(strong) != 0 || i+1 < min(len(list), methodProbeLimit) {
@@ -436,7 +466,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 	}
 	if r.prose != nil && len(strong) == 0 {
 		g := r.groups[smartDirect]
-		if r.prose.condition != nil && len(list) == len(g.Hits) && len(list) == len(w.checks) && !slices.ContainsFunc(list, func(c *methodCandidate) bool { return c.read.id == "" || c.read.entry.methods.incomplete }) {
+		if (r.prose.condition != nil || r.prose.moving) && len(list) == len(g.Hits) && len(list) == len(w.checks) && !slices.ContainsFunc(list, func(c *methodCandidate) bool { return c.read.id == "" || c.read.entry.methods.incomplete }) {
 			found := false
 			for _, d := range list {
 				layout := d.read.entry.methods
@@ -447,6 +477,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 						continue
 					}
 					d.evidence = MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end, Anchor: n}
+					d.implementation = n != 0
 					d.drop = other
 					if n != 0 {
 						found = true
@@ -454,7 +485,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 					}
 				}
 			}
-			if found {
+			if found || r.prose.adjunct {
 				// A caller may supply the meaning that the callee lacks.
 				mentions := make(map[string]bool)
 				var syntax []*methodCandidate
@@ -520,14 +551,26 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			if c.read.id != "" && c.hit != nil {
 				e, n := p.words.statement(c.lines, c.read.entry.methods, p.required)
 				if n > 0 {
+					// A rare component may point at a different method in the same module.
+					c.implementation = c.implementation && c.evidence.Anchor == e.Anchor
 					c.evidence, c.statementLines = e, n
 					g.Hits = slices.DeleteFunc(g.Hits, func(h *search.DocumentMatch) bool { return h.ID == id })
 					g.Hits = slices.Insert(g.Hits, 0, c.hit)
 				}
 			}
 		}
-		g.Hits = g.Hits[:min(limit, len(g.Hits))]
-		slices.SortStableFunc(w.order, func(a, b *methodCandidate) int { return b.evidence.Concepts - a.evidence.Concepts })
+		if p.probes == nil || len(w.order) == 0 {
+			g.Hits = g.Hits[:min(limit, len(g.Hits))]
+		}
+		slices.SortStableFunc(w.order, func(a, b *methodCandidate) int {
+			if a.implementation != b.implementation {
+				if a.implementation {
+					return -1
+				}
+				return 1
+			}
+			return b.evidence.Concepts - a.evidence.Concepts
+		})
 		for _, c := range w.order {
 			g := r.groups[smartSupplemental]
 			g.Hits = append(g.Hits, c.hit)
@@ -1085,9 +1128,18 @@ func (idx *Index) proseCandidates(p *proseQuery, limit int) ([]*methodCandidate,
 	var score, groups, qualified []query.Query
 	var keys []string
 	var constructor query.Query
-	for _, w := range p.words {
+	words := p.words
+	if p.probes != nil {
+		words = smartExtraWords(strings.Join(p.probes, " "))
+	}
+	for _, w := range words {
 		key := "p_" + w.term
 		primary := []query.Query{smartTerm(smartTermsField, key), smartTerm("content", w.term)}
+		if p.probes != nil {
+			for _, a := range BSLSearchAliases(w.term) {
+				primary = append(primary, smartTerm("content", smartTermWord(a)))
+			}
+		}
 		if w.stem != "" {
 			key = "s_" + w.stem
 			primary = append(primary, smartTerm(smartTermsField, key))
@@ -1184,7 +1236,7 @@ func AnalyzeOperation(ctx context.Context, written string, lines []string) *Meth
 // between separate operands, rather than a heading, guard or self-copy.
 func (e MethodEvidence) operandWrite(b *MethodBody, main []string) bool {
 	lines := b.lines
-	if e.Concepts < 2 || e.Anchor < 1 || e.Anchor > len(lines) {
+	if len(main) > 0 && extensionAction(main[0]) || e.Concepts < 2 || e.Anchor < 1 || e.Anchor > len(lines) {
 		return false
 	}
 	line := lines[e.Anchor-1]
@@ -1241,13 +1293,16 @@ func (b *MethodBody) operation(start, end int, q *proseQuery, semantic bool) (an
 			if q == nil {
 				return 0, false, true
 			}
+			if q.probes != nil {
+				return q.probeAnchor(b, m), false, true
+			}
 			if semantic {
 				terms, limited := q.semanticTerms()
 				if len(terms) == 0 {
 					return 0, false, true
 				}
 				if !limited && q.condition == nil && !lookupAction(terms[0], true) {
-					return b.transfer(m, terms[0]), false, true
+					return b.transfer(m, terms[0], nil), false, true
 				}
 			}
 			if terms := q.operationTerms(); len(terms) > 0 || q.condition != nil {
@@ -1262,10 +1317,26 @@ func (b *MethodBody) operation(start, end int, q *proseQuery, semantic bool) (an
 		one := *b.layout
 		one.methods = []smartMethodRange{m}
 		e, _ := q.words.statement(b.lines, &one, q.required)
+		if q.probes != nil {
+			if e.Concepts < 2 {
+				return 0, false, true
+			}
+			return q.probeAnchor(b, m), false, true
+		}
 		if e.operandWrite(&MethodBody{lines: b.lines, layout: &one}, q.main) {
 			return e.Anchor, false, true
 		}
 		return 0, false, true
 	}
 	return 0, false, false
+}
+
+func (p *proseQuery) probeAnchor(b *MethodBody, m smartMethodRange) int {
+	if p.boundary {
+		return b.boundary(m, p.probes)
+	}
+	if p.moving {
+		return b.transfer(m, p.probes[0], p)
+	}
+	return b.extension(m, p.probes)
 }

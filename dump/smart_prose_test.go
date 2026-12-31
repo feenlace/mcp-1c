@@ -1396,6 +1396,30 @@ func TestSemanticTransfer(t *testing.T) {
 			t.Errorf("%s not free capacity %d", field, got)
 		}
 	}
+	const move = "Где перенести тару, чтобы прежняя позиция освободилась, а новую заняла та же тара?"
+	const directed = "Где тара переносится из текущего отсека в другой свободный отсек того же склада?"
+	pair := strings.NewReplacer("Исток", "ТекущийОтсек", "Если Тара.Адрес", "Если Тара.Склад <> ТекущийОтсек.Склад Или Тара.Склад <> НовыйОтсек.Склад Или Тара.Адрес").Replace(body)
+	for _, tc := range []struct {
+		q, code string
+		want    int
+	}{
+		{move, pair, 6},
+		{"Подскажите, г" + strings.TrimPrefix(move, "Г"), pair, 0},
+		{strings.Replace(move, "освободилась", "не освободилась", 1), pair, 0},
+		{strings.Replace(move, "та же тара", "другая тара", 1), pair, 0},
+		{move, strings.ReplaceAll(pair, "Тара", "Заказ"), 0},
+		{directed, strings.ReplaceAll(pair, "Склад", "СкладскойКомментарий"), 0},
+		{directed, strings.ReplaceAll(pair, "Склад", "Складка"), 0},
+		{directed, pair, 6},
+		{directed, strings.Replace(pair, "НовыйОтсек.Склад", "ТекущийОтсек.Склад", 1), 0},
+		{strings.Replace(directed, "отсека", "контейнера", 1), pair, 0},
+		{strings.Replace(move, "прежняя", "новая", 1), pair, 0},
+		{move, strings.Replace(pair, "+ 1", "- 1", 1), 0},
+	} {
+		if got := AnalyzeOperation(t.Context(), tc.q, splitLines(tc.code)).SemanticOperation(1, 9); got != tc.want {
+			t.Errorf("%s anchor=%d want %d", tc.q, got, tc.want)
+		}
+	}
 	for _, tc := range []struct {
 		name, from, to string
 		want           int

@@ -16,6 +16,9 @@ func SemanticConcepts(written string) (terms []string, limited bool) {
 }
 
 func (q *proseQuery) semanticTerms() ([]string, bool) {
+	if q.probes != nil {
+		return q.probes, false
+	}
 	if q.condition != nil {
 		var terms []string
 		switch {
@@ -25,6 +28,8 @@ func (q *proseQuery) semanticTerms() ([]string, bool) {
 					terms = append(terms, term)
 				}
 			}
+		case q.reject != "":
+			terms = []string{q.destination, q.main[0], q.main[3]}
 		case q.destination != "" && q.detail == nil:
 			p := q.main
 			if len(p) > 0 && p[0] == "решают" {
@@ -79,8 +84,9 @@ func (b *MethodBody) SemanticOperation(start, end int) int {
 
 // Prove both counter changes and the assignment to the transferred item.
 // Neither the name nor the order of the parameters determines direction.
-func (b *MethodBody) transfer(m smartMethodRange, subject string) int {
-	args := simpleParameters(b.lines[m.nameLine-1], m.name)
+func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery) int {
+	var raw []string
+	args := readParameters(b.lines[m.nameLine-1], m.name, &raw)
 	if len(args) < 3 {
 		return 0
 	}
@@ -115,6 +121,8 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string) int {
 		return 0
 	}
 	var from, to, free bool
+	var common, firstOwner string
+	var both bool
 	for len(guard) > 0 {
 		i := slices.Index(guard, "или")
 		if i < 0 {
@@ -130,10 +138,41 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string) int {
 			free = true
 		case len(g) == 6 && g.is(item, ".", g[2], "<", ">", g[5]) && g[2] != field && scalarLabel(g[5]):
 		case len(g) == 8 && g.is(item, ".", g[2], "<", ">", g[5], ".", g[2]) && g[2] != field && (g[5] == old || g[5] == next):
+			if common == "" {
+				common = g[2]
+				firstOwner = g[5]
+			} else if common == g[2] && firstOwner != g[5] {
+				both = true
+			}
 		default:
 			return 0
 		}
 		guard = guard[min(i+1, len(guard)):]
+	}
+	if q != nil {
+		if !both && (len(q.probes) == 4 || q.same) {
+			return 0
+		}
+		if len(q.probes) == 3 && q.main[1] != "его" && !matchesPart(q.main[1], raw[slices.Index(args, item)]) {
+			return 0
+		}
+		if len(q.probes) == 4 {
+			// Use the physical component, never a prefix of a normalized field.
+			matched := false
+			for _, line := range b.lines[m.nameLine : m.end-1] {
+				if !strings.Contains(line, "<>") {
+					continue
+				}
+				words, ts := roleSpans(line)
+				if len(words) >= 4 && words[1:4].is(item, ".", common) {
+					matched = matchesPart(q.probes[3], line[ts[3].start:ts[3].end])
+					break
+				}
+			}
+			if !matchesPart(q.probes[0], raw[slices.Index(args, item)]) || !matchesPart(q.probes[1], raw[slices.Index(args, old)]) || !matchesPart(q.probes[1], raw[slices.Index(args, next)]) || !matched {
+				return 0
+			}
+		}
 	}
 	if !from || !to || !free {
 		return 0
@@ -146,9 +185,138 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string) int {
 		row, spans := roleSpans(line)
 		if row.is(next, ".", counter, "=", next, ".", counter, "-", "1", ";") {
 			parts := valueParts(line[spans[2].start:spans[2].end])
-			if len(parts) == 2 && matchesPart("свободный", parts[0]) && matchesPart(subject, parts[1]) {
+			if len(parts) == 2 && matchesPart("свободный", parts[0]) && (q != nil && len(q.probes) == 4 || matchesPart(subject, parts[1])) {
 				return n
 			}
+		}
+	}
+	return 0
+}
+
+// Retain the object, both ends of a move and their common constraint.
+func moveTerms(p []string) []string {
+	if len(p) < 10 || p[1] != "переносится" || p[2] != "из" || !matchesPart(p[3], "текущий") {
+		return nil
+	}
+	j := slices.Index(p, "в")
+	if j < 5 || j+7 != len(p) || p[j+1] != "другой" && p[j+1] != "другое" && p[j+1] != "другую" || !matchesPart(p[j+2], "свободный") || !matchesPart(p[4], p[j+3]) || p[j+4] != "того" || p[j+5] != "же" || BSLWordStem(p[j+6]) == "" {
+		return nil
+	}
+	return []string{p[0], p[j+3], p[j+2], p[j+6]}
+}
+
+func releaseTerms(parts []string, where, link int) []string {
+	p := parts[link+1:]
+	j := slices.Index(p, "а")
+	if j < 3 || j+4 >= len(p) || !matchesPart(p[0], "прежний") || !smartComponent(p[1]) || !matchesPart(p[j+1], "новый") || slices.Contains(p, "или") {
+		return nil
+	}
+	release := strings.TrimSuffix(p[j-1], ",")
+	if !slices.Contains([]string{"освободилось", "освободилась", "освободился"}, release) || !slices.Contains([]string{"занял", "заняла", "заняло"}, p[j+2]) {
+		return nil
+	}
+	// Either the same named object, or a reference to the participant
+	// introduced before the question. Do not lose a change of recipient.
+	actor := p[len(p)-1]
+	obj := strings.TrimSuffix(parts[where+2], ",")
+	if obj == "его" {
+		if where == 0 || !strings.EqualFold(parts[0], actor) || len(p) != j+5 || p[j+3] != "этот" {
+			return nil
+		}
+	} else if len(p) != j+6 || p[j+4] != "же" || !matchesPart(obj, actor) {
+		return nil
+	}
+	return []string{p[1], "свободный", "новый"}
+}
+
+// An overlap can be resolved by two opposite writes. Only a stated
+// endpoint and an ordered pair identify which side is allowed to move.
+func boundaryTerms(text, suffix string) []string {
+	if !strings.Contains(text, "наложени") && !strings.Contains(text, "появлен") {
+		return nil
+	}
+	clean := func(s string) []string {
+		parts := strings.Fields(s)
+		for i, w := range parts {
+			w = strings.TrimSuffix(strings.TrimSuffix(w, ","), ".")
+			if len(SplitBSLIdentifier(w)) != 0 {
+				return nil
+			}
+			parts[i] = w
+		}
+		return plainWords(parts)
+	}
+	p := clean(text)
+	if len(p) < 5 || !slices.Contains(p, "где") && !slices.Contains(p, "какие") {
+		return nil
+	}
+	extra := clean(suffix)
+	if suffix != "" && len(extra) == 0 {
+		return nil
+	}
+	var subject string
+	first, last := "начало", "конец"
+	if j := slices.Index(p, "появление"); j >= 2 && j+2 == len(p)-1 && p[j+1] == "второй" && p[j-1] == "только" && p[j-2] == "сдвигают" {
+		// The qualification can precede the question or follow it.
+		context := append(slices.Clone(p[:j-2]), extra...)
+		subject = p[j+2]
+		overlap := slices.Index(context, "пересеклись")
+		if overlap < 1 || context[overlap-1] != subject {
+			return nil
+		}
+		k := slices.Index(context, "окончания")
+		if k < 2 || context[k-2] != "оставить" || k+2 >= len(context) || context[k-1] != "время" || context[k+1] != "второй" || context[k+2] != subject {
+			return nil
+		}
+	} else {
+		if len(extra) != 0 && (len(extra) != 2 || extra[0] != "достаточно" || extra[1] != "одного") {
+			return nil
+		}
+		i := slices.IndexFunc(p, func(w string) bool { return w == "устанавливая" || w == "устанавливают" })
+		if i < 1 || i+6 >= len(p) || p[i+4] != "по" {
+			return nil
+		}
+		if p[i+1] == "конец" && p[i+2] == "предыдущей" && p[i+5] == "началу" && p[i+6] == "следующей" {
+			first, last = last, first
+		} else if p[i+1] != "начало" || p[i+2] != "следующей" || p[i+5] != "концу" || p[i+6] != "предыдущей" {
+			return nil
+		}
+		subject = p[i+3]
+		tail := p[i+7:]
+		if len(tail) != 0 && (len(tail) != 3 || tail[0] != "сохраняя" || tail[1] != last || tail[2] != p[i+2]) {
+			return nil
+		}
+	}
+	return []string{first, last, "предыдущая", "следующая", subject}
+}
+
+func (b *MethodBody) boundary(m smartMethodRange, terms []string) int {
+	var raw []string
+	args := readParameters(b.lines[m.nameLine-1], m.name, &raw)
+	if len(args) != 2 {
+		return 0
+	}
+	prev, next := valueParts(raw[0]), valueParts(raw[1])
+	if len(prev) != 2 || len(next) != 2 || !strings.EqualFold(prev[1], next[1]) || !matchesPart("предыдущая", prev[0]) || !matchesPart("следующая", next[0]) {
+		return 0
+	}
+	if !matchesPart(terms[4], prev[1]) {
+		return 0
+	}
+	field := terms[0]
+	target, source := args[1], args[0]
+	key, lo, hi := "конец", "начало", "конец"
+	if field == "конец" {
+		target, source = source, target
+		key = "начало"
+	}
+	op := b.operationTokens(m)
+	if !op.is("если", source, ".", key, "<", "=", target, ".", lo, "или", source, ".", key, ">", "=", target, ".", hi, "тогда", "возврат", "ложь", ";", "конецесли", ";", target, ".", field, "=", source, ".", key, ";", "возврат", "истина", ";") {
+		return 0
+	}
+	for n := m.end - 1; n > m.nameLine; n-- {
+		if roleTokens(b.lines[n-1]).is(target, ".", field, "=", source, ".", key, ";") {
+			return n
 		}
 	}
 	return 0

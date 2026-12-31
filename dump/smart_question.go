@@ -408,19 +408,26 @@ func (q fieldQuestion) returnedField(lines []string, m smartMethodRange, args []
 // Preserve the written query for direct scoring. Only a single, unquoted
 // question about a location can supply additional evidence from statements.
 type proseQuery struct {
-	main        []string
-	prefaced    bool
-	unchanged   bool
-	condition   methodConcepts
-	ways        methodConcepts
-	detail      methodConcepts
-	destination string
-	rare        *methodCandidate
-	required    uint64
-	words       methodConcepts
-	direct      map[string]bool
-	original    query.Query
-	order       search.SortOrder
+	module, declaration string
+	adjunct             bool
+	reject              string
+	bound               int
+	probes              []string
+	moving, same        bool
+	boundary            bool
+	main                []string
+	prefaced            bool
+	unchanged           bool
+	condition           methodConcepts
+	ways                methodConcepts
+	detail              methodConcepts
+	destination         string
+	rare                *methodCandidate
+	required            uint64
+	words               methodConcepts
+	direct              map[string]bool
+	original            query.Query
+	order               search.SortOrder
 }
 
 func proseWords(written string, smart smartQuery) *proseQuery {
@@ -429,8 +436,19 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 		return nil
 	}
 	parts := strings.Fields(text)
+	if module, name := qualifiedDeclaration(parts); suffix == "" && name != "" {
+		return &proseQuery{module: module, declaration: name}
+	}
 	where, start, clauseEnd, mainEnd := -1, 0, len(parts), len(parts)
 	q := &proseQuery{direct: map[string]bool{}}
+	if changes := boundaryTerms(text, suffix); changes != nil {
+		q.probes, q.boundary = changes, true
+		q.words = smartExtraWords(text)
+		return q
+	}
+	if suffix == "" && holdingLimit(parts) {
+		q.probes = []string{"срок", "мин"}
+	}
 	if suffix != "" {
 		// A second request is not a qualification of the first one.
 		forms := normalizedWords(strings.Fields(strings.TrimSuffix(suffix, ".")), true)
@@ -474,6 +492,17 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 				return nil
 			}
 		case "чтобы":
+			if where >= 0 && i > where+2 && q.condition == nil && parts[where+1] == "перенести" {
+				q.probes = releaseTerms(parts, where, i)
+				if q.probes == nil {
+					return nil
+				}
+				q.moving = true
+				q.same = slices.Contains(parts[:where], "же")
+			}
+			if q.probes != nil {
+				continue
+			}
 			mainEnd = i
 			if q.condition != nil || where != 0 || i < 4 || !strings.HasSuffix(parts[i-1], ",") || !(i+4 == len(parts) || i+5 == len(parts) && parts[i+1] == "сами") || parts[len(parts)-2] != "не" || parts[len(parts)-1] != "менялись" {
 				return nil
@@ -495,10 +524,51 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 			}
 			q.unchanged = true
 		case "если", "когда":
+			if i == 0 && part == "Если" && q.condition == nil {
+				j := slices.Index(parts, "где")
+				if j < 3 || !strings.HasSuffix(parts[j-1], ",") {
+					return nil
+				}
+				q.condition = smartExtraWords(strings.Join(parts[1:j], " "))
+				if len(q.condition) < 2 {
+					return nil
+				}
+				q.adjunct = true
+				continue
+			}
+			if part == "если" && i >= 4 && parts[i-1] == "даже" && strings.HasSuffix(parts[i-2], ",") && where == 0 && q.condition == nil {
+				q.condition = smartExtraWords(strings.Join(parts[i+1:], " "))
+				if len(q.condition) < 2 {
+					return nil
+				}
+				mainEnd = i - 1
+				q.adjunct = true
+				continue
+			}
 			mainEnd = i
 			if where != 0 || i < 4 || i+2 >= len(parts) || q.condition != nil ||
 				!strings.HasSuffix(parts[i-1], ",") || part != strings.ToLower(part) {
 				return nil
+			}
+			if q.destination != "" && i == 6 && parts[2] == "переводят" && parts[3] == "в" && parts[i] == "если" && !slices.Contains(parts[i+1:], "и") {
+				j := slices.Index(parts, "не")
+				if j <= i+1 || j+2 >= len(parts) {
+					return nil
+				}
+				switch parts[j+1] {
+				case "выше":
+					q.reject = ">"
+				case "ниже":
+					q.reject = "<"
+				default:
+					return nil
+				}
+				q.bound = len(smartExtraWords(strings.Join(parts[i+1:j], " ")))
+				q.condition = smartExtraWords(strings.Join(append(slices.Clone(parts[i+1:j]), parts[j+2:]...), " "))
+				if q.bound == 0 || q.bound >= len(q.condition) {
+					return nil
+				}
+				continue
 			}
 			if q.destination != "" {
 				// A negative circumstance ends at the comma. The second
@@ -522,20 +592,23 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 				return nil
 			}
 		case "не":
-			if q.condition == nil || q.ways != nil || i >= clauseEnd || q.destination != "" && q.detail == nil {
+			if q.probes != nil && !q.moving {
+				continue
+			}
+			if q.condition == nil || q.ways != nil || i >= clauseEnd || q.destination != "" && q.detail == nil && q.reject == "" {
 				return nil
 			}
 		case "без", "нет", "но", "ни", "кроме", "либо", "not", "without", "except", "and", "or", "new":
 			return nil
 		}
 	}
-	if where < start || where+2 >= mainEnd {
+	if where < start || where+2 >= mainEnd || q.moving && where != start {
 		return nil
 	}
 	if q.condition != nil && q.ways == nil && (slices.Contains(parts[:mainEnd], "и") || slices.Contains(parts[:mainEnd], "или")) {
 		return nil
 	}
-	if where == start || where > start && smartTermWord(parts[start]) == "при" {
+	if q.adjunct || where == start || where > start && smartTermWord(parts[start]) == "при" {
 		q.main = parts[where+1 : mainEnd]
 		q.prefaced = where > start
 	}
@@ -561,6 +634,13 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 	for j, w := range q.main {
 		q.main[j] = smartTermWord(strings.TrimSuffix(w, ","))
 	}
+	if q.probes == nil && q.condition == nil {
+		q.probes = extensionTerms(q.main)
+		if q.probes == nil {
+			q.probes = moveTerms(q.main)
+			q.moving = q.probes != nil
+		}
+	}
 	for _, part := range smart.parts {
 		for _, forms := range part.all {
 			for _, form := range forms {
@@ -574,8 +654,14 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 // Keep this decision local. Generic method and declaration evidence
 // has different requirements and may still apply when the role is unknown.
 func (q *proseQuery) operation(lines []string, m smartMethodRange) (int, bool) {
+	if q.moving {
+		return (&MethodBody{lines: lines}).transfer(m, q.probes[0], q), false
+	}
 	if m.nameLine+2 >= m.end || q.destination == "" && q.ways == nil && !q.unchanged {
 		return 0, false
+	}
+	if q.reject != "" {
+		return q.conditionalWrite(lines, m), false
 	}
 	args := simpleParameters(lines[m.nameLine-1], m.name)
 	if len(args) == 0 {
@@ -1134,6 +1220,8 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 			case "возврат", "return", "если", "иначеесли", "if", "elsif":
 				condition = true
 				service = q.condition != nil && j == 0 && (word == "если" || word == "if") && j+1 < len(tokens)
+			case "не", "not":
+				service = q.probes != nil && condition && j > 0 && j+1 < len(tokens) && tokens[j+1].identifier
 			case "тогда", "then":
 				condition = false
 			case "и", "или", "and", "or":
@@ -1431,4 +1519,77 @@ func (r roleLine) skipsThenWrites(row, source string, args []string) bool {
 		r = r[6:]
 	}
 	return r.is("конеццикла", ";")
+}
+
+// Qualification belongs to a declaration question, never a bare BSL
+// expression. A hit on either name alone does not establish a location.
+func qualifiedDeclaration(parts []string) (string, string) {
+	if len(parts) < 3 {
+		return "", ""
+	}
+	var module, name string
+	i := 2
+	if strings.EqualFold(parts[i], "метод") {
+		i++
+	}
+	if len(parts) <= i {
+		return "", ""
+	}
+	if strings.Contains(parts[i], ".") {
+		full := parts[i]
+		if len(parts) > i+1 {
+			// A relative clause leaves the named declaration searchable.
+			// It does not establish an operation or authorize a removal.
+			if len(parts) < i+3 || !strings.HasSuffix(full, ",") || !slices.Contains([]string{"который", "которая", "которое"}, strings.ToLower(parts[i+1])) || plainWords(slices.Clone(parts[i+2:])) == nil {
+				return "", ""
+			}
+			full = strings.TrimSuffix(full, ",")
+		}
+		module, name, _ = strings.Cut(full, ".")
+	} else if i == 3 && len(parts) == 7 {
+		if !strings.EqualFold(parts[4], "общего") || !strings.EqualFold(parts[5], "модуля") {
+			return "", ""
+		}
+		quoted := func(s string) string {
+			for _, pair := range [][2]string{{"«", "»"}, {"“", "”"}, {"\"", "\""}} {
+				if rest, ok := strings.CutPrefix(s, pair[0]); ok && strings.HasSuffix(rest, pair[1]) {
+					return strings.TrimSuffix(rest, pair[1])
+				}
+			}
+			return ""
+		}
+		name, module = quoted(parts[3]), quoted(parts[6])
+	}
+	if !validMethodName(module) || strings.IndexFunc(module, func(r rune) bool { return !identifierRune(r) }) >= 0 || declarationRequest(append(slices.Clone(parts[:i]), name)) != name || name == "" {
+		return "", ""
+	}
+	return "ОбщийМодуль." + module + ".Модуль", name
+}
+
+// The operation must write the requested field on the complement of
+// the rejecting comparison. A boolean predicate alone is not a write.
+func (q *proseQuery) conditionalWrite(lines []string, m smartMethodRange) int {
+	var raw []string
+	args := readParameters(lines[m.nameLine-1], m.name, &raw)
+	if len(args) != 3 || len(q.main) != 5 {
+		return 0
+	}
+	r := (&MethodBody{lines: lines}).operationTokens(m)
+	if len(r) < 13 || r[0] != "если" || r[2] != q.reject || r[1] == r[3] || r[1] == r[5] || r[3] == r[5] || !slices.Contains(args, r[1]) || !slices.Contains(args, r[3]) || !slices.Contains(args, r[5]) {
+		return 0
+	}
+	obj, field, value := r[5], r[7], "\""+q.destination+"\""
+	if !r[4:].is("или", obj, ".", field, "=", value, "тогда", "возврат", "ложь", ";", "конецесли", ";", obj, ".", field, "=", value, ";", "возврат", "истина", ";") || !matchesPart(q.main[0], obj) || !matchesPart(q.main[3], field) {
+		return 0
+	}
+	left, right := q.condition[:q.bound], q.condition[q.bound:]
+	if bits.OnesCount64(left.token(raw[slices.Index(args, r[1])])) != len(left) || bits.OnesCount64(right.token(raw[slices.Index(args, r[3])])) != len(right) {
+		return 0
+	}
+	for n := m.end - 1; n > m.nameLine; n-- {
+		if roleTokens(lines[n-1]).is(obj, ".", field, "=", value, ";") {
+			return n
+		}
+	}
+	return 0
 }
