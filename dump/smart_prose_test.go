@@ -460,3 +460,169 @@ func TestSmartQuestionIndependentUpdate(t *testing.T) {
 		}
 	}
 }
+
+func TestSmartQuestionContinuation(t *testing.T) {
+	const service = "Функция Вид()\n Возврат Новый Структура();\nКонецФункции\n"
+	for _, n := range []int{4, 5, 8, 9} {
+		dir := t.TempDir()
+		for i := range n {
+			mkBSLFile(t, dir, "CommonModules/Маршрут"+strconv.Itoa(i)+"/Ext/Module.bsl", service)
+		}
+		idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+		for _, k := range []int{1, 2, 40} {
+			p := SearchParams{Query: "Где при загрузке товара выбирают новый контейнер?", Limit: k}
+			m, s, sel, _, err := idx.SearchHybridWithSelection(p, false)
+			want, scope := 0, n
+			if n == 9 {
+				want, scope = 5, 0
+			}
+			if err != nil || s.Total != want || len(m) != min(k, want) || s.ScopedModules != scope || len(sel.methods.sources) != n-want {
+				t.Errorf("n=%d k=%d total=%d visible=%d scope=%d sources=%d err=%v", n, k, s.Total, len(m), s.ScopedModules, len(sel.methods.sources), err)
+			}
+		}
+	}
+}
+
+func TestSmartQuestionRareDirect(t *testing.T) {
+	const q = "Где при загрузке груза ключ Cerulean добавляют в пакет и переносят высоту из формы в строку кузова?"
+	const mark = "Пакет.Вставить(\"Ключ\", \"ВидCeruleanАкта\");"
+	const action = "СтрокаАкта.Высота = Форма;"
+	const other = "Функция Вид()\n Возврат \"Ключ\";\nКонецФункции\n"
+	const id = "ОбщийМодуль.Якорь.Модуль"
+	for _, tc := range []struct {
+		name, marker, action string
+		second               bool
+		want                 bool
+	}{
+		{"literal", mark, action, false, true},
+		{"called inline", mark, "ОпределениеВысоты(Форма);", false, false},
+		{"called broken", mark, "ОпределениеВысоты\n(Форма);", false, false},
+		{"region", "#Область ВидCeruleanАкта\nПакет.Вставить(\"Ключ\", 0);\n#КонецОбласти", action, false, false},
+		{"code", "Ключ = ВидCeruleanАкта;", action, false, true},
+		{"call", "Пакет.Вставить(\"Ключ\", ВидCeruleanАкта());", action, false, true},
+		{"substring", strings.Replace(mark, "Cerulean", "Ceruleanway", 1), action, false, false},
+		{"comment", "Пакет.Вставить(\"Ключ\", 0); // ВидCeruleanАкта", action, false, false},
+		{"header", "Пакет.Вставить(\"Ключ\", 0);", action, false, false},
+		{"two unique IDs", mark, action, false, false},
+		{"without direct", "Пакет.Вставить(\"Тема\", \"ВидCeruleanАкта\");", action, false, false},
+		{"different methods", mark, "КонецПроцедуры\nПроцедура Другая()\n" + action, false, false},
+		{"one operand", mark, "Высота = ВидCerulean;", false, false},
+		{"two modules", mark, action, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			for i := range 10 {
+				content := other
+				if i == 1 && tc.name == "two unique IDs" {
+					content = strings.Replace(content, "Ключ", "Ключ НомерКузова", 1)
+				}
+				if i == 0 && tc.second {
+					content = strings.Replace(content, "Ключ", "Ключ ВидCeruleanАкта", 1)
+				}
+				rel := "CommonModules/Маршрут" + strconv.Itoa(i) + "/Ext/Module.bsl"
+				if i == 0 && tc.second {
+					rel = "Расширения/Склад/" + rel
+				}
+				mkBSLFile(t, d, rel, content)
+			}
+			body := "Процедура Провести()\n" + tc.marker + "\n" + tc.action + "\nКонецПроцедуры\n"
+			if tc.name == "header" {
+				body = strings.Replace(body, "Провести", "ПровестиCeruleanАкт", 1)
+			}
+			mkBSLFile(t, d, "CommonModules/Якорь/Ext/Module.bsl", body)
+			idx := newReadOnlyGenIndex(t, d, t.TempDir())
+			for _, written := range []string{q, "Где при загрузке груза переносят высоту из формы в строку кузова, добавляют в пакет ключ cerulean?"} {
+				wantTotal := 11
+				if tc.name == "without direct" {
+					wantTotal = 10
+				}
+				var score float64
+				for _, k := range []int{1, 2, 50} {
+					p := SearchParams{Query: written, Limit: k}
+					rows, st, _, err := idx.SearchWithSelection(p)
+					if err != nil || st.Total != wantTotal || len(rows) != min(k, wantTotal) {
+						t.Fatalf("k=%d %v %v", k, st, err)
+					}
+					l, ls, s, _, err := idx.SearchHybridWithSelection(p, false)
+					if err != nil || st != ls || !slices.Equal(l, rows) {
+						t.Fatal(k, err, ls)
+					}
+					v := s.LexicalVotes(l)
+					if len(v) != len(rows) || v[0].Rank != 1 || v[0].Match != rows[0] || v[0].Protected || v[0].Supplemental || v[0].ProposedRemoval {
+						t.Fatal(k, v)
+					}
+					hit := rows[0]
+					if tc.want {
+						if score != 0 && score != hit.Score {
+							t.Fatal("score changed", score, hit.Score)
+						}
+						score = hit.Score
+						if k == 50 {
+							for i, r := range rows[1:] {
+								if r.Module != "ОбщийМодуль.Маршрут"+strconv.Itoa(i)+".Модуль" {
+									t.Fatal("direct order", i, r)
+								}
+							}
+						}
+					}
+					if (hit.Module == id) != tc.want || tc.want && (hit.Line != 3 || hit.Score <= 0 || hit.LinesMatched < 2 || !strings.Contains(hit.Context, action)) {
+						t.Errorf("k=%d want=%t got=%s L%d matches=%d", k, tc.want, hit.Module, hit.Line, hit.LinesMatched)
+					}
+				}
+			}
+			if tc.second {
+				// A live replacement masks the duplicate component on the file shard.
+				if err := idx.IndexDocWithMeta("ext.Склад.ОбщийМодуль.Маршрут0.Модуль", other, "ОбщийМодуль", "Модуль"); err != nil {
+					t.Fatal(err)
+				}
+				for _, ns := range []string{"", "ext"} {
+					m, stats, _, err := idx.SearchWithSelection(SearchParams{Query: q, Limit: 1, Namespace: ns})
+					if err != nil || len(m) != 1 || (m[0].Module == id) != (ns == "") || ns == "" && stats.Total != 11 || ns == "ext" && stats.Total != 1 {
+						t.Fatal(ns, err, stats, m)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSmartQuestionContinuationEvidence(t *testing.T) {
+	for _, line := range []string{
+		"Возврат Новый Структура(\"НовыйОтсек\");",
+		"Возврат Новый Структура(); // Используйте НовыйОтсек",
+		"Возврат Новый Структура(Справка.Отсек());",
+		"Возврат Новый Структура(Запись.\nИ);",
+		"Возврат Новый Структура(Запись.И);",
+		"НовыйНомер = Новый Структура();",
+		"Возврат Новый Структура(); // новый путь указан в справке",
+		"Возврат Новый Структура(\"Новый\");",
+		"Возврат Новый Структура(Запись.Новый);",
+		"Возврат Новый Структура(Новый.Состояние);",
+		"Возврат Новый Структура(Новый());",
+	} {
+		dir := t.TempDir()
+		for i := range 5 {
+			body := "Возврат Новый Структура();"
+			if strings.Contains(line, "Запись.") {
+				body = "Возврат Новый Структура(А И Б);"
+			}
+			if i == 4 {
+				body = line + "\n// " + strings.Repeat("заметка ", 100)
+			}
+			mkBSLFile(t, dir, "CommonModules/Маршрут"+strconv.Itoa(i)+"/Ext/Module.bsl", "Функция Вид()\n"+body+"\nКонецФункции\n")
+		}
+		idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+		p := SearchParams{Query: "Где при загрузке груза выбирают новый отсек?", Limit: 1}
+		if strings.Contains(line, "Запись.") {
+			p.Query = "Где при загрузке груза выбирают новый отсек и проверяют длину?"
+		}
+		rows, st, _, err := idx.SearchWithSelection(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, s, sel, _, err := idx.SearchHybridWithSelection(p, false)
+		if err != nil || s != st || !slices.Equal(m, rows) || s.Total != 1 || len(m) != 1 || m[0].Module != "ОбщийМодуль.Маршрут4.Модуль" || len(sel.LexicalVerificationMatches(m)) != 5 {
+			t.Errorf("%s total=%d visible=%d err=%v", line, s.Total, len(m), err)
+		}
+	}
+}

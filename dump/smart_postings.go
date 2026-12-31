@@ -3,6 +3,7 @@ package dump
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/blevesearch/bleve/v2"
 	"github.com/blevesearch/bleve/v2/mapping"
@@ -205,4 +206,91 @@ func (s *smartPostingSearcher) DocumentMatchPoolSize() int {
 		size += 1 + cursor.searcher.DocumentMatchPoolSize()
 	}
 	return size
+}
+
+// Inspect the first two eligible documents for each component on each shard.
+// The alias runs this once under the same lock as the direct query. No scores
+// or lists of documents are collected.
+type componentProbe struct {
+	clauses  []query.Query
+	mu       sync.Mutex
+	ids      []string
+	multiple uint64
+}
+
+func (q *componentProbe) Searcher(ctx context.Context, r index.IndexReader, m mapping.IndexMapping, o search.SearcherOptions) (search.Searcher, error) {
+	for i, clause := range q.clauses {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s, err := clause.Searcher(ctx, r, m, o)
+		if err != nil {
+			return nil, err
+		}
+		id, many, err := firstComponent(s, r)
+		if err = errors.Join(err, s.Close()); err != nil {
+			return nil, err
+		}
+		if id != "" {
+			q.mu.Lock()
+			if many || q.ids[i] != "" && q.ids[i] != id {
+				q.multiple |= 1 << i
+			}
+			q.ids[i] = id
+			q.mu.Unlock()
+		}
+	}
+	return bleve.NewMatchNoneQuery().Searcher(ctx, r, m, o)
+}
+
+func firstComponent(s search.Searcher, r index.IndexReader) (string, bool, error) {
+	c := &search.SearchContext{IndexReader: r, DocumentMatchPool: search.NewDocumentMatchPool(s.DocumentMatchPoolSize()+2, 0)}
+	h, err := s.Next(c)
+	if h == nil || err != nil {
+		return "", false, err
+	}
+	id, err := r.ExternalID(h.IndexInternalID)
+	if err != nil {
+		return "", false, err
+	}
+	next, err := s.Next(c)
+	return id, next != nil, err
+}
+
+func (idx *Index) rareDirect(p *proseQuery, direct *bleve.SearchResult) (*search.DocumentMatch, error) {
+	filter := idx.smartFilter(SearchParams{})
+	q := &componentProbe{ids: make([]string, len(p.words))}
+	for _, w := range p.words {
+		q.clauses = append(q.clauses, filter(smartTerm(smartTermsField, "p_"+w.term)))
+	}
+	if _, err := idx.searchSmartRequest(q, 0, nil); err != nil {
+		return nil, err
+	}
+	var id string
+	for i, found := range q.ids {
+		if found == "" || q.multiple&(1<<i) != 0 {
+			continue
+		}
+		if id != "" && id != found {
+			return nil, nil
+		}
+		id = found
+		p.required |= 1 << i
+	}
+	if id == "" {
+		return nil, nil
+	}
+	for _, h := range direct.Hits {
+		if h.ID == id {
+			return h, nil
+		}
+	}
+	// Preserve the original score. The unscored ID cursor seeks the OR stream
+	// to this document only, including the same live replacement filter.
+	exact := smartPostingFilter{query: bleve.NewDocIDQuery([]string{id})}
+	hit, err := idx.searchSmartRequest(smartQueryWithPostings(filter(p.original), exact, nil, smartGroup{}), 1, p.order)
+	if err != nil || hit.Total != 1 {
+		return nil, err
+	}
+	return hit.Hits[0], nil
 }

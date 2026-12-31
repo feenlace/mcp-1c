@@ -404,3 +404,30 @@ func TestSmartMissingParameter(t *testing.T) {
 		})
 	}
 }
+
+func TestSmartRareShards(t *testing.T) {
+	const a = "ОбщийМодуль.Рама.Модуль"
+	const b = "ОбщийМодуль.Обод.Модуль"
+	const text = "Результат = ДетальЛевогоКолеса;"
+	const question = "Где при проверке партии находят дефекты левого колеса?"
+	docs := map[string]string{a: text, b: text}
+	idx := &Index{}
+	var shards []bleve.Index
+	for _, id := range []string{a, b} {
+		shard, err := buildIndexBuilder(filepath.Join(t.TempDir(), "index"), []string{id}, docs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = shard.Close() })
+		shards = append(shards, shard)
+		idx.alias = bleve.NewIndexAlias(shards...)
+		q, exp := originalSmartQuery(question)
+		p := proseWords(question, newSmartQuery(question, exp))
+		p.original = q
+		direct := &bleve.SearchResult{Hits: search.DocumentMatchCollection{&search.DocumentMatch{ID: a}}}
+		hit, err := idx.rareDirect(p, direct)
+		if err != nil || (hit != nil) != (id == a) {
+			t.Fatalf("shards=%d hit=%v err=%v", len(shards), hit, err)
+		}
+	}
+}

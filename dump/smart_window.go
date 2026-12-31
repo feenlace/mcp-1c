@@ -168,25 +168,47 @@ func (idx *Index) methodRevisions(list []*methodCandidate) {
 	idx.contentMu.RUnlock()
 }
 
+func (idx *Index) readMethodCandidate(c *methodCandidate, w *methodWindow, sel *SearchSelection) error {
+	w.checks[c.hit.ID] = c
+	read, ok := idx.readContentAt(c.hit.ID, w.paths)
+	if !ok {
+		return nil
+	}
+	if read.notice != sel.notice || read.entry.revision != c.revision && (c.revision != 0 || !read.entry.fromFile) {
+		return ErrDumpSourceChanged
+	}
+	text := stripBOM(read.entry.content)
+	lines := splitLines(text)
+	layout := idx.scanSmartMethods(text, len(lines), read)
+	read.entry.methods = layout
+	c.read, c.lines = read, lines
+	return nil
+}
+
+func (p *proseQuery) promoted(id string) bool {
+	return p.rare != nil && p.rare.statementLines > 0 && p.rare.read.id == id
+}
+
 // The first two joint positions and first weak alternatives are fixed before
 // reading. A missing optional body is not replaced by a look farther down.
 func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, words methodConcepts, written string, limit int, sel *SearchSelection, paths *literalPaths) (*methodWindow, error) {
-	if len(list) == 0 {
+	if len(list) == 0 && (r.prose == nil || r.prose.rare == nil) {
 		return nil, nil
 	}
 	w := &methodWindow{paths: paths, checks: make(map[string]*methodCandidate)}
-	literal := list[0].class == smartLiteral
+	literal := len(list) > 0 && list[0].class == smartLiteral
 	if literal && sel.methods != nil && sel.methods.hybrid {
 		if r.total != 2 {
 			return nil, nil
 		}
 		sel.methods.literal = &literalVotePair{written: written}
 	}
+	probeLimit := methodProbeLimit
 	var strong, weak []*methodCandidate
 	var core uint64
 	for i := 0; i < len(list); i++ {
 		c := list[i]
-		if r.comparison == nil && len(w.checks) == methodProbeLimit {
+		if r.comparison == nil && len(w.checks) == probeLimit {
 			break
 		}
 		if r.comparison == nil && r.prose == nil && c.joint && i >= 2 {
@@ -195,22 +217,16 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		if c.call.method == "" && len(w.checks) == methodProbeLimit-1 && list[len(list)-1].call.method != "" {
 			continue
 		}
-		w.checks[c.hit.ID] = c
-		read, ok := idx.readContentAt(c.hit.ID, w.paths)
-		if !ok {
+		if err := idx.readMethodCandidate(c, w, sel); err != nil {
+			return nil, err
+		}
+		if c.read.id == "" {
 			if r.comparison != nil {
 				return w, nil
 			}
 			continue
 		}
-		if read.notice != sel.notice || read.entry.revision != c.revision && (c.revision != 0 || !read.entry.fromFile) {
-			return nil, ErrDumpSourceChanged
-		}
-		text := stripBOM(read.entry.content)
-		lines := splitLines(text)
-		layout := idx.scanSmartMethods(text, len(lines), read)
-		read.entry.methods = layout
-		c.read, c.lines = read, lines
+		lines, layout := c.lines, c.read.entry.methods
 		if literal {
 			c.evidence = words.literalEvidence(lines, layout, r.coverage)
 			if c.joint && c.evidence.Strength != 0 {
@@ -318,34 +334,56 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		}
 		if p := r.prose; p != nil {
 			if c.class == smartSupplemental {
-				c.evidence, c.statementLines = p.words.statement(lines, layout)
+				c.evidence, c.statementLines = p.words.statement(lines, layout, 0)
 				if c.statementLines > 0 {
 					c.tentative, c.visible = false, true
 					w.order = append(w.order, c)
 				}
 				continue
 			}
-			if i+1 < len(list) || len(strong) != 0 {
+			if len(strong) != 0 || i+1 < min(len(list), methodProbeLimit) {
 				continue
 			}
-			for _, d := range list {
+			// Check the first window only after ruling out stronger evidence.
+			// Each member of a fixed continuation stands on its own.
+			batch := list
+			if i >= methodProbeLimit {
+				batch = list[i : i+1]
+			}
+			for _, d := range batch {
 				if d.read.id != "" && p.onlySyntax(d) {
 					d.hit = nil // Keep the source for verification, without a vote.
 					r.total--
 				}
 			}
-			if r.total == 0 && len(w.checks) < methodProbeLimit {
+			if i >= methodProbeLimit || len(w.checks) != len(list) {
+				continue
+			}
+			g := r.groups[smartDirect]
+			allSyntax := len(list) == methodProbeLimit && r.total+methodProbeLimit == g.Total
+			smallTail := allSyntax && p.direct["новый"] && g.Total <= 2*methodProbeLimit && uint64(len(g.Hits)) == g.Total
+			if r.total == 0 || smallTail {
 				idx.mu.RLock()
 				if idx.attachmentNotice != sel.notice {
 					idx.mu.RUnlock()
 					return nil, ErrDumpSourceChanged
 				}
-				more, err := idx.proseCandidates(p, min(2, methodProbeLimit-len(w.checks)))
+				var more []*methodCandidate
+				var err error
+				if r.total == 0 {
+					more, err = idx.proseCandidates(p, max(1, min(2, methodProbeLimit-len(w.checks))))
+				} else {
+					for _, h := range g.Hits[methodProbeLimit:] {
+						more = append(more, &methodCandidate{hit: h, class: smartDirect})
+					}
+					idx.methodRevisions(more)
+				}
 				idx.mu.RUnlock()
 				if err != nil {
 					return nil, err
 				}
 				list = append(list, more...)
+				probeLimit = len(list)
 			}
 			continue
 		}
@@ -396,6 +434,24 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			c := w.checks[h.ID]
 			return c != nil && c.hit == nil
 		})
+		p := r.prose
+		if c := p.rare; c != nil {
+			id := c.hit.ID
+			if checked := w.checks[id]; checked != nil {
+				c = checked
+				p.rare = checked
+			} else if err := idx.readMethodCandidate(c, w, sel); err != nil {
+				return nil, err
+			}
+			if c.read.id != "" && c.hit != nil {
+				e, n := p.words.statement(c.lines, c.read.entry.methods, p.required)
+				if n > 0 {
+					c.evidence, c.statementLines = e, n
+					g.Hits = slices.DeleteFunc(g.Hits, func(h *search.DocumentMatch) bool { return h.ID == id })
+					g.Hits = slices.Insert(g.Hits, 0, c.hit)
+				}
+			}
+		}
 		g.Hits = g.Hits[:min(limit, len(g.Hits))]
 		slices.SortStableFunc(w.order, func(a, b *methodCandidate) int { return b.evidence.Concepts - a.evidence.Concepts })
 		for _, c := range w.order {

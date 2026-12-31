@@ -408,6 +408,8 @@ func (q fieldQuestion) returnedField(lines []string, m smartMethodRange, args []
 // Preserve the written query for direct scoring. Only a single, unquoted
 // question about a location can supply additional evidence from statements.
 type proseQuery struct {
+	rare     *methodCandidate
+	required uint64
 	words    methodConcepts
 	direct   map[string]bool
 	original query.Query
@@ -482,7 +484,7 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 
 // Count distinct operands within one statement. A heading, a called
 // name, a comment and a string literal cannot establish the operation.
-func (words methodConcepts) statement(lines []string, layout *smartMethodIndex) (best MethodEvidence, matched int) {
+func (words methodConcepts) statement(lines []string, layout *smartMethodIndex, required uint64) (best MethodEvidence, matched int) {
 	if layout.incomplete {
 		return
 	}
@@ -493,11 +495,15 @@ func (words methodConcepts) statement(lines []string, layout *smartMethodIndex) 
 		if !layout.uniqueQuestionMethod(i, &counts) {
 			continue
 		}
-		var mask, first uint64
+		previous, previousRows, previousWrite := best, matched, write
+		var mask, first, present uint64
 		var predicate bool
 		var anchor, weight, rows int
 		quoted, header, separate := false, true, false
 		for n := m.nameLine; n < m.end; n++ {
+			if required != 0 && layout.codeEnds[n-1] == 0 {
+				continue // A preprocessor directive cannot supply a component or operand.
+			}
 			line := lines[n-1]
 			var ok bool
 			tokens, _, ok = methodTokens(line, &quoted, tokens)
@@ -510,6 +516,9 @@ func (words methodConcepts) statement(lines []string, layout *smartMethodIndex) 
 				if header {
 					header = tok.word != ")"
 					continue
+				}
+				if required != present && (tok.identifier || tok.word == "") {
+					present |= words.exactParts(line[tok.start:tok.end], required&^present)
 				}
 				if tok.word == ";" || strings.EqualFold(tok.word, "тогда") || strings.EqualFold(tok.word, "then") || strings.EqualFold(tok.word, "цикл") || strings.EqualFold(tok.word, "do") {
 					// Prefer an update of the matched field to its guard in
@@ -535,7 +544,12 @@ func (words methodConcepts) statement(lines []string, layout *smartMethodIndex) 
 				if !tok.identifier || j+1 < len(tokens) && tokens[j+1].word == "(" || strings.EqualFold(tok.word, "новый") || strings.EqualFold(tok.word, "new") {
 					continue
 				}
-				found := words.token(line[tok.start:tok.end])
+				// A call may open on the next executable line. Its name
+				// remains searchable, but it is not an independent operand.
+				if required != 0 && j+1 == len(tokens) && opensCall(lines, layout, n, m.end) {
+					continue
+				}
+				found := words.token(line[tok.start:tok.end]) &^ required
 				if found == 0 {
 					continue
 				}
@@ -561,8 +575,40 @@ func (words methodConcepts) statement(lines []string, layout *smartMethodIndex) 
 				}
 			}
 		}
+		if present != required {
+			best, matched, write = previous, previousRows, previousWrite
+		}
 	}
 	return
+}
+
+// Only the actual component can bind this method. A literal may carry it,
+// but cannot contribute an operand to the independent statement.
+func (words methodConcepts) exactParts(raw string, required uint64) uint64 {
+	var present uint64
+	smartWordRanges(raw, func(start, end int) bool {
+		for _, part := range SplitBSLIdentifier(raw[start:end]) {
+			word := smartTermWord(part)
+			for mask := required; mask != 0; mask &= mask - 1 {
+				i := bits.TrailingZeros64(mask)
+				if words[i].term == word {
+					present |= 1 << i
+				}
+			}
+		}
+		return present != required
+	})
+	return present
+}
+
+func opensCall(lines []string, layout *smartMethodIndex, next, end int) bool {
+	for i := next; i < end; i++ {
+		code := strings.TrimSpace(lines[i][:layout.codeEnds[i]])
+		if code != "" {
+			return code[0] == '('
+		}
+	}
+	return false
 }
 
 // Every matching indexed word must be an actual BSL operator. In particular
@@ -573,7 +619,7 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 		return false
 	}
 	var tokens []methodToken
-	var quoted, condition, seen bool
+	var quoted, condition, seen, dot bool
 	for _, line := range c.lines {
 		var ok bool
 		tokens, _, ok = methodTokens(line, &quoted, tokens)
@@ -587,8 +633,21 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 			if q.direct[NFC(string(w.Term))] {
 				active[w.Start] = w.End
 			}
+			// A named value or advice can carry the adjective even in
+			// literal text, comments or a qualified member.
+			if q.direct["новый"] {
+				for name := range strings.SplitSeq(line[w.Start:w.End], ".") {
+					if slices.ContainsFunc(SplitBSLIdentifier(name), func(p string) bool {
+						return q.words.token(p) != 0 && BSLWordStem(smartTermWord(p)) == BSLWordStem("новый")
+					}) {
+						return false
+					}
+				}
+			}
 		}
 		for j, tok := range tokens {
+			qualified := dot
+			dot = tok.word == "."
 			word := smartTermWord(tok.word)
 			if !tok.identifier {
 				if word == ";" {
@@ -596,7 +655,9 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 				}
 				continue
 			}
-			raw := line[tok.start:tok.end]
+			if qualified && q.direct[word] {
+				return false
+			}
 			service := false
 			switch word {
 			case "возврат", "return", "если", "иначеесли", "if", "elsif":
@@ -604,12 +665,12 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 			case "тогда", "then":
 				condition = false
 			case "и", "или", "and", "or":
-				if j > 0 && tokens[j-1].word == "." && q.direct[word] {
-					return false
-				}
 				service = condition && j+1 < len(tokens)
 
 			case "новый", "new":
+				if q.direct[word] && j+1 < len(tokens) && tokens[j+1].word == "." {
+					return false
+				}
 				if j > 0 && j+1 < len(tokens) && tokens[j+1].identifier {
 					switch smartTermWord(tokens[j-1].word) {
 					case "возврат", "return", "=", "(", ",":
@@ -622,12 +683,6 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 				seen = true
 				continue
 			}
-			// The adjective in an identifier is not a constructor.
-			if q.direct["новый"] && slices.ContainsFunc(SplitBSLIdentifier(raw), func(p string) bool {
-				return q.words.token(p) != 0 && BSLWordStem(smartTermWord(p)) == BSLWordStem("новый")
-			}) {
-				return false
-			}
 
 		}
 		if len(active) > 0 {
@@ -637,7 +692,7 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 	if !seen || quoted || condition {
 		return false
 	}
-	c.evidence, _ = q.words.statement(c.lines, layout)
+	c.evidence, _ = q.words.statement(c.lines, layout, 0)
 	return c.evidence.Anchor == 0
 }
 
