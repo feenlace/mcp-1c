@@ -679,11 +679,11 @@ func selectionCriteria(written string) ([]string, rowCriteria) {
 
 // A row is selected only when the conjunction binds each criterion to
 // a different parameter and the subject to a literal on that same row.
-func (q rowCriteria) selectedRow(lines []string, m smartMethodRange) int {
+func (q rowCriteria) selectedRow(lines []string, m smartMethodRange) (anchorLine int, complete bool) {
 	var raw []string
 	args := readParameters(lines[m.nameLine-1], m.name, &raw)
 	if len(args) < len(q) || !strings.EqualFold(strings.Fields(lines[m.nameLine-1])[0], "функция") {
-		return 0
+		return 0, false
 	}
 	var row, source string
 	var tokens roleLine
@@ -694,7 +694,7 @@ func (q rowCriteria) selectedRow(lines []string, m smartMethodRange) int {
 		}
 		r := roleTokens(lines[n-1])
 		if len(r) == 0 {
-			return 0
+			return 0, false
 		}
 		if row == "" {
 			if len(r) == 6 && r[0] == "для" && r[1] == "каждого" && r[3] == "из" && r[5] == "цикл" && slices.Contains(args, r[4]) && !slices.Contains(args, r[2]) && validMethodName(r[2]) {
@@ -702,7 +702,7 @@ func (q rowCriteria) selectedRow(lines []string, m smartMethodRange) int {
 				// A guard may only reject an unfilled input.
 				for len(tokens) > 0 {
 					if len(tokens) < 12 || !slices.Contains(args, tokens[4]) || !tokens[:12].is("если", "не", "значениезаполнено", "(", tokens[4], ")", "тогда", "возврат", "неопределено", ";", "конецесли", ";") {
-						return 0
+						return 0, false
 					}
 					tokens = tokens[12:]
 				}
@@ -718,7 +718,7 @@ func (q rowCriteria) selectedRow(lines []string, m smartMethodRange) int {
 		tokens = append(tokens, r...)
 	}
 	if len(tokens) < 8 || tokens[0] != "если" {
-		return 0
+		return 0, false
 	}
 	rest := tokens[1:]
 	var used []string
@@ -729,7 +729,7 @@ func (q rowCriteria) selectedRow(lines []string, m smartMethodRange) int {
 			a = roleLine{a[2], a[3], a[4], a[1], a[0]}
 		}
 		if a[0] != row || a[1] != "." || a[3] != "=" || !validMethodName(a[2]) || slices.Contains(used, a[2]) {
-			return 0
+			return 0, false
 		}
 		used = append(used, a[2])
 		arg := slices.Index(args, a[4])
@@ -738,7 +738,7 @@ func (q rowCriteria) selectedRow(lines []string, m smartMethodRange) int {
 			for i, words := range q[1:] {
 				if slices.ContainsFunc(words, func(u string) bool { return matchesPart(u, raw[arg]) }) {
 					if group != -1 {
-						return 0
+						return 0, false
 					}
 					group = i + 1
 				}
@@ -746,10 +746,8 @@ func (q rowCriteria) selectedRow(lines []string, m smartMethodRange) int {
 		} else if lit, ok := strings.CutPrefix(a[4], "\""); ok && strings.HasSuffix(lit, "\"") {
 			// A literal in a description or historical field cannot
 			// classify the selected operation. Require the whole field.
-			switch a[2] {
-			case "операция", "видоперации", "типоперации":
-			default:
-				return 0
+			if !rowOperationField(a[2]) {
+				return 0, false
 			}
 			word := strings.TrimSuffix(lit, "\"")
 			if smartComponent(word) && matchesPart(q[0][0], word) {
@@ -757,7 +755,7 @@ func (q rowCriteria) selectedRow(lines []string, m smartMethodRange) int {
 			}
 		}
 		if group < 0 || seen&(1<<group) != 0 {
-			return 0
+			return 0, false
 		}
 		seen |= 1 << group
 		if rest[5] != "и" {
@@ -766,7 +764,135 @@ func (q rowCriteria) selectedRow(lines []string, m smartMethodRange) int {
 		rest = rest[6:]
 	}
 	if seen == (1<<len(q))-1 && len(rest) >= 12 && rest[5:12].is("тогда", "возврат", row, ";", "конецесли", ";", "конеццикла") {
-		return anchor
+		return anchor, rest[12:].is(";", "возврат", "неопределено", ";")
 	}
-	return 0
+	return 0, false
+}
+
+func rowOperationField(field string) bool {
+	return field == "операция" || field == "видоперации" || field == "типоперации"
+}
+
+// Weak evidence is narrower than a positive match. Account for the entire
+// module, including the end of each declaration and text outside the pair.
+func (q rowCriteria) independentUpdate(b *MethodBody, target, other smartMethodRange) bool {
+	lines := b.lines
+	for n, line := range lines {
+		i := n + 1
+		if i >= target.start && i <= target.end || i >= other.start && i <= other.end {
+			continue
+		}
+		if strings.TrimSpace(line) != "" {
+			return false
+		}
+	}
+	if target.start != target.nameLine || other.start != other.nameLine ||
+		!roleTokens(lines[target.end-1]).is("конецфункции") || !roleTokens(lines[other.end-1]).is("конецпроцедуры") ||
+		strings.Contains(lines[target.nameLine-1], "//") || !b.declarationOnly(target.name) || !b.declarationOnly(other.name) {
+		return false
+	}
+	// The collection can mention the subject. No criterion or qualifier
+	// can participate in the rival, even as a component of a field name.
+	var terms []string
+	for _, group := range q[1:] {
+		terms = append(terms, group...)
+	}
+	criteria := methodConcepts(smartExtraWords(strings.Join(terms, " ")))
+	for _, w := range criteria {
+		if w.stem != "" && len(w.stem) < len(w.term) {
+			criteria = append(criteria, smartExtraWord{term: w.stem})
+		}
+	}
+	if !disjointQuestion(criteria, lines[other.start-1:other.end]) {
+		return false
+	}
+	header := lines[other.nameLine-1]
+	args := simpleParameters(header, other.name)
+	h := roleTokens(header)
+	if len(args) < 1 || len(h) == 0 || h[0] != "процедура" {
+		return false
+	}
+	var r roleLine
+	for _, line := range lines[other.nameLine : other.end-1] {
+		if strings.TrimSpace(line) != "" {
+			t := roleTokens(line)
+			if len(t) == 0 {
+				return false
+			}
+			r = append(r, t...)
+		}
+	}
+	if len(r) < 7 || !r[:7].is("для", "каждого", r[2], "из", r[4], "цикл", "если") ||
+		!validMethodName(r[2]) || slices.Contains(args, r[2]) || !slices.Contains(args, r[4]) {
+		return false
+	}
+	row, source := r[2], r[4]
+	r = r[7:]
+	// Explain the rival's last component only in its own declaration,
+	// input collection and current row. Do not mask an entire interval.
+	if parts := SplitBSLIdentifier(other.name); len(parts) > 1 {
+		tail := declarationTerm(smartTermWord(parts[len(parts)-1]))
+		if tail == "" {
+			return false
+		}
+		if strings.Contains(smartTermWord(strings.Join(lines[target.start-1:target.end], "\n")), tail) {
+			return false
+		}
+		for _, t := range h[2:] {
+			if t != source && strings.Contains(t, tail) {
+				return false
+			}
+		}
+		for i, t := range r {
+			receiver := t == row && i+1 < len(r) && r[i+1] == "."
+			if !receiver && strings.Contains(t, tail) {
+				return false
+			}
+		}
+	}
+	return r.skipsThenWrites(row, source, args)
+}
+
+// A guard over fields of this row can only skip it. The remainder
+// assigns scalar labels to this same row, never to an output argument.
+func (r roleLine) skipsThenWrites(row, source string, args []string) bool {
+	field := func(t roleLine) bool {
+		return t[0] == row && t[1] == "." && validMethodName(t[2]) && !rowOperationField(t[2])
+	}
+	label := func(t string) bool {
+		return len(t) > 2 && t[0] == '"' && t[len(t)-1] == '"' && strings.IndexFunc(t[1:len(t)-1], func(c rune) bool { return !identifierRune(c) }) < 0
+	}
+	for {
+		if len(r) < 7 || !field(r) {
+			return false
+		}
+		switch r[3] {
+		case "<", ">":
+			if r[4] == "=" || r[3] == "<" && r[4] == ">" {
+				r = r[1:]
+			}
+		case "=":
+		default:
+			return false
+		}
+		if !label(r[4]) && (r[4] == source || !slices.Contains(args, r[4])) {
+			return false
+		}
+		r = r[5:]
+		if r[0] != "или" && r[0] != "и" {
+			break
+		}
+		r = r[1:]
+	}
+	if len(r) < 13 || !r[:5].is("тогда", "продолжить", ";", "конецесли", ";") {
+		return false
+	}
+	r = r[5:]
+	for len(r) >= 6 {
+		if !field(r) || r[3] != "=" || !label(r[4]) || r[5] != ";" {
+			return false
+		}
+		r = r[6:]
+	}
+	return r.is("конеццикла", ";")
 }

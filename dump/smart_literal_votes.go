@@ -117,7 +117,11 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 			return false, nil, nil
 		}
 	}
-	question := len(checks) > 0 && len(QuestionConcepts(written)) != 0
+	question, joint := false, false
+	if len(checks) > 0 {
+		terms, selection := questionOperands(written)
+		question, joint = len(terms) > 0, selection
+	}
 	exact := func(m RankedMethod, name string, wantTarget, role bool) bool {
 		if !seen[m.Module] || m.Source == nil || *m.Source != keys[m.Module] || m.StartLine < 1 || m.EndLine < m.StartLine || m.LexicalLine != 0 && (m.LexicalLine < m.StartLine || m.LexicalLine > m.EndLine) {
 			return false
@@ -127,7 +131,7 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 				if question && !e.QuestionProof() {
 					return false
 				}
-				return role || wantTarget && e.Confirmed || !wantTarget && e.Weak && !e.Confirmed
+				return role && !joint || wantTarget && e.Confirmed || !wantTarget && e.Weak && !e.Confirmed
 			}
 		}
 		return false
@@ -138,7 +142,7 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 	if base < 0 {
 		return false, nil, nil
 	}
-	if len(roles) != 0 {
+	if len(roles) != 0 || joint {
 		checks = slices.Clone(checks)
 	}
 	for i, check := range checks {
@@ -147,6 +151,10 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 			if !role {
 				return false, nil, nil
 			}
+			checks[i] = MethodCheck{}
+		} else if joint && !role {
+			// A missing pair proof cannot discard the already bound
+			// target or grant removal through ordinary approval.
 			checks[i] = MethodCheck{}
 		}
 	}

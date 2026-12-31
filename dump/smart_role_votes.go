@@ -42,10 +42,21 @@ func (s SearchSelection) roleLine(v LexicalVote, m RankedMethod, b *MethodBody) 
 	}
 	source, ok := s.methods.sources[m.Module]
 	if v.Method.Source == nil {
-		if len(s.methods.roleVotes) != 1 || s.methods.single == nil || v.Method.StartLine != 0 || v.Method.EndLine != 0 {
+		if v.Method.StartLine != 0 || v.Method.EndLine != 0 {
 			return false
 		}
-		source = *s.methods.single
+		if b.rowTarget != "" {
+			// A direct line in a complete group has no method vote. Its
+			// source was retained by the actual method window, not single.
+			if !ok || v.Protected || v.Linked || v.ProposedRemoval || v.Supplemental {
+				return false
+			}
+		} else {
+			if len(s.methods.roleVotes) != 1 || s.methods.single == nil {
+				return false
+			}
+			source = *s.methods.single
+		}
 	} else if !ok || *v.Method.Source != source.digest || v.Method.StartLine != m.StartLine || v.Method.EndLine != m.EndLine {
 		return false
 	}
@@ -91,6 +102,10 @@ func (scope *LiteralScope) ConfirmMethodRole(ctx context.Context, s SearchSelect
 	a, b := bodies[t.Module], bodies[d.Module]
 	target, other := a.roleCandidate(written, check.TargetName, t), b.roleCandidate(written, check.CandidateName, d)
 	if target == nil || other == nil {
+		return nil, nil
+	}
+	rowPair := b.rowPair(check)
+	if (a.rowTarget != "" || b.rowTarget != "") && !rowPair {
 		return nil, nil
 	}
 	hybrid := s != (SearchSelection{})
@@ -139,7 +154,7 @@ func (scope *LiteralScope) ConfirmMethodRole(ctx context.Context, s SearchSelect
 		if len(words) < 2 {
 			return nil, nil
 		}
-	} else if !naturalMethods(written, words) {
+	} else if !rowPair && !naturalMethods(written, words) {
 		return nil, nil
 	}
 	x, y := words.methodSide(a, check.TargetName), words.methodSide(b, check.CandidateName)
@@ -148,6 +163,8 @@ func (scope *LiteralScope) ConfirmMethodRole(ctx context.Context, s SearchSelect
 	}
 	approved := false
 	switch {
+	case rowPair:
+		approved = true
 	case t.Module == d.Module:
 		approved = words.keyRoles(written, target, x.method.name, y.method.name)
 	case proposed && len(words) == 3:

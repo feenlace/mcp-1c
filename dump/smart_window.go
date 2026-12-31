@@ -697,6 +697,7 @@ func MethodRemovalVeto(ctx context.Context, query, targetName string, target []s
 
 // MethodBody retains live input for the current batch only.
 type MethodBody struct {
+	rowTarget    string // Only for a complete selection/update pair in this body.
 	questionLink questionLink
 	written      string
 	lines        []string
@@ -779,6 +780,19 @@ func (words methodConcepts) methodSide(body *MethodBody, name string) *methodSid
 	return s
 }
 
+// Only this exact pair accounts for the two declarations in a single
+// body. Carry no source text into the subsequent scoped index check.
+func (b *MethodBody) rowPair(c MethodCheck) bool {
+	t, d := c.Target, c.Candidate
+	if b.rowTarget == "" || t.Module == "" || t.Module != d.Module || t.Source == nil || d.Source == nil || *t.Source != *d.Source ||
+		!strings.EqualFold(b.rowTarget, c.TargetName) || strings.EqualFold(c.TargetName, c.CandidateName) || d.LexicalLine != 0 ||
+		t.LexicalLine != 0 && (t.LexicalLine < t.StartLine || t.LexicalLine > t.EndLine) {
+		return false
+	}
+	x, y := b.layout.uniqueNamedMethod(c.TargetName), b.layout.uniqueNamedMethod(c.CandidateName)
+	return x.nameLine != 0 && y.nameLine != 0 && x.start == t.StartLine && x.end == t.EndLine && y.start == d.StartLine && y.end == d.EndLine
+}
+
 // MethodRemovalVetoes applies the same checks to every pair, while
 // preparing each named method once. Missing or unrelated bodies veto.
 func MethodRemovalVetoes(ctx context.Context, written string, checks []MethodCheck, bodies map[string]*MethodBody) []bool {
@@ -801,6 +815,10 @@ func MethodRemovalVetoes(ctx context.Context, written string, checks []MethodChe
 	}
 	result := make([]bool, len(checks))
 	for i, c := range checks {
+		if b := bodies[c.Candidate.Module]; b != nil && b.rowTarget != "" {
+			result[i] = ctx.Err() != nil || b.written != written || !b.rowPair(c)
+			continue
+		}
 		result[i] = ctx.Err() != nil || words.methodRemovalVeto(side(c.Target.Module, c.TargetName), side(c.Candidate.Module, c.CandidateName))
 	}
 	return result

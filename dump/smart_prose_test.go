@@ -1,6 +1,9 @@
 package dump
 
 import (
+	"crypto/sha256"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -256,6 +259,204 @@ func TestSmartQuestionModifier(t *testing.T) {
 		b, sb, sel, _, errb := idx.SearchHybridWithSelection(p, false)
 		if err != nil || errb != nil || sa != sb || sa.Total != 1 || len(a) != 1 || len(b) != 1 || a[0] != b[0] || a[0].Line != 6 || a[0].Module != "ОбщийМодуль.МаршрутД.Модуль" || len(sel.LexicalVerificationMatches(b)) != 4 {
 			t.Fatalf("k=%d got %v %v %v %v", k, sa, a, err, errb)
+		}
+	}
+}
+
+func TestSmartQuestionIndependentUpdate(t *testing.T) {
+	const q = "Где в каталоге выбирают отгрузку по серии и номеру партии?"
+	const find = `Функция ПодобратьЗапись(Каталог, Серия, НомерПартии) Экспорт
+ Для Каждого Запись Из Каталог Цикл
+  Если Запись.Серия = Серия
+   И Запись.НомерПартии = НомерПартии
+   И Запись.Операция = "Отгрузка" Тогда
+   Возврат Запись;
+  КонецЕсли;
+ КонецЦикла;
+ Возврат Неопределено;
+КонецФункции`
+	const update = `Процедура ПометитьЗаявки(ЗаявкиНаОтгрузку, Дата) Экспорт
+ Для Каждого ЗаявкаНаОтгрузку Из ЗаявкиНаОтгрузку Цикл
+  Если ЗаявкаНаОтгрузку.Статус <> "Входящая"
+   Или ЗаявкаНаОтгрузку.Срок > Дата Тогда
+   Продолжить;
+  КонецЕсли;
+  ЗаявкаНаОтгрузку.Статус = "Просрочена";
+  ЗаявкаНаОтгрузку.Причина = "Опоздание";
+ КонецЦикла;
+КонецПроцедуры`
+	const id = "ОбщийМодуль.График.Модуль"
+	const source = find + "\n\n" + update
+	for _, tc := range []struct {
+		name, from, to string
+	}{
+		{"second result", "Возврат Неопределено", "Возврат Каталог"},
+		{"after loop", "Возврат Неопределено", "ПометитьЗаявки(Каталог, Серия); Возврат Неопределено"},
+		{"other method", "ПометитьЗаявки", "ПодобратьЗапись"},
+		{"another selection", update, strings.Replace(find, "ПодобратьЗапись", "ДругойОтбор", 1)},
+		{"output", "ЗаявкаНаОтгрузку.Статус =", "Дата ="},
+		{"wrong row", "ЗаявкаНаОтгрузку.Срок", "Другой.Срок"},
+		{"wrong recipient", "ЗаявкаНаОтгрузку.Причина", "Объект.Причина"},
+		{"common criterion", ".Срок", ".Серия"},
+		{"same classifier", `.Статус <> "Входящая"`, `.ВидОперации <> "Отгрузка"`},
+		{"same selector", ".Срок", ".Операция"},
+		{"different output", "ЗаявкаНаОтгрузку.Статус =", "ЗаявкиНаОтгрузку ="},
+		{"same receiver as argument", "Каждого ЗаявкаНаОтгрузку", "Каждого Дата"},
+		{"result handler", "КонецЦикла;", "КонецЦикла; Обработать(Запись);"},
+		{"inline reference", "Продолжить;", "Продолжить; // см. ПодобратьЗапись"},
+		{"another criterion", "ЗаявкаНаОтгрузку.Срок", "ЗаявкаНаОтгрузку.номеруказателя"},
+		{"qualifier", ".Причина", ".РазмерПартии"},
+		{"call", `"Опоздание"`, "ПодобратьЗапись(Каталог, Серия, НомерПартии)"},
+		{"literal hint", `"Опоздание"`, `"См. ПодобратьЗапись"`},
+		{"tail hint", `"Опоздание"`, `"Проверить заявки"`},
+		{"header hint", "Дата) Экспорт", "Дата) Экспорт // см. ПодобратьЗапись"},
+		{"outside", "КонецПроцедуры", "КонецПроцедуры\n// Вместе с ПометитьЗаявки"},
+		{"between", "КонецФункции", "КонецФункции\n// Для заявок нужен отбор"},
+		{"after statement", "КонецПроцедуры", "Передать(Дата); КонецПроцедуры"},
+		{"incomplete", "КонецПроцедуры", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := strings.Replace(source, tc.from, tc.to, 1)
+			if text == source {
+				t.Fatal("unchanged control")
+			}
+			for _, e := range AssessMethods(t.Context(), q, splitLines(text)) {
+				if e.Weak {
+					t.Fatalf("unproven rival %+v", e)
+				}
+			}
+		})
+	}
+	for _, tail := range []string{"СБП", "Заявки"} {
+		base := strings.Replace(source, "ПометитьЗаявки", "Пометить"+tail, 1)
+		for _, word := range []string{"Каталог", "Опоздание"} {
+			t.Run(tail+"/"+word, func(t *testing.T) {
+				text := strings.ReplaceAll(base, word, word+tail)
+				es, _ := AnalyzeMethods(t.Context(), q, splitLines(text))
+				if len(es) != 1 || !es[0].Confirmed || es[0].Weak {
+					t.Fatalf("unresolved mention: %+v", es)
+				}
+			})
+		}
+	}
+	// An unrelated consumer can occur before or after the pair.
+	var many strings.Builder
+	for i := range 64 {
+		many.WriteString("Функция Вид" + strconv.Itoa(i) + "()\n Возврат Истина;\nКонецФункции\n")
+	}
+	for _, extra := range []string{"Процедура Связь()\n ПометитьЗаявки(Список, Момент);\nКонецПроцедуры", many.String()} {
+		for _, text := range []string{source + "\n" + extra, extra + "\n" + source} {
+			es, _ := AnalyzeMethods(t.Context(), q, splitLines(text))
+			if len(es) != 1 || !es[0].Confirmed || es[0].Weak {
+				t.Fatal("unexamined context", es)
+			}
+		}
+	}
+	for _, text := range []string{source, update + "\n\n" + find} {
+		es, body := AnalyzeMethods(t.Context(), q, splitLines(text))
+		if len(es) != 2 || !es[0].Confirmed || !es[0].QuestionProof() || !es[1].Weak || !es[1].QuestionProof() || es[1].Confirmed || es[1].GenericEvidence() != (MethodEvidence{}) {
+			t.Errorf("expected a bound pair, got %+v", es)
+			continue
+		}
+		key := sha256.Sum256([]byte(text))
+		method := func(e MethodEvidence) RankedMethod {
+			return RankedMethod{Module: id, StartLine: e.StartLine, EndLine: e.EndLine, Source: &key}
+		}
+		c := MethodCheck{Target: method(es[0]), Candidate: method(es[1]), TargetName: es[0].Name, CandidateName: es[1].Name}
+		bad := c
+		bad.Candidate.EndLine--
+		if got := MethodRemovalVetoes(t.Context(), q, []MethodCheck{c, bad}, map[string]*MethodBody{id: body}); got[0] || !got[1] {
+			t.Errorf("pair veto: %v", got)
+		}
+	}
+	// Exercise complete and truncated direct rows without moving the real vote.
+	es, body := AnalyzeMethods(t.Context(), q, splitLines(source))
+	if len(es) != 2 {
+		t.Fatal(es)
+	}
+	bodies := map[string]*MethodBody{id: body}
+	proofs := map[string][]MethodEvidence{id: es}
+	key := sha256.Sum256([]byte(source))
+	pair := MethodCheck{Target: RankedMethod{Module: id, StartLine: 1, EndLine: 10, Source: &key}, Candidate: RankedMethod{Module: id, StartLine: 12, EndLine: 21, Source: &key}, TargetName: es[0].Name, CandidateName: es[1].Name}
+	for _, external := range []bool{false, true} {
+		dir := t.TempDir()
+		const module = "CommonModules/График/Ext/Module.bsl"
+		const control = "CommonModules/Сводка/Ext/Module.bsl"
+		other := "Функция Сводка()\n Возврат \"серии\";\nКонецФункции"
+		if external {
+			other += "\n// См. График.ПометитьЗаявки"
+		}
+		mkBSLFile(t, dir, module, source)
+		mkBSLFile(t, dir, control, other)
+		idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+		scope := idx.BindLiteralScope(idx.ModuleNames())
+		keys := map[string][32]byte{id: key, "ОбщийМодуль.Сводка.Модуль": sha256.Sum256([]byte(other))}
+		sources := []RankedMethod{pair.Target}
+		for _, k := range []int{0, 1, 2, 40} {
+			var s SearchSelection
+			var votes []LexicalVote
+			c := pair
+			if k != 0 {
+				p := SearchParams{Query: q, Limit: k}
+				rows, stats, sel, _, err := idx.SearchHybridWithSelection(p, false)
+				plain, st, smartErr := idx.SearchWithStats(p)
+				s = sel
+				votes = s.LexicalVotes(rows)
+				if err != nil || smartErr != nil || stats.Total != 2 || stats != st || !slices.Equal(plain, rows) || len(votes) != min(k, 2) {
+					t.Fatalf("direct group k=%d: %v %v %v", k, err, smartErr, stats)
+				}
+				for _, v := range votes {
+					if v.Match.Module == id {
+						if v.Method.Source != nil || v.Method.StartLine != 0 || v.Method.EndLine != 0 {
+							t.Fatal("expected a direct line")
+						}
+						c.Target.LexicalLine = v.Match.Line
+					}
+				}
+			}
+			role, err := scope.ConfirmMethodRole(t.Context(), s, idx.gensig, q, c, bodies, votes...)
+			if err != nil || (role != nil) != (k != 1) {
+				t.Fatalf("k=%d line=%d role=%t err=%v", k, c.Target.LexicalLine, role != nil, err)
+			}
+			if k == 1 {
+				continue
+			}
+			checks := []MethodCheck{c}
+			verify := func(roles ...*MethodRole) (bool, error) {
+				bound, v, e := idx.CheckScopedMethodVotes(t.Context(), s, scope, idx.gensig, q, sources, keys, checks, proofs, roles...)
+				if e == nil && (!bound || len(v) != 1) {
+					t.Fatal("lost source agreement")
+				}
+				if !bound || len(v) != 1 || !v[0].Allowed {
+					return false, e
+				}
+				if k > 0 && (v[0].LexicalVote == nil || *v[0].LexicalVote) {
+					t.Fatal("missing proof of no vote in rival")
+				}
+				return true, e
+			}
+			ok, denied, e := idx.CheckScopedMethodVotes(t.Context(), s, scope, idx.gensig, q, sources, keys, checks, proofs)
+			if !ok || e != nil || len(denied) != 1 || denied[0].Allowed || denied[0].LexicalVote != nil {
+				t.Errorf("unbound proposal changed scope k=%d bound=%v err=%v", k, ok, e)
+			}
+			if allowed, err := verify(role); allowed == external || err != nil {
+				t.Fatal("external veto", external, allowed, err)
+			}
+			if k == 40 && !external {
+				checkRole(t, idx, q, id, id, 0, 1, true)
+				mkBSLFile(t, dir, module, source+"\n// Изменение")
+				if raw, ok := idx.GetContent(id); !ok || raw == source {
+					t.Fatal("source unchanged")
+				}
+				if allowed, err := verify(role); allowed || err != ErrDumpSourceChanged {
+					t.Fatal("stale role", err)
+				}
+				mkBSLFile(t, dir, module, source)
+				if raw, ok := idx.GetContent(id); !ok || raw != source {
+					t.Fatal("not restored")
+				}
+				checkRole(t, idx, q, id, id, 0, 1, true)
+			}
 		}
 	}
 }

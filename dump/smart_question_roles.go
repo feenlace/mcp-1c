@@ -8,11 +8,16 @@ import (
 // QuestionConcepts returns the explicit operands of a supported request.
 // The complete question, including qualifications, is still required by AnalyzeMethods.
 func QuestionConcepts(written string) []string {
+	words, _ := questionOperands(written)
+	return words
+}
+
+func questionOperands(written string) ([]string, bool) {
 	if old := specificQuestionConcepts(written); old != nil {
-		return old
+		return old, false
 	}
 	q, _ := selectionCriteria(written)
-	return q
+	return q, q != nil
 }
 
 func specificQuestionConcepts(written string) []string {

@@ -220,8 +220,15 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 		var evidence []MethodEvidence
 		var counts map[string]int
 		for i, m := range body.layout.methods {
-			if anchor := criteria.selectedRow(body.lines, m); anchor > 0 && body.layout.uniqueQuestionMethod(i, &counts) {
+			if anchor, complete := criteria.selectedRow(body.lines, m); anchor > 0 && body.layout.uniqueQuestionMethod(i, &counts) {
 				evidence = append(evidence, MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end, Anchor: anchor, Strength: 2, Concepts: len(criteria), Confirmed: true, generic: &MethodEvidence{}})
+				if complete && len(body.layout.methods) == 2 {
+					other := body.layout.methods[1-i]
+					if criteria.independentUpdate(body, m, other) {
+						body.rowTarget = m.name
+						evidence = append(evidence, MethodEvidence{Name: other.name, StartLine: other.start, EndLine: other.end, Weak: true, generic: &MethodEvidence{}})
+					}
+				}
 			}
 		}
 		if len(evidence) == 0 {
