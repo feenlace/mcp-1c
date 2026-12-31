@@ -696,6 +696,14 @@ func TestSmartQuestionCondition(t *testing.T) {
 	const query = "Где переводят партию в резерв, если нарушена пломба?"
 	const single = "Процедура Разместить(Груз)\n Если Груз.ПломбаНарушена Тогда\n  Груз.Участок = \"Резерв\";\n КонецЕсли;\nКонецПроцедуры\n"
 	action := strings.Replace(single, "КонецЕсли;", "Иначе\n  Груз.Участок = \"Склад\";\n КонецЕсли;", 1)
+	for _, tc := range []struct {
+		q    string
+		want int
+	}{{query, 3}, {strings.Replace(query, "переводят", "удаляют", 1), 0}} {
+		if got := AnalyzeOperation(t.Context(), tc.q, splitLines(action)).SemanticOperation(1, 7); got != tc.want {
+			t.Errorf("%s anchor %d", tc.q, got)
+		}
+	}
 	const noise = "Функция Вид(Х)\n Если Х.Готов Тогда\n  Возврат Истина;\n КонецЕсли;\nКонецФункции\n"
 	const advice = "// Если нарушена пломба, используйте Разместить.\n"
 	for _, tc := range []struct {
@@ -1266,9 +1274,8 @@ func TestOperationCitation(t *testing.T) {
 	}
 }
 
-func TestOperationUpperBound(t *testing.T) {
-	const original = "Где ограничивают новую ширину кузова при погрузке?"
-	const code = `Функция Применить(Груз, Ввод, Предел)
+const upperBoundQuery = "Где ограничивают новую ширину кузова при погрузке?"
+const upperBoundCode = `Функция Применить(Груз, Ввод, Предел)
  НоваяШирина = Мин(Ввод, Предел);
  Если НоваяШирина <= Груз.ШиринаКузова Тогда
   Возврат Ложь;
@@ -1276,6 +1283,10 @@ func TestOperationUpperBound(t *testing.T) {
  Груз.ШиринаКузова = НоваяШирина;
  Возврат Истина;
 КонецФункции`
+
+func TestOperationUpperBound(t *testing.T) {
+	const original = upperBoundQuery
+	const code = upperBoundCode
 	for _, tc := range []struct {
 		name, from, to string
 		want           int
@@ -1357,5 +1368,154 @@ func TestOperationDeadline(t *testing.T) {
 				t.Errorf("operation=%d other=%t", a, other)
 			}
 		})
+	}
+}
+
+func TestSemanticTransfer(t *testing.T) {
+	const question = "Где освобождают позицию в старом отсеке и занимают её в новом?"
+	const guard = "Если Тара.Адрес <> Исток.Код Или Тара.Адрес = НовыйОтсек.Код Или НовыйОтсек.СвободныхПозиций <= 0 Тогда"
+	const release = "Исток.СвободныхПозиций = Исток.СвободныхПозиций + 1;"
+	const occupy = "НовыйОтсек.СвободныхПозиций = НовыйОтсек.СвободныхПозиций - 1;"
+	const link = "Тара.Адрес = НовыйОтсек.Код;"
+	const body = "Функция Переставить(НовыйОтсек, Тара, Исток)\n" + guard + "\n Возврат Ложь;\n КонецЕсли;\n" + release + "\n" + occupy + "\n" + link + "\n Возврат Истина;\nКонецФункции"
+	if terms, limited := SemanticConcepts(question); limited || !slices.Contains(terms, "позицию") || !slices.Contains(terms, "новом") {
+		t.Fatal("transfer concepts", terms)
+	}
+	for _, q := range []string{
+		strings.Replace(question, "занимают её", "занимают очередь", 1),
+		strings.Replace(question, "освобождают", "удаляют", 1),
+		strings.Replace(question, "позицию", "размер", 1),
+	} {
+		if got := AnalyzeOperation(t.Context(), q, splitLines(body)).SemanticOperation(1, 9); got != 0 {
+			t.Errorf("%s unexpected transfer %d", q, got)
+		}
+	}
+	for _, field := range []string{"ЦенаПозиций", "ЗанятыхПозиций"} {
+		b := AnalyzeOperation(t.Context(), question, splitLines(strings.ReplaceAll(body, "СвободныхПозиций", field)))
+		if got := b.SemanticOperation(1, 9); got != 0 {
+			t.Errorf("%s not free capacity %d", field, got)
+		}
+	}
+	for _, tc := range []struct {
+		name, from, to string
+		want           int
+	}{
+		{"transfer", guard, guard, 6},
+		{"reordered", release + "\n" + occupy, occupy + "\n" + release, 5},
+		{"one side", release, "", 0},
+		{"different counters", release, strings.ReplaceAll(release, "Позиций", "Ячеек"), 0},
+		{"same side", release, strings.ReplaceAll(release, "Исток", "НовыйОтсек"), 0},
+		{"detached", link, "", 0},
+		{"old receiver", link, "Тара.Адрес = Исток.Код;", 0},
+		{"different item", link, "Архив.Адрес = НовыйОтсек.Код;", 0},
+		{"wrong key", link, "Тара.Адрес = НовыйОтсек.Номер;", 0},
+		{"inverted check", "Тара.Адрес <> Исток.Код", "Тара.Адрес = Исток.Код", 0},
+		{"reversed", release + "\n" + occupy, strings.Replace(release, "+", "-", 1) + "\n" + strings.Replace(occupy, "-", "+", 1), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := AnalyzeOperation(t.Context(), question, splitLines(strings.Replace(body, tc.from, tc.to, 1)))
+			if got := b.SemanticOperation(1, 9); got != tc.want {
+				t.Errorf("anchor=%d want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSemanticPrioritySource(t *testing.T) {
+	const query = upperBoundQuery
+	const code = upperBoundCode
+	if terms, limited := SemanticConcepts(query); !limited || !slices.Equal(terms, []string{"ширину", "кузова"}) {
+		t.Fatal("limited field", terms)
+	}
+	const neighbor = "Функция Описание()\n Возврат Истина;\nКонецФункции"
+	d := t.TempDir()
+	const path = "CommonModules/Прочее/Ext/Module.bsl"
+	mkBSLFile(t, d, "CommonModules/Ввод/Ext/Module.bsl", code)
+	mkBSLFile(t, d, path, neighbor)
+	idx := newReadOnlyGenIndex(t, d, t.TempDir())
+	ids := idx.ModuleNames()
+	slices.Sort(ids)
+	scope := idx.BindLiteralScope(ids)
+	var c MethodCheck
+	var sources []RankedMethod
+	keys := map[string][32]byte{}
+	bodies := map[string]*MethodBody{}
+	for _, id := range ids {
+		raw, _ := idx.GetContent(id)
+		key := rankedSourceDigest(raw)
+		keys[id] = key
+		sources = append(sources, RankedMethod{Module: id, Source: &key})
+		if raw == code {
+			bodies[id] = AnalyzeOperation(t.Context(), query, splitLines(raw))
+			c = MethodCheck{TargetName: "Применить", Target: RankedMethod{Module: id, StartLine: 1, EndLine: 8, Source: &key}}
+		}
+	}
+	var s SearchSelection
+	role, err := scope.ConfirmOperation(t.Context(), s, idx.gensig, query, c, bodies, sources)
+	if err != nil || role == nil {
+		t.Fatal("no standalone positive confirmation", err)
+	}
+
+	check := func(q string, c MethodCheck) (bool, error) {
+		ok, v, err := idx.CheckScopedMethodVotes(t.Context(), s, scope, idx.gensig, q, sources, keys, []MethodCheck{c}, nil, role)
+		return ok && len(v) == 1 && v[0].Allowed && v[0].LexicalVote == nil, err
+	}
+	if ok, err := check(query, c); !ok || err != nil {
+		t.Fatal("not confirmed", err)
+	}
+	wrong := c
+	wrong.Target.EndLine--
+	if ok, _ := check(query, wrong); ok {
+		t.Fatal("different interval")
+	}
+	wrong = c
+	wrong.Candidate = c.Target
+	if ok, _ := check(query, wrong); ok {
+		t.Fatal("candidate added")
+	}
+	if ok, _ := check(" "+query, c); ok {
+		t.Fatal("different query")
+	}
+	if x, _ := scope.ConfirmOperation(t.Context(), s, idx.gensig, query, c, bodies, sources, LexicalVote{}); x != nil {
+		t.Fatal("lexical vote")
+	}
+	const hidden = "ОбщийМодуль.Прочее.Модуль"
+	saved := keys[hidden]
+	delete(keys, hidden)
+	if ok, _ := check(query, c); ok {
+		t.Fatal("missing source")
+	}
+	keys[hidden] = saved
+	fresh := neighbor + "\n"
+	mkBSLFile(t, d, path, fresh)
+	if raw, _ := idx.GetContent(hidden); raw != fresh {
+		t.Fatal("hidden refresh")
+	}
+	if ok, err := check(query, c); ok || err != ErrDumpSourceChanged {
+		t.Fatal("stale hidden source", err)
+	}
+	mkBSLFile(t, d, path, neighbor)
+	if raw, _ := idx.GetContent(hidden); raw != neighbor {
+		t.Fatal("hidden restore")
+	}
+	role, err = scope.ConfirmOperation(t.Context(), s, idx.gensig, query, c, bodies, sources)
+	if err != nil || role == nil {
+		t.Fatal("no new role", err)
+	}
+	if ok, err := check(query, c); !ok || err != nil {
+		t.Fatal("fresh confirmation", err)
+	}
+}
+
+func TestSemanticPartialVote(t *testing.T) {
+	const query = "Где освобождают позицию в старом отсеке и занимают её в новом?"
+	const code = "Процедура Изменить(НовыйОтсек)\n НовыйОтсек.СвободныхПозиций = НовыйОтсек.СвободныхПозиций - 1;\nКонецПроцедуры"
+	d := t.TempDir()
+	mkBSLFile(t, d, "CommonModules/Маршрут/Ext/Module.bsl", code)
+	idx := newReadOnlyGenIndex(t, d, t.TempDir())
+	_, _, sel, _, err := idx.SearchHybridWithSelection(SearchParams{Query: query, Limit: 1}, false)
+	b := AnalyzeOperation(t.Context(), query, splitLines(code))
+	if a, ok := sel.TieOperation(query, b, 1, 3); err != nil || !ok || a != 2 || b.SemanticOperation(1, 3) != 0 {
+		t.Fatal("hybrid support must remain partial", a, ok, err)
 	}
 }

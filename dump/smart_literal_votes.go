@@ -222,7 +222,14 @@ func (idx *Index) validScopeLocked(scope *LiteralScope, generation string) bool 
 // Bind the same IDs and keys at the late scoped check, including the
 // hidden side of a one-hop call. Never infer absence of a lexical vote.
 func (r *MethodRole) operationAllowed(scope *LiteralScope, s SearchSelection, written string, c MethodCheck, seen map[string]bool, keys map[string][32]byte) bool {
-	if r.scope != *scope || r.selection != s.methods || written != r.written || c.Candidate.Source == nil || *c.Candidate.Source != r.operation[c.Candidate.Module].digest {
+	if r.scope != *scope || r.selection != s.methods || written != r.written {
+		return false
+	}
+	if r.pair.Candidate == (RankedMethod{}) {
+		if c.Candidate != (RankedMethod{}) || s != (SearchSelection{}) {
+			return false
+		}
+	} else if c.Candidate.Source == nil || *c.Candidate.Source != r.operation[c.Candidate.Module].digest {
 		return false
 	}
 	if c.Target.Module != "" && (c.Target.Source == nil || *c.Target.Source != r.operation[c.Target.Module].digest) {

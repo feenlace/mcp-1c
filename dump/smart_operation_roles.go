@@ -190,21 +190,24 @@ func limitAction(word string) bool {
 
 // A modifier or the name of the object alone does not identify the
 // quantity being increased. Check the actual field, not the temporary.
-func limitedField(terms []string, field string, args []string) bool {
+func limitedSubject(terms []string) (subject, tail []string) {
 	if slices.Contains(terms, "и") || slices.Contains(terms, "или") || slices.Contains(terms, "не") {
-		return false
+		return nil, nil
 	}
 	if len(terms) > 0 && BSLWordStem(terms[0]) == BSLWordStem("новый") {
 		terms = terms[1:]
 	}
-	subject := terms
-	var tail []string
+	subject = terms
 	for i, term := range terms {
 		if term == "тем" || term == "до" || term == "по" || term == "при" {
 			subject, tail = terms[:i], terms[i:]
 			break
 		}
 	}
+	return subject, tail
+}
+func limitedField(terms []string, field string, args []string) bool {
+	subject, tail := limitedSubject(terms)
 	parts := valueParts(field)
 	if len(subject) != len(parts) {
 		return false

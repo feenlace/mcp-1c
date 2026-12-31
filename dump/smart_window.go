@@ -1214,7 +1214,7 @@ func (e MethodEvidence) operandWrite(b *MethodBody, main []string) bool {
 // Operation reports a locally proved answer or a distinct operation.
 // An unknown result is (0,false). Neither outcome authorizes removal.
 func (b *MethodBody) Operation(start, end int) (int, bool) {
-	anchor, other, _ := b.operation(start, end, nil)
+	anchor, other, _ := b.operation(start, end, nil, false)
 	return anchor, other
 }
 
@@ -1224,11 +1224,11 @@ func (s SearchSelection) TieOperation(written string, b *MethodBody, start, end 
 	if s.methods == nil || !s.methods.hybrid || s.methods.operationQuery != written || b == nil || b.written != written {
 		return 0, false
 	}
-	anchor, _, resolved = b.operation(start, end, s.methods.rareQuery)
+	anchor, _, resolved = b.operation(start, end, s.methods.rareQuery, false)
 	return anchor, resolved
 }
 
-func (b *MethodBody) operation(start, end int, q *proseQuery) (anchor int, other, resolved bool) {
+func (b *MethodBody) operation(start, end int, q *proseQuery, semantic bool) (anchor int, other, resolved bool) {
 	if b == nil || b.layout == nil || b.layout.incomplete {
 		return 0, false, false
 	}
@@ -1240,6 +1240,15 @@ func (b *MethodBody) operation(start, end int, q *proseQuery) (anchor int, other
 			q = proseWords(b.written, smartQuery{})
 			if q == nil {
 				return 0, false, true
+			}
+			if semantic {
+				terms, limited := q.semanticTerms()
+				if len(terms) == 0 {
+					return 0, false, true
+				}
+				if !limited && q.condition == nil && !lookupAction(terms[0], true) {
+					return b.transfer(m, terms[0]), false, true
+				}
 			}
 			if terms := q.operationTerms(); len(terms) > 0 || q.condition != nil {
 				if len(terms) > 0 {

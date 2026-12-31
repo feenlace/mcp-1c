@@ -339,7 +339,8 @@ func (words methodConcepts) keyRoles(written string, c *methodCandidate, keyName
 }
 
 // ConfirmOperation binds a proposed operation to the actual live bodies.
-// An independent vector exclusion has no target and never consumes a lexical vote.
+// A standalone semantic promotion has only a target. An independent
+// vector exclusion has only a candidate. Neither consumes a lexical vote.
 func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelection, generation, written string, c MethodCheck, bodies map[string]*MethodBody, sources []RankedMethod, votes ...LexicalVote) (*MethodRole, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -349,15 +350,24 @@ func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelecti
 	}
 	t, d := c.Target, c.Candidate
 	a, b := bodies[t.Module], bodies[d.Module]
-	if b == nil || b.written != written || d.Source == nil {
+	promote := d == (RankedMethod{})
+	if promote {
+		if t.Module == "" || c.CandidateName != "" || t.LexicalLine != 0 || s != (SearchSelection{}) || len(votes) != 0 {
+			return nil, nil
+		}
+		if a.roleCandidate(written, c.TargetName, t) == nil || a.SemanticOperation(t.StartLine, t.EndLine) == 0 {
+			return nil, nil
+		}
+	} else if b == nil || b.written != written || d.Source == nil {
 		return nil, nil
 	}
-	terms, pair := OperationConcepts(written)
 	if t.Module == "" {
+		terms, _ := OperationConcepts(written)
 		if t != (RankedMethod{}) || c.TargetName != "" || d.LexicalLine != 0 || len(terms) == 0 {
 			return nil, nil
 		}
-	} else {
+	} else if !promote {
+		_, pair := OperationConcepts(written)
 		if !pair {
 			return nil, nil
 		}
@@ -397,9 +407,14 @@ func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelecti
 	if err := idx.checkMethodSourcesLocked(s, sources); err != nil {
 		return nil, err
 	}
-	id, ok, err := idx.operationDependency(c, b)
-	if !ok || err != nil {
-		return nil, err
+	var id string
+	if !promote {
+		var ok bool
+		var err error
+		id, ok, err = idx.operationDependency(c, b)
+		if !ok || err != nil {
+			return nil, err
+		}
 	}
 	if id != "" {
 		dep := bodies[id]
@@ -412,7 +427,10 @@ func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelecti
 	}
 	keys := make(map[string]methodSource)
 	for _, x := range sources {
-		if x.Source != nil && (x.Module == d.Module || x.Module == t.Module || x.Module == id) {
+		if promote && (x.Source == nil || idx.pathByName[x.Module] == "") {
+			return nil, nil
+		}
+		if x.Source != nil && (promote || x.Module == d.Module || x.Module == t.Module || x.Module == id) {
 			source := methodSource{digest: *x.Source}
 			if s.methods != nil {
 				source.revision = s.methods.sources[x.Module].revision
@@ -430,7 +448,7 @@ func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelecti
 			keys[x.Module] = source
 		}
 	}
-	if key, ok := keys[d.Module]; !ok || key.digest != *d.Source {
+	if key, ok := keys[d.Module]; !promote && (!ok || key.digest != *d.Source) {
 		return nil, nil
 	}
 	if key, ok := keys[t.Module]; t.Module != "" && (!ok || key.digest != *t.Source) {
