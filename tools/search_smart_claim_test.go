@@ -40,7 +40,8 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 
 	desc := SearchCodeTool().Description
 	for _, quoted := range []string{
-		"Если явного ответа нет, smart может показать модуль, где встретилось хотя бы одно слово запроса или его BSL-синоним",
+		"может хватить одного значимого слова запроса или его синонима BSL",
+		"В вопросах без фильтров важна роль слова", "Проверьте остальные условия",
 		"Регистр не важен",
 		"может находить другие формы русских и английских слов",
 		"целые части составных имён",
@@ -81,10 +82,21 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 		t.Fatalf("the schema does not declare mode with smart and exact: %s", raw)
 	}
 
-	for _, help := range []string{desc, schema.Properties["mode"].Description} {
+	mode := schema.Properties["mode"].Description
+	for _, phrase := range []string{
+		"В вопросе из нескольких слов без фильтров", "союз «и»", "определение «новый»",
+		"Сами конструкции BSL можно искать", "два разных понятия из такого вопроса в одном методе",
+	} {
+		if !strings.Contains(mode, phrase) {
+			t.Errorf("mode is missing %q", phrase)
+		}
+	}
+	for _, help := range []string{desc, mode} {
 		for _, phrase := range []string{
 			"ключевые слова запроса встречаются в одном методе", "может отбросить совпадение по одному слову",
 			"При неоднозначности такие совпадения сохраняются", "разные реализации, связанные вызовы и поясняющие комментарии",
+			"Без прямого ответа и подходящего метода", "два разных понятия",
+			"Показана одна строка, если её удалось определить",
 			"каждый отобранный модуль один раз", "Число строк с совпадениями относится к одному модулю",
 		} {
 			if !strings.Contains(help, phrase) {
@@ -233,11 +245,10 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 		t.Errorf("smart matched the truncated %q as a complete word: %v", truncated, got)
 	}
 	if got := smart(splitWord + " Отсутствующее"); !slices.Contains(got, "Цифра") {
-		t.Errorf("smart misses a module that holds one of two query words, so «хотя бы одно "+
-			"слово запроса» is false. Found: %v", got)
+		t.Errorf("smart misses a module that holds one of two meaningful query words: %v", got)
 	}
 	if got := smart("Procedure"); !slices.Contains(got, "Синоним") {
-		t.Errorf("smart does not find Процедура through Procedure, so «или его BSL-синоним» is "+
+		t.Errorf("smart does not find Процедура through Procedure, so «или его синонима BSL» is "+
 			"false. Found: %v", got)
 	}
 	// Words that describe the chain module without occurring in it. None of them is

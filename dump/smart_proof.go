@@ -128,7 +128,7 @@ func (r *smartProofReader) checkSmartPositions(data []byte, groups, words []stri
 			}
 			continue
 		}
-		if !ok && group.oneMissing {
+		if !ok && (group.oneMissing || group.anyTwo) {
 			continue
 		}
 		if !ok {
@@ -150,7 +150,8 @@ func (r *smartProofReader) checkSmartPositions(data []byte, groups, words []stri
 	r.seen = slices.Grow(r.seen[:0], n)[:n]
 	clear(r.seen)
 	groupSeen, wordSeen := r.seen[:len(groups)], r.seen[len(groups):]
-	matched := false
+	// Only a complete negative result can spare a physical check.
+	matched := group.anyTwo && len(required) < 2
 	for blocks := d.boundedCount(3); blocks > 0 && !d.bad; blocks-- {
 		remaining := required
 		intersection := ^uint64(0)
@@ -171,6 +172,10 @@ func (r *smartProofReader) checkSmartPositions(data []byte, groups, words []stri
 				either |= mask
 			}
 			if len(remaining) != 0 && previous == remaining[0] {
+				if group.anyTwo {
+					matched = matched || either&mask != 0
+					either |= mask
+				}
 				// Track regions missing at most one term without combining methods.
 				if group.oneMissing && len(required) == len(group.terms) {
 					almost = almost&mask | intersection

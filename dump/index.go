@@ -3728,7 +3728,11 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		declaration = declarationRequest(strings.Fields(written))
 	}
 	ordinary := unfiltered && naturalMethods(written, extraWords)
-	checkMethods := value != nil || ordinary || declaration != ""
+	var prose *proseQuery
+	if unfiltered && len(extraWords) >= 3 && len(extraWords) <= 64 && value == nil && declaration == "" && strings.HasSuffix(written, "?") && specificQuestionConcepts(written) == nil {
+		prose = proseWords(written, smart)
+	}
+	checkMethods := value != nil || ordinary || declaration != "" || prose != nil
 	err := func() error {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
@@ -3772,7 +3776,24 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			} else if ordinary {
 				candidates, err = idx.methodCandidates(&ranked, mq, order)
 			}
+			// The ordinary fallback may still prove a calculation on the
+			// same direct candidates. Give it priority before checking syntax.
+			if err == nil && prose != nil && (len(candidates) == 0 || ranked.calculation && ranked.fieldRequest == nil) && ranked.total == direct.Total && ranked.groups[smartSupplemental] != nil && (direct.Total == 0 || prose.direct["и"] || prose.direct["или"] || prose.direct["новый"]) {
+				ranked.prose = prose
+				prose.original, prose.order = mq, order
+				if direct.Total == 0 {
+					candidates, err = idx.proseCandidates(prose, 2)
+				} else if len(candidates) == 0 {
+					for _, h := range direct.Hits[:min(len(direct.Hits), methodProbeLimit)] {
+						candidates = append(candidates, &methodCandidate{hit: h, class: smartDirect})
+					}
+					idx.methodRevisions(candidates)
+				}
+			}
 			remaining := params.Limit
+			if ranked.prose != nil {
+				remaining = window.Limit
+			}
 			for i, g := range ranked.groups {
 				if g == nil {
 					continue
@@ -3839,6 +3860,11 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	}
 	if err != nil {
 		return nil, SearchStats{}, err
+	}
+	if ranked.prose != nil && ranked.total == 0 && scoped == 0 {
+		idx.mu.RLock()
+		scoped = len(distinctNames(idx.filterModulesLocked("", "", "")))
+		idx.mu.RUnlock()
 	}
 	if focus != nil && len(focus.order) > 0 {
 		scoped = 0
@@ -3919,7 +3945,17 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 					if ranked.eventModule != "" {
 						selector.eventDirect = hit.ID == ranked.eventModule
 					}
-					best = selector.classLine(lines, smart, expanded, compare, smartClass(class), ranked, layout)
+					if ranked.prose != nil && extra {
+						c := focus.checks[hit.ID]
+						best = smartLineChoice{line: c.evidence.Anchor, matches: c.statementLines, anchorName: true}
+					} else {
+						best = selector.classLine(lines, smart, expanded, compare, smartClass(class), ranked, layout)
+						if ranked.prose != nil && focus != nil {
+							if c := focus.checks[hit.ID]; c != nil && c.evidence.Anchor > 0 && !c.evidence.Confirmed {
+								best.line = c.evidence.Anchor
+							}
+						}
+					}
 					if focus != nil && len(focus.order) > 0 && smartClass(class) >= smartDirect {
 						if c := focus.checks[hit.ID]; c != nil && c.adviceAnchor != 0 && best.line == c.adviceLine {
 							best.line = c.adviceAnchor
@@ -4043,7 +4079,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		}
 	}
 
-	if focus != nil && (len(focus.order) > 0 || selection.methods != nil) {
+	if focus != nil && (len(focus.order) > 0 || selection.methods != nil || ranked.prose != nil) {
 		if !focus.current(idx) {
 			return nil, SearchStats{}, ErrDumpSourceChanged
 		}

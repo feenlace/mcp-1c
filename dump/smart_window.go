@@ -17,6 +17,7 @@ import (
 const methodProbeLimit = 4
 
 type methodCandidate struct {
+	statementLines           int
 	questionLink             questionLink
 	adviceLine, adviceAnchor int
 	hit                      *search.DocumentMatch
@@ -188,7 +189,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		if r.comparison == nil && len(w.checks) == methodProbeLimit {
 			break
 		}
-		if r.comparison == nil && c.joint && i >= 2 {
+		if r.comparison == nil && r.prose == nil && c.joint && i >= 2 {
 			continue
 		}
 		if c.call.method == "" && len(w.checks) == methodProbeLimit-1 && list[len(list)-1].call.method != "" {
@@ -286,7 +287,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			}
 			continue
 		}
-		if r.calculation || c.plural {
+		if r.calculation && c.class == smartDirect || c.plural {
 			if !layout.incomplete {
 				for j, m := range layout.methods {
 					if !layout.separateMethod(j) || layout.uniqueNamedMethod(m.name).nameLine == 0 {
@@ -310,6 +311,41 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 						break
 					}
 				}
+			}
+			if r.prose == nil {
+				continue
+			}
+		}
+		if p := r.prose; p != nil {
+			if c.class == smartSupplemental {
+				c.evidence, c.statementLines = p.words.statement(lines, layout)
+				if c.statementLines > 0 {
+					c.tentative, c.visible = false, true
+					w.order = append(w.order, c)
+				}
+				continue
+			}
+			if i+1 < len(list) || len(strong) != 0 {
+				continue
+			}
+			for _, d := range list {
+				if d.read.id != "" && p.onlySyntax(d) {
+					d.hit = nil // Keep the source for verification, without a vote.
+					r.total--
+				}
+			}
+			if r.total == 0 && len(w.checks) < methodProbeLimit {
+				idx.mu.RLock()
+				if idx.attachmentNotice != sel.notice {
+					idx.mu.RUnlock()
+					return nil, ErrDumpSourceChanged
+				}
+				more, err := idx.proseCandidates(p, min(2, methodProbeLimit-len(w.checks)))
+				idx.mu.RUnlock()
+				if err != nil {
+					return nil, err
+				}
+				list = append(list, more...)
 			}
 			continue
 		}
@@ -353,6 +389,21 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 				break
 			}
 		}
+	}
+	if r.prose != nil && len(strong) == 0 {
+		g := r.groups[smartDirect]
+		g.Hits = slices.DeleteFunc(g.Hits, func(h *search.DocumentMatch) bool {
+			c := w.checks[h.ID]
+			return c != nil && c.hit == nil
+		})
+		g.Hits = g.Hits[:min(limit, len(g.Hits))]
+		slices.SortStableFunc(w.order, func(a, b *methodCandidate) int { return b.evidence.Concepts - a.evidence.Concepts })
+		for _, c := range w.order {
+			g := r.groups[smartSupplemental]
+			g.Hits = append(g.Hits, c.hit)
+			r.total++
+		}
+		return w, nil
 	}
 	if r.fieldRequest != nil && r.calculation && (len(w.checks) != len(list) || slices.ContainsFunc(list, func(c *methodCandidate) bool { return c.read.id == "" })) {
 		return w, nil
@@ -876,4 +927,59 @@ func (idx *Index) linkedCandidate(written string, s *methodCandidate, list []*me
 	rev := idx.contentByName[id].revision
 	idx.contentMu.RUnlock()
 	return &methodCandidate{hit: &search.DocumentMatch{ID: id}, class: smartSupplemental, revision: rev, call: call}, nil
+}
+
+const ambiguousStem = "_ambiguous_stem"
+
+// The full-text or component match carries the score. Qualified names
+// contribute only to the unscored test for two different concepts.
+func (idx *Index) proseCandidates(p *proseQuery, limit int) ([]*methodCandidate, error) {
+	var score, groups, qualified []query.Query
+	var keys []string
+	var constructor query.Query
+	for _, w := range p.words {
+		key := "p_" + w.term
+		primary := []query.Query{smartTerm(smartTermsField, key), smartTerm("content", w.term)}
+		if w.stem != "" {
+			key = "s_" + w.stem
+			primary = append(primary, smartTerm(smartTermsField, key))
+			if w.stem == BSLWordStem("новый") && w.term != "новый" {
+				primary = append(primary, smartTerm(smartTermsField, "p_новый"))
+				constructor = bleve.NewConjunctionQuery(smartTerm(smartTermsField, key), smartTerm("content", "новый"))
+			}
+		}
+		keys = append(keys, key)
+		name := smartTerm(smartExactField, smartQualifiedKey(w.term))
+		qualified = append(qualified, name)
+		score = append(score, primary...)
+		groups = append(groups, smartAnyTerm(append(primary, name)))
+	}
+	joint := bleve.NewDisjunctionQuery(groups...)
+	joint.SetMin(2)
+	exclude := []smartPostingFilter{{query: p.original}}
+	if constructor != nil {
+		// A constructor can share the adjective's stem. Only exclude a
+		// proven split across methods. Qualified names have no region masks.
+		plain := smartQueryWithPostings(constructor, smartPostingFilter{}, []smartPostingFilter{{query: smartAnyTerm(qualified)}}, smartGroup{})
+		exclude = append(exclude, smartPostingFilter{query: plain, separate: keys})
+		if limit == 1 {
+			exclude = append(exclude, smartPostingFilter{query: constructor, ambiguous: true})
+		}
+	}
+	q := smartQueryWithPostings(idx.smartFilter(SearchParams{})(smartAnyTerm(score)), smartPostingFilter{query: joint}, exclude, smartGroup{})
+	hits, err := idx.searchSmartRequest(q, 2, p.order)
+	if err != nil {
+		return nil, err
+	}
+	// If one physical probe remains, prefer independent support in
+	// the same pair. Keep the actual score and the order of equal evidence.
+	if limit == 1 && len(hits.Hits) == 2 && hits.Hits[0].Fields[ambiguousStem] == true && hits.Hits[1].Fields[ambiguousStem] != true {
+		hits.Hits = hits.Hits[1:]
+	}
+	var list []*methodCandidate
+	for _, hit := range hits.Hits[:min(limit, len(hits.Hits))] {
+		list = append(list, &methodCandidate{hit: hit, class: smartSupplemental, joint: true, tentative: true})
+	}
+	idx.methodRevisions(list)
+	return list, nil
 }

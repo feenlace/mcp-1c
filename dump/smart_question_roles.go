@@ -8,6 +8,14 @@ import (
 // QuestionConcepts returns the explicit operands of a supported request.
 // The complete question, including qualifications, is still required by AnalyzeMethods.
 func QuestionConcepts(written string) []string {
+	if old := specificQuestionConcepts(written); old != nil {
+		return old
+	}
+	q, _ := selectionCriteria(written)
+	return q
+}
+
+func specificQuestionConcepts(written string) []string {
 	parts := strings.Fields(written)
 	if name := declarationRequest(parts); name != "" {
 		return []string{NFC(name)}

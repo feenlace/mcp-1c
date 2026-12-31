@@ -205,8 +205,29 @@ func AnalyzeMethods(ctx context.Context, written string, lines []string) ([]Meth
 	}
 	value := requestedValue(written)
 	decl := declarationRequest(strings.Fields(written))
-	if !fullName && !natural && literal == "" && value == nil && decl == "" || ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return nil, nil
+	}
+	if !fullName && !natural && literal == "" && value == nil && decl == "" {
+		_, criteria := selectionCriteria(written)
+		if criteria == nil {
+			return nil, nil
+		}
+		body, _ := parseMethodBody(ctx, written, lines)
+		if body == nil {
+			return nil, nil
+		}
+		var evidence []MethodEvidence
+		var counts map[string]int
+		for i, m := range body.layout.methods {
+			if anchor := criteria.selectedRow(body.lines, m); anchor > 0 && body.layout.uniqueQuestionMethod(i, &counts) {
+				evidence = append(evidence, MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end, Anchor: anchor, Strength: 2, Concepts: len(criteria), Confirmed: true, generic: &MethodEvidence{}})
+			}
+		}
+		if len(evidence) == 0 {
+			return nil, nil
+		}
+		return evidence, body
 	}
 	body, single := parseMethodBody(ctx, written, lines)
 	if body == nil {

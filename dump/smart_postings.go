@@ -14,14 +14,17 @@ import (
 // A class returns the score-source match itself. Admission and exclusion are
 // unscored streams from the same reader and run before the collector counts.
 type smartPostingFilter struct {
-	query  query.Query
-	phrase [][]string
+	query     query.Query
+	phrase    [][]string
+	separate  []string
+	ambiguous bool
 }
 
 type smartGroup struct {
 	terms       []string
 	alternative bool
 	oneMissing  bool
+	anyTwo      bool
 }
 
 type smartPostingQuery struct {
@@ -50,14 +53,14 @@ func (q smartPostingQuery) Searcher(ctx context.Context, reader index.IndexReade
 		if err != nil {
 			return nil, errors.Join(err, s.Close())
 		}
-		s.excluded = append(s.excluded, smartPostingCursor{searcher: child, phrase: exclusion.phrase})
+		s.excluded = append(s.excluded, smartPostingCursor{searcher: child, smartPostingFilter: exclusion})
 	}
 	return s, nil
 }
 
 type smartPostingCursor struct {
+	smartPostingFilter
 	searcher search.Searcher
-	phrase   [][]string
 	current  *search.DocumentMatch
 	done     bool
 }
@@ -145,8 +148,16 @@ func (s *smartPostingSearcher) admit(ctx *search.SearchContext, hit *search.Docu
 				if cursor.current == nil || cursor.current.IndexInternalID.Compare(hit.IndexInternalID) != 0 {
 					continue
 				}
+				if cursor.ambiguous {
+					hit.AddFieldValue(ambiguousStem, true)
+					continue
+				}
 				rejected = true
-				if len(cursor.phrase) != 0 {
+				if len(cursor.separate) != 0 {
+					var together bool
+					together, err = s.proof.matches(hit.IndexInternalID, smartGroup{terms: cursor.separate, anyTwo: true}, nil)
+					rejected = !together
+				} else if len(cursor.phrase) != 0 {
 					rejected, err = s.proof.matches(hit.IndexInternalID, smartGroup{}, cursor.phrase)
 				}
 				if err != nil || rejected {

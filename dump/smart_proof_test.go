@@ -44,6 +44,20 @@ func TestSmartCompactProofDoesNotJoinBlocks(t *testing.T) {
 		if err != nil || found != joint {
 			t.Fatalf("joint across the 64 boundary %t: found=%t err=%v", joint, found, err)
 		}
+		// A missing posting is not proof of separation. Two present
+		// terms, on the other hand, must actually share a region.
+		for _, tc := range []struct {
+			keys []string
+			want bool
+		}{
+			{[]string{left, "p_сумма", right}, joint},
+			{[]string{left, "p_сумма"}, true},
+		} {
+			found, err = proof.checkSmartPositions([]byte(fields.positions), terms, phraseWords, smartGroup{terms: tc.keys, anyTwo: true}, nil)
+			if err != nil || found != tc.want {
+				t.Fatalf("joint pair %t: found=%t err=%v", joint, found, err)
+			}
+		}
 		alternative := smartGroup{terms: []string{left, "p_сумма", right}, alternative: true}
 		found, err = proof.checkSmartPositions([]byte(fields.positions), terms, phraseWords, alternative, nil)
 		if err != nil || found != joint {

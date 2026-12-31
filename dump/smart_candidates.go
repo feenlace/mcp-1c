@@ -34,6 +34,7 @@ const (
 )
 
 type smartRankedSearch struct {
+	prose                                 *proseQuery
 	requested                             string
 	value                                 *valueRequest
 	lookup                                *lookupRequest
