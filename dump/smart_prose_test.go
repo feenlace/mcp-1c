@@ -1107,6 +1107,48 @@ func TestBoundQuestionOperation(t *testing.T) {
 				if !check(t.Context(), standalone, c) {
 					t.Fatal("restored key")
 				}
+				// The same caller is hidden behind the selected method in
+				// hybrid, and is itself the candidate in standalone semantic.
+				if id == primary {
+					l, _, sel, _, err := idx.SearchHybridWithSelection(SearchParams{Query: standalone, Limit: 1}, false)
+					if err != nil || len(sel.LexicalVerificationMatches(l)) != 0 {
+						t.Fatal("expected an empty lexical window", err)
+					}
+					s = sel
+					role, err = scope.ConfirmOperation(t.Context(), s, idx.gensig, standalone, c, bodies, sources)
+					if err != nil || role == nil || !check(t.Context(), standalone, c) {
+						t.Fatal("empty lexical window", err)
+					}
+				}
+				agree := func() (bool, error) {
+					ok, _, err := idx.CheckScopedMethodVotes(t.Context(), s, scope, idx.gensig, standalone, sources, keys, []MethodCheck{c}, nil, role)
+					return ok, err
+				}
+				keys[route] = rankedSourceDigest("different inventory")
+				if ok, err := agree(); ok || err != nil {
+					t.Fatal("historical key alone", ok, err)
+				}
+				keys[route] = rankedSourceDigest(caller)
+				const path = "CommonModules/Сервис/Ext/Module.bsl"
+				mkBSLFile(t, dir, path, caller+"\n")
+				if !check(t.Context(), standalone, c) {
+					t.Fatal("unobserved edit")
+				}
+				for _, text := range []string{caller + "\n", caller} {
+					if text == caller {
+						mkBSLFile(t, dir, path, text)
+					}
+					if got, ok := idx.GetContent(route); !ok || got != text {
+						t.Fatal("caller refresh")
+					}
+					if ok, err := agree(); ok || err != ErrDumpSourceChanged {
+						t.Errorf("%s restored=%t stale role accepted=%t err=%v", id, text == caller, ok, err)
+					}
+				}
+				role, err = scope.ConfirmOperation(t.Context(), s, idx.gensig, standalone, c, bodies, sources)
+				if err != nil || role == nil || !check(t.Context(), standalone, c) {
+					t.Fatal("fresh confirmation after restore", err)
+				}
 			}
 		})
 	}

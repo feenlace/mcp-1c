@@ -177,6 +177,14 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 		j := base + i
 		if role != nil && role.operation != nil {
 			if role.operationAllowed(scope, s, written, requested[j], seen, keys) {
+				idx.contentMu.RLock()
+				for id, source := range role.operation {
+					if source.revision != 0 && idx.contentByName[id].revision != source.revision {
+						idx.contentMu.RUnlock()
+						return false, nil, ErrDumpSourceChanged
+					}
+				}
+				idx.contentMu.RUnlock()
 				votes[j].Allowed = true
 				if requested[j].Candidate.LexicalLine != 0 {
 					present := true
@@ -214,18 +222,18 @@ func (idx *Index) validScopeLocked(scope *LiteralScope, generation string) bool 
 // Bind the same IDs and keys at the late scoped check, including the
 // hidden side of a one-hop call. Never infer absence of a lexical vote.
 func (r *MethodRole) operationAllowed(scope *LiteralScope, s SearchSelection, written string, c MethodCheck, seen map[string]bool, keys map[string][32]byte) bool {
-	if r.scope != *scope || r.selection != s.methods || written != r.written || c.Candidate.Source == nil || *c.Candidate.Source != r.operation[c.Candidate.Module] {
+	if r.scope != *scope || r.selection != s.methods || written != r.written || c.Candidate.Source == nil || *c.Candidate.Source != r.operation[c.Candidate.Module].digest {
 		return false
 	}
-	if c.Target.Module != "" && (c.Target.Source == nil || *c.Target.Source != r.operation[c.Target.Module]) {
+	if c.Target.Module != "" && (c.Target.Source == nil || *c.Target.Source != r.operation[c.Target.Module].digest) {
 		return false
 	}
 	c.Target.Source, c.Candidate.Source = r.pair.Target.Source, r.pair.Candidate.Source
 	if c != r.pair {
 		return false
 	}
-	for id, key := range r.operation {
-		if !seen[id] || keys[id] != key {
+	for id, source := range r.operation {
+		if !seen[id] || keys[id] != source.digest {
 			return false
 		}
 	}

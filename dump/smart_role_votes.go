@@ -10,7 +10,7 @@ import (
 // MethodRole binds one additional, independently tested decision. It
 // contains no module body, proposed replacement or ranking information.
 type MethodRole struct {
-	operation         map[string][32]byte
+	operation         map[string]methodSource
 	scope             LiteralScope
 	selection         *methodSelection
 	written           string
@@ -410,16 +410,30 @@ func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelecti
 			return nil, err
 		}
 	}
-	keys := make(map[string][32]byte)
+	keys := make(map[string]methodSource)
 	for _, x := range sources {
 		if x.Source != nil && (x.Module == d.Module || x.Module == t.Module || x.Module == id) {
-			keys[x.Module] = *x.Source
+			source := methodSource{digest: *x.Source}
+			if s.methods != nil {
+				source.revision = s.methods.sources[x.Module].revision
+			}
+			// A vector-only reader may bypass the lexical cache. Bind a
+			// local revision only when it represents this exact read.
+			if source.revision == 0 {
+				idx.contentMu.RLock()
+				entry := idx.contentByName[x.Module]
+				idx.contentMu.RUnlock()
+				if entry.revision != 0 && rankedSourceDigest(entry.content) == source.digest {
+					source.revision = entry.revision
+				}
+			}
+			keys[x.Module] = source
 		}
 	}
-	if key, ok := keys[d.Module]; !ok || key != *d.Source {
+	if key, ok := keys[d.Module]; !ok || key.digest != *d.Source {
 		return nil, nil
 	}
-	if key, ok := keys[t.Module]; t.Module != "" && (!ok || key != *t.Source) {
+	if key, ok := keys[t.Module]; t.Module != "" && (!ok || key.digest != *t.Source) {
 		return nil, nil
 	}
 	if _, ok := keys[id]; id != "" && !ok {
