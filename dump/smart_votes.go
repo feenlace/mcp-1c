@@ -421,7 +421,7 @@ func (idx *Index) operationDependency(c MethodCheck, b *MethodBody) (string, boo
 	}
 	m := b.layout.uniqueNamedMethod(c.CandidateName)
 	args := simpleParameters(b.lines[m.nameLine-1], m.name)
-	if r := b.operationTokens(m); r.forward(args) {
+	if r := b.operationTokens(m); r.forward(args) && !b.leadingComment(m) {
 		q := smartTerm(smartExactField, smartNamePrefix+r[3])
 		id, err := idx.uniqueSmartID(idx.smartFilter(SearchParams{Category: "ОбщийМодуль"})(q))
 		if err != nil || !strings.EqualFold(id, "ОбщийМодуль."+r[1]+".Модуль") || id == d.Module {
@@ -458,7 +458,7 @@ func (idx *Index) linkedOperation(c MethodCheck, b, dep *MethodBody, id string) 
 	for _, call := range caller.layout.methods {
 		code := caller.operationTokens(call)
 		args := simpleParameters(caller.lines[call.nameLine-1], call.name)
-		if !code.forward(args) || !strings.EqualFold(to, "ОбщийМодуль."+code[1]+".Модуль") {
+		if !code.forward(args) || caller.leadingComment(call) || !strings.EqualFold(to, "ОбщийМодуль."+code[1]+".Модуль") {
 			continue
 		}
 		target := callee.layout.uniqueNamedMethod(code[3])

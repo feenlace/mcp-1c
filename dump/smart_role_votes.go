@@ -369,7 +369,7 @@ func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelecti
 			return nil, nil
 		}
 		if s != (SearchSelection{}) {
-			if s.methods == nil || s.methods.roleQuery != written || len(votes) == 0 || !slices.Equal(votes, s.methods.roleVotes) {
+			if s.methods == nil || s.methods.operationQuery != written || len(votes) == 0 || !slices.Equal(votes, s.methods.roleVotes) {
 				return nil, nil
 			}
 			var target, candidate bool

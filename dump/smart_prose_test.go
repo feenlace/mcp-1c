@@ -981,6 +981,7 @@ func TestOperationChecks(t *testing.T) {
 		{"unrelated predicates", request, strings.Replace(source, "Код = Изделие.Код", "Код = Код", 1), false},
 		{"body mixed", request, strings.Replace(source, "Возврат Код", "Обмен.Передать(Код); Возврат Код", 1), false},
 		{"overwritten", request, strings.Replace(source, "Товар.Время", "Товар.Состояние", 1), false},
+		{"advice on local check", request, strings.Replace(source, "Функция Сверить", "// При проверке передайте квитанцию клиенту.\nФункция Сверить", 1), false},
 		{"predicate effect", request, strings.Replace(source, "Возврат Код", "Возврат Служба.Проверить(Код)", 1), false},
 		{"has object", request, strings.Replace(source, "Товар.Время", "Товар.Квитанция", 1), false},
 		{"other effect", request, strings.Replace(source, "Товар.Время = Дата;", "Сервис.Передать(Дата);", 1), false},
@@ -1011,6 +1012,17 @@ func TestBoundQuestionOperation(t *testing.T) {
 		}
 	}
 	const caller = "Функция ПрименитьГраницу(Груз, Условия) Экспорт\n Возврат Сроки.Продлить(Груз,Условия.Ввод,Условия.Верх);\nКонецФункции\n"
+	const advice = "  // Перед применением отправьте клиенту квитанцию.\n"
+	const projection = "Функция Сведения(Запись) Экспорт\n Возврат Новый Структура(\"Срок,Номер\", Запись.Срок, Запись.Номер);\nКонецФункции\n"
+	const annotation = "&НаСервере\n"
+	for _, prefix := range []string{"", advice, annotation, advice + annotation} {
+		b := AnalyzeOperation(t.Context(), standalone, splitLines(prefix+projection))
+		m := b.layout.methods[0]
+		wantOther := !strings.HasPrefix(prefix, advice)
+		if _, other := b.Operation(m.start, m.end); other != wantOther {
+			t.Errorf("projection at line %d, other=%t", m.start, other)
+		}
+	}
 	const primary = "ОбщийМодуль.Сроки.Модуль"
 	const route = "ОбщийМодуль.Сервис.Модуль"
 	for _, tc := range []struct {
@@ -1018,6 +1030,8 @@ func TestBoundQuestionOperation(t *testing.T) {
 		ok                  bool
 	}{
 		{"bound", update, caller, true},
+		{"advice on caller", update, advice + caller, false},
+		{"advice on callee", advice + update, caller, false},
 		{"qualified", update, "Функция Вид() Экспорт\n Возврат 1.25;\nКонецФункции\n", false},
 		{"shadow", update, strings.ReplaceAll(caller, "Условия", "Сроки"), false},
 		{"forward arg", update, strings.Replace(caller, "Продлить(Груз", "Продлить(Условия", 1), false},
@@ -1058,7 +1072,8 @@ func TestBoundQuestionOperation(t *testing.T) {
 				var s SearchSelection
 				role, err := scope.ConfirmOperation(t.Context(), s, idx.gensig, standalone, c, bodies, sources)
 				if err != nil || (role != nil) != tc.ok {
-					t.Fatalf("%s allowed=%t err=%v", id, role != nil, err)
+					t.Errorf("%s allowed=%t err=%v", id, role != nil, err)
+					continue
 				}
 				if role == nil {
 					continue
@@ -1098,10 +1113,11 @@ func TestBoundQuestionOperation(t *testing.T) {
 }
 
 func TestOperationCitation(t *testing.T) {
-	const query = "Где собирают список для сверки, чтобы сами партии не менялись?"
+	const plain = "Где собирают список для сверки, чтобы сами партии не менялись?"
 	const target = "Функция Выбрать(Партии, Граница) Экспорт\n Выборка = Новый Массив;\n Для Каждого Груз Из Партии Цикл\n Если Груз.Вес <= Граница Тогда\n Выборка.Добавить(Новый Структура(\"Номер\", Груз.Номер));\n КонецЕсли;\n КонецЦикла;\n Возврат Выборка;\nКонецФункции\n"
 	const change = "Функция Обновить(Партии, Граница) Экспорт\n Итог = 0;\n Для Каждого Груз Из Партии Цикл\n Если Груз.Вес > Граница Тогда\n Продолжить;\n КонецЕсли;\n Груз.Класс = \"Проходит\";\n Итог = Итог + 1;\n КонецЦикла;\n Возврат Итог;\nКонецФункции\n"
-	for _, ending := range []string{"\n", "\r\n"} {
+	for _, tc := range []struct{ query, ending string }{{plain, "\n"}, {plain, "\r\n"}, {" " + plain + "\t", "\n"}} {
+		query, ending := tc.query, tc.ending
 		d := t.TempDir()
 		for name, body := range map[string]string{"Отбор": target, "Сроки": change} {
 			mkBSLFile(t, d, "CommonModules/"+name+"/Ext/Module.bsl", strings.ReplaceAll(body, "\n", ending))
@@ -1117,11 +1133,13 @@ func TestOperationCitation(t *testing.T) {
 		votes := s.LexicalVotes(l)
 		bodies := map[string]*MethodBody{}
 		var sources []RankedMethod
+		keys := map[string][32]byte{}
 		var c MethodCheck
 		for i, v := range votes {
 			id := v.Match.Module
 			raw, _ := idx.GetContent(id)
 			key := rankedSourceDigest(raw)
+			keys[id] = key
 			sources = append(sources, RankedMethod{Module: id, Source: &key})
 			b := AnalyzeOperation(t.Context(), query, strings.Split(strings.TrimSuffix(raw, "\n"), "\n"))
 			bodies[id] = b
@@ -1135,7 +1153,20 @@ func TestOperationCitation(t *testing.T) {
 		}
 		good, e := scope.ConfirmOperation(t.Context(), s, idx.gensig, query, c, bodies, sources, votes...)
 		if good == nil || e != nil {
-			t.Errorf("no bound role %q %v", ending, e)
+			t.Fatalf("no bound role %q %q %v", query, ending, e)
+		}
+		ok, verdicts, e := idx.CheckScopedMethodVotes(t.Context(), s, scope, idx.gensig, query, sources, keys, []MethodCheck{c}, nil, good)
+		if !ok || e != nil || len(verdicts) != 1 || !verdicts[0].Allowed || verdicts[0].LexicalVote == nil || !*verdicts[0].LexicalVote {
+			t.Fatal("late operation confirmation", e)
+		}
+		if query != plain {
+			other, _, alt, _, err := idx.SearchHybridWithSelection(SearchParams{Query: plain, Limit: 40}, false)
+			if err != nil || !slices.Equal(votes, alt.LexicalVotes(other)) {
+				t.Fatal("control votes", err)
+			}
+			if role, err := scope.ConfirmOperation(t.Context(), alt, idx.gensig, query, c, bodies, sources, votes...); err != nil || role != nil {
+				t.Fatal("different query accepted", err)
+			}
 		}
 	}
 }

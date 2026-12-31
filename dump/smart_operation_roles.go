@@ -68,6 +68,19 @@ func (q *proseQuery) operationTerms() []string {
 	return nil
 }
 
+// A standalone comment attached to the declaration can tell the
+// reader how to use the result. It is not part of the ranked interval.
+func (b *MethodBody) leadingComment(m smartMethodRange) bool {
+	// Only contiguous annotation lines may intervene.
+	for i := m.start - 2; i >= 0; i-- {
+		line := strings.TrimSpace(b.lines[i])
+		if !strings.HasPrefix(line, "&") {
+			return strings.HasPrefix(line, "//")
+		}
+	}
+	return false
+}
+
 // No skipped instructions or comments. Use the same literal-preserving
 // lexer for multiline guards, argument lists and returned projections.
 func (b *MethodBody) operationTokens(m smartMethodRange) roleLine {
@@ -226,7 +239,7 @@ func (b *MethodBody) conditionalWrite(r roleLine, args []string) bool {
 		return false
 	}
 	a := simpleParameters(b.lines[m.nameLine-1], m.name)
-	if len(a) != 2 || !b.operationTokens(m).compares(a[0], a[1]) {
+	if len(a) != 2 || b.leadingComment(m) || !b.operationTokens(m).compares(a[0], a[1]) {
 		return false
 	}
 	var fields []string
@@ -277,7 +290,7 @@ func (b *MethodBody) distinctOperation(q *proseQuery, terms []string, m smartMet
 			words = append(words, smartExtraWord{term: form, stem: BSLWordStem(form), expanded: true})
 		}
 	}
-	if len(words) == 0 || !disjointQuestion(words, b.lines[m.start-1:m.end]) {
+	if len(words) == 0 || b.leadingComment(m) || !disjointQuestion(words, b.lines[m.start-1:m.end]) {
 		return 0, false
 	}
 	r := b.operationTokens(m)
