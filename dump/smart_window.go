@@ -486,10 +486,16 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 				}
 			}
 			if found || r.prose.adjunct {
+				// A move never marks a rival for removal. A syntax-only hit
+				// requires at least one operator in the direct query.
+				review := list
+				if r.prose.moving && !slices.ContainsFunc([]string{"если", "if", "не", "not", "и", "или", "and", "or", "новый", "new"}, func(word string) bool { return r.prose.direct[word] }) {
+					review = nil
+				}
 				// A caller may supply the meaning that the callee lacks.
 				mentions := make(map[string]bool)
 				var syntax []*methodCandidate
-				for _, d := range list {
+				for _, d := range review {
 					if d.evidence.Anchor == 0 {
 						if d.drop || r.prose.unchanged {
 							continue
@@ -508,7 +514,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 						})
 					}
 				}
-				for _, d := range list {
+				for _, d := range review {
 					if d.evidence.Anchor != 0 {
 						continue
 					}
