@@ -71,11 +71,27 @@ func (q *proseQuery) operationTerms() []string {
 // A standalone comment attached to the declaration can tell the
 // reader how to use the result. It is not part of the ranked interval.
 func (b *MethodBody) leadingComment(m smartMethodRange) bool {
-	// Only contiguous annotation lines may intervene.
+	return b.leadingVeto(m, false)
+}
+
+// A parameterized annotation can point to another handler. Only the
+// preposition-only decision requires every intervening annotation to be bare.
+func (b *MethodBody) leadingVeto(m smartMethodRange, bareOnly bool) bool {
 	for i := m.start - 2; i >= 0; i-- {
 		line := strings.TrimSpace(b.lines[i])
+		if bareOnly && line == "" {
+			continue
+		}
 		if !strings.HasPrefix(line, "&") {
-			return strings.HasPrefix(line, "//")
+			if !bareOnly {
+				return strings.HasPrefix(line, "//")
+			}
+			// A continuation may end on a line without the ampersand.
+			// Stop only at an established method boundary.
+			return !slices.ContainsFunc(b.layout.methods, func(prev smartMethodRange) bool { return prev.end == i+1 })
+		}
+		if r := roleTokens(line); len(r) == 0 || bareOnly && len(r) != 2 {
+			return true
 		}
 	}
 	return false

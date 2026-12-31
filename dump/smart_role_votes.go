@@ -338,6 +338,44 @@ func (words methodConcepts) keyRoles(written string, c *methodCandidate, keyName
 	return strings.Count(text, key) == nk && strings.Count(text, lookup) == ns
 }
 
+// The vector caller checks both projections independently. Here the
+// preposition must actually be part of a name in a complete method with
+// no outgoing calls, advice, standalone use or local references.
+func (b *MethodBody) serviceCandidate(c MethodCheck, preps []string) bool {
+	name, d := c.CandidateName, c.Candidate
+	if len(preps) == 0 || b.roleCandidate(b.written, name, d) == nil || !b.declarationOnly(name) {
+		return false
+	}
+	m := b.layout.uniqueNamedMethod(name)
+	if m.start != m.nameLine || b.leadingVeto(m, true) || simpleParameters(b.lines[m.start-1], name) == nil {
+		return false
+	}
+	found := false
+	for i, line := range b.lines[m.start-1 : m.end] {
+		words, tokens := roleSpans(line)
+		if len(words) == 0 && strings.TrimSpace(line) != "" {
+			return false
+		}
+		for j, w := range words {
+			// A handler can name its callback after a comma without a call.
+			if i > 0 && (w == "(" || w == ",") || w == "[" || w == "выполнить" || w == "execute" || w == "новый" || w == "new" ||
+				tokens[j].word == "" && !scalarLabel(w) || slices.Contains(preps, strings.Trim(w, "\"")) {
+				return false
+			}
+			if !found && tokens[j].identifier {
+				for _, part := range SplitBSLIdentifier(line[tokens[j].start:tokens[j].end]) {
+					found = found || slices.Contains(preps, smartTermWord(part))
+				}
+			}
+		}
+	}
+	if !found {
+		return false
+	}
+	anchor, _, resolved := b.operation(m.start, m.end, nil, true)
+	return resolved && anchor == 0
+}
+
 // ConfirmOperation binds a proposed operation to the actual live bodies.
 // A standalone semantic promotion has only a target. An independent
 // vector exclusion has only a candidate. Neither consumes a lexical vote.
@@ -361,10 +399,17 @@ func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelecti
 	} else if b == nil || b.written != written || d.Source == nil {
 		return nil, nil
 	}
+	service := false
 	if t.Module == "" {
-		terms, _ := OperationConcepts(written)
-		if t != (RankedMethod{}) || c.TargetName != "" || d.LexicalLine != 0 || len(terms) == 0 {
+		if t != (RankedMethod{}) || c.TargetName != "" || d.LexicalLine != 0 {
 			return nil, nil
+		}
+		if terms, pair := OperationConcepts(written); len(terms) == 0 {
+			_, preps := QuestionFrame(written)
+			if pair || !b.serviceCandidate(c, preps) {
+				return nil, nil
+			}
+			service = true
 		}
 	} else if !promote {
 		_, pair := OperationConcepts(written)
@@ -408,7 +453,15 @@ func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelecti
 		return nil, err
 	}
 	var id string
-	if !promote {
+	if service {
+		if idx.pathByName[d.Module] == "" {
+			return nil, nil
+		}
+		refs, err := idx.searchSmartRequest(referenceVeto(c.CandidateName, d.Module), 0, nil)
+		if err != nil || refs.Total != 0 {
+			return nil, err
+		}
+	} else if !promote {
 		var ok bool
 		var err error
 		id, ok, err = idx.operationDependency(c, b)

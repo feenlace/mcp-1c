@@ -3729,8 +3729,11 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	}
 	ordinary := unfiltered && naturalMethods(written, extraWords)
 	var prose *proseQuery
-	if unfiltered && len(extraWords) >= 3 && len(extraWords) <= 64 && value == nil && declaration == "" && strings.Contains(written, "?") && specificQuestionConcepts(written) == nil {
+	if unfiltered && len(extraWords) >= 3 && len(extraWords) <= 64 && value == nil && declaration == "" {
 		prose = proseWords(written, smart)
+		if prose != nil && specificQuestionConcepts(written) != nil {
+			prose = nil
+		}
 		if prose != nil {
 			prose.original, prose.order = mq, order
 		}

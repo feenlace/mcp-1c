@@ -430,18 +430,63 @@ type proseQuery struct {
 	order               search.SortOrder
 }
 
+// QuestionFrame reports only grammatical words in one ordinary question.
+// A preposition says nothing about the role of a source occurrence.
+func QuestionFrame(written string) (ordinary bool, prepositions []string) {
+	q := parseProse(written, smartQuery{}, true)
+	if q == nil || q.declaration != "" {
+		return false, nil
+	}
+	var prev string
+	for word := range strings.FieldsSeq(written) {
+		switch prev {
+		case "на", "при", "по", "для", "в", "с", "к", "из":
+			if smartComponent(strings.TrimRight(word, ",.?")) && !slices.Contains(prepositions, prev) {
+				prepositions = append(prepositions, prev)
+			}
+		}
+		if prev == "" || strings.HasSuffix(prev, ".") {
+			word = strings.ToLower(word)
+		}
+		prev = word
+	}
+	return true, prepositions
+}
+
 func proseWords(written string, smart smartQuery) *proseQuery {
-	text, suffix, ok := strings.Cut(strings.TrimSpace(written), "?")
-	if !ok {
+	return parseProse(written, smart, false)
+}
+
+func questionHead(text string, frame bool) bool {
+	found := false
+	for word := range strings.FieldsSeq(text) {
+		subject := strings.EqualFold(word, "какая")
+		if strings.EqualFold(word, "где") || strings.EqualFold(word, "какие") || subject {
+			if found || subject && !frame {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
+	text, suffix, marked := strings.Cut(strings.TrimSpace(written), "?")
+	if !marked && !questionHead(text, frame) {
 		return nil
 	}
 	parts := strings.Fields(text)
 	if module, name := qualifiedDeclaration(parts); suffix == "" && name != "" {
 		return &proseQuery{module: module, declaration: name}
 	}
+	bySubject := false
 	where, start, clauseEnd, mainEnd := -1, 0, len(parts), len(parts)
 	q := &proseQuery{direct: map[string]bool{}}
 	if changes := boundaryTerms(text, suffix); changes != nil {
+		if marked && !questionHead(text, frame) {
+			return nil
+		}
 		q.probes, q.boundary = changes, true
 		q.words = smartExtraWords(text)
 		return q
@@ -482,13 +527,22 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 			return nil
 		}
 		switch smartTermWord(part) {
+		case "какая":
+			// A question about the responsible subject can identify a
+			// grammatical preposition, but never proves the predicate.
+			if frame {
+				if where >= 0 || i != start || len(parts)-i < 5 {
+					return nil
+				}
+				where, bySubject = i, true
+			}
 		case "где":
 			if where >= 0 {
 				return nil
 			}
 			where = i
 		case "и", "или", "новый":
-			if part != strings.ToLower(part) || i == 0 || i+1 == len(parts) || bslStopWord(smartTermWord(parts[i+1])) {
+			if bySubject && part != "новый" || part != strings.ToLower(part) || i == 0 || i+1 == len(parts) || bslStopWord(smartTermWord(parts[i+1])) {
 				return nil
 			}
 		case "чтобы":
@@ -639,6 +693,13 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 		if q.probes == nil {
 			q.probes = moveTerms(q.main)
 			q.moving = q.probes != nil
+		}
+	}
+	// A bare word sequence is not a request. Without the delimiter
+	// require a complete operation or condition, not just "где".
+	if (!marked || frame) && !bySubject && q.probes == nil && q.condition == nil && len(q.operationTerms()) == 0 {
+		if terms, _ := q.semanticTerms(); len(terms) == 0 {
+			return nil
 		}
 	}
 	for _, part := range smart.parts {

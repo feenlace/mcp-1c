@@ -101,9 +101,11 @@ func TestQuestionExtension(t *testing.T) {
 		want          int
 	}{
 		{"partial", partial, code, 9},
+		{"partial without mark", strings.TrimSuffix(partial, "?"), code, 9},
 		{"opposite", partial, strings.Replace(code, "Мин(", "Макс(", 1), 0},
 		{"other", partial, strings.ReplaceAll(code, "СрокДоставки", "СрокОплаты"), 0},
 		{"comparison", comparative, hold, 9},
+		{"comparison without mark", strings.TrimSuffix(comparative, "?"), hold, 9},
 		{"min alias", comparative, strings.Replace(hold, "Мин(", "Min(", 1), 9},
 		{"max alias", comparative, strings.Replace(hold, "Мин(", "Max(", 1), 0},
 		{"other cap", strings.Replace(partial, "предельного срока", "предельного веса", 1), code, 0},
@@ -181,6 +183,7 @@ func TestQuestionModuleDeclaration(t *testing.T) {
 		"Где объявлен метод ДругиеРейсы.ВыбратьМаршрут?",
 		"ДоступныеРейсы.ВыбратьМаршрут",
 		relative + " Где проверяют билет?",
+		strings.TrimSuffix(relative, "?") + ". Где проверяют билет",
 		strings.Replace(relative, "ДоступныеРейсы", "ИныеРейсы", 1),
 		strings.Replace(relative, "ВыбратьМаршрут", "ВыбратьВагон", 1),
 	} {
@@ -189,7 +192,7 @@ func TestQuestionModuleDeclaration(t *testing.T) {
 			t.Errorf("%s unexpected %v", q, ms)
 		}
 	}
-	for _, q := range []string{relative, "Где определён метод «ВыбратьМаршрут» общего модуля «ДоступныеРейсы»?", "Где объявлен метод ДоступныеРейсы.ВыбратьМаршрут?"} {
+	for _, q := range []string{relative, strings.TrimSuffix(relative, "?"), "Где определён метод «ВыбратьМаршрут» общего модуля «ДоступныеРейсы»", "Где определён метод «ВыбратьМаршрут» общего модуля «ДоступныеРейсы»?", "Где объявлен метод ДоступныеРейсы.ВыбратьМаршрут?"} {
 		p := SearchParams{Query: q, Limit: 1}
 		rows, st, _, err := idx.SearchWithSelection(p)
 		l, ls, sel, _, e := idx.SearchHybridWithSelection(p, false)
@@ -228,10 +231,8 @@ func TestQuestionConditionalWrite(t *testing.T) {
 	}
 }
 
-func TestQuestionOverlap(t *testing.T) {
-	const earlier = "Какие методы устраняют наложение смен, устанавливая конец предыдущей смены по началу следующей?"
-	const later = "Где при наложении устанавливают начало следующей смены по концу предыдущей, сохраняя конец следующей?"
-	const body = `Функция Граница(ПредыдущаяСмена, СледующаяСмена)
+const overlapQuestion = "Где при наложении устанавливают начало следующей смены по концу предыдущей, сохраняя конец следующей?"
+const overlapCode = `Функция Граница(ПредыдущаяСмена, СледующаяСмена)
  Если ПредыдущаяСмена.Конец <= СледующаяСмена.Начало
  Или ПредыдущаяСмена.Конец >= СледующаяСмена.Конец Тогда
   Возврат Ложь;
@@ -239,6 +240,10 @@ func TestQuestionOverlap(t *testing.T) {
  СледующаяСмена.Начало = ПредыдущаяСмена.Конец;
  Возврат Истина;
 КонецФункции`
+
+func TestQuestionOverlap(t *testing.T) {
+	const earlier = "Какие методы устраняют наложение смен, устанавливая конец предыдущей смены по началу следующей?"
+	const later, body = overlapQuestion, overlapCode
 	const a = "Две смены пересеклись. Нужно оставить время окончания второй смены."
 	const b = "Где сдвигают только появление второй смены?"
 	for _, tc := range []struct {
@@ -246,6 +251,8 @@ func TestQuestionOverlap(t *testing.T) {
 		want    int
 	}{
 		{earlier, body, 0}, {later, body, 6},
+		{"Где отменяют заказ. " + strings.TrimSuffix(later, "?"), body, 0},
+		{strings.TrimSuffix(later, "?"), body, 6},
 		{strings.Replace(later, "Где при", "Где в модуле КалендарьОкон при", 1), body, 0},
 		{strings.Replace(later, "Где при", "Где в Календарь.Окна при", 1), body, 0},
 		{strings.Replace(later, "смены", "страницы", 1), body, 0},
@@ -262,5 +269,129 @@ func TestQuestionOverlap(t *testing.T) {
 		if got := AnalyzeOperation(t.Context(), tc.q, splitLines(tc.code)).SemanticOperation(1, 8); got != tc.want {
 			t.Errorf("%s anchor=%d want %d", tc.q, got, tc.want)
 		}
+	}
+}
+
+func TestQuestionFrame(t *testing.T) {
+	for _, mark := range []string{"", "?"} {
+		for _, tc := range []struct{ query, prep string }{
+			{"На стойке приёмки мастер сверил номер. Какая процедура отмечает получение детали", "на"},
+			{"Мастер сверил номер на стойке приёмки. Какая процедура отмечает получение детали", "на"},
+			{"Где при наложении устанавливают начало следующей смены по концу предыдущей, сохраняя конец следующей", "при"},
+			{"Где продлевается срок доставки с учётом предельного срока", "с"},
+		} {
+			ok, words := QuestionFrame(tc.query + mark)
+			if !ok || !slices.Contains(words, tc.prep) {
+				t.Errorf("missing preposition in %q: %v", tc.query+mark, words)
+			}
+		}
+		for _, q := range []string{
+			"Где при", "Модуль.ЗаписатьНаСклад", "Где вводят оператор на при выборе строки",
+			"НаСкладе мастер сверил номер. Какая процедура отмечает получение детали",
+			"Какая процедура меняет поле НаСкладе", "Какая процедура ищет «на» в тексте",
+			"Какая процедура ставит штамп на заявку или отменяет заказ",
+			"Где продлевается срок доставки. Где отменяют заявку",
+			"Где отменяют заказ. Где при наложении устанавливают начало следующей смены по концу предыдущей, сохраняя конец следующей",
+			"Где при закрытии вызывают Маршрут.Отменить(Заказ)",
+		} {
+			if ok, words := QuestionFrame(q + mark); ok || len(words) != 0 {
+				t.Errorf("unexpected frame %q: %v", q+mark, words)
+			}
+		}
+	}
+}
+
+func TestQuestionServiceVote(t *testing.T) {
+	const query = "Какая процедура отмечает получение детали на стойке?"
+	const name = "СводкаНаУтро"
+	const head = "Функция " + name + "(Количество, Предел) Экспорт\n"
+	const body = " Возврат Количество <= Предел;\nКонецФункции"
+	const path = "CommonModules/Документы/Ext/Module.bsl"
+	const id = "ОбщийМодуль.Документы.Модуль"
+	for _, tc := range []struct{ label, before, code, ref string }{
+		{"service", "", body, ""},
+		{"plain", "&НаСервере\n", body, ""},
+		{"annotation", "&НаСервере // Отметьте получение детали на стойке\n", body, ""},
+		{"separated", "&Вместо(\"ОтметитьПолучениеДетали\")\n\n", body, ""},
+		{"continued", "&Вместо(\n \"ОтметитьПолучениеДетали\")\n", body, ""},
+		{"between", "&НаСервере\n// Отметьте получение детали на стойке\n", body, ""},
+		{"multiple", "Процедура Пуск()\n Получить();\nКонецПроцедуры\n\n&НаСервере\n&Клиент\n\n", body, ""},
+		{"override", "&Вместо(\"ОтметитьПолучениеДетали\")\n", body, ""},
+		{"quoted", "&Атрибут(\"https://пример\")\n", body, ""},
+		{"overlap", "", overlapCode, ""},
+		{"field", "", strings.Replace(body, "Количество", "Количество.На", 1), ""},
+		{"comment", "// Отметьте получение детали на стойке\n&НаСервере\n", body, ""},
+		{"advice", "", strings.Replace(body, ";", "; // Передайте деталь", 1), ""},
+		{"call", "", strings.Replace(body, "Количество", "Пункт.Получить(Количество)", 1), ""},
+		{"handler", "", " ДобавитьОбработчик Источник.Поступление, ЭтотОбъект.ИзменитьПризнак;\n" + body, ""},
+		{"handler alias", "", " AddHandler Source.Receipt, ThisObject.UpdateField;\n" + body, ""},
+		{"dynamic", "", " Выполнить Текст;\n" + body, ""},
+		{"local", "", body + "\nПроцедура Пуск()\n СводкаНаУтро(1,2);\nКонецПроцедуры", ""},
+		{"external", "", body, "Документы.СводкаНаУтро(1,2);"},
+		{"unknown", "", body, "Х = 1.25;"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			d := t.TempDir()
+			query, name, text := query, name, tc.before+head+tc.code
+			if tc.label == "overlap" {
+				query, name = overlapQuestion, "СдвигПриПересечении"
+				text = strings.Replace(tc.code, "Граница", name, 1)
+			}
+			mkBSLFile(t, d, path, text)
+			if tc.ref != "" {
+				mkBSLFile(t, d, "CommonModules/Приём/Ext/Module.bsl", "Процедура Пуск()\n "+tc.ref+"\nКонецПроцедуры")
+			}
+			idx := newReadOnlyGenIndex(t, d, t.TempDir())
+			ids := idx.ModuleNames()
+			slices.Sort(ids)
+			scope := idx.BindLiteralScope(ids)
+			var s SearchSelection
+			raw, _ := idx.GetContent(id)
+			if raw != text {
+				t.Fatal("candidate")
+			}
+			key := rankedSourceDigest(raw)
+			src := []RankedMethod{{Module: id, Source: &key}}
+			b := AnalyzeOperation(t.Context(), query, splitLines(raw))
+			m := b.layout.uniqueNamedMethod(name)
+			if tc.label == "overlap" && b.SemanticOperation(m.start, m.end) != 6 {
+				t.Fatal("missing operation")
+			}
+			if b.leadingComment(m) != (tc.label == "annotation" || tc.label == "comment" || tc.label == "between") {
+				t.Error("advice")
+			}
+			c := MethodCheck{CandidateName: name, Candidate: RankedMethod{Module: id, StartLine: m.start, EndLine: m.end, Source: &key}}
+			confirm := func() *MethodRole {
+				role, err := scope.ConfirmOperation(t.Context(), s, idx.gensig, query, c, map[string]*MethodBody{id: b}, src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return role
+			}
+			role := confirm()
+			if (role != nil) != (tc.label == "service" || tc.label == "plain" || tc.label == "multiple") {
+				t.Fatal("unexpected authorization", role != nil)
+			}
+			if role == nil {
+				return
+			}
+			check := func(want error) {
+				t.Helper()
+				ok, v, err := idx.CheckScopedMethodVotes(t.Context(), s, scope.WithMethodSources(idx.gensig, src, role), idx.gensig, query, src, map[string][32]byte{id: key}, []MethodCheck{c}, nil, role)
+				if err != want || ok != (want == nil) || ok && (len(v) != 1 || !v[0].Allowed || v[0].LexicalVote != nil) {
+					t.Fatal("late consent", ok, v, err)
+				}
+			}
+			check(nil)
+			for _, next := range []string{text + "\n", text} {
+				mkBSLFile(t, d, path, next)
+				if raw, _ := idx.GetContent(id); raw != next {
+					t.Fatal("refresh")
+				}
+				check(ErrDumpSourceChanged)
+			}
+			role = confirm()
+			check(nil)
+		})
 	}
 }
