@@ -559,6 +559,38 @@ func TestSmartQuestionRareDirect(t *testing.T) {
 						if !s.ProvesOperation(written, v[0]) || anchor != 3 || other {
 							t.Errorf("k%d no bound operation %d %v", k, anchor, other)
 						}
+						if a, ok := s.TieOperation(written, body, 1, 4); !ok || a != anchor {
+							t.Fatal("same operation and marker", a, ok)
+						}
+						different := strings.Replace(raw, "Cerulean", "Cobalt", 1)
+						competitor := AnalyzeOperation(t.Context(), written, splitLines(different))
+						if a, other := competitor.Operation(1, 4); a != anchor || other {
+							t.Fatal("ordinary operation", a, other)
+						}
+						if a, ok := s.TieOperation(written, competitor, 1, 4); !ok || a != 0 {
+							t.Fatal("wrong marker", a, ok)
+						}
+						adjacent := different + strings.Replace(raw, "Провести", "Сосед", 1)
+						two := AnalyzeOperation(t.Context(), written, splitLines(adjacent))
+						if a, ok := s.TieOperation(written, two, 1, 4); !ok || a != 0 {
+							t.Fatal("marker in another interval", a, ok)
+						}
+						if a, ok := s.TieOperation(written, two, 5, 8); !ok || a != 7 {
+							t.Fatal("matching interval", a, ok)
+						}
+						if len(v) > 1 && s.ProvesOperation(written, v[1]) {
+							t.Fatal("non-answer at the second lexical position")
+						}
+						incomplete := AnalyzeOperation(t.Context(), written, splitLines(raw+"\nКонецФункции"))
+						if _, ok := s.TieOperation(written, incomplete, 1, 4); ok {
+							t.Fatal("incomplete body")
+						}
+						if _, ok := s.TieOperation(written, body, 1, 3); ok {
+							t.Fatal("unbound interval")
+						}
+						if _, ok := s.TieOperation(" "+written, body, 1, 4); ok {
+							t.Fatal("different query")
+						}
 						changed := v[0]
 						changed.Match.Context += " "
 						if s.ProvesOperation(written, changed) || s.ProvesOperation("иное", v[0]) {

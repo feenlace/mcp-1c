@@ -1200,30 +1200,50 @@ func (e MethodEvidence) operandWrite(lines []string) bool {
 // Operation reports a locally proved answer or a distinct operation.
 // An unknown result is (0,false). Neither outcome authorizes removal.
 func (b *MethodBody) Operation(start, end int) (int, bool) {
-	if b == nil || b.layout.incomplete {
+	anchor, other, _ := b.operation(start, end, nil, 0)
+	return anchor, other
+}
+
+// TieOperation checks a live vector interval against this hybrid query.
+// A resolved interval with no proof is distinct from an unresolved tie.
+func (s SearchSelection) TieOperation(written string, b *MethodBody, start, end int) (anchor int, resolved bool) {
+	if s.methods == nil || !s.methods.hybrid || s.methods.operationQuery != written || b == nil || b.written != written {
 		return 0, false
+	}
+	anchor, _, resolved = b.operation(start, end, s.methods.rareWords, s.methods.rareRequired)
+	return anchor, resolved
+}
+
+func (b *MethodBody) operation(start, end int, words methodConcepts, required uint64) (anchor int, other, resolved bool) {
+	if b == nil || b.layout == nil || b.layout.incomplete {
+		return 0, false, false
 	}
 	for _, m := range b.layout.methods {
 		if m.start != start || m.end != end || b.layout.uniqueNamedMethod(m.name).nameLine != m.nameLine {
 			continue
 		}
-		q := proseWords(b.written, smartQuery{})
-		if q == nil {
-			return 0, false
-		}
-		if terms := q.operationTerms(); len(terms) > 0 {
-			return b.distinctOperation(q, terms, m)
-		}
-		if q.condition != nil {
-			return q.operation(b.lines, m)
+		if required == 0 {
+			q := proseWords(b.written, smartQuery{})
+			if q == nil {
+				return 0, false, true
+			}
+			if terms := q.operationTerms(); len(terms) > 0 {
+				anchor, other = b.distinctOperation(q, terms, m)
+				return anchor, other, true
+			}
+			if q.condition != nil {
+				anchor, other = q.operation(b.lines, m)
+				return anchor, other, true
+			}
+			words = q.words
 		}
 		one := *b.layout
 		one.methods = []smartMethodRange{m}
-		e, _ := q.words.statement(b.lines, &one, 0)
+		e, _ := words.statement(b.lines, &one, required)
 		if e.operandWrite(b.lines) {
-			return e.Anchor, false
+			return e.Anchor, false, true
 		}
-		break
+		return 0, false, true
 	}
-	return 0, false
+	return 0, false, false
 }

@@ -27,6 +27,8 @@ type methodSource struct {
 type methodSelection struct {
 	operations       map[LexicalVote]MethodEvidence
 	operationQuery   string
+	rareWords        methodConcepts
+	rareRequired     uint64
 	hybrid           bool
 	votes            []LexicalVote
 	sources          map[string]methodSource
@@ -39,7 +41,7 @@ type methodSelection struct {
 }
 
 func (idx *Index) SearchHybridWithSelection(params SearchParams, includeAllowed bool) ([]Match, SearchStats, SearchSelection, []string, error) {
-	sel := SearchSelection{methods: &methodSelection{hybrid: true}}
+	sel := SearchSelection{methods: &methodSelection{hybrid: true, operationQuery: params.Query}}
 	var ids []string
 	var allowed *[]string
 	if includeAllowed {
@@ -350,7 +352,7 @@ func (idx *Index) methodVerdictsLocked(ctx context.Context, s SearchSelection, w
 // Preserve only the evidence for an actual vote on the same quoted line.
 // The rank, score and interval in the vote remain exactly as emitted.
 func (s SearchSelection) bindOperations(written string, w *methodWindow, p *proseQuery, matches []Match) {
-	if s.methods == nil || !s.methods.hybrid || p == nil {
+	if s.methods == nil || !s.methods.hybrid || s.methods.operationQuery != written || p == nil {
 		return
 	}
 	var votes []LexicalVote
@@ -359,13 +361,17 @@ func (s SearchSelection) bindOperations(written string, w *methodWindow, p *pros
 		if c == nil || c.drop || m.Line == 0 || m.Context == "" || c.evidence.Anchor != m.Line || c.evidence.Confirmed {
 			continue
 		}
+		// Only a promoted hit binds the exact components. A failed
+		// posting probe can leave a partial mask behind.
+		if p.promoted(m.Module) {
+			s.methods.rareWords, s.methods.rareRequired = p.words, p.required
+		}
 		e := c.evidence
 		if e.StartLine <= 0 || e.StartLine > m.Line || e.EndLine < m.Line || e.Name == "" || p.condition == nil && !e.operandWrite(c.lines) {
 			continue
 		}
 		if s.methods.operations == nil {
 			s.methods.operations = make(map[LexicalVote]MethodEvidence)
-			s.methods.operationQuery = written
 		}
 		if votes == nil {
 			votes = s.LexicalVotes(matches)
