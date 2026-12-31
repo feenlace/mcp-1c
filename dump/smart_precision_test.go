@@ -142,6 +142,36 @@ func TestSmartIndexTermsMatchMaterializedTokenStream(t *testing.T) {
 	}
 }
 
+func TestCodeLineGuard(t *testing.T) {
+	lines := []string{
+		"",
+		"\t   ",
+		"a / b / c",
+		"И\u0306од = Проба.Расче\u0308т;",
+		"Код // здесь",
+		"//",
+		" |продолжение\"; // пояснение",
+		" |слово в строке",
+		"a=\"https://адрес.рф\"; // комментарий",
+		"a=\"начало\"\" // внутри\";",
+		"Строка.ΣςİK",
+		"x=\"начало",
+		"\xff/\x80",
+		"\xef\xbb\xbf//x",
+	}
+	for i, line := range lines {
+		str := false
+		_, end, ok := methodTokens(line, &str, nil)
+		want := line
+		if ok {
+			want = line[:end]
+		}
+		if smartCodeLine(line) != want {
+			t.Fatalf("different code span %d", i)
+		}
+	}
+}
+
 func TestSmartPrimaryPrefilterKeepsNormalizedEvidence(t *testing.T) {
 	initSearchSynonyms()
 	for _, query := range []string{"Район", "ёлка", "ЁЛКА", "ΟΣ", "МАКС", "BeforeWrite", "ОбменHTTP", "ёж"} {

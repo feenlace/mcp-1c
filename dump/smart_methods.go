@@ -137,6 +137,9 @@ type smartLineChoice struct {
 }
 
 func smartCodeLine(line string) string {
+	if !strings.Contains(line, "//") {
+		return line
+	}
 	str := false
 	_, end, ok := methodTokens(line, &str, nil)
 	if !ok {
