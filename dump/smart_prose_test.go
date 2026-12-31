@@ -1520,6 +1520,7 @@ func TestSemanticPrioritySource(t *testing.T) {
 	}
 	verify("uncaptured", scope, nil, true, nil)
 	verify("changed", pending, nil, false, ErrDumpSourceChanged)
+	verify("change before capture", scope.WithMethodSources(idx.gensig, sources, role), nil, false, ErrDumpSourceChanged)
 	verify("uncovered", some, partial, false, ErrDumpSourceChanged)
 	keys[c.Target.Module] = saved
 	verify("mixed", pending, nil, false, ErrDumpSourceChanged)
@@ -1534,6 +1535,8 @@ func TestSemanticPrioritySource(t *testing.T) {
 		t.Fatal("hidden restore")
 	}
 	verify("restored bytes", pending, nil, false, ErrDumpSourceChanged)
+	verify("restore before capture", scope.WithMethodSources(idx.gensig, sources, role), nil, false, ErrDumpSourceChanged)
+	earlier := role
 	verify("unknown revision", unbound, nil, true, nil)
 	verify("new capture", scope.WithMethodSources(idx.gensig, sources), nil, true, nil)
 	role, err = scope.ConfirmOperation(t.Context(), s, idx.gensig, query, c, bodies, sources)
@@ -1543,6 +1546,7 @@ func TestSemanticPrioritySource(t *testing.T) {
 	if ok, err := check(query, c); !ok || err != nil {
 		t.Fatal("fresh confirmation", err)
 	}
+	verify("multiple proofs", scope.WithMethodSources(idx.gensig, sources, role, earlier), nil, false, ErrDumpSourceChanged)
 
 	// A rejected inventory is not a change. Replacing the attachment
 	// after this search captured its reads is.
@@ -1563,6 +1567,13 @@ func TestSemanticPrioritySource(t *testing.T) {
 	}
 	against(scope, generation, nil)
 	against(current, generation, ErrDumpSourceChanged)
+	// The operation was proved before the attachment changed, but
+	// ranking did not finish collecting its sources until afterwards.
+	against(scope.WithMethodSources(generation, sources), generation, nil)
+	against(scope.WithMethodSources(generation, sources, nil, role), generation, ErrDumpSourceChanged)
+	against(scope.WithMethodSources(generation+"-other", sources, role), generation, nil)
+	other := []RankedMethod{{Module: c.Target.Module, Source: &saved}}
+	against(scope.WithMethodSources(generation, other, role), generation, nil)
 	for i, source := range sources {
 		raw, ok := idx.GetContent(source.Module)
 		if !ok {

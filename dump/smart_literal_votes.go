@@ -51,6 +51,20 @@ func (scope *LiteralScope) WithMethodSources(generation string, sources []Ranked
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 	if !idx.validScopeLocked(scope, generation) {
+		// A role may have confirmed this very attachment before it
+		// was retired. Only a matching read ties it to this request.
+		if generation == scope.generation && scope.notice != idx.attachmentNotice {
+			for _, role := range roles {
+				if role == nil || role.scope != scope.literalBinding {
+					continue
+				}
+				for _, x := range sources {
+					if r, ok := role.operation[x.Module]; ok && x.Source != nil && r.digest == *x.Source {
+						return &LiteralScope{literalBinding: scope.literalBinding, reads: &methodSelection{sources: role.operation}}
+					}
+				}
+			}
+		}
 		return scope
 	}
 	known := make(map[string]methodSource, len(sources))
@@ -61,9 +75,11 @@ func (scope *LiteralScope) WithMethodSources(generation string, sources []Ranked
 		source := methodSource{digest: *x.Source}
 		for _, role := range roles {
 			if role != nil && role.scope == scope.literalBinding {
-				if r := role.operation[x.Module]; r.revision != 0 && r.digest == source.digest {
+				// Equal bytes can have different revisions. Keep the
+				// earliest observation regardless of proposal order.
+				r := role.operation[x.Module]
+				if r.revision != 0 && r.digest == source.digest && (source.revision == 0 || r.revision < source.revision) {
 					source = r
-					break
 				}
 			}
 		}
