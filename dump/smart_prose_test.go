@@ -1,6 +1,7 @@
 package dump
 
 import (
+	"context"
 	"crypto/sha256"
 	"slices"
 	"strconv"
@@ -551,6 +552,24 @@ func TestSmartQuestionRareDirect(t *testing.T) {
 					if len(v) != len(rows) || v[0].Rank != 1 || v[0].Match != rows[0] || v[0].Protected || v[0].Supplemental || v[0].ProposedRemoval {
 						t.Fatal(k, v)
 					}
+					if tc.name == "literal" {
+						raw, _ := idx.GetContent(id)
+						body := AnalyzeOperation(t.Context(), written, splitLines(raw))
+						anchor, other := body.Operation(1, 4)
+						if !s.ProvesOperation(written, v[0]) || anchor != 3 || other {
+							t.Errorf("k%d no bound operation %d %v", k, anchor, other)
+						}
+						changed := v[0]
+						changed.Match.Context += " "
+						if s.ProvesOperation(written, changed) || s.ProvesOperation("иное", v[0]) {
+							t.Errorf("k%d stale operation", k)
+						}
+						changed = v[0]
+						changed.Rank++
+						if s.ProvesOperation(written, changed) {
+							t.Errorf("k%d wrong rank", k)
+						}
+					}
 					hit := rows[0]
 					if tc.want {
 						if score != 0 && score != hit.Score {
@@ -623,6 +642,468 @@ func TestSmartQuestionContinuationEvidence(t *testing.T) {
 		m, s, sel, _, err := idx.SearchHybridWithSelection(p, false)
 		if err != nil || s != st || !slices.Equal(m, rows) || s.Total != 1 || len(m) != 1 || m[0].Module != "ОбщийМодуль.Маршрут4.Модуль" || len(sel.LexicalVerificationMatches(m)) != 5 {
 			t.Errorf("%s total=%d visible=%d err=%v", line, s.Total, len(m), err)
+		}
+	}
+}
+
+func TestSmartQuestionCondition(t *testing.T) {
+	const query = "Где переводят партию в резерв, если нарушена пломба?"
+	const single = "Процедура Разместить(Груз)\n Если Груз.ПломбаНарушена Тогда\n  Груз.Участок = \"Резерв\";\n КонецЕсли;\nКонецПроцедуры\n"
+	action := strings.Replace(single, "КонецЕсли;", "Иначе\n  Груз.Участок = \"Склад\";\n КонецЕсли;", 1)
+	const noise = "Функция Вид(Х)\n Если Х.Готов Тогда\n  Возврат Истина;\n КонецЕсли;\nКонецФункции\n"
+	const advice = "// Если нарушена пломба, используйте Разместить.\n"
+	for _, tc := range []struct {
+		name, question, target, second string
+		count, want                    int
+	}{
+		{"branch", query, action, noise, 2, 1},
+		{"scalar limit", query, action, strings.Replace(noise, "Возврат Истина;", "Возврат Мин(Х.Размер, Х.Предел);", 1), 2, 1},
+		{"builtin effect", query, action, strings.Replace(noise, "Возврат Истина;", "Сообщить(Х);", 1), 2, 2},
+		{"third caller", query, action, strings.Replace(noise, "Вид(Х)", "Вид(Х) Экспорт", 1), 3, 3},
+		{"unnamed", query, single, noise, 2, 2},
+		{"description", query, strings.Replace(single, "Участок", "Пояснение", 1), noise, 2, 2},
+		{"execute", query, action, strings.Replace(noise, "Возврат Истина;", "Выполнить ТекстДействия;", 1), 2, 2},
+		{"dynamic", query, action + "Процедура Второй(Груз) Экспорт\n Контроль1.Задать(Груз, \"ПломбаНарушена\", \"Участок\", \"Резерв\");\nКонецПроцедуры\n", "Процедура Задать(Х, Условие, Куда, Итог) Экспорт\n Если Х[Условие] Тогда\n Х[Куда] = Итог;\n КонецЕсли;\nКонецПроцедуры\n", 2, 2},
+		{"other field", query, strings.Replace(single, "Груз.Участок = \"Резерв\";", "Груз.Пояснение = \"Резерв\";\n Груз.Участок = \"Склад\";\n Иначе\n Груз.Участок = \"Резерв\";", 1), noise, 2, 2},
+		{"literal reference", query, action, strings.Replace(noise, "Истина", "\"См. Маршрут.Разместить\"", 1), 2, 2},
+		{"incoming", query, action + "Процедура Второй(Груз) Экспорт\n Контроль1.Вид(Груз);\nКонецПроцедуры\n", noise, 2, 2},
+		{"inverse", query, strings.Replace(action, "ПломбаНарушена", "ПломбаНеНарушена", 1), noise, 2, 2},
+		{"literal rival", query, action, "Функция Текст()\n Возврат \"переводят партию в резерв\";\nКонецФункции\n", 2, 2},
+		{"full", query, action, noise, 8, 1},
+		{"overflow", query, action, noise, 9, 9},
+		{"else", query, strings.Replace(action, "Тогда", "Тогда\n  Груз.Участок = \"Склад\";\n Иначе", 1), noise, 2, 2},
+		{"copy", query, strings.Replace(action, "\"Резерв\"", "Груз.Резерв", 1), noise, 2, 2},
+		{"other", query, strings.Replace(action, "Груз.Участок", "Склад.Участок", 1), noise, 2, 2},
+		{"advice", query, action, noise + advice, 2, 2},
+		{"unresolved call", query, action, strings.Replace(noise, "Истина", "Контроль.Назначить(Х)", 1), 2, 2},
+		{"standalone", query, action, strings.Replace(noise, "Возврат Истина", "Назначить(Х); Возврат Истина", 1), 2, 2},
+		{"split call", query, action, strings.Replace(noise, "Истина", "Назначить\n (Х)", 1), 2, 2},
+		{"reference", query, action, noise + "// См. Маршрут.Разместить.\n", 2, 2},
+		{"negated", strings.Replace(query, "переводят", "не переводят", 1), action, noise, 2, 2},
+		{"keyword", "Где применяют оператор если для проверки параметров?", action, noise, 2, 2},
+		{"english", "If", strings.Replace(action, "Если", "If", 1), strings.Replace(noise, "Если", "If", 1), 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Маршрут/Ext/Module.bsl", tc.target)
+			for i := 1; i < tc.count; i++ {
+				if tc.name == "third caller" && i == 2 {
+					mkBSLFile(t, dir, "CommonModules/Просмотр/Ext/Module.bsl", "Процедура Проверить(Партия)\n Если Контроль1.Вид(Партия) Тогда\n Партия.Участок = \"Резерв\";\n КонецЕсли;\nКонецПроцедуры\n")
+					continue
+				}
+				mkBSLFile(t, dir, "CommonModules/Контроль"+strconv.Itoa(i)+"/Ext/Module.bsl", tc.second)
+			}
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			for _, k := range []int{1, 2, 40} {
+				p := SearchParams{Query: tc.question, Limit: k}
+				m, st, _, err := idx.SearchWithSelection(p)
+				l, ls, s, _, lerr := idx.SearchHybridWithSelection(p, false)
+				if err != nil || lerr != nil || ls != st || st.Total != tc.want || len(m) != min(tc.want, k) || !slices.Equal(l, m) || len(s.LexicalVotes(l)) != len(l) {
+					t.Errorf("k%d total=%d/%d want=%d err=%v %v", k, st.Total, ls.Total, tc.want, err, lerr)
+				}
+				if (tc.want == 1 || tc.name == "literal rival") && (len(m) < 1 || m[0].Module != "ОбщийМодуль.Маршрут.Модуль" || m[0].Line != 3 || m[0].LinesMatched != 2 || len(s.LexicalVerificationMatches(l)) != tc.count) {
+					t.Errorf("k%d missing conditional assignment or sources", k)
+				}
+			}
+		})
+	}
+}
+
+func TestSmartQuestionCircumstance(t *testing.T) {
+	const query = "Где партии выставляют «брак», когда не достигнут порог прочности, и указывают основание?"
+	const action = "Процедура Разметить(Партии, Минимум)\n Для Каждого Груз Из Партии Цикл\n Если Груз.ПорогПрочности >= Минимум Тогда\n Продолжить;\n КонецЕсли;\n Груз.Класс = \"Брак\";\n Груз.ОснованиеПроверки = \"Недобор\";\n КонецЦикла;\nКонецПроцедуры\n"
+	const noise = "Функция Вид(Х, У)\n Если Х И У Тогда\n Возврат Истина;\n КонецЕсли;\nКонецФункции\n"
+	for _, tc := range []struct {
+		name, question, body string
+		want                 int
+	}{
+		{"opposite condition", strings.Replace(query, "не достигнут", "достигнут", 1), action, 2},
+		{"other collection", query, strings.NewReplacer("Партии, Минимум", "Партии, Минимум, Архив", "Из Партии", "Из Архив").Replace(action), 2},
+		{"guard", query, action, 1},
+		{"inverse", query, strings.Replace(action, ">=", "<", 1), 2},
+		{"conjunction", query, strings.Replace(action, "Минимум Тогда", "Минимум И Груз.Тип = \"А\" Тогда", 1), 2},
+		{"literal", query, strings.Replace(action, "Груз.ПорогПрочности >= Минимум", "Груз.Признак = \"ПорогПрочности\"", 1), 2},
+		{"other object", query, strings.Replace(action, "Груз.Основание", "Акт.Основание", 1), 2},
+		{"other value", query, strings.Replace(action, "\"Брак\"", "\"Сорт\"", 1), 2},
+		{"negative action", strings.Replace(query, "выставляют", "не выставляют", 1), action, 2},
+		{"negative record", strings.Replace(query, "указывают", "не указывают", 1), action, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Маршрут/Ext/Module.bsl", tc.body)
+			mkBSLFile(t, dir, "CommonModules/Вид/Ext/Module.bsl", noise)
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			for _, k := range []int{1, 2, 40} {
+				p := SearchParams{Query: tc.question, Limit: k}
+				m, st, _, err := idx.SearchWithSelection(p)
+				l, ls, sel, _, lerr := idx.SearchHybridWithSelection(p, false)
+				if err != nil || lerr != nil || ls != st || st.Total != tc.want || !slices.Equal(l, m) || tc.want == 1 && (len(m) != 1 || m[0].Line != 6 || len(sel.LexicalVerificationMatches(l)) != 2) {
+					t.Errorf("k%d %v %v %v %v", k, st, ls, err, lerr)
+				}
+			}
+		})
+	}
+}
+
+func TestSmartQuestionWays(t *testing.T) {
+	const query = "Где партию помечают отобранной и сохраняют время отбора? Подойдёт отбор по серии или по маске."
+	const selectRow = "Функция Применить(Груз, Момент)\n Если Груз.Готов Или Груз.Пуст Тогда\n  Возврат Ложь;\n КонецЕсли;\n Груз.Статус = \"Отобрана\";\n Груз.ВремяОтбора = Момент;\n Груз.Метод = \"ПоСерии\";\n Возврат Истина;\nКонецФункции\n"
+	const transfer = "Функция Вручить(Груз, Момент)\n Если Груз.Готов Или Груз.Пуст Тогда\n  Возврат Ложь;\n КонецЕсли;\n Груз.Статус = \"Передана\";\n Груз.ВремяПередачи = Момент;\n Возврат Истина;\nКонецФункции\n"
+	for _, tc := range []struct {
+		name, question, target, other string
+		win                           bool
+	}{
+		{"negative with boundary", query, strings.Replace(selectRow, "Отобрана", "Не_Отобрана", 1), transfer, false},
+		{"prefix in word", strings.Replace(query, "по серии", "по ставке", 1), strings.Replace(selectRow, "ПоСерии", "Поставке", 1), transfer, false},
+		{"full form", strings.Replace(query, "по серии", "по поставщику", 1), strings.Replace(selectRow, "ПоСерии", "Поставщик", 1), transfer, true},
+		{"negative", query, strings.Replace(selectRow, "Отобрана", "НеОтобрана", 1), transfer, false},
+		{"overwrite", query, strings.Replace(selectRow, "Груз.Метод", "Груз.ВремяОтбора", 1), transfer, false},
+		{"unrelated guard", query, strings.NewReplacer("Груз, Момент", "Партия, Момент, Акт", "Груз.Готов", "Партия.Готов", "Груз.Пуст", "Партия.Пуст", "Груз.", "Акт.").Replace(selectRow), transfer, false},
+		{"way only", query, selectRow, "Функция Способ(Х)\n Если Х.СерияЗадана Или Х.ЕстьКод Тогда\n  Возврат \"ПоСерии\";\n КонецЕсли;\n Возврат \"ПоМаске\";\nКонецФункции\n", false},
+		{"first", query, selectRow, transfer, true},
+		{"reversed", strings.Replace(query, "серии или по маске", "маске или по серии", 1), selectRow, transfer, true},
+		{"second", query, strings.Replace(selectRow, "Серии", "Маске", 1), transfer, true},
+		{"receiver", query, strings.Replace(selectRow, "Груз.Время", "Запись.Время", 1), transfer, false},
+		{"different method", query, strings.Replace(selectRow, "ПоСерии", "ПоСписку", 1), transfer, false},
+		{"predicate", query, strings.Replace(selectRow, "Груз.ВремяОтбора = Момент;", "Если Груз.ВремяОтбора = Момент Тогда Возврат Истина; КонецЕсли;", 1), transfer, false},
+		{"both", query, selectRow, strings.Replace(selectRow, "Серии", "Маске", 1), false},
+		{"unknown guard", query, selectRow, strings.Replace(transfer, "Груз.Пуст", "Сервис.Проверить(Груз)", 1), false},
+		{"write inside guard", query, selectRow, strings.Replace(transfer, "Тогда", "Тогда\n Груз.ВремяОтбора = Момент;", 1), false},
+		{"additional action", query, selectRow, strings.Replace(transfer, "Возврат Истина;", "Груз.ВремяОтбора = Момент; Возврат Истина;", 1), false},
+		{"second intention", strings.Replace(query, "Подойдёт отбор", "Покажите удаление", 1), selectRow, transfer, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Маршрут/Ext/Module.bsl", tc.target)
+			mkBSLFile(t, dir, "CommonModules/Выезд/Ext/Module.bsl", tc.other)
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			for _, k := range []int{1, 2, 40} {
+				p := SearchParams{Query: tc.question, Limit: k}
+				m, st, _, err := idx.SearchWithSelection(p)
+				l, ls, sel, _, lerr := idx.SearchHybridWithSelection(p, false)
+				v := sel.LexicalVotes(l)
+				want := 2
+				if tc.win {
+					want = 1
+				}
+				if err != nil || lerr != nil || st.Total != want || ls.Total != 2 || len(v) != min(k, 2) {
+					t.Errorf("k%d %v %v %v %v", k, st, ls, err, lerr)
+					continue
+				}
+				if tc.win && (len(m) != 1 || m[0].Line != 5 || m[0].Module != "ОбщийМодуль.Маршрут.Модуль" || l[0] != m[0] || len(sel.LexicalVerificationMatches(l)) != 2) {
+					t.Errorf("k%d missing joint update", k)
+				}
+				for _, x := range v {
+					if sel.ProposesRoleRemoval(x) != (tc.win && x.Match.Module == "ОбщийМодуль.Выезд.Модуль") {
+						t.Errorf("k%d proposal %s", k, x.Match.Module)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSmartQuestionUnchanged(t *testing.T) {
+	const query = "Где собирают список для сверки, чтобы сами партии не менялись?"
+	const target = "Функция Выбрать(Партии, Граница) Экспорт\n Выборка = Новый Массив;\n Для Каждого Груз Из Партии Цикл\n Если Груз.Вес <= Граница Тогда\n Выборка.Добавить(Новый Структура(\"Номер\", Груз.Номер));\n КонецЕсли;\n КонецЦикла;\n Возврат Выборка;\nКонецФункции\n"
+	const change = "Функция Обновить(Партии, Граница) Экспорт\n Итог = 0;\n Для Каждого Груз Из Партии Цикл\n Если Груз.Вес > Граница Тогда\n Продолжить;\n КонецЕсли;\n Груз.Класс = \"Проходит\";\n Итог = Итог + 1;\n КонецЦикла;\n Возврат Итог;\nКонецФункции\n"
+	const route = "Функция Провести(Партии, Граница) Экспорт\n Возврат Обработка.Обновить(Партии, Граница);\nКонецФункции\n"
+	for _, tc := range []struct {
+		name, question, selection, call string
+		want                            int
+	}{
+		{"fresh", query, target, route, 1},
+		{"alias", query, strings.Replace(target, "Выборка.Добавить", "Копия = Груз;\n Копия.Вес = 0;\n Выборка.Добавить", 1), route, 3},
+		{"source", query, strings.Replace(target, "Выборка = Новый Массив", "Выборка = Партии", 1), route, 3},
+		{"different action", strings.Replace(query, "собирают список", "печатают накладную", 1), target, route, 3},
+		{"shadow", query, target, strings.ReplaceAll(route, "Граница", "Обработка"), 3},
+		{"other method", query, target, route, 3},
+		{"argument", query, target, strings.Replace(route, "Обновить(Партии, Граница)", "Обновить(Граница, Партии)", 1), 3},
+		{"positive change", strings.Replace(query, "не менялись", "менялись", 1), target, route, 3},
+		{"advice", query, target, route + "// Провести нужно перед сверкой.\n", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writer := change
+			if tc.name == "other method" {
+				writer += "\nФункция СписокДляСверки(ИсходныеПартии) Экспорт\n Возврат ИсходныеПартии.Скопировать();\nКонецФункции\n"
+			}
+			for name, body := range map[string]string{"Отбор": tc.selection, "Обработка": writer, "Маршрут": tc.call} {
+				mkBSLFile(t, dir, "CommonModules/"+name+"/Ext/Module.bsl", body)
+			}
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			for _, k := range []int{1, 2, 40} {
+				p := SearchParams{Query: tc.question, Limit: k}
+				m, st, _, err := idx.SearchWithSelection(p)
+				l, ls, sel, _, lerr := idx.SearchHybridWithSelection(p, false)
+				if err != nil || lerr != nil || st.Total != tc.want || ls.Total != 3 || len(sel.LexicalVotes(l)) != min(k, 3) {
+					t.Errorf("k%d %v %v %v %v", k, st, ls, err, lerr)
+					continue
+				}
+				if tc.want == 1 && (len(m) != 1 || m[0].Line != 5 || m[0].LinesMatched != 3 || m[0].Module != "ОбщийМодуль.Отбор.Модуль" || l[0] != m[0]) {
+					t.Errorf("k%d missing selection", k)
+				}
+				for _, x := range sel.LexicalVotes(l) {
+					if sel.ProposesRoleRemoval(x) != (tc.want == 1 && k == 40 && x.Match.Module != "ОбщийМодуль.Отбор.Модуль") {
+						t.Errorf("k%d unexpected proposal %s", k, x.Match.Module)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSmartQuestionReadInsteadOfWrite(t *testing.T) {
+	const query = "Где партии выставляют «брак», когда не достигнут порог прочности, и указывают основание?"
+	const action = "Процедура Разметить(Партии, Минимум)\n Для Каждого Груз Из Партии Цикл\n Если Груз.ПорогПрочности >= Минимум Тогда\n Продолжить;\n КонецЕсли;\n Груз.Класс = \"Брак\";\n Груз.ОснованиеПроверки = \"Недобор\";\n КонецЦикла;\nКонецПроцедуры\n"
+	const report = "Функция Отобрать(Партии, Минимум)\n Выборка = Новый Массив;\n Для Каждого Груз Из Партии Цикл\n Если Груз.Тип = \"А\" И Груз.ПорогПрочности < Минимум Тогда\n Выборка.Добавить(Новый Структура(\"Номер\", Груз.Номер));\n КонецЕсли;\n КонецЦикла;\n Возврат Выборка;\nКонецФункции\n"
+	for _, tc := range []struct {
+		name, body string
+		want       int
+	}{
+		{"read", report, 1},
+		{"change", strings.Replace(report, "Выборка.Добавить", "Груз.Класс = \"Брак\";\n Выборка.Добавить", 1), 2},
+		{"advice", report + "// Сначала вызовите Разметить.\n", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Маршрут/Ext/Module.bsl", action)
+			mkBSLFile(t, dir, "CommonModules/Отбор/Ext/Module.bsl", tc.body)
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			p := SearchParams{Query: query, Limit: 40}
+			m, st, _, err := idx.SearchWithSelection(p)
+			l, ls, sel, _, lerr := idx.SearchHybridWithSelection(p, false)
+			if err != nil || lerr != nil || st.Total != tc.want || ls.Total != 2 || len(m) != tc.want || len(l) != 2 || sel.ProposesRoleRemoval(sel.LexicalVotes(l)[1]) != (tc.want == 1) {
+				t.Fatalf("smart %v %v, hybrid %v %v", st, err, ls, lerr)
+			}
+		})
+	}
+}
+
+func TestOperationShape(t *testing.T) {
+	const query = "Где выбирают самый ранний свободный вагон в указанном составе после указанного времени?"
+	const method = `Функция Подобрать(Вагоны, Состав, Минимум)
+ Лучший = Неопределено;
+ Для Каждого Груз Из Вагоны Цикл
+  Если Груз.СвободныхМест <= 0 Или Груз.Состав <> Состав Или Груз.Дата < Минимум Тогда
+   Продолжить;
+  КонецЕсли;
+  Если Лучший = Неопределено Или Груз.Дата < Лучший.Дата Тогда
+   Лучший = Груз;
+  КонецЕсли;
+ КонецЦикла;
+ Возврат Лучший;
+КонецФункции`
+	for _, tc := range []struct {
+		name, query, method string
+		want                int
+	}{
+		{"minimum", query, method, 8},
+		{"same bound", query, strings.Replace(method, "Груз.Дата < Минимум", "Груз.Дата < Состав", 1), 0},
+		{"train", "Где ищут самый ранний свободный поезд на станции?", method, 0},
+		{"other object", "Где ищут самый малый остаток товара?", method, 0},
+		{"max", query, strings.Replace(method, "Груз.Дата < Лучший", "Груз.Дата > Лучший", 1), 0},
+		{"restriction", query, strings.Replace(method, "Груз.Дата < Минимум", "Груз.Дата > Минимум", 1), 0},
+		{"counter", query, strings.Replace(method, "СвободныхМест", "Цвет", 1), 0},
+		{"other", query, strings.Replace(method, "Груз.Дата < Лучший.Дата", "Груз.Пробег < Лучший.Пробег", 1), 0},
+		{"unrelated", strings.Replace(query, "составе", "регионе", 1), method, 0},
+		{"another", strings.Replace(query, "вагон", "вагон и отправляют отчёт", 1), method, 0},
+	} {
+		b := AnalyzeOperation(t.Context(), tc.query, splitLines(tc.method))
+		a, o := b.Operation(1, 12)
+		if a != tc.want || o {
+			t.Errorf("%s anchor=%d other=%t", tc.name, a, o)
+		}
+	}
+	if terms, pair := OperationConcepts("Где ищут самый малый остаток товара и отправляют отчёт?"); len(terms) > 0 || pair {
+		t.Error("two independent actions")
+	}
+	for _, q := range []string{"Где собирают список и печатают накладную, чтобы сами партии не менялись?", "Где переводят партию в резерв и направляют отчёт в архив, если нарушена пломба?"} {
+		if x := proseWords(q, smartQuery{}); x != nil && x.condition != nil {
+			t.Errorf("compound accepted %q", q)
+		}
+	}
+}
+
+func TestOperationChecks(t *testing.T) {
+	const question = "Где клиенту передают квитанцию, когда согласована заявка?"
+	const request = "Где клиенту отправляют квитанцию, когда согласована заявка?"
+	const source = `Функция Применить(Товар, Ключ, Дата)
+ Если Не Сверить(Товар,Ключ) Тогда
+  Возврат Ложь;
+ КонецЕсли;
+ Товар.Состояние = "Принят";
+ Товар.Время = Дата;
+ Возврат Истина;
+КонецФункции
+Функция Сверить(Изделие, Код)
+ Возврат Код = Изделие.Код;
+КонецФункции`
+	for _, tc := range []struct {
+		name, query, body string
+		other             bool
+	}{
+		{"alternate", question, source, true},
+		{"guard", request, source, true},
+		{"reverse", request, strings.Replace(source, "Код = Изделие.Код", "Изделие.Код = Код", 1), true},
+		{"unrelated predicates", request, strings.Replace(source, "Код = Изделие.Код", "Код = Код", 1), false},
+		{"body mixed", request, strings.Replace(source, "Возврат Код", "Обмен.Передать(Код); Возврат Код", 1), false},
+		{"overwritten", request, strings.Replace(source, "Товар.Время", "Товар.Состояние", 1), false},
+		{"predicate effect", request, strings.Replace(source, "Возврат Код", "Возврат Служба.Проверить(Код)", 1), false},
+		{"has object", request, strings.Replace(source, "Товар.Время", "Товар.Квитанция", 1), false},
+		{"other effect", request, strings.Replace(source, "Товар.Время = Дата;", "Сервис.Передать(Дата);", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := AnalyzeOperation(t.Context(), tc.query, splitLines(tc.body))
+			_, other := b.Operation(1, 8)
+			if other != tc.other {
+				t.Errorf("%s unexpected other=%t", tc.name, other)
+			}
+		})
+	}
+}
+
+func TestBoundQuestionOperation(t *testing.T) {
+	const q = "Где при обмене отправляют квитанцию, когда заявка согласована?"
+	const standalone = "Где клиенту отправляют квитанцию, когда заявка согласована?"
+	const update = "Функция Продлить(Груз, Ввод, Верх) Экспорт\n Если Груз.Класс <> \"А\" Тогда\n Возврат Ложь;\n КонецЕсли;\n Итог = Мин(Ввод, Верх);\n Если Итог <= Груз.Дата Тогда\n Возврат Ложь;\n КонецЕсли;\n Груз.Дата = Итог;\n Возврат Истина;\nКонецФункции\n"
+	// The recipient and its case cannot identify an operation. Raising a
+	// limit can be precisely the update of Предел, even without "лимит".
+	for _, written := range []string{"Где клиенту повышают лимит, когда согласована заявка?", "При подготовке платежа где показывают лимит и данные за год?"} {
+		lines := splitLines(strings.NewReplacer("Груз", "Клиент", "Дата", "Предел").Replace(update))
+		b := AnalyzeOperation(t.Context(), written, lines)
+		m := b.layout.methods[0]
+		terms, pair := OperationConcepts(written)
+		if a, other := b.Operation(m.start, m.end); a != 0 || other || len(terms) > 0 || pair {
+			t.Error("ambiguous action", written)
+		}
+	}
+	const caller = "Функция ПрименитьГраницу(Груз, Условия) Экспорт\n Возврат Сроки.Продлить(Груз,Условия.Ввод,Условия.Верх);\nКонецФункции\n"
+	const primary = "ОбщийМодуль.Сроки.Модуль"
+	const route = "ОбщийМодуль.Сервис.Модуль"
+	for _, tc := range []struct {
+		name, body, forward string
+		ok                  bool
+	}{
+		{"bound", update, caller, true},
+		{"qualified", update, "Функция Вид() Экспорт\n Возврат 1.25;\nКонецФункции\n", false},
+		{"shadow", update, strings.ReplaceAll(caller, "Условия", "Сроки"), false},
+		{"forward arg", update, strings.Replace(caller, "Продлить(Груз", "Продлить(Условия", 1), false},
+		{"unknown", strings.Replace(update, "Возврат Истина;", "ПередатьДанные(Груз); Возврат Истина;", 1), caller, false},
+		{"both", strings.Replace(update, "Возврат Истина;", "Квитанции.Отправить(Груз); Возврат Истина;", 1), caller, false},
+		{"hint", update, caller + "// Используйте Сроки.Продлить для расчёта.\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			mkBSLFile(t, dir, "CommonModules/Сроки/Ext/Module.bsl", tc.body)
+			mkBSLFile(t, dir, "CommonModules/Сервис/Ext/Module.bsl", tc.forward)
+			idx := newReadOnlyGenIndex(t, dir, t.TempDir())
+			ids := idx.ModuleNames()
+			slices.Sort(ids)
+			scope := idx.BindLiteralScope(ids)
+			keys := map[string][32]byte{}
+			bodies := map[string]*MethodBody{}
+			var sources []RankedMethod
+			for _, id := range ids {
+				raw, _ := idx.GetContent(id)
+				k := rankedSourceDigest(raw)
+				keys[id] = k
+				sources = append(sources, RankedMethod{Module: id, Source: &k})
+				bodies[id] = AnalyzeOperation(t.Context(), standalone, splitLines(raw))
+			}
+			for _, id := range ids {
+				b := bodies[id]
+				m := b.layout.methods[0]
+				k := keys[id]
+				c := MethodCheck{CandidateName: m.name, Candidate: RankedMethod{Module: id, StartLine: m.start, EndLine: m.end, Source: &k}}
+				dep, err := scope.OperationDependency(t.Context(), idx.gensig, c, b)
+				if tc.name == "qualified" && id == primary && dep != "" {
+					t.Errorf("unexpected dependency %q", dep)
+				}
+				if err != nil || tc.ok && (id == primary && dep != route || id == route && dep != primary) {
+					t.Fatal(id, dep, err)
+				}
+				var s SearchSelection
+				role, err := scope.ConfirmOperation(t.Context(), s, idx.gensig, standalone, c, bodies, sources)
+				if err != nil || (role != nil) != tc.ok {
+					t.Fatalf("%s allowed=%t err=%v", id, role != nil, err)
+				}
+				if role == nil {
+					continue
+				}
+				missing := bodies[dep]
+				delete(bodies, dep)
+				if x, _ := scope.ConfirmOperation(t.Context(), s, idx.gensig, standalone, c, bodies, sources); x != nil {
+					t.Fatal("missing body")
+				}
+				bodies[dep] = missing
+				check := func(ctx context.Context, written string, check MethodCheck) bool {
+					ok, v, e := idx.CheckScopedMethodVotes(ctx, s, scope, idx.gensig, written, sources, keys, []MethodCheck{check}, nil, role)
+					return e == nil && ok && len(v) == 1 && v[0].Allowed && v[0].LexicalVote == nil
+				}
+				bad := c
+				bad.Candidate.EndLine--
+				if !check(t.Context(), standalone, c) || check(t.Context(), q, c) || check(t.Context(), standalone, bad) {
+					t.Fatal("wrong question or interval")
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				if check(ctx, standalone, c) {
+					t.Fatal("cancelled")
+				}
+				key := keys[dep]
+				delete(keys, dep)
+				if check(t.Context(), standalone, c) {
+					t.Fatal("missing dependency key")
+				}
+				keys[dep] = key
+				if !check(t.Context(), standalone, c) {
+					t.Fatal("restored key")
+				}
+			}
+		})
+	}
+}
+
+func TestOperationCitation(t *testing.T) {
+	const query = "Где собирают список для сверки, чтобы сами партии не менялись?"
+	const target = "Функция Выбрать(Партии, Граница) Экспорт\n Выборка = Новый Массив;\n Для Каждого Груз Из Партии Цикл\n Если Груз.Вес <= Граница Тогда\n Выборка.Добавить(Новый Структура(\"Номер\", Груз.Номер));\n КонецЕсли;\n КонецЦикла;\n Возврат Выборка;\nКонецФункции\n"
+	const change = "Функция Обновить(Партии, Граница) Экспорт\n Итог = 0;\n Для Каждого Груз Из Партии Цикл\n Если Груз.Вес > Граница Тогда\n Продолжить;\n КонецЕсли;\n Груз.Класс = \"Проходит\";\n Итог = Итог + 1;\n КонецЦикла;\n Возврат Итог;\nКонецФункции\n"
+	for _, ending := range []string{"\n", "\r\n"} {
+		d := t.TempDir()
+		for name, body := range map[string]string{"Отбор": target, "Сроки": change} {
+			mkBSLFile(t, d, "CommonModules/"+name+"/Ext/Module.bsl", strings.ReplaceAll(body, "\n", ending))
+		}
+		idx := newReadOnlyGenIndex(t, d, t.TempDir())
+		ids := idx.ModuleNames()
+		slices.Sort(ids)
+		scope := idx.BindLiteralScope(ids)
+		l, st, s, _, e := idx.SearchHybridWithSelection(SearchParams{Query: query, Limit: 40}, false)
+		if e != nil || len(l) != 2 {
+			t.Fatal(st, e)
+		}
+		votes := s.LexicalVotes(l)
+		bodies := map[string]*MethodBody{}
+		var sources []RankedMethod
+		var c MethodCheck
+		for i, v := range votes {
+			id := v.Match.Module
+			raw, _ := idx.GetContent(id)
+			key := rankedSourceDigest(raw)
+			sources = append(sources, RankedMethod{Module: id, Source: &key})
+			b := AnalyzeOperation(t.Context(), query, strings.Split(strings.TrimSuffix(raw, "\n"), "\n"))
+			bodies[id] = b
+			m := b.layout.methods[0]
+			x := RankedMethod{Module: id, StartLine: m.start, EndLine: m.end, LexicalLine: v.Match.Line, Source: &key}
+			if i == 0 {
+				c.Target, c.TargetName = x, m.name
+			} else {
+				c.Candidate, c.CandidateName = x, m.name
+			}
+		}
+		good, e := scope.ConfirmOperation(t.Context(), s, idx.gensig, query, c, bodies, sources, votes...)
+		if good == nil || e != nil {
+			t.Errorf("no bound role %q %v", ending, e)
 		}
 	}
 }

@@ -408,21 +408,44 @@ func (q fieldQuestion) returnedField(lines []string, m smartMethodRange, args []
 // Preserve the written query for direct scoring. Only a single, unquoted
 // question about a location can supply additional evidence from statements.
 type proseQuery struct {
-	rare     *methodCandidate
-	required uint64
-	words    methodConcepts
-	direct   map[string]bool
-	original query.Query
-	order    search.SortOrder
+	main        []string
+	prefaced    bool
+	unchanged   bool
+	condition   methodConcepts
+	ways        methodConcepts
+	detail      methodConcepts
+	destination string
+	rare        *methodCandidate
+	required    uint64
+	words       methodConcepts
+	direct      map[string]bool
+	original    query.Query
+	order       search.SortOrder
 }
 
 func proseWords(written string, smart smartQuery) *proseQuery {
-	text, ok := strings.CutSuffix(strings.TrimSpace(written), "?")
+	text, suffix, ok := strings.Cut(strings.TrimSpace(written), "?")
 	if !ok {
 		return nil
 	}
 	parts := strings.Fields(text)
-	where, start := -1, 0
+	where, start, clauseEnd, mainEnd := -1, 0, len(parts), len(parts)
+	q := &proseQuery{direct: map[string]bool{}}
+	if suffix != "" {
+		// A second request is not a qualification of the first one.
+		forms := normalizedWords(strings.Fields(strings.TrimSuffix(suffix, ".")), true)
+		link := slices.Index(parts, "и")
+		if len(forms) != 7 || forms[0] != "подойдёт" && forms[0] != "подойдет" ||
+			forms[2] != "по" || forms[4] != "или" || forms[5] != "по" || link < 3 || link+4 != len(parts) {
+			return nil
+		}
+		q.ways = smartExtraWords(forms[3] + " " + forms[6])
+		q.detail = smartExtraWords(strings.Join(parts[link+2:], " "))
+		q.condition = smartExtraWords(parts[link-1])
+		if len(q.ways) != 2 || len(q.condition) != 1 || len(q.detail) != 2 || q.detail.token(forms[1]) != 2 {
+			return nil
+		}
+	}
 	for i, part := range parts {
 		if strings.HasSuffix(part, ".") {
 			if start != 0 || where >= 0 {
@@ -432,6 +455,10 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 			part = strings.TrimSuffix(part, ".")
 		} else {
 			part = strings.TrimSuffix(part, ",")
+		}
+		if strings.HasPrefix(part, "«") && strings.HasSuffix(part, "»") && i+1 < len(parts) && strings.HasSuffix(parts[i], ",") && (parts[i+1] == "когда" || parts[i+1] == "если") {
+			part = strings.TrimSuffix(strings.TrimPrefix(part, "«"), "»")
+			q.destination = smartTermWord(part)
 		}
 		if part == "" || strings.IndexFunc(part, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsMark(r) }) >= 0 || len(SplitBSLIdentifier(part)) != 0 {
 			return nil
@@ -446,12 +473,71 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 			if part != strings.ToLower(part) || i == 0 || i+1 == len(parts) || bslStopWord(smartTermWord(parts[i+1])) {
 				return nil
 			}
-		case "не", "без", "нет", "но", "ни", "кроме", "либо", "когда", "если", "not", "without", "except", "and", "or", "new":
+		case "чтобы":
+			mainEnd = i
+			if q.condition != nil || where != 0 || i < 4 || !strings.HasSuffix(parts[i-1], ",") || !(i+4 == len(parts) || i+5 == len(parts) && parts[i+1] == "сами") || parts[len(parts)-2] != "не" || parts[len(parts)-1] != "менялись" {
+				return nil
+			}
+			// A constraint on mutations alone does not request a result.
+			switch smartTermWord(parts[1]) {
+			case "собирают", "формируют", "составляют", "возвращают":
+			default:
+				return nil
+			}
+			switch smartTermWord(strings.TrimSuffix(parts[2], ",")) {
+			case "список", "массив", "коллекцию", "выборку":
+			default:
+				return nil
+			}
+			q.condition = smartExtraWords(parts[len(parts)-3])
+			if len(q.condition) != 1 {
+				return nil
+			}
+			q.unchanged = true
+		case "если", "когда":
+			mainEnd = i
+			if where != 0 || i < 4 || i+2 >= len(parts) || q.condition != nil ||
+				!strings.HasSuffix(parts[i-1], ",") || part != strings.ToLower(part) {
+				return nil
+			}
+			if q.destination != "" {
+				// A negative circumstance ends at the comma. The second
+				// action must be a positive continuation, never an alternative.
+				if i+5 >= len(parts) || parts[len(parts)-3] != "и" || !strings.HasSuffix(parts[len(parts)-4], ",") {
+					return nil
+				}
+				clauseEnd = len(parts) - 3
+				if !slices.Contains(parts[i+1:clauseEnd], "не") {
+					return nil
+				}
+				q.detail = smartExtraWords(parts[len(parts)-1])
+				if len(q.detail) != 1 {
+					return nil
+				}
+			} else if parts[i-2] == "в" {
+				q.destination = smartTermWord(strings.TrimSuffix(parts[i-1], ","))
+			}
+			q.condition = smartExtraWords(strings.Join(parts[i+1:clauseEnd], " "))
+			if len(q.condition) < 2 || q.destination != "" && !smartComponent(q.destination) {
+				return nil
+			}
+		case "не":
+			if q.condition == nil || q.ways != nil || i >= clauseEnd || q.destination != "" && q.detail == nil {
+				return nil
+			}
+		case "без", "нет", "но", "ни", "кроме", "либо", "not", "without", "except", "and", "or", "new":
 			return nil
 		}
 	}
-	if where < start || where+2 >= len(parts) {
+	if where < start || where+2 >= mainEnd {
 		return nil
+	}
+	if q.condition != nil && q.ways == nil && (slices.Contains(parts[:mainEnd], "и") || slices.Contains(parts[:mainEnd], "или")) {
+		return nil
+	}
+	if where == start || where > start && smartTermWord(parts[start]) == "при" {
+		q.main = parts[where+1 : mainEnd]
+		q.prefaced = where > start
 	}
 	var words methodConcepts
 	for _, w := range smartExtraWords(strings.Join(parts[start:], " ")) {
@@ -468,10 +554,13 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 			words = append(words, w)
 		}
 	}
-	if len(words) < 3 || len(words) > 64 {
+	if len(words) < 3 || len(words)+len(q.ways) > 64 {
 		return nil
 	}
-	q := &proseQuery{words: words, direct: map[string]bool{}}
+	q.words = append(words, q.ways...)
+	for j, w := range q.main {
+		q.main[j] = smartTermWord(strings.TrimSuffix(w, ","))
+	}
 	for _, part := range smart.parts {
 		for _, forms := range part.all {
 			for _, form := range forms {
@@ -480,6 +569,373 @@ func proseWords(written string, smart smartQuery) *proseQuery {
 		}
 	}
 	return q
+}
+
+// Keep this decision local. Generic method and declaration evidence
+// has different requirements and may still apply when the role is unknown.
+func (q *proseQuery) operation(lines []string, m smartMethodRange) (int, bool) {
+	if m.nameLine+2 >= m.end || q.destination == "" && q.ways == nil && !q.unchanged {
+		return 0, false
+	}
+	args := simpleParameters(lines[m.nameLine-1], m.name)
+	if len(args) == 0 {
+		return 0, false
+	}
+	if q.ways != nil {
+		return q.update(lines, m, args)
+	}
+	if q.unchanged {
+		if q.condition.token(args[0]) == 0 {
+			return 0, false
+		}
+		return rowCollection(lines, m, args)
+	}
+	if q.detail != nil && independentMethod(lines, m) {
+		if read, _ := rowCollection(lines, m, args); read != 0 {
+			return 0, true
+		}
+	}
+	return q.selectedValue(lines, m, args), false
+}
+
+// Only a selection in the actual branch can turn an unfiltered condition
+// into an answer. Do not look through an early return or an unrelated call.
+func (q *proseQuery) selectedValue(lines []string, m smartMethodRange, args []string) int {
+	if q.detail != nil {
+		return q.recordedValue(lines, m, args)
+	}
+	var row string
+	var guarded, alternative, identified bool
+	var field string
+	var anchor int
+	for n := m.nameLine + 1; n < m.end; n++ {
+		line := lines[n-1]
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		r, ts := roleSpans(line)
+		if !guarded {
+			if row == "" && len(r) == 6 && r.is("для", "каждого", r[2], "из", r[4], "цикл") && slices.Contains(args, r[4]) && !slices.Contains(args, r[2]) {
+				row = r[2]
+				continue
+			}
+			if len(r) != 5 || !r.is("если", r[1], ".", r[3], "тогда") || !(row == r[1] || row == "" && slices.Contains(args, r[1])) {
+				return 0
+			}
+			// Preserve the original boundaries of the compound predicate.
+			predicate := line[ts[3].start:ts[3].end]
+			if len(SplitBSLIdentifier(predicate)) != len(q.condition) || bits.OnesCount64(q.condition.token(predicate)) != len(q.condition) {
+				return 0
+			}
+			row, guarded = r[1], true
+			continue
+		}
+		if r.is("иначе") && anchor != 0 && !alternative && !identified {
+			alternative = true
+			continue
+		}
+		if r.is("конецесли", ";") && !alternative && identified {
+			return anchor
+		}
+		if len(r) != 6 || !r.is(row, ".", r[2], "=", r[4], ";") || !scalarLabel(r[4]) {
+			return 0
+		}
+		if anchor == 0 {
+			if r[4] != "\""+q.destination+"\"" {
+				return 0
+			}
+			anchor, field = n, r[2]
+		} else if alternative {
+			// A choice between two values must concern the same field.
+			if r[2] != field || r[4] == "\""+q.destination+"\"" {
+				return 0
+			}
+			alternative, identified = false, true
+		} else if r[2] == field || r[4] == "\""+q.destination+"\"" {
+			return 0
+		}
+	}
+	return 0
+}
+
+// A skip protects the current row. The two following writes must
+// establish the quoted value and the requested detail on that row.
+func (q *proseQuery) recordedValue(lines []string, m smartMethodRange, args []string) int {
+	if len(args) != 2 {
+		return 0
+	}
+	var row, source string
+	var guard roleLine
+	var bounded bool
+	for n := m.nameLine + 1; n < m.end; n++ {
+		line := lines[n-1]
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		r, spans := roleSpans(line)
+		if len(r) == 0 {
+			return 0
+		}
+		if row == "" {
+			if len(r) == 4 && r.is(r[0], "=", "0", ";") && validMethodName(r[0]) && !slices.Contains(args, r[0]) {
+				continue
+			}
+			if len(r) != 6 || !r.is("для", "каждого", r[2], "из", r[4], "цикл") || !slices.Contains(args, r[4]) || slices.Contains(args, r[2]) {
+				return 0
+			}
+			row, source = r[2], r[4]
+			continue
+		}
+		if len(r) == 6 && r.rowField(row) && r[3] == "=" && r[4] == "\""+q.destination+"\"" && r[5] == ";" {
+			if len(guard) == 0 || slices.Contains(guard, "и") || guard[0] != "если" || !bounded || n+1 >= m.end {
+				return 0
+			}
+			next, ts := roleSpans(lines[n])
+			if len(next) != 6 || !next.rowField(row) || next[2] == r[2] || next[3] != "=" || !scalarLabel(next[4]) || next[5] != ";" {
+				return 0
+			}
+			if q.detail.token(lines[n][ts[2].start:ts[2].end]) == 0 {
+				return 0
+			}
+			rest := append(guard[1:], r...)
+			rest = append(rest, next...)
+			if len(rest.afterSkip(row, source, args)) == 12 {
+				return n
+			}
+			return 0
+		}
+		// A skipped upper range leaves this row at or below the
+		// input limit. This proves the guard, not a narrated cause.
+		if len(r) >= 6 && (r[0] == "если" || r[0] == "или") && r[1:4].is(row, ".", r[3]) && r[4] == ">" {
+			j := 5
+			if r[j] == "=" {
+				j++
+			}
+			if j < len(r) && r[j] != source && slices.Contains(args, r[j]) && bits.OnesCount64(q.condition.token(line[spans[3].start:spans[3].end])) >= 2 {
+				bounded = true
+			}
+		}
+		guard = append(guard, r...)
+	}
+	return 0
+}
+
+// A guarded update has a literal state and a second field written
+// from an input. An alternative is evidence only on this same receiver.
+func (q *proseQuery) update(lines []string, m smartMethodRange, args []string) (anchor int, other bool) {
+	var guard roleLine
+	var receiver, field, second string
+	var value, detail, way uint64
+	var count int
+	for n := m.nameLine + 1; n < m.end; n++ {
+		line := lines[n-1]
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		r, ts := roleSpans(line)
+		if len(r) == 0 {
+			return 0, false
+		}
+		if anchor == 0 && (r[0] == "если" || len(guard) > 0) {
+			guard = append(guard, r...)
+			if len(guard) >= 6 && guard[len(guard)-6:].is("тогда", "возврат", "ложь", ";", "конецесли", ";") {
+				for j, t := range guard[:len(guard)-6] {
+					if t == "." {
+						if j == 0 || !slices.Contains(args, guard[j-1]) || receiver != "" && guard[j-1] != receiver {
+							return 0, false
+						}
+						receiver = guard[j-1]
+					}
+					if t == "[" || t == ";" || t == "(" && (j == 0 || j >= 2 && guard[j-2] == "." || !proseBuiltin(guard[j-1])) {
+						return 0, false
+					}
+				}
+				guard = nil
+			}
+			continue
+		}
+		if r.is("возврат", "истина", ";") && n == m.end-1 {
+			break
+		}
+		if len(r) != 6 || r[1] != "." || r[3] != "=" || r[5] != ";" || !slices.Contains(args, r[0]) {
+			return 0, false
+		}
+		raw := func(i int) string { return line[ts[i].start:ts[i].end] }
+		switch count {
+		case 0:
+			if !scalarLabel(r[4]) || receiver != r[0] {
+				return 0, false
+			}
+			anchor, field = n, r[2]
+			// A status is one value. A positive component of a negated
+			// compound is not evidence of the requested state.
+			value = q.condition.label(r[4][1 : len(r[4])-1])
+		case 1:
+			if r[0] != receiver || r[2] == field || !slices.Contains(args, r[4]) || r[4] == receiver {
+				return 0, false
+			}
+			second = r[2]
+			detail = q.detail.token(raw(2))
+		case 2:
+			if r[0] != receiver || r[2] == field || r[2] == second || !scalarLabel(r[4]) {
+				return 0, false
+			}
+			label := raw(4)
+			form := label[1 : len(label)-1]
+			if parts := SplitBSLIdentifier(form); len(parts) == 2 && strings.EqualFold(parts[0], "по") {
+				form = parts[1]
+			}
+			way = q.ways.label(smartTermWord(form))
+		default:
+			return 0, false
+		}
+		count++
+	}
+	if value != 0 && detail == 3 && bits.OnesCount64(way) == 1 {
+		return anchor, false
+	}
+	if count == 2 && value == 0 && detail == 1 && independentMethod(lines, m) {
+		return 0, true
+	}
+	return 0, false
+}
+
+func (words methodConcepts) label(normalized string) uint64 {
+	if len(SplitBSLIdentifier(normalized)) != 0 {
+		return 0
+	}
+	return words.token(normalized)
+}
+
+// A known built-in is not necessarily pure. Limit the exception
+// to scalar comparisons, bounds and trimming their operands.
+func proseBuiltin(word string) bool {
+	return word == "значениезаполнено" || word == "valueisfilled" || word == "мин" || word == "макс" || word == "min" || word == "max" || trimsValue(word)
+}
+func trimsValue(word string) bool {
+	switch word {
+	case "сокрлп", "trimall", "сокрл", "triml", "сокрп", "trimr":
+		return true
+	}
+	return false
+}
+
+// Compare a selection into a fresh array with an update of the input
+// rows. Consume the body to the return. In particular a copied reference
+// cannot establish the independence of the two collections.
+func rowCollection(lines []string, m smartMethodRange, args []string) (anchor int, modifies bool) {
+	if m.nameLine+4 >= m.end || !strings.HasPrefix(smartTermWord(strings.TrimSpace(lines[m.nameLine-1])), "функция ") {
+		return 0, false
+	}
+	if len(args) != 2 {
+		return 0, false
+	}
+	init := roleTokens(lines[m.nameLine])
+	loop := roleTokens(lines[m.nameLine+1])
+	if len(loop) != 6 || !loop.is("для", "каждого", loop[2], "из", args[0], "цикл") || len(init) < 4 {
+		return 0, false
+	}
+	result, row := init[0], loop[2]
+	if result == row || !validMethodName(result) || !validMethodName(row) || slices.Contains(args, result) || slices.Contains(args, row) {
+		return 0, false
+	}
+	fresh := init.is(result, "=", "новый", "массив", ";")
+	if !fresh && !init.is(result, "=", "0", ";") {
+		return 0, false
+	}
+	var r roleLine
+	for n := m.nameLine + 3; n < m.end; n++ {
+		line := roleTokens(lines[n-1])
+		if len(line) == 0 {
+			return 0, false
+		}
+		if line[0] == result {
+			anchor = n
+		}
+		r = append(r, line...)
+	}
+	if len(r) < 13 || r[0] != "если" || !r[len(r)-5:].is("конеццикла", ";", "возврат", result, ";") {
+		return 0, false
+	}
+	if !fresh {
+		rest := r[1:].afterSkip(row, args[0], args)
+		for len(rest) >= 6 && rest[:3].rowField(row) && rest[3] == "=" && scalarLabel(rest[4]) && rest[5] == ";" {
+			modifies = true
+			rest = rest[6:]
+		}
+		return 0, modifies && rest.is(result, "=", result, "+", "1", ";", "конеццикла", ";", "возврат", result, ";")
+	}
+	r = r[1 : len(r)-5]
+	for len(r) >= 6 && r.rowField(row) && r[3] == "=" && scalarLabel(r[4]) && r[5] == "и" {
+		r = r[6:]
+	}
+	if len(r) < 23 || !r.rowField(row) || r[3] != "<" {
+		return 0, false
+	}
+	if r[4] == "=" {
+		r = r[1:]
+	}
+	if r[4:10].is(args[1], "тогда", result, ".", "добавить", "(") && r[len(r)-4:].is(")", ";", "конецесли", ";") && r[10:len(r)-4].projection(row) {
+		return anchor, false
+	}
+	return 0, false
+}
+
+func (q *proseQuery) soleHit(lines []string, m smartMethodRange) bool {
+	if m.start != m.nameLine || !roleTokens(lines[m.end-1]).is("конецфункции") {
+		return false
+	}
+	// Other methods may use the same object. A separate operation
+	// or result, even in a compound name, keeps the module.
+	terms := slices.DeleteFunc(slices.Clone(q.words), func(w smartExtraWord) bool { return q.condition.token(w.term) != 0 })
+	for i, s := range lines {
+		if strings.Contains(s, "//") {
+			return false
+		}
+		if i+1 >= m.start && i+1 <= m.end {
+			continue
+		}
+		if terms.text(s) != 0 {
+			return false
+		}
+		for _, w := range indexWords(s) {
+			if q.direct[NFC(string(w.Term))] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// The wrapper must pass the same collection and bound, and return
+// precisely the result of that write.
+func (q *proseQuery) forwards(c *methodCandidate, writer *methodCandidate) (smartMethodRange, bool) {
+	e := writer.evidence
+	if !strings.HasSuffix(smartTermWord(strings.TrimSpace(writer.lines[e.StartLine-1])), "экспорт") {
+		return smartMethodRange{}, false
+	}
+	for _, m := range c.read.entry.methods.methods {
+		if m.end != m.nameLine+2 {
+			continue
+		}
+		args := simpleParameters(c.lines[m.nameLine-1], m.name)
+		r := roleTokens(c.lines[m.nameLine])
+		if len(r) == 10 && r.forward(args) && strings.EqualFold(writer.read.id, "ОбщийМодуль."+r[1]+".Модуль") && strings.EqualFold(e.Name, r[3]) &&
+			q.condition.token(args[0]) != 0 && declarationOnly(c, m.name) && q.soleHit(c.lines, m) && unreferencedOutside(c.lines, m, e.Name) {
+			return m, true
+		}
+	}
+	return smartMethodRange{}, false
+}
+
+func unreferencedOutside(lines []string, m smartMethodRange, name string) bool {
+	name = smartTermWord(name)
+	for i, line := range lines {
+		if (i+1 < m.start || i+1 > m.end) && strings.Contains(smartTermWord(line), name) {
+			return false
+		}
+	}
+	return true
 }
 
 // Count distinct operands within one statement. A heading, a called
@@ -620,10 +1076,11 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 	}
 	var tokens []methodToken
 	var quoted, condition, seen, dot bool
-	for _, line := range c.lines {
+	for n, line := range c.lines {
 		var ok bool
-		tokens, _, ok = methodTokens(line, &quoted, tokens)
-		if !ok {
+		var end int
+		tokens, end, ok = methodTokens(line, &quoted, tokens)
+		if !ok || q.condition != nil && end < len(line) {
 			return false
 		}
 		// Match physical offsets too. A quoted or qualified mention of the
@@ -649,6 +1106,20 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 			qualified := dot
 			dot = tok.word == "."
 			word := smartTermWord(tok.word)
+			if q.condition != nil {
+				// Check original identifier components and literal values in
+				// every method, including code outside the winning excerpt.
+				raw := line[tok.start:tok.end]
+				if word == "[" || word == "выполнить" || word == "execute" || tok.identifier && q.words.token(raw) != 0 || tok.word == "" && (!scalarLabel(raw) || q.words.text(raw) != 0) {
+					return false
+				}
+				if tok.identifier && (j+1 < len(tokens) && tokens[j+1].word == "(" || j+1 == len(tokens) && opensCall(c.lines, layout, n+1, len(c.lines))) {
+					kind, _ := methodKind(tokens[0].word)
+					if !(kind != 0 && j == 1) && (qualified || !proseBuiltin(word)) {
+						return false
+					}
+				}
+			}
 			if !tok.identifier {
 				if word == ";" {
 					condition = false
@@ -662,6 +1133,7 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 			switch word {
 			case "возврат", "return", "если", "иначеесли", "if", "elsif":
 				condition = true
+				service = q.condition != nil && j == 0 && (word == "если" || word == "if") && j+1 < len(tokens)
 			case "тогда", "then":
 				condition = false
 			case "и", "или", "and", "or":
@@ -692,6 +1164,9 @@ func (q *proseQuery) onlySyntax(c *methodCandidate) bool {
 	if !seen || quoted || condition {
 		return false
 	}
+	if q.condition != nil {
+		return true
+	} // No operand in any statement.
 	c.evidence, _ = q.words.statement(c.lines, layout, 0)
 	return c.evidence.Anchor == 0
 }
@@ -910,16 +1385,18 @@ func (q rowCriteria) independentUpdate(b *MethodBody, target, other smartMethodR
 
 // A guard over fields of this row can only skip it. The remainder
 // assigns scalar labels to this same row, never to an output argument.
-func (r roleLine) skipsThenWrites(row, source string, args []string) bool {
-	field := func(t roleLine) bool {
-		return t[0] == row && t[1] == "." && validMethodName(t[2]) && !rowOperationField(t[2])
-	}
-	label := func(t string) bool {
-		return len(t) > 2 && t[0] == '"' && t[len(t)-1] == '"' && strings.IndexFunc(t[1:len(t)-1], func(c rune) bool { return !identifierRune(c) }) < 0
-	}
+func (r roleLine) rowField(row string) bool {
+	return r[0] == row && r[1] == "." && validMethodName(r[2]) && !rowOperationField(r[2])
+}
+
+func scalarLabel(t string) bool {
+	return len(t) > 2 && t[0] == '"' && t[len(t)-1] == '"' && strings.IndexFunc(t[1:len(t)-1], func(c rune) bool { return !identifierRune(c) }) < 0
+}
+
+func (r roleLine) afterSkip(row, source string, args []string) roleLine {
 	for {
-		if len(r) < 7 || !field(r) {
-			return false
+		if len(r) < 7 || !r.rowField(row) {
+			return nil
 		}
 		switch r[3] {
 		case "<", ">":
@@ -928,10 +1405,10 @@ func (r roleLine) skipsThenWrites(row, source string, args []string) bool {
 			}
 		case "=":
 		default:
-			return false
+			return nil
 		}
-		if !label(r[4]) && (r[4] == source || !slices.Contains(args, r[4])) {
-			return false
+		if !scalarLabel(r[4]) && (r[4] == source || !slices.Contains(args, r[4])) {
+			return nil
 		}
 		r = r[5:]
 		if r[0] != "или" && r[0] != "и" {
@@ -940,11 +1417,15 @@ func (r roleLine) skipsThenWrites(row, source string, args []string) bool {
 		r = r[1:]
 	}
 	if len(r) < 13 || !r[:5].is("тогда", "продолжить", ";", "конецесли", ";") {
-		return false
+		return nil
 	}
-	r = r[5:]
+	return r[5:]
+}
+
+func (r roleLine) skipsThenWrites(row, source string, args []string) bool {
+	r = r.afterSkip(row, source, args)
 	for len(r) >= 6 {
-		if !field(r) || r[3] != "=" || !label(r[4]) || r[5] != ";" {
+		if !r.rowField(row) || r[3] != "=" || !scalarLabel(r[4]) || r[5] != ";" {
 			return false
 		}
 		r = r[6:]

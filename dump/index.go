@@ -3729,7 +3729,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	}
 	ordinary := unfiltered && naturalMethods(written, extraWords)
 	var prose *proseQuery
-	if unfiltered && len(extraWords) >= 3 && len(extraWords) <= 64 && value == nil && declaration == "" && strings.HasSuffix(written, "?") && specificQuestionConcepts(written) == nil {
+	if unfiltered && len(extraWords) >= 3 && len(extraWords) <= 64 && value == nil && declaration == "" && strings.Contains(written, "?") && specificQuestionConcepts(written) == nil {
 		prose = proseWords(written, smart)
 		if prose != nil {
 			prose.original, prose.order = mq, order
@@ -3750,7 +3750,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		window := params
 		if checkMethods {
 			window.Limit += methodProbeLimit
-			if prose != nil && prose.direct["новый"] {
+			if prose != nil && (prose.condition != nil || prose.direct["новый"]) {
 				window.Limit = max(window.Limit, 2*methodProbeLimit)
 			}
 		}
@@ -3782,6 +3782,10 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			} else if ordinary {
 				candidates, err = idx.methodCandidates(&ranked, mq, order)
 			}
+			small := prose != nil && prose.condition != nil
+			if small && (direct.Total == 0 || direct.Total > 2*methodProbeLimit || direct.Total != uint64(len(direct.Hits)) || ranked.leaders != nil) {
+				prose = nil
+			}
 			if err == nil && prose != nil && len(candidates) == 0 && direct.Total > 2*methodProbeLimit && ranked.total == direct.Total && ranked.anchor.id == "" && ranked.leaders == nil {
 				var h *search.DocumentMatch
 				h, err = idx.rareDirect(prose, direct)
@@ -3793,12 +3797,16 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			}
 			// The ordinary fallback may still prove a calculation on the
 			// same direct candidates. Give it priority before checking syntax.
-			if err == nil && prose != nil && (len(candidates) == 0 || ranked.calculation && ranked.fieldRequest == nil) && ranked.total == direct.Total && ranked.groups[smartSupplemental] != nil && (direct.Total == 0 || prose.direct["и"] || prose.direct["или"] || prose.direct["новый"]) {
+			if err == nil && prose != nil && (len(candidates) == 0 || ranked.calculation && ranked.fieldRequest == nil) && ranked.total == direct.Total && ranked.groups[smartSupplemental] != nil && (small || direct.Total == 0 || prose.direct["и"] || prose.direct["или"] || prose.direct["новый"]) {
 				ranked.prose = prose
 				if direct.Total == 0 {
 					candidates, err = idx.proseCandidates(prose, 2)
 				} else if len(candidates) == 0 {
-					for _, h := range direct.Hits[:min(len(direct.Hits), methodProbeLimit)] {
+					count := min(len(direct.Hits), methodProbeLimit)
+					if small {
+						count = len(direct.Hits)
+					}
+					for _, h := range direct.Hits[:count] {
 						candidates = append(candidates, &methodCandidate{hit: h, class: smartDirect})
 					}
 					idx.methodRevisions(candidates)
@@ -3959,8 +3967,15 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 					if ranked.eventModule != "" {
 						selector.eventDirect = hit.ID == ranked.eventModule
 					}
+					var anchor int
 					if ranked.prose != nil && ranked.prose.promoted(read.id) {
-						anchor := ranked.prose.rare.evidence.Anchor
+						anchor = ranked.prose.rare.evidence.Anchor
+					} else if ranked.prose != nil && ranked.prose.condition != nil && focus != nil {
+						if c := focus.checks[hit.ID]; c != nil && !c.evidence.Confirmed {
+							anchor = c.evidence.Anchor
+						}
+					}
+					if anchor > 0 {
 						best = smartLineChoice{line: anchor, matches: selector.directLineCount(lines, smart, expanded, anchor), anchorName: true}
 					} else if ranked.prose != nil && extra {
 						c := focus.checks[hit.ID]
@@ -4056,6 +4071,14 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			rest := shown
 			if ranked.prose != nil && ranked.prose.promoted(shown[0].match.Module) {
 				rest = shown[1:]
+			} else if ranked.prose != nil && ranked.prose.condition != nil && focus != nil {
+				for len(rest) > 0 {
+					c := focus.checks[rest[0].match.Module]
+					if c == nil || c.evidence.Anchor == 0 {
+						break
+					}
+					rest = rest[1:]
+				}
 			}
 			slices.SortStableFunc(rest, func(a, b renderedMatch) int { return slices.Compare(b.quality[:], a.quality[:]) })
 		}
@@ -4105,6 +4128,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 			return nil, SearchStats{}, ErrDumpSourceChanged
 		}
 		matches = focus.finish(selection, matches, params.Limit, &ranked)
+		selection.bindOperations(written, focus, ranked.prose, matches)
 	}
 	if ranked.anchor.id != "" || pair != nil && pair.extra.id != "" {
 		idx.mu.RLock()

@@ -138,6 +138,7 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 	}
 	// The role-specific checks are a suffix. Missing proof invalidates
 	// only that proposal and never enters the ordinary confirmation path.
+	requested := checks
 	base := len(checks) - len(roles)
 	if base < 0 {
 		return false, nil, nil
@@ -145,8 +146,14 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 	if len(roles) != 0 || joint {
 		checks = slices.Clone(checks)
 	}
+	ordinary := len(checks)
 	for i, check := range checks {
 		role := i >= base
+		if role && roles[i-base] != nil && roles[i-base].operation != nil {
+			checks[i] = MethodCheck{}
+			ordinary--
+			continue
+		}
 		if role && !roles[i-base].matches(scope, s, written, check) || !exact(check.Target, check.TargetName, true, role) || !exact(check.Candidate, check.CandidateName, false, role) {
 			if !role {
 				return false, nil, nil
@@ -159,7 +166,7 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 		}
 	}
 	// No inferred absence for syntax outside the supported query families.
-	if len(checks) > 0 && MethodConcepts(written) == nil && !compositeName(written) && !question {
+	if ordinary > 0 && MethodConcepts(written) == nil && !compositeName(written) && !question {
 		return false, nil, nil
 	}
 	votes, err := idx.methodVerdictsLocked(ctx, s, written, checks, evidence, roles...)
@@ -168,6 +175,16 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 	}
 	for i, role := range roles {
 		j := base + i
+		if role != nil && role.operation != nil {
+			if role.operationAllowed(scope, s, written, requested[j], seen, keys) {
+				votes[j].Allowed = true
+				if requested[j].Candidate.LexicalLine != 0 {
+					present := true
+					votes[j].LexicalVote = &present
+				}
+			}
+			continue
+		}
 		if checks[j].Target.Source == nil {
 			continue
 		}
@@ -191,4 +208,26 @@ func (idx *Index) CheckScopedMethodVotes(ctx context.Context, s SearchSelection,
 
 func (idx *Index) validScopeLocked(scope *LiteralScope, generation string) bool {
 	return scope != nil && scope.index == idx && idx.literalLayerLocked() && scope.paths == idx.pathIndex && scope.notice == idx.attachmentNotice && generation == scope.generation && generation == idx.gensig
+}
+
+// An operation receipt has already checked the complete method bodies.
+// Bind the same IDs and keys at the late scoped check, including the
+// hidden side of a one-hop call. Never infer absence of a lexical vote.
+func (r *MethodRole) operationAllowed(scope *LiteralScope, s SearchSelection, written string, c MethodCheck, seen map[string]bool, keys map[string][32]byte) bool {
+	if r.scope != *scope || r.selection != s.methods || written != r.written || c.Candidate.Source == nil || *c.Candidate.Source != r.operation[c.Candidate.Module] {
+		return false
+	}
+	if c.Target.Module != "" && (c.Target.Source == nil || *c.Target.Source != r.operation[c.Target.Module]) {
+		return false
+	}
+	c.Target.Source, c.Candidate.Source = r.pair.Target.Source, r.pair.Candidate.Source
+	if c != r.pair {
+		return false
+	}
+	for id, key := range r.operation {
+		if !seen[id] || keys[id] != key {
+			return false
+		}
+	}
+	return true
 }

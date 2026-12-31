@@ -93,16 +93,21 @@ type roleLine []string
 func (r roleLine) is(tokens ...string) bool { return slices.Equal(r, tokens) }
 
 func roleTokens(line string) roleLine {
+	r, _ := roleSpans(line)
+	return r
+}
+
+func roleSpans(line string) (roleLine, []methodToken) {
 	var inString bool
 	ts, end, ok := methodTokens(line, &inString, nil)
 	if !ok || inString || end != len(line) {
-		return nil
+		return nil, nil
 	}
 	result := make([]string, len(ts))
 	for i, t := range ts {
 		result[i] = smartTermWord(line[t.start:t.end])
 	}
-	return result
+	return result, ts
 }
 
 // Preserve complete source ownership. Only unambiguous single-parameter

@@ -10,6 +10,7 @@ import (
 // MethodRole binds one additional, independently tested decision. It
 // contains no module body, proposed replacement or ranking information.
 type MethodRole struct {
+	operation         map[string][32]byte
 	scope             LiteralScope
 	selection         *methodSelection
 	written           string
@@ -36,6 +37,9 @@ func (r *MethodRole) matches(scope *LiteralScope, s SearchSelection, written str
 // actually quoted by C. A declaration-only lexical hit need not have method
 // metadata. In that case the source and unique containing interval still must.
 func (s SearchSelection) roleLine(v LexicalVote, m RankedMethod, b *MethodBody) bool {
+	return s.boundRoleLine(v, m, b, b.rowTarget != "")
+}
+func (s SearchSelection) boundRoleLine(v LexicalVote, m RankedMethod, b *MethodBody, group bool) bool {
 	line := v.Match.Line
 	if line < m.StartLine || line > m.EndLine || line != m.LexicalLine || v.Method.Module != m.Module || v.Method.LexicalLine != line {
 		return false
@@ -45,7 +49,7 @@ func (s SearchSelection) roleLine(v LexicalVote, m RankedMethod, b *MethodBody) 
 		if v.Method.StartLine != 0 || v.Method.EndLine != 0 {
 			return false
 		}
-		if b.rowTarget != "" {
+		if group {
 			// A direct line in a complete group has no method vote. Its
 			// source was retained by the actual method window, not single.
 			if !ok || v.Protected || v.Linked || v.ProposedRemoval || v.Supplemental {
@@ -63,7 +67,17 @@ func (s SearchSelection) roleLine(v LexicalVote, m RankedMethod, b *MethodBody) 
 	if source.digest != *m.Source {
 		return false
 	}
-	text := extractContext(b.lines, line-1, 2, 0, 0)
+	// A live reader may retain CR. Match the same five lines as
+	// splitLines before clipping, without changing body or digest.
+	first := max(0, line-3)
+	window := b.lines[first:min(len(b.lines), line+2)]
+	if group && b.rowTarget == "" && slices.ContainsFunc(window, func(s string) bool { return strings.HasSuffix(s, "\r") }) {
+		window = slices.Clone(window)
+		for j := range window {
+			window[j] = strings.TrimSuffix(window[j], "\r")
+		}
+	}
+	text := extractContext(window, line-1-first, 2, 0, 0)
 	shown, _ := smartContext(b.lines, line, text, b.layout)
 	return v.Match.Context == shown && shown != ""
 }
@@ -191,7 +205,7 @@ func (scope *LiteralScope) ConfirmMethodRole(ctx context.Context, s SearchSelect
 	}
 	ta, db := *t.Source, *d.Source
 	check.Target.Source, check.Candidate.Source = &ta, &db
-	return &MethodRole{*scope, s.methods, written, check, proposed && len(words) == 3}, nil
+	return &MethodRole{scope: *scope, selection: s.methods, written: written, pair: check, catalogReferences: proposed && len(words) == 3}, nil
 }
 
 // A formatted property is a value operand, not a call argument or a
@@ -322,4 +336,94 @@ func (words methodConcepts) keyRoles(written string, c *methodCandidate, keyName
 		}
 	}
 	return strings.Count(text, key) == nk && strings.Count(text, lookup) == ns
+}
+
+// ConfirmOperation binds a proposed operation to the actual live bodies.
+// An independent vector exclusion has no target and never consumes a lexical vote.
+func (scope *LiteralScope) ConfirmOperation(ctx context.Context, s SearchSelection, generation, written string, c MethodCheck, bodies map[string]*MethodBody, sources []RankedMethod, votes ...LexicalVote) (*MethodRole, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if scope == nil || scope.index == nil {
+		return nil, nil
+	}
+	t, d := c.Target, c.Candidate
+	a, b := bodies[t.Module], bodies[d.Module]
+	if b == nil || b.written != written || d.Source == nil {
+		return nil, nil
+	}
+	terms, pair := OperationConcepts(written)
+	if t.Module == "" {
+		if t != (RankedMethod{}) || c.TargetName != "" || d.LexicalLine != 0 || len(terms) == 0 {
+			return nil, nil
+		}
+	} else {
+		if !pair {
+			return nil, nil
+		}
+		if t.Module == d.Module || a.roleCandidate(written, c.TargetName, t) == nil {
+			return nil, nil
+		}
+		anchor, _ := a.Operation(t.StartLine, t.EndLine)
+		if anchor == 0 || t.LexicalLine != 0 && t.LexicalLine != anchor {
+			return nil, nil
+		}
+		if s != (SearchSelection{}) {
+			if s.methods == nil || s.methods.roleQuery != written || len(votes) == 0 || !slices.Equal(votes, s.methods.roleVotes) {
+				return nil, nil
+			}
+			var target, candidate bool
+			for _, v := range votes {
+				if v.Match.Module == t.Module {
+					target = s.ProvesOperation(written, v) && s.boundRoleLine(v, t, a, true)
+				}
+				if v.Match.Module == d.Module {
+					candidate = s.ProposesRoleRemoval(v) && s.boundRoleLine(v, d, b, true)
+				}
+			}
+			if !target || !candidate {
+				return nil, nil
+			}
+		} else if len(votes) > 0 || t.LexicalLine != 0 || d.LexicalLine != 0 {
+			return nil, nil
+		}
+	}
+	idx := scope.index
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if !idx.validScopeLocked(scope, generation) || s != (SearchSelection{}) && s.notice != scope.notice {
+		return nil, nil
+	}
+	if err := idx.checkMethodSourcesLocked(s, sources); err != nil {
+		return nil, err
+	}
+	id, ok, err := idx.operationDependency(c, b)
+	if !ok || err != nil {
+		return nil, err
+	}
+	if id != "" {
+		dep := bodies[id]
+		if dep == nil || dep.written != written || id == t.Module {
+			return nil, nil
+		}
+		if yes, err := idx.linkedOperation(c, b, dep, id); !yes || err != nil {
+			return nil, err
+		}
+	}
+	keys := make(map[string][32]byte)
+	for _, x := range sources {
+		if x.Source != nil && (x.Module == d.Module || x.Module == t.Module || x.Module == id) {
+			keys[x.Module] = *x.Source
+		}
+	}
+	if key, ok := keys[d.Module]; !ok || key != *d.Source {
+		return nil, nil
+	}
+	if key, ok := keys[t.Module]; t.Module != "" && (!ok || key != *t.Source) {
+		return nil, nil
+	}
+	if _, ok := keys[id]; id != "" && !ok {
+		return nil, nil
+	}
+	return &MethodRole{scope: *scope, selection: s.methods, written: written, pair: c, operation: keys}, nil
 }

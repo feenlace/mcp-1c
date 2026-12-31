@@ -25,6 +25,8 @@ type methodSource struct {
 }
 
 type methodSelection struct {
+	operations       map[LexicalVote]MethodEvidence
+	operationQuery   string
 	hybrid           bool
 	votes            []LexicalVote
 	sources          map[string]methodSource
@@ -45,7 +47,7 @@ func (idx *Index) SearchHybridWithSelection(params SearchParams, includeAllowed 
 	}
 	matches, stats, err := idx.searchWithSelection(params, "", 0, &sel, allowed)
 	// Retain the original complete group, never an inferred absence past k.
-	if err == nil && sel.methods != nil && !sel.empty && params.Namespace == "" && params.Category == "" && params.Module == "" && stats.Unreadable == 0 && stats.Unscanned == 0 && stats.Total > 0 && stats.Total <= methodProbeLimit {
+	if err == nil && sel.methods != nil && !sel.empty && params.Namespace == "" && params.Category == "" && params.Module == "" && stats.Unreadable == 0 && stats.Unscanned == 0 && stats.Total > 0 && (stats.Total <= methodProbeLimit || len(sel.methods.operations) > 0 && len(sel.methods.roleProposals) > 0 && stats.Total <= 2*methodProbeLimit) {
 		if votes := sel.LexicalVotes(matches); len(votes) == stats.Total {
 			sel.methods.roleVotes = votes
 			sel.methods.roleQuery = strings.TrimSpace(params.Query)
@@ -161,10 +163,13 @@ func referenceVeto(name, id string) *evidenceQuery {
 	return referenceExcept(name, []string{id})
 }
 func referenceExcept(name string, ids []string) *evidenceQuery {
+	return &evidenceQuery{Query: smartAnyTerm([]query.Query{namedReference(name, ids), smartTerm(smartExactField, smartQualifiedTerm)})}
+}
+func namedReference(name string, ids []string) query.Query {
 	veto := bleve.NewBooleanQuery()
 	veto.AddMust(smartAnyTerm(referenceTerms(name)))
 	veto.AddMustNot(bleve.NewDocIDQuery(ids))
-	return &evidenceQuery{Query: smartAnyTerm([]query.Query{veto, smartTerm(smartExactField, smartQualifiedTerm)})}
+	return veto
 }
 
 func (idx *Index) checkMethodSourcesLocked(s SearchSelection, sources []RankedMethod) error {
@@ -340,4 +345,142 @@ func (idx *Index) methodVerdictsLocked(ctx context.Context, s SearchSelection, w
 		}
 	}
 	return result, nil
+}
+
+// Preserve only the evidence for an actual vote on the same quoted line.
+// The rank, score and interval in the vote remain exactly as emitted.
+func (s SearchSelection) bindOperations(written string, w *methodWindow, p *proseQuery, matches []Match) {
+	if s.methods == nil || !s.methods.hybrid || p == nil {
+		return
+	}
+	var votes []LexicalVote
+	for i, m := range matches {
+		c := w.checks[m.Module]
+		if c == nil || c.drop || m.Line == 0 || m.Context == "" || c.evidence.Anchor != m.Line || c.evidence.Confirmed {
+			continue
+		}
+		e := c.evidence
+		if e.StartLine <= 0 || e.StartLine > m.Line || e.EndLine < m.Line || e.Name == "" || p.condition == nil && !e.operandWrite(c.lines) {
+			continue
+		}
+		if s.methods.operations == nil {
+			s.methods.operations = make(map[LexicalVote]MethodEvidence)
+			s.methods.operationQuery = written
+		}
+		if votes == nil {
+			votes = s.LexicalVotes(matches)
+		}
+		if i < len(votes) && votes[i].Match == m {
+			s.methods.operations[votes[i]] = e
+		}
+	}
+}
+
+// ProvesOperation is local to this bound lexical decision. It cannot
+// establish absence or authorize a different method's removal.
+func (s SearchSelection) ProvesOperation(written string, v LexicalVote) bool {
+	if s.methods == nil || written != s.methods.operationQuery {
+		return false
+	}
+	if _, ok := s.methods.operations[v]; !ok {
+		return false
+	}
+	src, ok := s.methods.sources[v.Match.Module]
+	return ok && (v.Method.Source == nil || *v.Method.Source == src.digest)
+}
+
+// OperationDependency resolves just one referenced module through the
+// bound index. It does not read it, rank it or authorize a removal.
+func (scope *LiteralScope) OperationDependency(ctx context.Context, generation string, c MethodCheck, b *MethodBody) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if scope == nil || scope.index == nil || b == nil {
+		return "", nil
+	}
+	idx := scope.index
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if !idx.validScopeLocked(scope, generation) {
+		return "", nil
+	}
+	id, _, err := idx.operationDependency(c, b)
+	return id, err
+}
+
+func (idx *Index) operationDependency(c MethodCheck, b *MethodBody) (string, bool, error) {
+	d := c.Candidate
+	if idx.pathByName[d.Module] == "" || b.roleCandidate(b.written, c.CandidateName, d) == nil || !b.declarationOnly(c.CandidateName) {
+		return "", false, nil
+	}
+	m := b.layout.uniqueNamedMethod(c.CandidateName)
+	args := simpleParameters(b.lines[m.nameLine-1], m.name)
+	if r := b.operationTokens(m); r.forward(args) {
+		q := smartTerm(smartExactField, smartNamePrefix+r[3])
+		id, err := idx.uniqueSmartID(idx.smartFilter(SearchParams{Category: "ОбщийМодуль"})(q))
+		if err != nil || !strings.EqualFold(id, "ОбщийМодуль."+r[1]+".Модуль") || id == d.Module {
+			return "", false, err
+		}
+		return id, true, nil
+	}
+	if _, other := b.Operation(m.start, m.end); !other {
+		return "", false, nil
+	}
+	// An unresolved qualified token is a veto, never an address.
+	unknown := &evidenceQuery{Query: smartTerm(smartExactField, smartQualifiedTerm)}
+	refs, err := idx.searchSmartRequest(smartAnyTerm([]query.Query{namedReference(m.name, []string{d.Module}), unknown}), 1, nil)
+	if err != nil || unknown.matched.Load() || refs.Total > 1 {
+		return "", false, err
+	}
+	if refs.Total == 0 {
+		return "", true, nil
+	}
+	return refs.Hits[0].ID, true, nil
+}
+
+// Verify a single, fully resolved return, in either direction. A name
+// match is not a link and cannot exempt an arbitrary file from the veto.
+func (idx *Index) linkedOperation(c MethodCheck, b, dep *MethodBody, id string) (bool, error) {
+	caller, callee := b, dep
+	from, to := c.Candidate.Module, id
+	m := b.layout.uniqueNamedMethod(c.CandidateName)
+	r := b.operationTokens(m)
+	if !r.forward(simpleParameters(b.lines[m.nameLine-1], m.name)) {
+		caller, callee = dep, b
+		from, to = id, c.Candidate.Module
+	}
+	for _, call := range caller.layout.methods {
+		code := caller.operationTokens(call)
+		args := simpleParameters(caller.lines[call.nameLine-1], call.name)
+		if !code.forward(args) || !strings.EqualFold(to, "ОбщийМодуль."+code[1]+".Модуль") {
+			continue
+		}
+		target := callee.layout.uniqueNamedMethod(code[3])
+		if target.nameLine == 0 || (caller == b && call.nameLine != m.nameLine) || (callee == b && target.nameLine != m.nameLine) {
+			continue
+		}
+		params := simpleParameters(callee.lines[target.nameLine-1], target.name)
+		arity := 2
+		if code[8] == "." {
+			arity = 3
+		}
+		if len(params) != arity || !strings.HasSuffix(smartTermWord(strings.TrimSpace(callee.lines[target.nameLine-1])), "экспорт") || !callee.declarationOnly(target.name) || !caller.declarationOnly(call.name) {
+			continue
+		}
+		if _, ok := callee.Operation(target.start, target.end); !ok {
+			continue
+		}
+		if !unreferencedOutside(caller.lines, call, target.name) {
+			return false, nil
+		}
+		if c.Target.Module != "" {
+			q := proseWords(b.written, newSmartQuery(b.written, false))
+			if q == nil || !q.unchanged || len(code) != 10 || q.condition.token(args[0]) == 0 || !q.soleHit(caller.lines, call) || !q.soleHit(callee.lines, target) {
+				return false, nil
+			}
+		}
+		refs, err := idx.searchSmartRequest(smartAnyTerm([]query.Query{referenceVeto(call.name, from), referenceExcept(target.name, []string{from, to})}), 0, nil)
+		return err == nil && refs.Total == 0, err
+	}
+	return false, nil
 }

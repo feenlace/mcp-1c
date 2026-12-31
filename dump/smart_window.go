@@ -204,6 +204,9 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 		sel.methods.literal = &literalVotePair{written: written}
 	}
 	probeLimit := methodProbeLimit
+	if r.prose != nil && r.prose.condition != nil {
+		probeLimit = len(list)
+	}
 	var strong, weak []*methodCandidate
 	var core uint64
 	for i := 0; i < len(list); i++ {
@@ -333,6 +336,9 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 			}
 		}
 		if p := r.prose; p != nil {
+			if p.condition != nil {
+				continue
+			}
 			if c.class == smartSupplemental {
 				c.evidence, c.statementLines = p.words.statement(lines, layout, 0)
 				if c.statementLines > 0 {
@@ -430,6 +436,74 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 	}
 	if r.prose != nil && len(strong) == 0 {
 		g := r.groups[smartDirect]
+		if r.prose.condition != nil && len(list) == len(g.Hits) && len(list) == len(w.checks) && !slices.ContainsFunc(list, func(c *methodCandidate) bool { return c.read.id == "" || c.read.entry.methods.incomplete }) {
+			found := false
+			for _, d := range list {
+				layout := d.read.entry.methods
+				var counts map[string]int
+				for i, m := range layout.methods {
+					n, other := r.prose.operation(d.lines, m)
+					if n == 0 && !other || !layout.uniqueQuestionMethod(i, &counts) || other && r.prose.unchanged && (!declarationOnly(d, m.name) || !r.prose.soleHit(d.lines, m)) {
+						continue
+					}
+					d.evidence = MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end, Anchor: n}
+					d.drop = other
+					if n != 0 {
+						found = true
+						break
+					}
+				}
+			}
+			if found {
+				// A caller may supply the meaning that the callee lacks.
+				mentions := make(map[string]bool)
+				var syntax []*methodCandidate
+				for _, d := range list {
+					if d.evidence.Anchor == 0 {
+						if d.drop || r.prose.unchanged {
+							continue
+						}
+						if r.prose.onlySyntax(d) {
+							syntax = append(syntax, d)
+							continue
+						}
+					}
+					for _, line := range d.lines {
+						smartWordRanges(line, func(start, end int) bool {
+							for name := range strings.SplitSeq(line[start:end], ".") {
+								mentions[methodNameKey(name)] = true
+							}
+							return true
+						})
+					}
+				}
+				for _, d := range list {
+					if d.evidence.Anchor != 0 {
+						continue
+					}
+					if d.drop {
+						rivals, err := idx.proseRivals(r.prose, list, d, mentions)
+						if err != nil {
+							return nil, err
+						}
+						for _, o := range rivals {
+							if sel.methods != nil && sel.methods.hybrid {
+								sel.methods.roleProposals = append(sel.methods.roleProposals, o.read.id)
+							} else {
+								o.hit = nil
+								r.total--
+							}
+						}
+					} else if slices.Contains(syntax, d) && !slices.ContainsFunc(d.read.entry.methods.methods, func(m smartMethodRange) bool { return mentions[methodNameKey(m.name)] }) {
+						d.hit = nil
+						r.total--
+					}
+				}
+				slices.SortStableFunc(g.Hits, func(a, b *search.DocumentMatch) int {
+					return min(1, w.checks[b.ID].evidence.Anchor) - min(1, w.checks[a.ID].evidence.Anchor)
+				})
+			}
+		}
 		g.Hits = slices.DeleteFunc(g.Hits, func(h *search.DocumentMatch) bool {
 			c := w.checks[h.ID]
 			return c != nil && c.hit == nil
@@ -1056,4 +1130,100 @@ func (idx *Index) proseCandidates(p *proseQuery, limit int) ([]*methodCandidate,
 	}
 	idx.methodRevisions(list)
 	return list, nil
+}
+
+func (idx *Index) proseRivals(q *proseQuery, list []*methodCandidate, d *methodCandidate, mentions map[string]bool) ([]*methodCandidate, error) {
+	ids := []string{d.read.id}
+	rivals := []*methodCandidate{d}
+	if q.unchanged {
+		for _, caller := range list {
+			if caller == d || caller.drop || caller.evidence.Anchor != 0 {
+				continue
+			}
+			m, ok := q.forwards(caller, d)
+			if !ok {
+				continue
+			}
+			if len(ids) > 1 {
+				return nil, nil
+			}
+			ids = append(ids, caller.read.id)
+			caller.evidence = MethodEvidence{Name: m.name, StartLine: m.start, EndLine: m.end}
+			rivals = append(rivals, caller)
+		}
+	}
+	for _, other := range rivals {
+		if slices.ContainsFunc(other.read.entry.methods.methods, func(m smartMethodRange) bool { return mentions[methodNameKey(m.name)] }) {
+			return nil, nil
+		}
+		excluded := ids
+		if other != d {
+			excluded = ids[1:]
+		}
+		idx.mu.RLock()
+		refs, err := idx.searchSmartRequest(referenceExcept(other.evidence.Name, excluded), 0, nil)
+		idx.mu.RUnlock()
+		if err != nil || refs.Total != 0 {
+			return nil, err
+		}
+	}
+	return rivals, nil
+}
+
+// AnalyzeOperation is the targeted fallback when AnalyzeMethods did not
+// need a body. It does not change ordinary method strengths or admissions.
+func AnalyzeOperation(ctx context.Context, written string, lines []string) *MethodBody {
+	if ctx.Err() != nil {
+		return nil
+	}
+	body, _ := parseMethodBody(ctx, written, lines)
+	return body
+}
+
+// A statement witness can be only partial. Require a real assignment
+// between separate operands, rather than a heading, guard or self-copy.
+func (e MethodEvidence) operandWrite(lines []string) bool {
+	if e.Concepts < 2 || e.Anchor < 1 || e.Anchor > len(lines) {
+		return false
+	}
+	r := roleTokens(lines[e.Anchor-1])
+	if len(r) < 6 || r[1] != "." || r[3] != "=" || r[len(r)-1] != ";" {
+		return false
+	}
+	right := r[4 : len(r)-1]
+	if len(right) == 1 {
+		return validMethodName(right[0]) && right[0] != r[0]
+	}
+	return len(right) == 5 && right[:3].is(r[0], ".", r[2]) && (right[3] == "+" || right[3] == "-") && right[4] == "1"
+}
+
+// Operation reports a locally proved answer or a distinct operation.
+// An unknown result is (0,false). Neither outcome authorizes removal.
+func (b *MethodBody) Operation(start, end int) (int, bool) {
+	if b == nil || b.layout.incomplete {
+		return 0, false
+	}
+	for _, m := range b.layout.methods {
+		if m.start != start || m.end != end || b.layout.uniqueNamedMethod(m.name).nameLine != m.nameLine {
+			continue
+		}
+		q := proseWords(b.written, smartQuery{})
+		if q == nil {
+			return 0, false
+		}
+		if terms := q.operationTerms(); len(terms) > 0 {
+			return b.distinctOperation(q, terms, m)
+		}
+		if q.condition != nil {
+			return q.operation(b.lines, m)
+		}
+		one := *b.layout
+		one.methods = []smartMethodRange{m}
+		e, _ := q.words.statement(b.lines, &one, 0)
+		if e.operandWrite(b.lines) {
+			return e.Anchor, false
+		}
+		break
+	}
+	return 0, false
 }
