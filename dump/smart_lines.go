@@ -18,6 +18,7 @@ type smartLines struct {
 	line    int // 1-based, the first line with the highest rank; 0 when none matched
 	rank    lineRank
 	matched int
+	counted bool
 }
 
 // lineRank says how well a line fits a smart query. An earlier number decides, a later
@@ -160,6 +161,24 @@ type smartQuery struct {
 	whole spelled // the query as a whole, see spaced
 }
 
+func (q smartQuery) hasCodePunctuation() bool {
+	return slices.ContainsFunc(q.parts, func(p queryPart) bool {
+		return strings.ContainsAny(p.text, "()[]{}=&;#")
+	})
+}
+
+// explicitEmptyCall is the literal empty argument list of one complete name.
+func (q smartQuery) explicitEmptyCall() []string {
+	if len(q.parts) != 1 {
+		return nil
+	}
+	p := q.parts[0]
+	if len(p.words) != 1 || p.words[0].Start != 0 || p.text[p.words[0].End:] != "()" {
+		return nil
+	}
+	return p.all[0]
+}
+
 // newSmartQuery splits a query. With equal set, a synonym counts as the word itself, the
 // way searchSmart ranks a query it has expanded. A part that repeats another one adds
 // nothing.
@@ -216,6 +235,7 @@ type sourceLine struct {
 	lower  string
 	folded string
 	words  analysis.TokenStream
+	memo   *smartMemoRank
 }
 
 func newSourceLine(text string) *sourceLine {
@@ -393,18 +413,40 @@ func (l *sourceLine) substrings(query smartQuery, text func(p queryPart) spelled
 // When no part is anywhere in the module, not even inside a longer name, no line is
 // claimed: "ПередЗаписью()" is not shown as "ПередЗаписью(Отказ)". With equal set, a
 // query expanded by searchSmart, a synonym is the word itself and there is no such limit.
-func chooseLine(lines []string, query smartQuery, equal bool) smartLines {
-	source := make([]*sourceLine, len(lines))
+func smartSourceLines(lines []string, memo *smartRowMemo) []sourceLine {
+	source := make([]sourceLine, len(lines))
 	for i, text := range lines {
-		source[i] = newSourceLine(text)
+		source[i] = memo.prepare(text)
 	}
-	best := func(forms func(p queryPart) [][]string) smartLines {
+	return source
+}
+
+func chooseLine(source []sourceLine, query smartQuery, equal bool) smartLines {
+	return chooseLineCounting(source, query, equal, 0)
+}
+
+func chooseLineCounting(source []sourceLine, query smartQuery, equal bool, row int) smartLines {
+	best := func(forms func(p queryPart) [][]string, own bool) smartLines {
 		var found, written smartLines
-		for i, line := range source {
-			rank := line.rank(query, forms)
+		for i := range source {
+			line := &source[i]
+			var rank lineRank
+			if own && line.memo != nil {
+				if !line.memo.haveOwn {
+					line.memo.own = line.rank(query, forms)
+					line.memo.haveOwn = true
+				}
+				rank = line.memo.own
+			} else {
+				rank = line.rank(query, forms)
+			}
 			found.add(i+1, rank)
+			if i+1 == row {
+				found.counted = rank != (lineRank{})
+			}
 			if rank[1] > 0 {
 				written.add(i+1, rank)
+				written.counted = written.counted || i+1 == row
 			}
 		}
 		if found.rank[1] > 0 {
@@ -413,15 +455,21 @@ func chooseLine(lines []string, query smartQuery, equal bool) smartLines {
 		}
 		return found
 	}
-	own := best(func(p queryPart) [][]string { return p.own })
+	own := best(func(p queryPart) [][]string { return p.own }, true)
 	if equal || own.rank[1] > 0 {
 		return own
 	}
 
 	var substring, synonym smartLines
-	for i, line := range source {
-		substring.add(i+1, line.substrings(query, func(p queryPart) spelled { return p.lower }))
-		synonym.add(i+1, line.substrings(query, func(p queryPart) spelled { return p.synonym }))
+	for i := range source {
+		part := source[i].substrings(query, func(p queryPart) spelled { return p.lower })
+		alias := source[i].substrings(query, func(p queryPart) spelled { return p.synonym })
+		substring.add(i+1, part)
+		synonym.add(i+1, alias)
+		if i+1 == row {
+			substring.counted = part != (lineRank{})
+			synonym.counted = alias != (lineRank{})
+		}
 	}
 	if substring.line == 0 && synonym.line == 0 {
 		return smartLines{}
@@ -429,7 +477,7 @@ func chooseLine(lines []string, query smartQuery, equal bool) smartLines {
 	if own.line != 0 {
 		return own
 	}
-	for _, found := range []smartLines{best(func(p queryPart) [][]string { return p.all }), substring} {
+	for _, found := range []smartLines{best(func(p queryPart) [][]string { return p.all }, false), substring} {
 		if found.line != 0 {
 			return found
 		}

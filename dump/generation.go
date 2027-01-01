@@ -340,12 +340,20 @@ const (
 	// their full relative paths.
 	// v11: standalone forms and colliding BSL paths have distinct DocIDs.
 	// v12: cache admission binds document IDs to effective extension ownership.
-	dumpIndexSchemaVersion = 12
+	// v13: supplementary code-search terms are indexed separately from content.
+	// v16: smart_exact protects dotted name components by stem or whole word.
+	dumpIndexSchemaVersion = 16
+
+	// IndexSchemaVersion is the stamp used by readers and writers of this index.
+	IndexSchemaVersion = dumpIndexSchemaVersion
 
 	// zapSegmentVersion is the scorch zap segment format version used by every
 	// build path (buildShardOffline / buildIndexBuilder forceSegmentVersion) and
 	// folded into the gensig. See BUMP PROTOCOL above.
-	zapSegmentVersion = 16
+	zapSegmentVersion = 17
+
+	// IndexZapVersion is the physical segment format stamp used by this index.
+	IndexZapVersion = zapSegmentVersion
 )
 
 // baselineSchemaVersion / baselineZapVersion are the schema and zap versions that
@@ -2912,6 +2920,9 @@ func verifyShardCounts(shards []bleve.Index, counts []uint64) error {
 func verifyFlatShards(shardDirs []string, manifest *Manifest) (err error) {
 	shards, err := openCachedShards(shardDirs, true, defaultBoltTimeout)
 	if err != nil {
+		if shard, ok := flatShardToDiagnose(err); ok && flatShardHasZapVersionMismatch(shardDirs[shard]) {
+			return fmt.Errorf("opening shard %d: %w: active zap segment version differs from its snapshot", shard, errDamagedShard)
+		}
 		return err
 	}
 	defer func() { err = errors.Join(err, closeCachedShards(shards)) }()

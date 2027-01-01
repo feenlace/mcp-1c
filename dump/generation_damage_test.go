@@ -254,10 +254,19 @@ func TestTruncatedFlatCache(t *testing.T) {
 				}
 				return truncateFile(data)
 			})
+			shards := cacheShardDirs(cpath)
+			before := snapshotShardTree(t, shards)
+			manifest := readFlatFixtureFile(t, manifestPath(cpath))
 			cmd := exec.Command(os.Args[0], "-test.run=^TestTruncatedFlatCacheHelperProcess$", "-test.timeout=60s")
 			cmd.Env = append(os.Environ(), damagedDumpEnv+"="+dir, damagedCacheEnv+"="+cache, damagedFlatEnv+"="+tc.open)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("opening a truncated flat cache: %v\n%s", err, out)
+			}
+			if tc.open == "serve" {
+				requireIntactFlat(t, cpath, shards, before, manifest)
+				if GenerationReady(dir, cache, mustGenSig(t, dir)) {
+					t.Fatal("ordinary serve published a replacement before explicit recovery")
+				}
 			}
 			gen, err := PrepareServeGeneration(context.Background(), dir, cache, tc.open != "rebuild")
 			if err != nil {

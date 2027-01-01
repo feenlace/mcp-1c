@@ -345,3 +345,58 @@ func TestQueryDateArrayInvalidInput(t *testing.T) {
 		t.Fatalf("%d invalid requests reached the handler", tr.calls)
 	}
 }
+
+func TestQueryPaidTransportAdvice(t *testing.T) {
+	const typed = `{"query":"SELECT 1","parameters":{"Dates":{"date_array":["2026-01-01"]}}}`
+	const references = `{"query":"SELECT 1","include_references":true,"parameters":{"Ref":` + sampleQueryReference + `}}`
+	const ordinary = `{"columns":["Hidden"],"rows":[["hidden_row"]],"total":1}`
+	for _, source := range []struct {
+		name                 string
+		kind                 onec.BaseSource
+		label, upgrade, hint string
+	}{
+		{"HTTP", onec.BasePaidHTTP, "Ответ MCP_HTTPService", "обновить MCP_HTTPService на месте", "Если запрос использует ссылки, проверьте, поддерживает ли установленный MCP_HTTPService"},
+		{"polling", onec.BasePaidPolling, "Ответ через опрос 1С", "замените модуль целиком, сохранив настройки подключения и защиты", "Если запрос использует ссылки, проверьте, поддерживает ли модуль опроса"},
+		{"proxy", onec.BasePaidProxy, "Ответ через прокси", "Уточните у оператора прокси, поддерживает ли подключённый обработчик 1С этот формат запроса", "Если запрос использует ссылки, уточните у оператора прокси"},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			tr := &queryReferenceTransport{}
+			client := onec.NewClient("http://example.test", "", "", onec.WithBaseSource(source.kind))
+			client.HTTPClient.Transport = tr
+			handler := NewQueryHandler(client)
+			for _, tc := range []struct {
+				name       string
+				status     int
+				body, args string
+				want, omit []string
+			}{
+				{"unconfirmed reference", 200, ordinary, references, []string{source.label + " не подтвердил", source.upgrade}, nil},
+				{"invalid references", 200, strings.TrimSuffix(ordinary, "}") + `,"references":{}}`, references, []string{source.label + " содержит", source.upgrade}, nil},
+				{"unconfirmed dates", 200, ordinary, typed, []string{source.upgrade, queryDateArrayScalarAdvice}, nil},
+				{"old handler dates", 400, `{"error":"query is required"}`, typed, []string{source.upgrade, queryDateArrayScalarAdvice}, nil},
+				{"ambiguous reference rejection", 400, `{"error":"invalid syntax"}`, references, []string{source.hint}, []string{source.upgrade}},
+				{"known reference rejection", 400, `{"error":"query reference unavailable"}`, references, []string{"Проверьте тип объекта и UUID"}, []string{source.upgrade, source.hint}},
+				{"generic server failure", 500, `{"error":"server failure"}`, references, []string{"500"}, []string{source.upgrade, source.hint}},
+				{"unexpected HTML", 200, `<html>login</html>`, typed, []string{"HTML"}, []string{source.upgrade, source.hint}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					tr.status, tr.response = tc.status, tc.body
+					before := tr.calls
+					res, err := handler(t.Context(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{
+						Name: "execute_query", Arguments: []byte(tc.args),
+					}})
+					got := failureText(t, res, err)
+					if tr.calls != before+1 {
+						t.Fatalf("expected one request, got %d", tr.calls-before)
+					}
+					for _, want := range tc.want {
+						mustContain(t, got, want)
+					}
+					for _, omit := range append(tc.omit, "0.4.13", "hidden_row", queryReferenceUpgradeAdvice) {
+						mustNotContain(t, got, omit)
+					}
+				})
+			}
+		})
+	}
+}

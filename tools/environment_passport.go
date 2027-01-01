@@ -118,16 +118,20 @@ func classifyPassportError(source string, err error) PassportFieldStatus {
 // ReadEnvironmentPassport discards upstream errors before returning. Its error chain never retains a URL, body or credentials.
 // Offline mode performs zero client calls, even when a client is supplied.
 func ReadEnvironmentPassport(ctx context.Context, client *onec.Client, pc PassportContext) (EnvironmentPassport, error) {
-	p, _, err := readEnvironmentPassport(ctx, client, pc)
+	return ReadEnvironmentPassportWithSource(ctx, client, pc, nil)
+}
+
+// ReadEnvironmentPassportWithSource accepts the already selected XML reader
+// for offline mode and retains the typed passport for either presentation.
+func ReadEnvironmentPassportWithSource(ctx context.Context, client *onec.Client, pc PassportContext, read func(context.Context) (dump.MetadataSummary, error)) (EnvironmentPassport, error) {
+	p, _, err := readEnvironmentPassport(ctx, client, pc, read)
 	return p, err
 }
 
-func readEnvironmentPassport(ctx context.Context, client *onec.Client, pc PassportContext) (EnvironmentPassport, string, error) {
-	p := EnvironmentPassport{ProductVersion: safePassportVersion(pc.ProductVersion), ConfigurationStatus: passportStatus("live_configuration", "unavailable"), VersionStatus: passportStatus("live_extension", "unavailable")}
-	switch pc.Edition {
-	case "Community", "Advanced", "Professional", "Pro":
-		p.Edition = pc.Edition
-	}
+func readEnvironmentPassport(ctx context.Context, client *onec.Client, pc PassportContext, read func(context.Context) (dump.MetadataSummary, error)) (EnvironmentPassport, string, error) {
+	p := passportIdentity(pc)
+	p.ConfigurationStatus = passportStatus("live_configuration", "unavailable")
+	p.VersionStatus = passportStatus("live_extension", "unavailable")
 	switch pc.Transport {
 	case "http", "polling", "proxy", "offline", "epf":
 		p.Transport = pc.Transport
@@ -136,18 +140,17 @@ func readEnvironmentPassport(ctx context.Context, client *onec.Client, pc Passpo
 		p.VersionStatus = passportStatus("live_connector", "unavailable")
 	}
 	if pc.Mode == ModeOffline {
-		p.Transport = "offline"
-		p.ConfigurationStatus = passportStatus("dump_xml", "unavailable")
-		p.VersionStatus = passportStatus("offline", "unavailable")
-		summary, err := dump.ReadMetadataSummary(ctx, pc.SourceRoot, dump.MetadataSelection{Kind: "configuration"})
+		var summary dump.MetadataSummary
+		var err error
+		if read == nil {
+			summary, err = dump.ReadMetadataSummary(ctx, pc.SourceRoot, dump.MetadataSelection{Kind: "configuration"})
+		} else {
+			summary, err = read(ctx)
+		}
+		p = OfflineEnvironmentPassport(pc, summary, err)
 		if err != nil {
-			p.ConfigurationStatus = classifyPassportError("dump_xml", err)
 			return p, "", nil
 		}
-		p.ConfigurationName = passportText(summary.Name)
-		p.ConfigurationVersion = safePassportVersion(summary.Version)
-		p.Vendor = passportText(summary.Vendor)
-		p.ConfigurationStatus = passportStatus("dump_xml", "available")
 		var notices []string
 		if summary.Version != "" && p.ConfigurationVersion == "" {
 			notices = append(notices, "Версия конфигурации (`configuration_version`) указана в выгрузке, но скрыта в паспорте.")
@@ -210,6 +213,32 @@ func readEnvironmentPassport(ctx context.Context, client *onec.Client, pc Passpo
 	}
 	return p, "", nil
 }
+
+// OfflineEnvironmentPassport formats a typed configuration read without accessing a live client.
+func OfflineEnvironmentPassport(pc PassportContext, summary dump.MetadataSummary, sourceErr error) EnvironmentPassport {
+	p := passportIdentity(pc)
+	p.Transport = "offline"
+	p.VersionStatus = passportStatus("offline", "unavailable")
+	if sourceErr != nil {
+		p.ConfigurationStatus = classifyPassportError("dump_xml", sourceErr)
+		return p
+	}
+	p.ConfigurationName = passportText(summary.Name)
+	p.ConfigurationVersion = safePassportVersion(summary.Version)
+	p.Vendor = passportText(summary.Vendor)
+	p.ConfigurationStatus = passportStatus("dump_xml", "available")
+	return p
+}
+
+func passportIdentity(pc PassportContext) EnvironmentPassport {
+	p := EnvironmentPassport{ProductVersion: safePassportVersion(pc.ProductVersion)}
+	switch pc.Edition {
+	case "Community", "Advanced", "Professional", "Pro":
+		p.Edition = pc.Edition
+	}
+	return p
+}
+
 func EnvironmentPassportTool() *mcp.Tool {
 	return &mcp.Tool{Name: "environment_passport", Title: "Безопасный паспорт среды", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, Description: "Краткий паспорт выбранной среды: конфигурация, версия платформы, расширения или EPF-коннектора, редакция и явно объявленный транспорт. Без адресов, учётных данных, лицензий и сведений о машине. Каждый источник имеет отдельный статус; offline читает только XML.", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)}
 }
@@ -220,7 +249,7 @@ func NewEnvironmentPassportHandler(client *onec.Client, pc PassportContext) mcp.
 // NewObservedEnvironmentPassportHandler reports the structured passport to the service that ran it.
 func NewObservedEnvironmentPassportHandler(client *onec.Client, pc PassportContext, observe func(context.Context, *mcp.CallToolRequest, *onec.Client, EnvironmentPassport)) mcp.ToolHandler {
 	return WithToolErrors("Паспорт среды не получен", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		p, notice, err := readEnvironmentPassport(ctx, client, pc)
+		p, notice, err := readEnvironmentPassport(ctx, client, pc, nil)
 		if err != nil {
 			return nil, err
 		}

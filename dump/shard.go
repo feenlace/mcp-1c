@@ -148,6 +148,7 @@ func buildShardOffline(path string, names []string, getContent func(name string)
 		return nil, fmt.Errorf("creating bleve builder for shard %d: %w", shardID, err)
 	}
 
+	var memo smartTermMemo
 	for _, name := range names {
 		content, err := getContent(name)
 		if err != nil {
@@ -156,7 +157,7 @@ func buildShardOffline(path string, names []string, getContent func(name string)
 			return nil, fmt.Errorf("shard %d reading module %q: %w", shardID, name, err)
 		}
 		parts := parseModuleName(name)
-		doc := bslDocumentFor(parts, content)
+		doc := memo.document(parts, content)
 		if err := builder.Index(name, doc); err != nil {
 			return nil, fmt.Errorf("shard %d builder index %q: %w", shardID, name, err)
 		}

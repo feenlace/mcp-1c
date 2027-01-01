@@ -71,6 +71,15 @@ func EnumerateUniverseObjects(dumpDir string, membershipSubs []Subsystem) (objec
 		return nil, nil
 	}
 	defer func() { _ = root.Close() }()
+	return EnumerateUniverseObjectsAtRoot(root, membershipSubs, nil)
+}
+
+// EnumerateUniverseObjectsAtRoot enumerates applied objects from a borrowed root.
+func EnumerateUniverseObjectsAtRoot(root *os.Root, membershipSubs []Subsystem, read *ReadObservation) ([]string, []string) {
+	return enumerateUniverseObjects(withReadObservation(root, read), membershipSubs, read != nil)
+}
+
+func enumerateUniverseObjects(root dumpReadRoot, membershipSubs []Subsystem, observed bool) ([]string, []string) {
 	top, err := readDirInRoot(root, ".")
 	if err != nil {
 		return nil, nil
@@ -97,7 +106,7 @@ func EnumerateUniverseObjects(dumpDir string, membershipSubs []Subsystem) (objec
 			if obj.IsDir() && i+1 < len(objs) && objs[i+1].Name() == obj.Name()+".xml" && objs[i+1].Type().IsRegular() {
 				continue // the very next entry, a regular <Name>.xml, yields this same name
 			}
-			name, ok := appliedObjectName(root, d.Name(), obj)
+			name, ok := appliedObjectName(root, d.Name(), obj, observed)
 			if !ok {
 				continue
 			}
@@ -149,7 +158,7 @@ func universeCoverageWarnings(membershipSubs []Subsystem, presentKinds map[strin
 // symlink, a junction or another non-regular reparse point is not counted), without
 // a second lookup per object: on Windows that lookup re-opens the folder and the
 // file and dominated the walk of a large dump.
-func appliedObjectName(root *os.Root, folder string, entry os.DirEntry) (string, bool) {
+func appliedObjectName(root dumpReadRoot, folder string, entry os.DirEntry, observed bool) (string, bool) {
 	entryName := entry.Name()
 	if entry.IsDir() {
 		// Ext shape: <Folder>/<Name>/Ext/<Name>.xml
@@ -167,22 +176,20 @@ func appliedObjectName(root *os.Root, folder string, entry os.DirEntry) (string,
 	if objName == "" {
 		return "", false
 	}
-	if entry.Type().IsRegular() {
-		return objName, true
+	if !entry.Type().IsRegular() {
+		return "", false
 	}
-	return "", false
+	if observed {
+		info, err := root.Lstat(filepath.Join(folder, entryName))
+		if err != nil || !info.Mode().IsRegular() {
+			return "", false
+		}
+	}
+	return objName, true
 }
 
 // SubsystemObjectAbsent confirms absence only when this kind's declarations and enumerated objects agree.
 func SubsystemObjectAbsent(ctx context.Context, dir, objectType, name string, objects []string) bool {
-	kind, ok := summaryKindOf(objectType)
-	if !ok || !summaryIdentifier(NFC(name)) || len(objects) == 0 || len(objects) >= maxUniverseObjects {
-		return false
-	}
-	ru, ok := universeFolderToRu[kind.folder]
-	if !ok {
-		return false
-	}
 	st, err := os.Lstat(dir)
 	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
 		return false
@@ -192,11 +199,20 @@ func SubsystemObjectAbsent(ctx context.Context, dir, objectType, name string, ob
 		return false
 	}
 	defer root.Close()
-	conf, _, err := summaryRead(ctx, root, "Configuration.xml")
-	if err != nil || conf.outsideText {
+	return SubsystemObjectAbsentAtRoot(ctx, root, objectType, name, objects, nil)
+}
+
+// SubsystemObjectAbsentAtRoot checks declarations in the same root used to enumerate objects.
+func SubsystemObjectAbsentAtRoot(ctx context.Context, root *os.Root, objectType, name string, objects []string, read *ReadObservation) bool {
+	kind, ok := summaryKindOf(objectType)
+	if !ok || !summaryIdentifier(NFC(name)) || len(objects) == 0 || len(objects) >= maxUniverseObjects {
 		return false
 	}
-	conf, err = summaryObject(conf, "Configuration")
+	ru, ok := universeFolderToRu[kind.folder]
+	if !ok {
+		return false
+	}
+	conf, _, err := readConfigurationXML(ctx, withReadObservation(root, read), "Configuration.xml", true)
 	if err != nil {
 		return false
 	}

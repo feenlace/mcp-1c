@@ -31,13 +31,11 @@ func SearchCodeTool() *mcp.Tool {
 		Title:       "Поиск по коду модулей",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Полнотекстовый поиск по коду всех модулей конфигурации 1С. " +
-			"Поддерживает четыре режима: smart (полнотекстовый с ранжированием BM25, " +
-			"по умолчанию), regex (регулярные выражения), exact (точная подстрока), all_of (все признаки в одном методе). " +
+			"По умолчанию smart ищет по словам. Для регулярного выражения выберите regex, для точной подстроки — exact, для поиска всех признаков в одном методе — all_of. " +
 			"Фильтрация по типу метаданных (category), типу модуля (module) и " +
 			"пространству имён (namespace: 'ext' отбирает только модули расширений). " +
 			"Только для явно заданных exact и regex: path ограничивает поиск файлом или каталогом выгрузки, offset пропускает совпавшие строки. " +
-			"BSL-синонимы: поиск по английским именам находит русские и наоборот " +
-			"(StrFind -> СтрНайти, Procedure -> Процедура). " +
+			"В smart учитываются синонимы BSL в обоих направлениях (StrFind и СтрНайти, Procedure и Процедура). " +
 			"Если в query или terms буква й или ё записана с отдельным надстрочным знаком, поиск учитывает и запись одним символом. Обратного преобразования нет. " +
 			"В regex это правило действует только для буквальных пар вне классов символов и без квантификатора у знака. " +
 			"В all_of вместо query передайте в terms от 2 до 16 строк по 1–256 символов. Нужно хотя бы два разных признака. При подсчёте не учитываются регистр и способ записи й и ё. " +
@@ -46,8 +44,17 @@ func SearchCodeTool() *mcp.Tool {
 			"Работает по локальной выгрузке конфигурации (DumpConfigToFiles). " +
 			"Если для совпадения удалось однозначно определить файл, под именем модуля указан путь относительно каталога --dump с разделителем «/» (в all_of путь указан рядом с диапазоном строк метода). " +
 			"Строка отрывка длиннее 500 символов обрезается, на месте пропуска указано число пропущенных символов. " +
-			"Режим smart находит модули, где встречается хотя бы одно слово запроса или его BSL-синоним. " +
-			"Регистр не важен, но словоформа должна совпасть, а смысл фразы он не ищет, поэтому в query передавай имена и слова так, как они написаны в коде. " +
+			"Для совпадения может хватить одного значимого слова запроса или его синонима BSL. Комментарии тоже участвуют в поиске. " +
+			"В вопросах без фильтров важна роль слова. Без прямого ответа и подходящего метода smart может найти два разных понятия в одном методе. Проверьте остальные условия. " +
+			"Для запросов без фильтров вроде «проведение документа», «отмена проведения документа» и «создать элемент» при однозначном выборе обработчика или метода создания пропускаются модули, где совпал только вид объекта. " +
+			"При неоднозначности сохраняется обычный поиск. Для поиска отдельного упоминания запросите одно слово или используйте exact. " +
+			"Первой идёт точная фраза в коде или строковом литерале в пределах одной строки. Затем идут объявления методов, если запрос повторяет все части имени в том же порядке. " +
+			"При поиске по полному имени метода первым идёт его объявление. Среди остальных совпадений выше могут оказаться модули, где ключевые слова запроса встречаются в одном методе. " +
+			"Если найден подходящий метод, поиск может отбросить совпадение по одному слову в коде для другой задачи. При неоднозначности такие совпадения сохраняются. Поиск учитывает разные реализации, связанные вызовы и поясняющие комментарии. " +
+			"smart считает каждый отобранный модуль один раз. limit ограничивает число показанных модулей. Число строк с совпадениями относится к одному модулю. Показана одна строка, если её удалось определить. " +
+			"Дополнительно smart ищет целые части составных имён, например Скидка в ДоговорСкидка и Договор_Скидка. " +
+			"В запросе «найти по наименованию или по кодам» для дополнительных совпадений по частям имён и словоформам достаточно действия и одного варианта в одном методе или на одной строке вне методов. " +
+			"Регистр не важен. Режим может находить другие формы русских и английских слов от четырёх букв, но смысл фразы он не ищет. Для поиска по части слова выбери exact. " +
 			"Точка между двумя буквами русского или латинского алфавита слово не делит: модуль, где Номенклатура стоит только внутри имён вроде Справочники.Номенклатура.НайтиПоКоду, по запросу Номенклатура этот режим не находит, а такие вхождения находит режим exact.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
@@ -90,7 +97,7 @@ func SearchCodeTool() *mcp.Tool {
 				"mode": {
 					"type": "string",
 					"enum": ["smart", "regex", "exact", "all_of"],
-					"description": "Режим поиска. smart — полнотекстовый с BM25-ранжированием и поддержкой BSL-синонимов (по умолчанию). regex — регулярное выражение. exact — точная подстрока. all_of — все буквальные признаки в теле одного метода, вместо query используется terms."
+					"description": "Режим поиска. smart (по умолчанию) ищет по словам и синонимам BSL. После точных совпадений преимущество могут получить модули, где ключевые слова запроса встречаются в одном методе. Если найден подходящий метод, поиск может отбросить совпадение по одному слову в коде для другой задачи. При неоднозначности такие совпадения сохраняются. Поиск учитывает разные реализации, связанные вызовы и поясняющие комментарии. Без явного ответа поиск идёт по значимым словам. В вопросе из нескольких слов без фильтров союз «и» может не совпасть с оператором И, а определение «новый» — с конструктором Новый. Сами конструкции BSL можно искать. Без прямого ответа и подходящего метода smart может дополнительно найти два разных понятия из такого вопроса в одном методе. Это не гарантирует совпадения всех условий. smart считает каждый отобранный модуль один раз. limit ограничивает число показанных модулей. Число строк с совпадениями относится к одному модулю. Показана одна строка, если её удалось определить. regex — регулярное выражение. exact — точная подстрока. all_of — все буквальные признаки в теле одного метода, вместо query используется terms."
 				}
 			},
 			"if": {"required": ["mode"], "properties": {"mode": {"const": "all_of"}}},
@@ -207,122 +214,198 @@ func decodeKnownArguments(raw json.RawMessage, known map[string]json.RawMessage,
 // notice while the served generation is unprotected. search_code IS the index, so
 // this is the surface where that state has to be visible; see index_notice.go.
 func NewSearchCodeHandler(index *dump.Index) mcp.ToolHandler {
-	known := schemaArguments(SearchCodeTool())
 	return withIndexProtectionNotice(index, WithToolErrors(headingSearch, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var input searchCodeInput
-		// A misspelled filter must be refused: dropped in silence, it turns a
-		// filtered search into a search over the whole dump.
-		if err := decodeKnownArguments(req.Params.Arguments, known, &input); err != nil {
-			return nil, InvalidParams(err)
+		var response *mcp.CallToolResult
+		result, err := ExecuteSearchCode(ctx, index, req.Params.Arguments, SearchCodeOptions{})
+		if err == nil {
+			response = textResult(result.Text)
 		}
-		var path string
-		var offset JSONInteger
-		if input.Path != nil {
-			if err := json.Unmarshal(input.Path, &path); err != nil || string(input.Path) == "null" {
-				return nil, InvalidParams(fmt.Errorf("аргумент path должен быть: строка"))
-			}
-			if path == "" {
-				return nil, fmt.Errorf("path: укажите непустой путь")
-			}
-		}
-		if input.Offset != nil {
-			if string(input.Offset) == "null" {
-				return nil, InvalidParams(fmt.Errorf("аргумент offset должен быть: целое число"))
-			}
-			if err := offset.unmarshalJSON(input.Offset, "offset"); err != nil {
-				return nil, InvalidParams(argumentDecodeError(err))
-			}
-		}
-		if (input.Path != nil || input.Offset != nil) && input.Mode != "exact" && input.Mode != "regex" {
-			return nil, fmt.Errorf("path и offset доступны только в режимах exact и regex")
-		}
-		terms, err := validateSearchTerms(req.Params.Arguments, input)
-		if err != nil {
-			return nil, err
-		}
-
-		limit := clampLimit(int(input.Limit), defaultSearchLimit, maxSearchLimit)
-		var mode dump.SearchMode
-		switch input.Mode {
-		case "regex":
-			mode = dump.SearchModeRegex
-		case "exact":
-			mode = dump.SearchModeExact
-		case "all_of":
-		case "smart", "":
-			mode = dump.SearchModeSmart
-		default:
-			return nil, fmt.Errorf("unknown mode: %q (allowed: smart, regex, exact, all_of)", input.Mode)
-		}
-
-		// A namespace outside the declared enum is REFUSED rather than filtered
-		// with. The filter selects by exact term, so an unrecognised value selects
-		// nothing and would come back as «Ничего не найдено» — a sentence about the
-		// configuration, answering a question that was never asked. Refusing says
-		// which value was not understood, which is the difference between an empty
-		// configuration and a misspelled filter.
-		if input.Namespace != "" && input.Namespace != extNamespaceValue {
-			return nil, fmt.Errorf("unknown namespace: %q (allowed: %s)", input.Namespace, extNamespaceValue)
-		}
-
-		if err := waitForInitialIndex(ctx, index); err != nil {
-			return nil, err
-		}
-		params := dump.SearchParams{
-			Query:     input.Query,
-			Namespace: input.Namespace,
-			Category:  input.Category,
-			Module:    input.Module,
-			Mode:      mode,
-			Limit:     limit,
-		}
-		if input.Mode == "all_of" {
-			return searchAllOf(ctx, index, terms, params)
-		}
-		matches, stats, selection, err := index.SearchPageWithSelection(params, path, int(offset))
-		if err != nil {
-			return nil, fmt.Errorf("search: %w", err)
-		}
-
-		paths := index.SearchResultPaths(selection, matches)
-		var freshness dump.SearchFreshness
-		if mode != dump.SearchModeSmart {
-			freshness = index.SearchSelectionFreshness(selection)
-			if freshness == dump.SearchRetired {
-				paths = nil
-			}
-		}
-		body := emptyIndexMessage
-		if stats.Total != 0 || !selection.Empty() {
-			page := searchPageOutput{limit: limit, offset: int(offset), filtered: path != "", noExtensions: input.Namespace != "" && selection.NoExtensions(), freshness: freshness}
-			body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths, &page)
-			if mode != dump.SearchModeSmart {
-				freshness = index.SearchSelectionFreshness(selection)
-				if freshness != page.freshness {
-					page.freshness = freshness
-					if freshness == dump.SearchRetired {
-						paths = nil
-					}
-					body = formatSearchResultWithPaths(matches, stats, input.Query, mode, nil, paths, &page)
-				}
-			}
-		}
-		if mode == dump.SearchModeSmart {
-			freshness = selection.Freshness()
-		}
-		if freshness == dump.SearchCurrent && !selection.Empty() && stats.Total == 0 && len(matches) == 0 && stats.Unreadable == 0 && stats.Unscanned == 0 {
-			age, known := selection.CheckAge()
-			body += "\n" + searchCheckHint(age, known)
-		}
-		result := textResult(body)
-		if notice := searchFreshnessNotice(freshness); notice != "" {
-			result = prependNotice(result, notice)
-		}
-		return result, nil
+		return response, err
 	}))
 }
 
-func searchCheckHint(age time.Duration, known bool) string {
+// SearchCodeOptions controls presentation and optional evidence for an empty selection.
+type SearchCodeOptions struct {
+	ExtensionSmart bool // Caller resolved an explicit extensions category.
+	DisplayMatch   MatchDisplayFunc
+	DisplayQuery   func(string) string
+	RetiredNotice  string // Optional caller-specific message for a retired index.
+}
+
+// SearchCodeResult exposes the same rendered answer as search_code and the
+// measurements needed by callers that require a complete read.
+type SearchCodeResult struct {
+	SmartEmpty *dump.SmartEmptyEvidence // nil if unavailable. Incomplete still applies.
+	Text       string
+	Mode       dump.SearchMode
+	Stats      dump.SearchStats // Counts from smart, exact and regex.
+	Shown      int
+	Freshness  dump.SearchFreshness
+	Incomplete bool
+}
+
+func (opts SearchCodeOptions) freshnessNotice(freshness dump.SearchFreshness) string {
+	if freshness == dump.SearchRetired && opts.RetiredNotice != "" {
+		return opts.RetiredNotice
+	}
+	return searchFreshnessNotice(freshness)
+}
+
+// ExecuteSearchCode runs the search_code contract against the caller's index.
+// It returns typed protocol errors and operational errors for the caller's
+// tool wrapper. The caller owns index-protection notices.
+func ExecuteSearchCode(ctx context.Context, index *dump.Index, raw json.RawMessage, opts SearchCodeOptions) (*SearchCodeResult, error) {
+	known := schemaArguments(SearchCodeTool())
+	var input searchCodeInput
+	// A misspelled filter must be refused: dropped in silence, it turns a
+	// filtered search into a search over the whole dump.
+	if err := decodeKnownArguments(raw, known, &input); err != nil {
+		return nil, InvalidParams(err)
+	}
+	var path string
+	var offset JSONInteger
+	if input.Path != nil {
+		if err := json.Unmarshal(input.Path, &path); err != nil || string(input.Path) == "null" {
+			return nil, InvalidParams(fmt.Errorf("аргумент path должен быть: строка"))
+		}
+		if path == "" {
+			return nil, fmt.Errorf("path: укажите непустой путь")
+		}
+	}
+	if input.Offset != nil {
+		if string(input.Offset) == "null" {
+			return nil, InvalidParams(fmt.Errorf("аргумент offset должен быть: целое число"))
+		}
+		if err := offset.unmarshalJSON(input.Offset, "offset"); err != nil {
+			return nil, InvalidParams(argumentDecodeError(err))
+		}
+	}
+	if (input.Path != nil || input.Offset != nil) && input.Mode != "exact" && input.Mode != "regex" {
+		return nil, fmt.Errorf("path и offset доступны только в режимах exact и regex")
+	}
+	terms, err := validateSearchTerms(raw, input)
+	if err != nil {
+		return nil, err
+	}
+
+	limit := clampLimit(int(input.Limit), defaultSearchLimit, maxSearchLimit)
+	var mode dump.SearchMode
+	switch input.Mode {
+	case "regex":
+		mode = dump.SearchModeRegex
+	case "exact":
+		mode = dump.SearchModeExact
+	case "all_of":
+	case "smart", "":
+		mode = dump.SearchModeSmart
+	default:
+		return nil, fmt.Errorf("unknown mode: %q (allowed: smart, regex, exact, all_of)", input.Mode)
+	}
+
+	// A namespace outside the declared enum is REFUSED rather than filtered
+	// with. The filter selects by exact term, so an unrecognised value selects
+	// nothing and would come back as «Ничего не найдено» — a sentence about the
+	// configuration, answering a question that was never asked. Refusing says
+	// which value was not understood, which is the difference between an empty
+	// configuration and a misspelled filter.
+	if input.Namespace != "" && input.Namespace != extNamespaceValue {
+		return nil, fmt.Errorf("unknown namespace: %q (allowed: %s)", input.Namespace, extNamespaceValue)
+	}
+
+	if err := waitForInitialIndex(ctx, index); err != nil {
+		return nil, err
+	}
+	params := dump.SearchParams{
+		Query:     input.Query,
+		Namespace: input.Namespace,
+		Category:  input.Category,
+		Module:    input.Module,
+		Mode:      mode,
+		Limit:     limit,
+	}
+	if input.Mode == "all_of" {
+		return searchAllOf(ctx, index, terms, params, opts)
+	}
+	extension := opts.ExtensionSmart && mode == dump.SearchModeSmart && input.Namespace == extNamespaceValue
+	var matches []dump.Match
+	var stats dump.SearchStats
+	var selection dump.SearchSelection
+	if extension {
+		matches, stats, selection, err = index.SearchExtensionSmart(params)
+	} else {
+		matches, stats, selection, err = index.SearchPageWithSelection(params, path, int(offset))
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("search: %w", err)
+	}
+	query := input.Query
+	if opts.DisplayQuery != nil {
+		query = opts.DisplayQuery(query)
+	}
+
+	paths := index.SearchResultPaths(selection, matches)
+	var freshness dump.SearchFreshness
+	if mode != dump.SearchModeSmart {
+		freshness = index.SearchSelectionFreshness(selection)
+		if freshness == dump.SearchRetired {
+			paths = nil
+		}
+	}
+	var observation dump.SmartEmptyEvidence
+	var verified bool
+	empty := stats.Total == 0 && len(matches) == 0 && stats.Unreadable == 0 && stats.Unscanned == 0
+	emptyExtension := extension && stats.ScopedModules > 0 && empty
+	if emptyExtension {
+		observation, verified, err = index.ExtensionSmartEvidence(ctx, selection)
+		if err != nil {
+			return nil, fmt.Errorf("search: %w", err)
+		}
+	}
+	body := emptyIndexMessage
+	if stats.Total != 0 || !selection.Empty() {
+		page := searchPageOutput{emptyExtension: emptyExtension, limit: limit, offset: int(offset), filtered: path != "", noExtensions: input.Namespace != "" && selection.NoExtensions(), freshness: freshness}
+		body = formatSearchResultWithPaths(matches, stats, query, mode, opts.DisplayMatch, paths, &page)
+		if mode != dump.SearchModeSmart {
+			freshness = index.SearchSelectionFreshness(selection)
+			if freshness != page.freshness {
+				page.freshness = freshness
+				if freshness == dump.SearchRetired {
+					paths = nil
+				}
+				body = formatSearchResultWithPaths(matches, stats, query, mode, opts.DisplayMatch, paths, &page)
+			}
+		}
+	}
+	var evidence *dump.SmartEmptyEvidence
+	if emptyExtension {
+		freshness = index.SearchSelectionFreshness(selection)
+		if verified && freshness == dump.SearchCurrent {
+			evidence = &observation
+		}
+	} else if mode == dump.SearchModeSmart {
+		freshness = selection.Freshness()
+	}
+	if freshness == dump.SearchCurrent && !selection.Empty() && empty {
+		age, known := selection.CheckAge()
+		if observation.Incomplete {
+			body += "\n" + searchCheckAge(age, known) + "\n"
+		} else {
+			body += "\n" + searchCheckHint(age, known)
+		}
+	}
+	if notice := opts.freshnessNotice(freshness); notice != "" {
+		body = noticedBody(body, notice, false)
+	}
+	return &SearchCodeResult{
+		Text: body, Mode: mode, Stats: stats, Shown: len(matches),
+		SmartEmpty: evidence, Freshness: freshness, Incomplete: stats.Unreadable != 0 || stats.Unscanned != 0 || observation.Incomplete,
+	}, nil
+}
+
+func searchCheckAge(age time.Duration, known bool) string {
 	message := "Время последней сверки индекса с выгрузкой неизвестно."
 	if known {
 		if age < time.Second {
@@ -331,7 +414,11 @@ func searchCheckHint(age time.Duration, known bool) string {
 			message = fmt.Sprintf("Состав выгрузки сверяли с индексом %d с назад.", age/time.Second)
 		}
 	}
-	return message + " Если выгрузку недавно обновили, после завершения выгрузки вызовите reload_dump и повторите поиск.\n"
+	return message
+}
+
+func searchCheckHint(age time.Duration, known bool) string {
+	return searchCheckAge(age, known) + " Если выгрузку недавно обновили, после завершения выгрузки вызовите reload_dump и повторите поиск.\n"
 }
 
 func searchFreshnessNotice(status dump.SearchFreshness) string {
@@ -395,15 +482,18 @@ func countNoun(unit dump.SearchUnit, mode dump.SearchMode) string {
 	if unit == "" {
 		unit = dump.SearchUnitFor(mode)
 	}
-	if unit == dump.SearchUnitLines {
+	switch unit {
+	case dump.SearchUnitLines:
 		return "строк"
+	case dump.SearchUnitFragments:
+		return "фрагментов"
 	}
 	return "модулей"
 }
 
 // smartOneLinePerModuleNote is the route to the results smart cannot give.
 //
-// Smart is a BM25 ranking over DOCUMENTS: it selects modules and this formatter
+// Smart ranks modules by match class and TF-IDF. This formatter
 // shows one line from each. That is why a customer searching «Процедура» saw line
 // numbers that never went past twenty. They were first occurrences, and the
 // definition he wanted, on line 1198 of a module whose first hit is on line 199,
@@ -461,10 +551,11 @@ func FormatSearchResultWithStats(matches []dump.Match, stats dump.SearchStats, q
 }
 
 type searchPageOutput struct {
-	limit, offset int
-	filtered      bool
-	noExtensions  bool // namespace=ext over an index without extension modules
-	freshness     dump.SearchFreshness
+	emptyExtension bool
+	limit, offset  int
+	filtered       bool
+	noExtensions   bool // namespace=ext over an index without extension modules
+	freshness      dump.SearchFreshness
 }
 
 func (p searchPageOutput) requiresRestart() bool {
@@ -479,8 +570,11 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 	}
 	var b strings.Builder
 	noun := countNoun(stats.Unit, mode)
+	fragments := stats.Unit == dump.SearchUnitFragments
 
-	if stats.Unreadable > 0 {
+	if fragments {
+		b.WriteString(searchResultHeading(query, fmt.Sprintf("%s в выдаче: %d", noun, stats.Total)))
+	} else if stats.Unreadable > 0 {
 		b.WriteString(searchResultHeading(query, fmt.Sprintf(
 			"%s с совпадениями в индексе: %d, показано %d", noun, stats.Total, len(matches))))
 	} else {
@@ -512,7 +606,7 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 				b.WriteString("По указанному path и выбранным фильтрам модули в индексе не найдены. Проверьте путь, регистр и фильтры.\n")
 			} else if page != nil && stats.ScopedModules == 0 {
 				b.WriteString(noModulesForFiltersMessage)
-			} else {
+			} else if page == nil || !page.emptyExtension {
 				b.WriteString("Ничего не найдено.\n")
 			}
 			return b.String()
@@ -526,17 +620,7 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 		return b.String()
 	}
 
-	// Does any shown module hold matching lines this answer is not showing? Asked
-	// over the matches rather than assumed from the mode, so the note below appears
-	// only where there is something further to fetch.
 	moreLinesHidden := false
-	for _, m := range matches {
-		if m.LinesMatched > 1 {
-			moreLinesHidden = true
-			break
-		}
-	}
-
 	for _, m := range matches {
 		prefix := ""
 		displayName := m.Module
@@ -557,11 +641,12 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 		// One line is shown; say how many there are when there are more. A module
 		// with a single matching line has nothing further to offer, and printing
 		// «1» for it would put a number on every row of every ordinary answer.
-		if m.LinesMatched > 1 {
+		if !fragments && m.LinesMatched > 1 {
+			moreLinesHidden = true
 			lineLabel += fmt.Sprintf(", строк с совпадениями в модуле: %d", m.LinesMatched)
 		}
 
-		// NO BM25 SCORE IS PRINTED, and the reason is the row SHAPE rather than the
+		// NO SCORE IS PRINTED, and the reason is the row SHAPE rather than the
 		// number's usefulness.
 		//
 		// It used to be appended under `mode == smart && m.Score > 0`. Score is
@@ -579,9 +664,8 @@ func formatSearchResultWithPaths(matches []dump.Match, stats dump.SearchStats, q
 		// Gating on the whole set's provenance instead would only move the same
 		// conditionality from the row up to the answer.
 		//
-		// What is lost is a raw BM25 value: unnormalised, incomparable between two
-		// queries, and on no scale a reader can act on. The ranking it expressed is
-		// still in the answer, as the ORDER of the rows, which is now deterministic.
+		// Scores are only comparable within a match class for the same query.
+		// The order of the rows conveys the overall ranking.
 		b.WriteString(searchHitHeading(prefix, displayName, lineLabel))
 		if path := paths[m.Module]; path != "" {
 			b.WriteString("Файл в выгрузке " + inlineCode(path) + "\n")

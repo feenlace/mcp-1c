@@ -106,6 +106,22 @@ func searchStateAfterFailedReload(index *dump.Index, err error) string {
 	}
 }
 
+// ReloadOutcomeSentence describes how a successful reload obtained the index.
+// An incremental build also sets Rebuilt.
+func ReloadOutcomeSentence(rep dump.ReloadReport) string {
+	switch {
+	case !rep.Changed:
+		return "Индекс оставлен как есть, перестроение не выполнялось."
+	case rep.Incremental:
+		return "Индекс обновлён инкрементально и подключён вместо прежнего."
+	case rep.Rebuilt:
+		return "Индекс перестроен полностью и подключён вместо прежнего."
+	default:
+		return "Готовый индекс для нового состояния выгрузки уже был в кэше, " +
+			"поэтому перестроение не потребовалось: он просто подключён вместо прежнего."
+	}
+}
+
 // FormatReloadReport renders a reload result as the markdown text the user sees.
 // It reports the measured numbers and nothing else: when no work was needed it
 // says so instead of describing a rebuild that did not happen.
@@ -117,7 +133,7 @@ func FormatReloadReport(rep dump.ReloadReport, dumpDir string) string {
 		b.WriteString("## Выгрузка не изменилась\n\n")
 		fmt.Fprintf(&b, "В каталоге %s совпадают относительные пути, время изменения и размеры "+
 			"файлов BSL, а также имена и пути распознанных корней расширений.\n\n", dumpDir)
-		b.WriteString("Индекс оставлен как есть, перестроение не выполнялось.\n\n")
+		fmt.Fprintf(&b, "%s\n\n", ReloadOutcomeSentence(rep))
 		fmt.Fprintf(&b, "Модулей в индексе: %d\n", rep.ModulesAfter)
 		fmt.Fprintf(&b, "Затрачено на проверку: %.1f с\n", seconds)
 		return b.String()
@@ -128,14 +144,7 @@ func FormatReloadReport(rep dump.ReloadReport, dumpDir string) string {
 	fmt.Fprintf(&b, "Модулей стало: %d\n", rep.ModulesAfter)
 	fmt.Fprintf(&b, "Затрачено: %.1f с\n\n", seconds)
 
-	if rep.Incremental {
-		b.WriteString("Индекс обновлён инкрементально и подключён вместо прежнего.\n\n")
-	} else if rep.Rebuilt {
-		b.WriteString("Индекс перестроен полностью и подключён вместо прежнего.\n\n")
-	} else {
-		b.WriteString("Готовый индекс для нового состояния выгрузки уже был в кэше, " +
-			"поэтому перестроение не потребовалось: он просто подключён вместо прежнего.\n\n")
-	}
+	fmt.Fprintf(&b, "%s\n\n", ReloadOutcomeSentence(rep))
 
 	b.WriteString("Поиск search_code во всех четырёх режимах (smart, regex, exact, all_of) " +
 		"работает по текущему содержимому выгрузки.\n")

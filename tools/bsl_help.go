@@ -71,5 +71,5 @@ func bslHelpName(query string) string {
 
 // RegisterBSLHelp registers the bsl_syntax_help tool on the given server.
 func RegisterBSLHelp(s *mcp.Server) {
-	mcp.AddTool(s, BSLHelpTool(), HandleBSLHelp)
+	RegisterTypedTool(s, BSLHelpTool(), HandleBSLHelp)
 }

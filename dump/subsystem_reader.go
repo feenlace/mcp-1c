@@ -375,7 +375,7 @@ func detectSubsystemLayout(dumpDir string) (subsystemLayout, error) {
 
 // detectLayoutInRoot is detectSubsystemLayout's core, operating on an already-open
 // os.Root so ParseAllSubsystemsCtx can share a single root with the walker.
-func detectLayoutInRoot(root *os.Root) (subsystemLayout, error) {
+func detectLayoutInRoot(root dumpReadRoot) (subsystemLayout, error) {
 	entries, err := readDirInRoot(root, "Subsystems")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -437,18 +437,39 @@ func ParseAllSubsystemsCtx(ctx context.Context, dumpDir string) ([]Subsystem, []
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
+	root, err := OpenSubsystemRoot(dumpDir)
+	if err != nil || root == nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	return parseAllSubsystems(ctx, root)
+}
+
+// OpenSubsystemRoot opens the directory before any subsystem access. A missing
+// dump keeps the subsystem reader's empty-tree behaviour and returns a nil root.
+func OpenSubsystemRoot(dumpDir string) (*os.Root, error) {
 	if dumpDirIsNonDir(dumpDir) {
-		return nil, nil, errDumpDirNotDirectory // dumpDir itself is a FIFO/socket/device/file: refuse before the blocking open
+		return nil, errDumpDirNotDirectory
 	}
 	root, err := os.OpenRoot(dumpDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil, nil // absent dump: empty tree
-		}
-		return nil, nil, errReadSubsystemsRoot // not a directory / unreadable root: path-free
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	defer func() { _ = root.Close() }()
+	if err != nil {
+		return nil, errReadSubsystemsRoot
+	}
+	return root, nil
+}
 
+// ParseAllSubsystemsAtRoot parses the tree beneath a borrowed dump root.
+func ParseAllSubsystemsAtRoot(ctx context.Context, root *os.Root, read *ReadObservation) ([]Subsystem, []string, error) {
+	return parseAllSubsystems(ctx, withReadObservation(root, read))
+}
+
+func parseAllSubsystems(ctx context.Context, root dumpReadRoot) ([]Subsystem, []string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	layout, err := detectLayoutInRoot(root)
 	if err != nil {
 		return nil, nil, err
@@ -472,7 +493,7 @@ func ParseAllSubsystemsCtx(ctx context.Context, dumpDir string) ([]Subsystem, []
 // affected subsystem).
 type subsystemWalker struct {
 	ctx      context.Context
-	root     *os.Root
+	root     dumpReadRoot
 	nodes    int
 	warnings []string
 }
@@ -509,7 +530,7 @@ func (w *subsystemWalker) readDir(rel string) ([]os.DirEntry, error) {
 // equivalents elsewhere), so an escaping symlink at ANY depth is refused rather than
 // followed out of the dump. os.File.ReadDir (unlike os.ReadDir) returns entries in
 // directory order, so they are sorted here.
-func readDirInRoot(root *os.Root, rel string) ([]os.DirEntry, error) {
+func readDirInRoot(root dumpReadRoot, rel string) ([]os.DirEntry, error) {
 	f, err := openDirInRoot(root, rel)
 	if err != nil {
 		return nil, err
@@ -535,7 +556,7 @@ func readDirInRoot(root *os.Root, rel string) ([]os.DirEntry, error) {
 // rather than followed. A genuinely absent path returns os.ErrNotExist (callers treat
 // it as a normal empty position); a non-directory returns errNotDirectory (callers
 // NAME it); permission and containment ("path escapes") errors propagate unchanged.
-func openDirInRoot(root *os.Root, rel string) (*os.File, error) {
+func openDirInRoot(root dumpReadRoot, rel string) (*os.File, error) {
 	li, err := root.Lstat(rel)
 	if err != nil {
 		return nil, err

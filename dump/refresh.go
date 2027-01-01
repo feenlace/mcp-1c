@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 )
@@ -32,14 +33,89 @@ func (n *attachmentNotice) recordCheck(checkedAt time.Time) {
 
 // SearchSelection carries the search's attachment through response formatting.
 type SearchSelection struct {
-	notice       *attachmentNotice
-	checkedAt    *time.Time // immutable snapshot of the selected attachment
-	empty        bool
-	unsigned     bool
-	noExtensions bool // the path index is built and holds no extension module
+	extension           *extensionScope
+	notice              *attachmentNotice
+	checkedAt           *time.Time // immutable snapshot of the selected attachment
+	empty               bool
+	unsigned            bool
+	noExtensions        bool // the path index is built and holds no extension module
+	supplementalMatches int
+	protectedMatches    int
+	lexicalWindows      *map[string]lexicalWindow
+	exchange            *declarationExchange
+	methods             *methodSelection
+}
+
+type lexicalWindow struct {
+	context string
+	start   int
 }
 
 func (s SearchSelection) Empty() bool { return s.empty }
+
+// SupplementalMatches counts the additional results at the end of the smart window.
+func (s SearchSelection) SupplementalMatches() int { return s.supplementalMatches }
+
+// ProtectedMatches counts the confirmed phrase/declaration prefix shown by smart.
+func (s SearchSelection) ProtectedMatches() int { return s.protectedMatches }
+
+func (s *SearchSelection) rememberLexicalWindow(id string, window lexicalWindow) {
+	if s.lexicalWindows == nil {
+		windows := make(map[string]lexicalWindow)
+		s.lexicalWindows = &windows
+	}
+	(*s.lexicalWindows)[id] = window
+}
+
+// ClippedContextStart returns the first source line of a smart match's clipped
+// context. It returns zero when the usual context window was kept.
+func (s SearchSelection) ClippedContextStart(module string) int {
+	if s.lexicalWindows == nil || s.exchange != nil && s.exchange.hidden != nil && s.exchange.hidden.Module == module {
+		return 0
+	}
+	return (*s.lexicalWindows)[module].start
+}
+
+// LexicalVerificationMatches supplies the complete former window to the
+// prepared-search verification path. The displayed matches stay untouched.
+func (s SearchSelection) LexicalVerificationMatches(matches []Match) []Match {
+	var hidden *Match
+	if s.exchange != nil {
+		hidden = s.exchange.hidden
+	}
+	if s.lexicalWindows == nil && hidden == nil && (s.methods == nil || len(s.methods.votes) == 0 && len(s.methods.verificationOnly) == 0) {
+		return matches
+	}
+	restored := slices.Clone(matches)
+	if s.methods != nil {
+		for _, vote := range s.methods.votes {
+			if !slices.ContainsFunc(matches, func(m Match) bool { return m.Module == vote.Match.Module }) {
+				restored = append(restored, vote.Match)
+			}
+		}
+	}
+	if hidden != nil {
+		restored = append(restored, *hidden)
+	}
+	if s.lexicalWindows != nil {
+		for i, m := range restored {
+			if original, ok := (*s.lexicalWindows)[m.Module]; ok {
+				restored[i].Context = original.context
+			}
+		}
+	}
+	// An off-window read can also be the restored direct hit. Prefer its
+	// physical citation. Source-only checks must never inherit excerpt text.
+	if s.methods != nil {
+		quoted := restored
+		for _, id := range s.methods.verificationOnly {
+			if !slices.ContainsFunc(quoted, func(m Match) bool { return m.Module == id }) {
+				restored = append(restored, Match{Module: id})
+			}
+		}
+	}
+	return restored
+}
 
 // NoExtensions reports that the searched index holds no extension module, so a
 // namespace filter selects nothing whatever the other filters are.

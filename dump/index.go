@@ -21,8 +21,6 @@ import (
 	stdunicode "unicode"
 
 	"github.com/blevesearch/bleve/v2"
-	"github.com/blevesearch/bleve/v2/analysis/token/lowercase"
-	"github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
 	"github.com/blevesearch/bleve/v2/search"
 	"github.com/blevesearch/bleve/v2/search/query"
 	bolt "go.etcd.io/bbolt"
@@ -354,6 +352,8 @@ type cachedModule struct {
 	stamp    fileStamp
 	fromFile bool
 	source   moduleFileSource
+	revision uint64
+	methods  *smartMethodIndex
 }
 
 type moduleFileSource struct {
@@ -459,13 +459,6 @@ func extractContext(lines []string, idx, window, first, length int) string {
 	}
 	return strings.Join(shown, "\n")
 }
-
-// synonymMapOnce ensures buildSynonymMap is called only once.
-var (
-	synonymMapOnce   sync.Once
-	cachedSynonymMap map[string]string
-	missingSynonyms  map[string][]string
-)
 
 // moduleNameSuffixes maps BSL file names to their module type suffix.
 // The lookup key is the bare file name (last path segment), so each entry
@@ -1232,7 +1225,7 @@ type SearchStats struct {
 	// 204795. A customer read the first kind of number off the header and went
 	// looking for the second kind of thing.
 	//
-	// The zero value is the empty string, which is neither unit. A caller that
+	// The zero value is the empty string, which specifies no unit. A caller that
 	// receives one (only through a SearchStats it built itself, never from a
 	// search) must resolve it with SearchUnitFor rather than assume a default,
 	// because assuming is what produced the shared label.
@@ -1241,7 +1234,7 @@ type SearchStats struct {
 
 // SearchUnit names what a search's Total counted.
 //
-// It is a string and not a bool so the zero value is neither of the two answers:
+// The empty string leaves the unit unspecified:
 // a SearchStats that nobody filled in reads as "not stated" instead of silently
 // reading as "modules", which is exactly the kind of default that let one label
 // stand over three different quantities.
@@ -1256,6 +1249,8 @@ const (
 	// and exact scan line by line and count each matching line once, however many
 	// times the query occurs within it.
 	SearchUnitLines SearchUnit = "lines"
+	// SearchUnitFragments counts fragments within the selected ranked window.
+	SearchUnitFragments SearchUnit = "fragments"
 )
 
 // SearchUnitFor is the ONE mapping from mode to unit.
@@ -1318,12 +1313,15 @@ const (
 // («Фильтр по типу метаданных») and that cannot express "common modules that live
 // in extensions" at all.
 type bslDocument struct {
-	Name      string  `json:"name"`
-	Namespace string  `json:"namespace"`
-	Category  string  `json:"category"`
-	Module    string  `json:"module"`
-	Content   string  `json:"content"`
-	Overlay   *string `json:"live_overlay"` // set only when indexing into memory
+	Name           string  `json:"name"`
+	Namespace      string  `json:"namespace"`
+	Category       string  `json:"category"`
+	Module         string  `json:"module"`
+	Content        string  `json:"content"`
+	SmartTerms     string  `json:"smart_terms"`
+	SmartExact     string  `json:"smart_exact"`
+	SmartPositions string  `json:"smart_positions"`
+	Overlay        *string `json:"live_overlay"` // set only when indexing into memory
 }
 
 func (bslDocument) Type() string { return "module" }
@@ -1347,16 +1345,22 @@ func (bslDocument) Type() string { return "module" }
 //
 //	/usr/bin/grep -rnE "^[[:space:]]*doc := bslDocumentFor\(" --include='*.go' .
 //
-// IndexDocWithMeta is deliberately not among them and builds its own literal: its
-// category and module are the CALLER's rather than derived from the key, so it has
-// no moduleNameParts to pass.
+// IndexDocWithMeta supplies the caller's category and module type in these slots.
 func bslDocumentFor(parts moduleNameParts, content string) bslDocument {
+	return (*smartTermMemo)(nil).document(parts, content)
+}
+
+func (memo *smartTermMemo) document(parts moduleNameParts, content string) bslDocument {
+	smart := memo.indexedSmartFields(content)
 	return bslDocument{
-		Name:      parts.name,
-		Namespace: parts.namespace,
-		Category:  parts.category,
-		Module:    parts.module,
-		Content:   content,
+		Name:           parts.name,
+		Namespace:      parts.namespace,
+		Category:       parts.category,
+		Module:         parts.module,
+		Content:        content,
+		SmartTerms:     smart.terms,
+		SmartExact:     smart.exact,
+		SmartPositions: smart.positions,
 	}
 }
 
@@ -1393,7 +1397,9 @@ type Index struct {
 	// regex/exact scans stream instead of caching (see contentForScan), so the map
 	// grows only to what was actually requested rather than to dump size. Revisit
 	// if a deployment reports resident memory tracking the corpus.
-	contentByName map[string]cachedModule
+	contentByName    map[string]cachedModule
+	contentRevision  uint64 // guarded by contentMu
+	smartMethodBytes int    // guarded by contentMu
 	// unreadable is the set of module keys whose file IS THERE and cannot be
 	// opened. It is guarded by contentMu, the same lock as contentByName, because
 	// the two are read and written in the same passes.
@@ -1563,21 +1569,30 @@ func (idx *Index) Done() <-chan struct{} {
 // Documents ingested at runtime through IndexDoc / IndexDocWithMeta have no file
 // behind them and are always served exactly as stored.
 func (idx *Index) GetContent(id string) (string, bool) {
+	read, ok := idx.readContent(id)
+	return read.entry.content, ok
+}
+
+func (idx *Index) readContent(id string) (smartContentRead, bool) {
+	return idx.readContentAt(id, nil)
+}
+
+func (idx *Index) readContentAt(id string, paths *literalPaths) (smartContentRead, bool) {
 	if !idx.ready.Load() {
-		return "", false
+		return smartContentRead{}, false
 	}
 
 	// Defensive: normalise the lookup key to NFC so an NFD id (e.g. copy-pasted
 	// from a macOS path) resolves against the NFC-keyed maps. No-op on NFC input.
 	id = NFC(id)
 
-	source, content, found := idx.cachedContent(id)
+	source, entry, found := idx.cachedContentEntry(id, paths)
 	if found {
-		return content, true
+		return smartContentRead{id, source.notice, entry}, true
 	}
 	path := source.path
 	if path == "" {
-		return "", false
+		return smartContentRead{}, false
 	}
 
 	// Refuse to read a path whose real location escapes the dump root — a symlink
@@ -1587,7 +1602,7 @@ func (idx *Index) GetContent(id string) (string, bool) {
 	// from a manifest written by a pre-fix binary. It runs before every disk read,
 	// including a re-read triggered by revalidation.
 	if !pathWithinRoot(idx.dir, path) {
-		return "", false
+		return smartContentRead{}, false
 	}
 
 	// Already known to be there and unopenable, so the retry pause has been spent
@@ -1607,7 +1622,7 @@ func (idx *Index) GetContent(id string) (string, bool) {
 	// because reading the cache first is the cheaper miss, not because behaviour
 	// depends on it.
 	if idx.refusedAsUnreadable(id) {
-		return "", false
+		return smartContentRead{}, false
 	}
 
 	// Sample the bytes and their revision on each attempt from the same
@@ -1617,12 +1632,18 @@ func (idx *Index) GetContent(id string) (string, bool) {
 		if readFailureSaysSomethingAboutTheFile(rerr) {
 			idx.noteUnreadable(id)
 		}
-		return "", false
+		return smartContentRead{}, false
 	}
-	return idx.publishFileContent(id, source, stripBOM(string(sampled.data)), sampled.stamp), true
+	entry = idx.publishFileContentEntry(id, source, stripBOM(string(sampled.data)), sampled.stamp)
+	return smartContentRead{id, source.notice, entry}, true
 }
 
 func (idx *Index) cachedContent(id string) (moduleFileSource, string, bool) {
+	source, entry, found := idx.cachedContentEntry(id, nil)
+	return source, entry.content, found
+}
+
+func (idx *Index) cachedContentEntry(id string, paths *literalPaths) (moduleFileSource, cachedModule, bool) {
 	idx.mu.RLock()
 	source := moduleFileSource{path: idx.pathByName[id], notice: idx.attachmentNotice}
 	idx.contentMu.RLock()
@@ -1631,36 +1652,43 @@ func (idx *Index) cachedContent(id string) (moduleFileSource, string, bool) {
 	idx.mu.RUnlock()
 	if cached {
 		if !entry.fromFile {
-			return source, entry.content, true
+			return source, entry, true
 		}
-		if source.path != "" && entry.source == source && pathWithinRoot(idx.dir, source.path) {
-			if stamp, ok := statStamp(source.path); ok && stamp == entry.stamp {
-				return source, entry.content, true
+		if source.path != "" && entry.source == source {
+			stamp, ok := paths.stamp(idx.dir, source.path)
+			if !ok && paths != nil {
+				return moduleFileSource{}, cachedModule{}, false
+			}
+			if ok && stamp == entry.stamp {
+				return source, entry, true
 			}
 		}
 	}
-	return source, "", false
+	return source, cachedModule{}, false
 }
 
 // publishFileContent prevents a read started under a previous attachment from
 // repopulating the current cache after a reload cleared it.
 func (idx *Index) publishFileContent(id string, source moduleFileSource, content string, stamp fileStamp) string {
+	return idx.publishFileContentEntry(id, source, content, stamp).content
+}
+
+func (idx *Index) publishFileContentEntry(id string, source moduleFileSource, content string, stamp fileStamp) cachedModule {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 	idx.contentMu.Lock()
 	defer idx.contentMu.Unlock()
 	entry, cached := idx.contentByName[id]
 	if cached && !entry.fromFile {
-		return entry.content
+		return entry
 	}
 	if source.path == "" || source.path != idx.pathByName[id] || source.notice != idx.attachmentNotice {
-		return content
+		return cachedModule{content: content}
 	}
 	if cached && entry.source == source && entry.stamp == stamp {
-		return entry.content
+		return entry
 	}
-	idx.contentByName[id] = cachedModule{content: content, stamp: stamp, fromFile: true, source: source}
-	return content
+	return idx.setCachedModule(id, cachedModule{content: content, stamp: stamp, fromFile: true, source: source})
 }
 
 // loadedModule holds the result of reading a single .bsl file.
@@ -2457,7 +2485,7 @@ func openCachedShards(dirs []string, readOnly bool, boltTimeout string) ([]bleve
 					err = errors.Join(err, readErr)
 				}
 			}
-			return nil, errors.Join(fmt.Errorf("opening shard %d: %w", i, err), closeCachedShards(shards[:i]))
+			return nil, errors.Join(cachedShardOpenError{number: i, cause: err}, closeCachedShards(shards[:i]))
 		}
 		shards[i] = blevIdx
 	}
@@ -2529,6 +2557,16 @@ func checkFlatBoltFiles(dirs []string) error {
 	}
 	return damage
 }
+
+type cachedShardOpenError struct {
+	number int
+	cause  error
+}
+
+func (e cachedShardOpenError) Error() string {
+	return fmt.Sprintf("opening shard %d: %v", e.number, e.cause)
+}
+func (e cachedShardOpenError) Unwrap() error { return e.cause }
 
 type cachedShardCloseError struct{ error }
 
@@ -2737,7 +2775,7 @@ func (idx *Index) loadBSLFiles(dir string) error {
 		// Also store absolute path for lazy-load compatibility.
 		absPath := filepath.Join(dir, filepath.FromSlash(m.relPath))
 		idx.pathByName[m.name] = absPath
-		idx.contentByName[m.name] = cachedModule{content: m.content, stamp: m.stamp, fromFile: true, source: moduleFileSource{path: absPath}}
+		idx.setCachedModule(m.name, cachedModule{content: m.content, stamp: m.stamp, fromFile: true, source: moduleFileSource{path: absPath}})
 	}
 
 	// Workers finish in nondeterministic timing order, so the resulting
@@ -2903,31 +2941,28 @@ func (idx *Index) scanContent(name string, source moduleFileSource, content stri
 	if found {
 		return content, true
 	}
-	path := source.path
-	if path == "" {
+	if !idx.scanAllowed(name, source.path) {
 		return "", false
 	}
-
-	// Same dump-root containment as GetContent: never read a path that escapes
-	// the dump root via a symlink (regex / exact scan path).
-	if !pathWithinRoot(idx.dir, path) {
-		return "", false
-	}
-
-	if idx.refusedAsUnreadable(name) {
-		return "", false
-	}
-
-	content, rerr := readModuleContentErr(path)
+	content, rerr := readModuleContentErr(source.path)
 	if rerr != nil {
-		// Same rule as GetContent: a failure that says nothing about the file is
-		// not evidence the file cannot be opened.
-		if readFailureSaysSomethingAboutTheFile(rerr) {
-			idx.noteScanUnreadable(name, source)
-		}
+		idx.scanFailed(name, source, rerr)
 		return "", false
 	}
 	return content, true
+}
+
+// Use the same dump-root and negative-cache rules for every streaming scan.
+func (idx *Index) scanAllowed(name, path string) bool {
+	return path != "" && pathWithinRoot(idx.dir, path) && !idx.refusedAsUnreadable(name)
+}
+
+func (idx *Index) scanFailed(name string, source moduleFileSource, err error) {
+	// A failure that says nothing about the file is not evidence that
+	// the file cannot be opened.
+	if readFailureSaysSomethingAboutTheFile(err) {
+		idx.noteScanUnreadable(name, source)
+	}
 }
 
 // Only publish a read failure to the inventory that supplied its source.
@@ -3152,7 +3187,7 @@ func (idx *Index) IndexDoc(id string, content string) error {
 	// a file under the dump root, so there is no revision to revalidate against
 	// and GetContent must keep serving exactly what was ingested.
 	idx.contentMu.Lock()
-	idx.contentByName[id] = cachedModule{content: content}
+	idx.setCachedModule(id, cachedModule{content: content})
 	idx.contentMu.Unlock()
 
 	return nil
@@ -3206,13 +3241,7 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 	// index keeps beside them, so a filter compares them in one form.
 	category, module = NFC(category), NFC(module)
 	namespace, _, _, _ := splitModuleKey(id)
-	doc := bslDocument{
-		Name:      id,
-		Namespace: namespace,
-		Category:  category,
-		Module:    module,
-		Content:   content,
-	}
+	doc := bslDocumentFor(moduleNameParts{name: id, namespace: namespace, category: category, module: module}, content)
 
 	// Publish the live Bleve document and its filter metadata together.
 	idx.mu.Lock()
@@ -3250,7 +3279,7 @@ func (idx *Index) IndexDocWithMeta(id, content, category, module string) error {
 	idx.contentMu.Lock()
 	_, inContent := idx.contentByName[id]
 	// A live document has no file revision to revalidate.
-	idx.contentByName[id] = cachedModule{content: content}
+	idx.setCachedModule(id, cachedModule{content: content})
 	idx.contentMu.Unlock()
 
 	_, inPath := idx.pathByName[id]
@@ -3350,11 +3379,23 @@ func (idx *Index) SearchWithSelection(params SearchParams) ([]Match, SearchStats
 	return idx.SearchPageWithSelection(params, "", 0)
 }
 
+// SearchWithAllowedModuleIDs also returns all distinct module IDs selected by the
+// smart filters, from the same index state as BM25 and independently of its limit.
+func (idx *Index) SearchWithAllowedModuleIDs(params SearchParams) ([]Match, SearchStats, SearchSelection, []string, error) {
+	var selection SearchSelection
+	if params.Mode != "" && params.Mode != SearchModeSmart {
+		return nil, SearchStats{}, selection, nil, fmt.Errorf("module IDs require smart search")
+	}
+	var allowed []string
+	matches, stats, err := idx.searchWithSelection(params, "", 0, &selection, &allowed)
+	return matches, stats, selection, allowed, err
+}
+
 // SearchPageWithSelection scans a page of matching lines, optionally narrowed to
 // a dump-relative file or a directory prefix ending in a slash.
 func (idx *Index) SearchPageWithSelection(params SearchParams, path string, offset int) ([]Match, SearchStats, SearchSelection, error) {
 	var selection SearchSelection
-	matches, stats, err := idx.searchWithSelection(params, path, offset, &selection)
+	matches, stats, err := idx.searchWithSelection(params, path, offset, &selection, nil)
 	return matches, stats, selection, err
 }
 
@@ -3436,7 +3477,7 @@ func validSearchPath(path string) bool {
 	return validSearchResultPath(path)
 }
 
-func (idx *Index) searchWithSelection(params SearchParams, path string, offset int, selection *SearchSelection) ([]Match, SearchStats, error) {
+func (idx *Index) searchWithSelection(params SearchParams, path string, offset int, selection *SearchSelection, allowed *[]string) ([]Match, SearchStats, error) {
 	if path != "" && !validSearchPath(path) {
 		return nil, SearchStats{}, fmt.Errorf("path: укажите относительный путь к файлу .bsl или каталогу с завершающим / в выгрузке")
 	}
@@ -3471,7 +3512,7 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 		// The line is chosen by the query as written, where both spellings are one word.
 		written := params.Query
 		params.Query = addComposedWords(written)
-		return idx.searchSmart(params, written, selection)
+		return idx.searchSmart(params, written, selection, allowed)
 	case SearchModeRegex:
 		re, err := compileSearchRegex(params.Query)
 		if err != nil {
@@ -3479,19 +3520,23 @@ func (idx *Index) searchWithSelection(params SearchParams, path string, offset i
 		}
 		return idx.searchLines(params, findRegex(re), path, offset, selection)
 	case SearchModeExact:
-		lower := strings.ToLower(params.Query)
-		composed := NFC(lower)
-		return idx.searchLineByLine(params, func(line string) (from, to int) {
-			from, to = findText(line, lower)
-			if composed != lower {
-				if at, end := findText(line, composed); at >= 0 && (from < 0 || at < from) {
-					return at, end
-				}
-			}
-			return from, to
-		}, true, path, offset, selection)
+		return idx.searchLineByLine(params, exactMatcher(params.Query), true, path, offset, selection)
 	default:
 		return nil, SearchStats{}, fmt.Errorf("unknown search mode: %q", params.Mode)
+	}
+}
+
+func exactMatcher(text string) func(string) (int, int) {
+	lower := strings.ToLower(text)
+	composed := NFC(lower)
+	return func(line string) (from, to int) {
+		from, to = findText(line, lower)
+		if composed != lower {
+			if at, end := findText(line, composed); at >= 0 && (from < 0 || at < from) {
+				return at, end
+			}
+		}
+		return from, to
 	}
 }
 
@@ -3536,98 +3581,95 @@ func keywordFilter(field, filter string, stored []string) query.Query {
 	return bleve.NewDisjunctionQuery(disjuncts...)
 }
 
-// filteredQuery returns the content query mq narrowed by the namespace,
-// category and module filters of params, as a conjunction: each filter is its
-// own field, so they intersect rather than compete for one slot. It reads the
-// path index, so the caller holds idx.mu.
+// smartFilter prepares the filter values once for this search. The caller
+// holds idx.mu until all queries have run. Each call to the returned function
+// builds fresh clauses for the namespace, category, module, and exclusions.
 //
 // A stored value can be shared by modules the filter selects and modules it
 // does not (a caller's name beside a type of the same spelling): those are cut
 // out by ID, and the query becomes a BooleanQuery. A must-not clause adds
 // nothing to the score, so the ranking stays the content's.
-func (idx *Index) filteredQuery(mq query.Query, params SearchParams) query.Query {
-	if params.Namespace == "" && params.Category == "" && params.Module == "" {
-		return mq
-	}
-	queries := []query.Query{mq}
-	if params.Namespace != "" {
-		tq := bleve.NewTermQuery(params.Namespace)
-		tq.SetField("namespace")
-		queries = append(queries, tq)
+func (idx *Index) smartFilter(params SearchParams) func(query.Query) query.Query {
+	if params.Namespace == "" && params.Category == "" && params.Module == "" && len(idx.overlayMeta) == 0 {
+		return func(mq query.Query) query.Query { return mq }
 	}
 	pi := idx.pathIndex
 	categories, moduleTypes, others := pi.fullTextFilter(params.Category, params.Module)
 	if pi != nil && (params.Category != "" && len(categories) == 0 || params.Module != "" && len(moduleTypes) == 0) {
-		return bleve.NewMatchNoneQuery()
+		return func(query.Query) query.Query { return bleve.NewMatchNoneQuery() }
 	}
-	if params.Category != "" {
-		queries = append(queries, keywordFilter("category", params.Category, categories))
+
+	var moduleIDs []string
+	moduleByID := slices.Contains(moduleTypes, "")
+	if moduleByID {
+		// A root-level file can have no module keyword in v12.
+		moduleIDs = pi.FilterDocIDs("", params.Module)
 	}
-	if params.Module != "" {
-		if slices.Contains(moduleTypes, "") {
-			// A root-level file can have no module keyword in v12.
-			ids := bleve.NewDocIDQuery(pi.FilterDocIDs("", params.Module))
-			ids.SetBoost(0)
-			queries = append(queries, ids)
-		} else {
-			queries = append(queries, keywordFilter("module", params.Module, moduleTypes))
+	liveIDs := make([]string, 0, len(idx.overlayMeta))
+	for id := range idx.overlayMeta {
+		liveIDs = append(liveIDs, id)
+	}
+
+	return func(mq query.Query) query.Query {
+		queries := []query.Query{mq}
+		if params.Namespace != "" {
+			tq := bleve.NewTermQuery(params.Namespace)
+			tq.SetField("namespace")
+			queries = append(queries, tq)
 		}
-	}
-	q := bleve.NewConjunctionQuery(queries...)
-	var obsolete []query.Query
-	if len(others) > 0 {
-		obsolete = append(obsolete, bleve.NewDocIDQuery(others))
-	}
-	if len(idx.overlayMeta) > 0 && (params.Category != "" || params.Module != "") {
-		liveIDs := make([]string, 0, len(idx.overlayMeta))
-		for id := range idx.overlayMeta {
-			liveIDs = append(liveIDs, id)
+		if params.Category != "" {
+			queries = append(queries, keywordFilter("category", params.Category, categories))
 		}
-		// A file shard can still hold a copy after DeleteDoc and re-ingest.
-		stale := bleve.NewBooleanQuery()
-		stale.AddMust(bleve.NewDocIDQuery(liveIDs))
-		live := bleve.NewTermQuery(liveOverlayTerm)
-		live.SetField(liveOverlayField)
-		stale.AddMustNot(live)
-		obsolete = append(obsolete, stale)
+		if params.Module != "" {
+			if moduleByID {
+				ids := bleve.NewDocIDQuery(moduleIDs)
+				ids.SetBoost(0)
+				queries = append(queries, ids)
+			} else {
+				queries = append(queries, keywordFilter("module", params.Module, moduleTypes))
+			}
+		}
+		q := bleve.NewConjunctionQuery(queries...)
+		var obsolete []query.Query
+		if len(others) > 0 {
+			obsolete = append(obsolete, bleve.NewDocIDQuery(others))
+		}
+		if len(liveIDs) > 0 {
+			// A file shard can still hold a copy after DeleteDoc and re-ingest.
+			stale := bleve.NewBooleanQuery()
+			stale.AddMust(bleve.NewDocIDQuery(liveIDs))
+			live := bleve.NewTermQuery(liveOverlayTerm)
+			live.SetField(liveOverlayField)
+			stale.AddMustNot(live)
+			obsolete = append(obsolete, stale)
+		}
+		if len(obsolete) == 0 {
+			return q
+		}
+		bq := bleve.NewBooleanQuery()
+		bq.AddMust(q)
+		bq.AddMustNot(obsolete...)
+		return bq
 	}
-	if len(obsolete) == 0 {
-		return q
-	}
-	bq := bleve.NewBooleanQuery()
-	bq.AddMust(q)
-	bq.AddMustNot(obsolete...)
-	return bq
 }
 
-// searchSmart performs full-text BM25 search via Bleve.
-//
-// The hits Bleve returns are re-read through GetContent, which refuses to serve
-// a module whose file has changed or vanished since it was indexed. Every hit
-// refused that way is counted into SearchStats.Unreadable: the refusal is right,
-// but it makes the answer smaller than result.Total, and a count that outruns the
-// answer silently is what turns a moved dump into "N совпадений" over an empty
-// body.
-func (idx *Index) searchSmart(params SearchParams, written string, selection *SearchSelection) ([]Match, SearchStats, error) {
-	synonymMapOnce.Do(func() {
-		cachedSynonymMap = buildSynonymMap()
-		missingSynonyms = searchSynonyms(cachedSynonymMap)
-	})
-	queryTokens := lowercase.NewLowerCaseFilter().Filter(unicode.NewUnicodeTokenizer().Tokenize([]byte(params.Query)))
+func originalSmartQuery(text string) (*query.MatchQuery, bool) {
+	initSearchSynonyms()
+	queryTokens := indexWords(text)
 	expanded := false
 	for _, token := range queryTokens {
-		if len(missingSynonyms[string(token.Term)]) > 0 {
+		if len(missingSynonyms[NFC(string(token.Term))]) > 0 {
 			expanded = true
 			break
 		}
 	}
-	queryText := params.Query
+	queryText := text
 	if expanded {
-		// One ordered query gives both spellings the same BM25 scoring on old indexes.
+		// One ordered query gives both spellings the same scoring on old indexes.
 		var queryTerms []string
 		for _, token := range queryTokens {
 			term := string(token.Term)
-			choices := append([]string{term}, missingSynonyms[term]...)
+			choices := append([]string{term}, missingSynonyms[NFC(term)]...)
 			slices.Sort(choices)
 			queryTerms = append(queryTerms, choices...)
 		}
@@ -3636,7 +3678,19 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	mq := bleve.NewMatchQuery(queryText)
 	mq.SetField("content")
 	mq.Analyzer = analyzerBSL
-	req := bleve.NewSearchRequestOptions(mq, params.Limit, 0, false)
+	return mq, expanded
+}
+
+// searchSmart performs full-text search via Bleve with its default TF-IDF scores.
+//
+// The hits Bleve returns are re-read through GetContent, which refuses to serve
+// a module whose file has changed or vanished since it was indexed. Every hit
+// refused that way is counted into SearchStats.Unreadable: the refusal is right,
+// but it makes the answer smaller than result.Total, and a count that outruns the
+// answer silently is what turns a moved dump into "N совпадений" over an empty
+// body.
+func (idx *Index) searchSmart(params SearchParams, written string, selection *SearchSelection, allowed *[]string) ([]Match, SearchStats, error) {
+	mq, expanded := originalSmartQuery(params.Query)
 
 	// THE TIE-BREAK IS ASKED FOR, not left to the engine's internal numbering.
 	//
@@ -3657,7 +3711,7 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	// no stored field and no extra read — SortDocID.Value returns the DocumentMatch's
 	// own ID, RequiresFields is empty and RequiresScoring is false — so the sort is
 	// paid out of data the collector already holds.
-	req.Sort = search.SortOrder{
+	order := search.SortOrder{
 		&search.SortScore{Desc: true},
 		&search.SortDocID{Desc: false},
 	}
@@ -3667,18 +3721,183 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 	// the values always describe the generation searched: a reload that changes
 	// how a kind is stored (Documents/ to Document/) cannot leave the query
 	// asking the new shards for the old spelling and answering with a false zero.
+	smart := newSmartQuery(written, expanded)
 	scoped := 0
-	result, err := func() (*bleve.SearchResult, error) {
+	var extraWords []smartExtraWord
+	if !smart.hasCodePunctuation() {
+		extraWords = smartExtraWords(written)
+	}
+	op, probeErr := idx.prepareSmartOperation(params, written)
+	var ranked smartRankedSearch
+	var candidates []*methodCandidate
+	unfiltered := params.Namespace == "" && params.Category == "" && params.Module == ""
+	var value *valueRequest
+	var declaration string
+	if unfiltered && len(extraWords) > 1 {
+		value = requestedValue(written)
+		declaration = declarationRequest(strings.Fields(written))
+	}
+	ordinary := unfiltered && naturalMethods(written, extraWords)
+	var prose, rowFocus *proseQuery
+	if unfiltered && len(extraWords) >= 3 && len(extraWords) <= 64 && value == nil && declaration == "" {
+		prose = proseWords(written, smart)
+		if prose != nil && specificQuestionConcepts(written) != nil {
+			prose = nil
+		}
+		if prose != nil && prose.pick != nil {
+			rowFocus, prose = prose, nil
+		}
+		if prose != nil {
+			prose.original, prose.order = mq, order
+		}
+	}
+	checkMethods := value != nil || ordinary || declaration != "" || prose != nil
+	err := func() error {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
+		methods, extension := selection.methods, selection.extension
 		*selection = idx.searchSelectionLocked()
-		req.Query = idx.filteredQuery(mq, params)
+		selection.methods = methods
 		beforeSmartSearch()
-		result, err := idx.alias.Search(req)
-		if err == nil && result.Total == 0 {
-			scoped = len(distinctNames(idx.filterModulesLocked(params.Namespace, params.Category, params.Module)))
+		if probeErr != nil {
+			return probeErr
 		}
-		return result, err
+		var err error
+		window := params
+		if checkMethods {
+			window.Limit += methodProbeLimit
+			if prose != nil && (prose.condition != nil || prose.moving || prose.direct["новый"]) {
+				window.Limit = max(window.Limit, 2*methodProbeLimit)
+			}
+		}
+		ranked, err = idx.smartRanks(window, mq, order, extraWords, written, op)
+		if err == nil && checkMethods {
+			direct := ranked.groups[smartDirect]
+			named := ranked.groups[smartDirectDeclaration]
+			exact := declaration != "" && strings.HasPrefix(ranked.declaration, smartNamePrefix) && named != nil && named.Total == 1 && named.Total+direct.Total == ranked.total
+			if direct.Total != 0 && ranked.total <= methodProbeLimit && (exact || value != nil && direct.Total == ranked.total) {
+				if exact {
+					ranked.requested = declaration
+					for _, hit := range named.Hits {
+						candidates = append(candidates, &methodCandidate{hit: hit, class: smartDirectDeclaration})
+					}
+				}
+				ranked.value = value
+				for _, hit := range ranked.groups[smartDirect].Hits {
+					candidates = append(candidates, &methodCandidate{hit: hit, class: smartDirect})
+				}
+				idx.methodRevisions(candidates)
+			} else if ordinary && ranked.total == 0 {
+				candidates, err = idx.pluralCandidates(extraWords, &ranked, order)
+				if err == nil && len(candidates) == 0 && ranked.lookup != nil && len(ranked.coverage) >= 3 {
+					candidates, err = idx.lookupGroup(ranked.lookup, nil, order)
+					idx.methodRevisions(candidates)
+				} else {
+					ranked.lookup = nil
+				}
+			} else if ordinary {
+				candidates, err = idx.methodCandidates(&ranked, mq, order)
+			}
+			if prose != nil && prose.declaration != "" {
+				if err == nil && ranked.total == direct.Total && ranked.leaders == nil && len(candidates) == 0 && direct.Total <= methodProbeLimit {
+					if direct.Total == 0 {
+						term := smartTermWord(prose.declaration)
+						exact := smartPostingFilter{query: bleve.NewConjunctionQuery(bleve.NewDocIDQuery([]string{prose.module}), smartTerm(smartExactField, smartNamePrefix+term))}
+						named := idx.smartFilter(params)(smartTerm("content", term))
+						hits, e := idx.searchSmartRequest(smartQueryWithPostings(named, exact, nil, smartGroup{}), 1, order)
+						if e != nil {
+							return e
+						}
+						if hits.Total == 1 && len(hits.Hits) == 1 {
+							candidates = []*methodCandidate{{hit: hits.Hits[0], class: smartSupplemental, tentative: true}}
+							ranked.groups[smartSupplemental] = &bleve.SearchResult{}
+						}
+					} else {
+						for _, h := range direct.Hits {
+							if h.ID == prose.module {
+								candidates = []*methodCandidate{{hit: h, class: smartDirect}}
+								break
+							}
+						}
+					}
+					if len(candidates) != 0 {
+						ranked.prose = prose
+						idx.methodRevisions(candidates)
+					}
+				}
+				prose = nil
+			}
+			small := prose != nil && (prose.condition != nil || prose.moving && direct.Total > 0)
+			if small && (direct.Total == 0 || direct.Total > 2*methodProbeLimit || direct.Total != uint64(len(direct.Hits)) || ranked.leaders != nil) {
+				prose = nil
+			}
+			if prose != nil && prose.boundary && direct.Total != 0 {
+				prose = nil
+			}
+			if err == nil && prose != nil && len(candidates) == 0 && direct.Total > 2*methodProbeLimit && ranked.total == direct.Total && ranked.anchor.id == "" && ranked.leaders == nil {
+				var h *search.DocumentMatch
+				h, err = idx.rareDirect(prose, direct)
+				if err == nil && h != nil {
+					ranked.prose = prose
+					prose.rare = &methodCandidate{hit: h, class: smartDirect}
+					idx.methodRevisions([]*methodCandidate{prose.rare})
+				}
+			}
+			// The ordinary fallback may still prove a calculation on the
+			// same direct candidates. Give it priority before checking syntax.
+			if err == nil && prose != nil && (len(candidates) == 0 || ranked.calculation && ranked.fieldRequest == nil) && ranked.total == direct.Total && ranked.groups[smartSupplemental] != nil && (small || direct.Total == 0 || prose.probes != nil && direct.Total < methodProbeLimit || prose.direct["и"] || prose.direct["или"] || prose.direct["новый"]) {
+				ranked.prose = prose
+				if direct.Total == 0 {
+					candidates, err = idx.proseCandidates(prose, 2)
+				} else if len(candidates) == 0 {
+					count := min(len(direct.Hits), methodProbeLimit)
+					if small {
+						count = len(direct.Hits)
+					}
+					for _, h := range direct.Hits[:count] {
+						candidates = append(candidates, &methodCandidate{hit: h, class: smartDirect})
+					}
+					idx.methodRevisions(candidates)
+					if prose.probes != nil && !prose.moving && count < methodProbeLimit {
+						var more []*methodCandidate
+						more, err = idx.proseCandidates(prose, min(2, methodProbeLimit-count))
+						candidates = append(candidates, more...)
+					}
+				}
+			}
+			remaining := params.Limit
+			if ranked.prose != nil {
+				remaining = window.Limit
+			}
+			for i, g := range ranked.groups {
+				if g == nil {
+					continue
+				}
+				if smartClass(i) == smartSupplemental && remaining == 0 && ranked.leaders != nil {
+					ranked.probe = true
+					remaining = 1
+				}
+				g.Hits = g.Hits[:min(remaining, len(g.Hits))]
+				remaining -= len(g.Hits)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if allowed != nil || ranked.total == 0 {
+			ids := distinctNames(idx.filterModulesLocked(params.Namespace, params.Category, params.Module))
+			if allowed != nil {
+				*allowed = ids
+			}
+			if ranked.total == 0 {
+				scoped = len(ids)
+				if extension != nil && scoped > 0 && selection.Freshness() == SearchCurrent {
+					extension.capture(idx, ids)
+					selection.extension = extension
+				}
+			}
+		}
+		return nil
 	}()
 	if err != nil {
 		// AN INDEX WITH NOTHING IN IT IS NOT A FAILED SEARCH. bleve refuses to search
@@ -3705,65 +3924,287 @@ func (idx *Index) searchSmart(params SearchParams, written string, selection *Se
 		return nil, SearchStats{}, fmt.Errorf("bleve search: %w", err)
 	}
 
-	query := newSmartQuery(written, expanded)
+	var paths *literalPaths
+	if runtime.GOOS == "darwin" && len(candidates) > 0 && candidates[0].class == smartLiteral {
+		paths = &literalPaths{files: make(map[string]os.FileInfo)}
+		defer paths.close()
+	}
+	focus, err := idx.resolveMethods(candidates, &ranked, extraWords, written, params.Limit, selection, paths)
+	if paths != nil && paths.changed {
+		return nil, SearchStats{}, ErrDumpSourceChanged
+	}
+	if err != nil {
+		return nil, SearchStats{}, err
+	}
+	if ranked.prose != nil && ranked.total == 0 && scoped == 0 {
+		idx.mu.RLock()
+		scoped = len(distinctNames(idx.filterModulesLocked("", "", "")))
+		idx.mu.RUnlock()
+	}
+	if focus != nil && len(focus.order) > 0 {
+		scoped = 0
+		ranked.probe = false
+	}
+	type renderedMatch struct {
+		match   Match
+		window  lexicalWindow
+		quality smartQuality
+		single  *methodSource
+	}
+	unreadable, groups := 0, 0
+	for _, result := range ranked.groups {
+		if result != nil && len(result.Hits) != 0 {
+			groups++
+		}
+	}
 	var matches []Match
-	unreadable := 0
-	for _, hit := range result.Hits {
-		content, ok := idx.GetContent(hit.ID)
-		if !ok {
-			// The index still counts this hit but its module can no longer be
-			// read, so nothing about it can be shown. Dropping it is correct;
-			// dropping it WITHOUT a trace is what lets the count outrun the body.
-			unreadable++
+	protected := true
+	pair := ranked.leaders
+	var exchange *declarationExchange
+	for class, result := range ranked.groups {
+		if result == nil || len(result.Hits) == 0 {
 			continue
 		}
-		lines := splitLines(content)
-
-		// Rank each line by how much of the query it holds and in what way. Pick the
-		// line with the highest rank; on ties, prefer the first occurrence.
-		//
-		// The same pass counts how many lines carry the query at all. That number
-		// is what turns "here is a line from this module" into "here is one of N",
-		// and it is free here: the loop already visits every line and already knows
-		// whether this one matched. Computing it anywhere else would mean reading
-		// the module a second time.
-		best := chooseLine(lines, query, expanded)
-		lineNum, linesMatched := best.line, best.matched
-
-		if lineNum == 0 {
-			// No line of the current file carries a query token or a synonym of
-			// one, so there is nothing to point at. Report the module without a
-			// line and without quoted source: claiming line 1 and pasting the head
-			// of the file would present code that does not contain the match as if
-			// it did.
-			//
-			// This is a routine outcome on an untouched dump, not only after an
-			// edit: Bleve analyses the query with the BSL analyzer while the loop
-			// above scans for the raw strings.Fields tokens, so a query carrying
-			// punctuation ("ПередЗаписью()") matches the document yet matches no
-			// line verbatim. Dropping the hit would therefore lose genuine results,
-			// which is why it is kept and reported honestly instead.
-			matches = append(matches, Match{
-				Module: hit.ID,
-				Line:   0,
-				Score:  hit.Score,
-			})
+		probe := smartClass(class) == smartSupplemental && ranked.probe
+		if probe && (pair == nil || pair.direct.id == "") {
 			continue
 		}
-
-		first, length := locateSmart(params.Query, lines[lineNum-1])
-		ctx := extractContext(lines, lineNum-1, 2, first, length)
-		matches = append(matches, Match{
-			Module:       hit.ID,
-			Line:         lineNum,
-			Context:      ctx,
-			Score:        hit.Score,
-			LinesMatched: linesMatched,
-		})
+		hits := len(result.Hits)
+		workers := min(2, runtime.GOMAXPROCS(0), hits)
+		shown := make([]renderedMatch, hits)
+		formatRange := func(start, end int) {
+			extra := smartClass(class) == smartSupplemental
+			var coverage []string
+			if extra {
+				coverage = ranked.coverage
+			}
+			selector := newSmartLineSelector(extraWords, coverage)
+			// A question about a full name can split the direct results
+			// into singletons. Keep the same bounded row memo across
+			// repeated lines within each of those modules.
+			if hits > 1 || len(smart.parts) > 1 && strings.HasPrefix(ranked.declaration, smartNamePrefix) {
+				share := groups * workers
+				selector.memo = newSmartRowMemo(smartMemoEntries/share, smartMemoBytes/share)
+			}
+			for i := start; i < end; i++ {
+				hit := result.Hits[i]
+				read := ranked.anchor
+				var lines []string
+				var c *methodCandidate
+				if focus != nil {
+					c = focus.checks[hit.ID]
+				}
+				if hit.ID != read.id {
+					var ok bool
+					if c != nil {
+						read, lines = c.read, c.lines
+						ok = read.id != ""
+					} else {
+						read, ok = idx.readContent(hit.ID)
+					}
+					if !ok {
+						continue
+					}
+				}
+				content := stripBOM(read.entry.content)
+				if lines == nil {
+					lines = splitLines(content)
+				}
+				var parsed *smartMethodIndex
+				layout := func() *smartMethodIndex {
+					if parsed == nil {
+						parsed = idx.scanSmartMethods(content, len(lines), read)
+					}
+					return parsed
+				}
+				var best smartLineChoice
+				if read.notice == selection.notice {
+					compare := ranked.declaration != "" || len(ranked.phrase) != 0 || hits > 1
+					if ranked.eventModule != "" {
+						selector.eventDirect = hit.ID == ranked.eventModule
+					}
+					var anchor int
+					if p := ranked.prose; p != nil {
+						if p.promoted(read.id) {
+							anchor = p.rare.evidence.Anchor
+						} else if c != nil && (p.module == hit.ID || !extra && c.implementation || (p.condition != nil || p.moving) && !c.evidence.Confirmed) {
+							anchor = c.evidence.Anchor
+						}
+					}
+					if anchor > 0 {
+						best = smartLineChoice{line: anchor, matches: selector.directLineCount(lines, smart, expanded, anchor), anchorName: true}
+					} else if ranked.prose != nil && extra && c != nil {
+						best = smartLineChoice{line: c.evidence.Anchor, matches: c.statementLines, anchorName: true}
+					} else {
+						best = selector.classLine(lines, smart, expanded, compare, smartClass(class), ranked, layout)
+						if ranked.prose != nil && c != nil && c.evidence.Anchor > 0 && !c.evidence.Confirmed {
+							best.line = c.evidence.Anchor
+						}
+					}
+					if rowFocus != nil && focus == nil && smartClass(class) == smartDirect && i < methodProbeLimit && best.line > 0 && best.quality[1] <= 1 {
+						if n := rowFocus.pickedLine(lines, layout()); n > 0 {
+							best.line, best.matches = n, selector.directLineCount(lines, smart, expanded, n)
+							best.anchorName, best.first, best.length = true, 0, 0
+						}
+					}
+					if focus != nil && len(focus.order) > 0 && smartClass(class) >= smartDirect {
+						if c != nil && c.adviceAnchor != 0 && best.line == c.adviceLine {
+							best.line = c.adviceAnchor
+						} else if c != nil && (c.evidence.Strength > 0 || c.linked) {
+							line := c.evidence.Anchor
+							if c.linked {
+								best.matches = 1
+							}
+							if c.tentative {
+								scratch := make([]bool, len(ranked.coverage))
+								best.matches = 0
+								for n, row := range lines[c.evidence.StartLine-1 : c.evidence.EndLine] {
+									if (c.plural || ranked.lookup != nil) && c.evidence.StartLine+n == line || selector.evidence(row, scratch).end != 0 {
+										best.matches++
+									}
+								}
+							}
+							if line != best.line {
+								best.line = line
+								best.anchorName = true
+								best.first = 0
+								best.length = 0
+								if line == c.evidence.StartLine {
+									best = best.atDeclaration(lines, layout().uniqueNamedMethod(c.evidence.Name), true)
+								}
+								if smartClass(class) == smartDirect {
+									best.matches = selector.directLineCount(lines, smart, expanded, line)
+								}
+							}
+						}
+					}
+					if pair != nil && i == 0 && best.line > 0 {
+						switch smartClass(class) {
+						case smartDirect:
+							if pair.comment(lines, layout(), best) {
+								pair.direct = read
+							}
+						case smartSupplemental:
+							if pair.direct.id != "" && pair.declaration(layout(), best.line) {
+								pair.extra = read
+								pair.independent = pair.unrelated(lines)
+							}
+						}
+					}
+				}
+				match := Match{Module: hit.ID, Line: best.line, Score: hit.Score, LinesMatched: best.matches}
+				var window lexicalWindow
+				if best.line != 0 {
+					first, length := best.first, best.length
+					if smartClass(class) == smartDirect && !best.anchorName {
+						first, length = locateSmart(params.Query, lines[best.line-1])
+					}
+					match.Context = extractContext(lines, best.line-1, 2, first, length)
+					if parsed != nil || smartWindowMayCrossMethod(lines, best.line) {
+						visible, contextStart := smartContext(lines, best.line, match.Context, layout())
+						if visible != match.Context {
+							window = lexicalWindow{context: match.Context, start: contextStart}
+							match.Context = visible
+						}
+					}
+				}
+				shown[i] = renderedMatch{match: match, window: window, quality: best.quality}
+				// A sole declaration can have a real line without a method
+				// vote. Bind the very bytes quoted, without inventing a vote.
+				if ranked.total == 1 && selection.methods != nil && selection.methods.hybrid && (focus == nil || len(focus.order) == 0) && !ranked.filtered && (len(extraWords) == 3 || compositeName(written)) && read.entry.fromFile {
+					shown[i].single = &methodSource{read.entry.revision, rankedSourceDigest(read.entry.content)}
+				}
+			}
+		}
+		if workers == 1 {
+			formatRange(0, hits)
+		} else {
+			var wg sync.WaitGroup
+			middle := (hits + 1) / 2
+			wg.Go(func() { formatRange(middle, hits) })
+			formatRange(0, middle)
+			wg.Wait()
+		}
+		if ranked.declaration == "" && len(ranked.phrase) == 0 && smartClass(class) == smartDirect {
+			// Keep the previous direct path for qualified or syntactic requests.
+			rest := shown
+			if ranked.prose != nil && ranked.prose.promoted(shown[0].match.Module) {
+				rest = shown[1:]
+			} else if ranked.prose != nil && (ranked.prose.condition != nil || ranked.prose.moving) && focus != nil {
+				for len(rest) > 0 {
+					c := focus.checks[rest[0].match.Module]
+					if c == nil || c.evidence.Anchor == 0 {
+						break
+					}
+					rest = rest[1:]
+				}
+			}
+			slices.SortStableFunc(rest, func(a, b renderedMatch) int { return slices.Compare(b.quality[:], a.quality[:]) })
+		}
+		if probe && pair.extra.id == "" {
+			continue
+		}
+		for i, result := range shown {
+			if result.match.Module == "" {
+				unreadable++
+				continue
+			}
+			if result.single != nil {
+				selection.methods.single = result.single
+			}
+			if result.window.start != 0 {
+				selection.rememberLexicalWindow(result.match.Module, result.window)
+			}
+			if smartClass(class) == smartSupplemental {
+				if i == 0 && pair != nil && pair.extra.id != "" {
+					// D and S stay primary. Restore D for source verification even
+					// when its new position lies outside the visible window.
+					matches[0], result.match = result.match, matches[0]
+					exchange = pair.exchange()
+					exchange.excluded, exchange.probe = pair.independent, probe
+					if exchange.excluded {
+						ranked.total--
+					}
+					if probe || exchange.excluded {
+						hidden := result.match
+						exchange.hidden = &hidden
+						continue
+					}
+				} else {
+					selection.supplementalMatches++
+				}
+			}
+			protected = protected && smartClass(class) < smartEvent && result.match.Line != 0
+			if protected {
+				selection.protectedMatches++
+			}
+			matches = append(matches, result.match)
+		}
 	}
 
+	if focus != nil && (len(focus.order) > 0 || selection.methods != nil || ranked.prose != nil) {
+		if !focus.current(idx) {
+			return nil, SearchStats{}, ErrDumpSourceChanged
+		}
+		matches = focus.finish(selection, matches, params.Limit, &ranked)
+		selection.bindOperations(written, focus, ranked.prose, matches)
+	}
+	if ranked.anchor.id != "" || pair != nil && pair.extra.id != "" {
+		idx.mu.RLock()
+		var current bool
+		if pair != nil {
+			current = pair.current(idx)
+		} else {
+			current = idx.smartAnchorCurrentLocked(ranked.anchor)
+		}
+		idx.mu.RUnlock()
+		if !current {
+			return nil, SearchStats{}, ErrDumpSourceChanged
+		}
+		selection.exchange = exchange
+	}
 	return matches, SearchStats{
-		Total:         int(result.Total),
+		Total:         int(ranked.total),
 		Unreadable:    unreadable,
 		Unit:          SearchUnitModules,
 		ScopedModules: scoped,
@@ -4175,7 +4616,7 @@ func (idx *Index) loadFromManifestAndDiff(cacheDir string, manifest *Manifest, u
 
 		manifest.Files[file.rel] = FileEntry{ModTime: file.stamp.modTime, Size: file.stamp.size, DocID: docID}
 		idx.contentMu.Lock()
-		idx.contentByName[docID] = cachedModule{content: file.content, stamp: file.stamp, fromFile: true, source: moduleFileSource{path: file.path}}
+		idx.setCachedModule(docID, cachedModule{content: file.content, stamp: file.stamp, fromFile: true, source: moduleFileSource{path: file.path}})
 		idx.contentMu.Unlock()
 	}
 
@@ -4502,7 +4943,7 @@ func (idx *Index) applyIncrementalUpdate(cacheDir string) error {
 		// Pre-warm content cache for recently changed files.
 		idx.contentMu.Lock()
 		if stamped {
-			idx.contentByName[docID] = cachedModule{content: content, stamp: stamp, fromFile: true, source: moduleFileSource{path: absPath}}
+			idx.setCachedModule(docID, cachedModule{content: content, stamp: stamp, fromFile: true, source: moduleFileSource{path: absPath}})
 		} else {
 			// Revision unknown, so this copy could never be revalidated: drop any
 			// cached entry and let the next read go to disk.

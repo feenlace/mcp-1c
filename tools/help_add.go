@@ -51,25 +51,21 @@ func HelpAddTool() *mcp.Tool {
 }
 
 func NewHelpAddHandler(root string, config *HelpCheckConfig) mcp.ToolHandler {
-	known := schemaArguments(HelpAddTool())
 	return WithToolErrors("Добавление справки не выполнено", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		var input HelpAddRequest
-		if err := localArguments(req.Params.Arguments, known, &input); err != nil {
+		input, err := ParseHelpAddRequest(req.Params.Arguments)
+		if err != nil {
 			return nil, InvalidParams(err)
 		}
-		if input.Mode != "patch" && input.Mode != "patch_and_check" {
-			return nil, errors.New("mode must be patch or patch_and_check")
+		var patch dump.HelpPatchResult
+		if err = ValidateHelpAddRequest(input); err == nil {
+			if input.ManifestPath == "" {
+				return nil, errors.New("Укажите manifest_path: относительный путь к основному XML объекта.")
+			}
+			if input.ExpectedSourceSHA256 == "" {
+				return nil, errors.New("Укажите expected_source_sha256: хеш исходников объекта до изменения.")
+			}
+			patch, err = dump.PatchHelp(ctx, root, input.HelpPatchRequest)
 		}
-		if input.Mode == "patch_and_check" && input.ArtifactPath == "" {
-			return nil, errors.New("patch_and_check requires a selected new artifact_path")
-		}
-		if input.ManifestPath == "" {
-			return nil, errors.New("Укажите manifest_path: относительный путь к основному XML объекта.")
-		}
-		if input.ExpectedSourceSHA256 == "" {
-			return nil, errors.New("Укажите expected_source_sha256: хеш исходников объекта до изменения.")
-		}
-		patch, err := dump.PatchHelp(ctx, root, input.HelpPatchRequest)
 		result := HelpAddResult{Patch: patch, Check: nativecheck.ExternalCheckResult{NativeCheckStatus: "NOT_RUN", UIOpenStatus: "NOT_RUN", Stage: "source_patch", ReasonCode: "source_only"}}
 		failed := err != nil
 		if err != nil && patch.Status != "partial" {
@@ -88,6 +84,24 @@ func NewHelpAddHandler(root string, config *HelpCheckConfig) mcp.ToolHandler {
 		}
 		return helpAddResult(result, failed), nil
 	})
+}
+
+// ParseHelpAddRequest reads the exact local help-add argument contract.
+func ParseHelpAddRequest(raw json.RawMessage) (HelpAddRequest, error) {
+	var input HelpAddRequest
+	err := localArguments(raw, schemaArguments(HelpAddTool()), &input)
+	return input, err
+}
+
+// ValidateHelpAddRequest checks the ordinary mode and artifact requirements.
+func ValidateHelpAddRequest(input HelpAddRequest) error {
+	if input.Mode != "patch" && input.Mode != "patch_and_check" {
+		return errors.New("mode must be patch or patch_and_check")
+	}
+	if input.Mode == "patch_and_check" && input.ArtifactPath == "" {
+		return errors.New("patch_and_check requires a selected new artifact_path")
+	}
+	return nil
 }
 
 func helpAddResult(result HelpAddResult, failed bool) *mcp.CallToolResult {

@@ -15,39 +15,40 @@ import (
 
 // metadataCategory maps a JSON key from 1C response to a human-readable title.
 type metadataCategory struct {
-	key   string // JSON key from 1C (e.g. "Справочники")
-	title string // Display name (e.g. "Справочники")
+	key     string // JSON key from 1C (e.g. "Справочники")
+	title   string // Display name (e.g. "Справочники")
+	xmlKind string // Configuration.xml ChildObjects kind
 }
 
 // metadataCategories defines all known 1C metadata categories in display order.
 var metadataCategories = []metadataCategory{
-	{"Справочники", "Справочники"},
-	{"Документы", "Документы"},
-	{"Перечисления", "Перечисления"},
-	{"Обработки", "Обработки"},
-	{"Отчеты", "Отчёты"},
-	{"РегистрыСведений", "Регистры сведений"},
-	{"РегистрыНакопления", "Регистры накопления"},
-	{"РегистрыБухгалтерии", "Регистры бухгалтерии"},
-	{"РегистрыРасчета", "Регистры расчёта"},
-	{"ПланыСчетов", "Планы счетов"},
-	{"ПланыВидовХарактеристик", "Планы видов характеристик"},
-	{"ПланыВидовРасчета", "Планы видов расчёта"},
-	{"ПланыОбмена", "Планы обмена"},
-	{"БизнесПроцессы", "Бизнес-процессы"},
-	{"Задачи", "Задачи"},
-	{"ОпределяемыеТипы", "Определяемые типы"},
-	{"ЖурналыДокументов", "Журналы документов"},
-	{"Константы", "Константы"},
-	{"ОбщиеМодули", "Общие модули"},
-	{"ОбщиеФормы", "Общие формы"},
-	{"ОбщиеКоманды", "Общие команды"},
-	{"ОбщиеМакеты", "Общие макеты"},
-	{"Роли", "Роли"},
-	{"Подсистемы", "Подсистемы"},
-	{"РегламентныеЗадания", "Регламентные задания"},
-	{"WebСервисы", "Веб-сервисы"},
-	{"HTTPСервисы", "HTTP-сервисы"},
+	{"Справочники", "Справочники", "Catalog"},
+	{"Документы", "Документы", "Document"},
+	{"Перечисления", "Перечисления", "Enum"},
+	{"Обработки", "Обработки", "DataProcessor"},
+	{"Отчеты", "Отчёты", "Report"},
+	{"РегистрыСведений", "Регистры сведений", "InformationRegister"},
+	{"РегистрыНакопления", "Регистры накопления", "AccumulationRegister"},
+	{"РегистрыБухгалтерии", "Регистры бухгалтерии", "AccountingRegister"},
+	{"РегистрыРасчета", "Регистры расчёта", "CalculationRegister"},
+	{"ПланыСчетов", "Планы счетов", "ChartOfAccounts"},
+	{"ПланыВидовХарактеристик", "Планы видов характеристик", "ChartOfCharacteristicTypes"},
+	{"ПланыВидовРасчета", "Планы видов расчёта", "ChartOfCalculationTypes"},
+	{"ПланыОбмена", "Планы обмена", "ExchangePlan"},
+	{"БизнесПроцессы", "Бизнес-процессы", "BusinessProcess"},
+	{"Задачи", "Задачи", "Task"},
+	{"ОпределяемыеТипы", "Определяемые типы", "DefinedType"},
+	{"ЖурналыДокументов", "Журналы документов", "DocumentJournal"},
+	{"Константы", "Константы", "Constant"},
+	{"ОбщиеМодули", "Общие модули", "CommonModule"},
+	{"ОбщиеФормы", "Общие формы", "CommonForm"},
+	{"ОбщиеКоманды", "Общие команды", "CommonCommand"},
+	{"ОбщиеМакеты", "Общие макеты", "CommonTemplate"},
+	{"Роли", "Роли", "Role"},
+	{"Подсистемы", "Подсистемы", "Subsystem"},
+	{"РегламентныеЗадания", "Регламентные задания", "ScheduledJob"},
+	{"WebСервисы", "Веб-сервисы", "WebService"},
+	{"HTTPСервисы", "HTTP-сервисы", "HTTPService"},
 }
 
 // metadataWarningsKey is the /metadata response key the 1C extension uses to report
@@ -159,6 +160,24 @@ func filterNoise(tree map[string][]string) int {
 
 // NewMetadataHandler returns a ToolHandler that fetches the metadata tree from 1C.
 func NewMetadataHandler(client *onec.Client) mcp.ToolHandler {
+	return newMetadataHandler(func(ctx context.Context) (map[string][]string, error) {
+		var tree map[string][]string
+		if err := client.Get(ctx, "/metadata", &tree); err != nil {
+			return nil, fmt.Errorf("fetching metadata from 1C: %w", err)
+		}
+		return tree, nil
+	}, func(tree map[string][]string, filter string) string {
+		return formatMetadataResponse(tree, filter, "")
+	})
+}
+
+// NewMetadataHandlerWithSource renders the declarations of a selected XML
+// configuration using the same filter argument as the live metadata tool.
+func NewMetadataHandlerWithSource(read func(context.Context) (map[string][]string, error)) mcp.ToolHandler {
+	return newMetadataHandler(read, FormatConfigurationMetadataTree)
+}
+
+func newMetadataHandler(read func(context.Context) (map[string][]string, error), render func(map[string][]string, string) string) mcp.ToolHandler {
 	return WithToolErrors(headingMetadata, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// The decode error is CHECKED, and that is the whole of this branch's
 		// job. It used to be discarded, and the argument this tool takes is the
@@ -176,37 +195,52 @@ func NewMetadataHandler(client *onec.Client) mcp.ToolHandler {
 			}
 		}
 
-		var tree map[string][]string
-		if err := client.Get(ctx, "/metadata", &tree); err != nil {
-			return nil, fmt.Errorf("fetching metadata from 1C: %w", err)
+		tree, err := read(ctx)
+		if err != nil {
+			return nil, err
 		}
-
-		// Lift the diagnostics channels out of the tree BEFORE anything else, so a
-		// degraded (partial) metadata tree is reported as a degradation instead of
-		// silently passing for a complete one, and never renders as a category.
-		var warnings []string
-		for _, key := range metadataDiagnosticKeys {
-			warnings = append(warnings, tree[key]...)
-			delete(tree, key)
-		}
-
-		hiddenCatalogs := filterNoise(tree)
-
-		if input.Filter != "" {
-			filtered := make(map[string][]string)
-			filter := resolveMetadataFilter(tree, input.Filter)
-			if items, ok := tree[filter]; ok {
-				filtered[filter] = items
-			}
-			if filter != noiseCategory {
-				hiddenCatalogs = 0
-			}
-			return textResult(formatMetadataTree(filtered, warnings, filter, hiddenCatalogs)), nil
-		}
-
-		// Without filter — return only category names and counts.
-		return textResult(formatMetadataSummary(tree, warnings, hiddenCatalogs)), nil
+		return textResult(render(tree, input.Filter)), nil
 	})
+}
+
+// FormatConfigurationMetadataTree projects already verified XML declarations
+// onto the same categories and formatting used for a live tree.
+func FormatConfigurationMetadataTree(declared map[string][]string, filter string) string {
+	source := "Источник: объявленные объекты XML выбранной выгрузки.\n\n"
+	tree := make(map[string][]string, len(metadataCategories))
+	for _, cat := range metadataCategories {
+		if items := declared[cat.xmlKind]; len(items) != 0 {
+			tree[cat.key] = items
+		}
+	}
+	if len(tree) < len(declared) {
+		source += "Объявлены также виды объектов вне состава штатного дерева метаданных.\n\n"
+	}
+	if catalogs, ok := tree[noiseCategory]; ok {
+		tree[noiseCategory] = slices.Clone(catalogs) // filterNoise compacts this slice in place.
+	}
+	return formatMetadataResponse(tree, filter, source)
+}
+
+func formatMetadataResponse(tree map[string][]string, filter, xmlSource string) string {
+	var warnings []string
+	for _, key := range metadataDiagnosticKeys {
+		warnings = append(warnings, tree[key]...)
+		delete(tree, key)
+	}
+	hiddenCatalogs := filterNoise(tree)
+	if filter == "" {
+		return formatMetadataSummaryFrom(tree, warnings, hiddenCatalogs, xmlSource)
+	}
+	filter = resolveMetadataFilter(tree, filter)
+	filtered := make(map[string][]string)
+	if items, ok := tree[filter]; ok {
+		filtered[filter] = items
+	}
+	if filter != noiseCategory {
+		hiddenCatalogs = 0
+	}
+	return formatMetadataTreeFrom(filtered, warnings, filter, hiddenCatalogs, xmlSource)
 }
 
 func resolveMetadataFilter(tree map[string][]string, filter string) string {
@@ -310,8 +344,13 @@ func writeHiddenCatalogs(b *strings.Builder, count int) {
 // warnings carries the collections 1C could not read; it is rendered right under
 // the header so a partial tree cannot be read as a complete one.
 func formatMetadataTree(tree map[string][]string, warnings []string, filter string, hiddenCatalogs int) string {
+	return formatMetadataTreeFrom(tree, warnings, filter, hiddenCatalogs, "")
+}
+
+func formatMetadataTreeFrom(tree map[string][]string, warnings []string, filter string, hiddenCatalogs int, xmlSource string) string {
 	var b strings.Builder
 	b.WriteString("# Метаданные конфигурации 1С\n\n")
+	b.WriteString(xmlSource)
 	writeMetadataWarnings(&b, warnings)
 	writeHiddenCatalogs(&b, hiddenCatalogs)
 
@@ -360,7 +399,18 @@ func formatMetadataTree(tree map[string][]string, warnings []string, filter stri
 		_, filterPresent := tree[filter]
 		switch {
 		case filter != "" && !filterPresent:
-			fmt.Fprintf(&b, emptyCategoryNotice, filter)
+			if xmlSource == "" {
+				fmt.Fprintf(&b, emptyCategoryNotice, filter)
+				break
+			}
+			kind := metadataFilterKind(filter)
+			if slices.ContainsFunc(metadataCategories, func(cat metadataCategory) bool {
+				return cat.key == filter || kind != "" && metadataFilterKind(cat.key) == kind
+			}) {
+				fmt.Fprintf(&b, "В категории %q нет объявленных объектов.\n", filter)
+			} else {
+				fmt.Fprintf(&b, "Категория %q не поддерживается. Вызовите code_read.metadata_tree без filter для списка категорий.\n", filter)
+			}
 		case filter == noiseCategory && hiddenCatalogs > 0:
 			b.WriteString(filteredCatalogsNotice)
 		case filter != "":
@@ -383,8 +433,13 @@ func formatMetadataTree(tree map[string][]string, warnings []string, filter stri
 // formatMetadataSummary returns a compact summary: category names with object counts.
 // warnings carries the collections 1C could not read (see writeMetadataWarnings).
 func formatMetadataSummary(tree map[string][]string, warnings []string, hiddenCatalogs int) string {
+	return formatMetadataSummaryFrom(tree, warnings, hiddenCatalogs, "")
+}
+
+func formatMetadataSummaryFrom(tree map[string][]string, warnings []string, hiddenCatalogs int, xmlSource string) string {
 	var b strings.Builder
 	b.WriteString("# Метаданные конфигурации 1С (сводка)\n\n")
+	b.WriteString(xmlSource)
 	writeMetadataWarnings(&b, warnings)
 	writeHiddenCatalogs(&b, hiddenCatalogs)
 	// Unknown keys are counted first, because whether the invitation to call
@@ -411,6 +466,8 @@ func formatMetadataSummary(tree map[string][]string, warnings []string, hiddenCa
 
 	if known == 0 && len(unknown) == 0 {
 		switch {
+		case xmlSource != "" && hiddenCatalogs == 0:
+			b.WriteString("В выгрузке нет объектов поддерживаемых категорий.\n")
 		case len(tree) == 0:
 			b.WriteString(emptyTreeNotice)
 		case hiddenCatalogs > 0:
@@ -421,7 +478,11 @@ func formatMetadataSummary(tree map[string][]string, warnings []string, hiddenCa
 		return b.String()
 	}
 
-	b.WriteString("Для получения списка объектов вызови get_metadata_tree с параметром filter.\n\n")
+	if xmlSource == "" {
+		b.WriteString("Для получения списка объектов вызови get_metadata_tree с параметром filter.\n\n")
+	} else {
+		b.WriteString("Для списка объектов укажите категорию в filter действия code_read.metadata_tree.\n\n")
+	}
 
 	for _, cat := range metadataCategories {
 		items, ok := tree[cat.key]

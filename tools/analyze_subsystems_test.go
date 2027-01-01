@@ -650,7 +650,7 @@ func TestComputeContaining_ExplicitType(t *testing.T) {
 		{"Catalog.Контрагенты", "справочник", "## Справочник.Контрагенты", false},
 		{"Контрагенты", "Catalogs", "## Справочник.Контрагенты", false},
 	} {
-		out, err := computeContainingWithDump(context.Background(), forest, tc.object, tc.kind, "")
+		out, err := computeContainingWithSource(context.Background(), forest, tc.object, tc.kind, nil)
 		if tc.error {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("%q / %q: error = %v", tc.object, tc.kind, err)

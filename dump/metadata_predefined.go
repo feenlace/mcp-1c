@@ -69,7 +69,7 @@ func predefinedRootMatches(doc *summaryXML, kind string) bool {
 }
 
 // Find the additional file only beside the actual selected descriptor.
-func summarySidecarPath(root *os.Root, descriptor, filename string) (string, string) {
+func summarySidecarPath(root dumpReadRoot, descriptor, filename string) (string, string) {
 	parent := filepath.Dir(descriptor)
 	name := strings.TrimSuffix(filepath.Base(descriptor), filepath.Ext(descriptor))
 	entries, err := readDirInRoot(root, parent)
@@ -125,7 +125,7 @@ func summarySidecarPath(root *os.Root, descriptor, filename string) (string, str
 	return filepath.Join(ext, file.Name()), ""
 }
 
-func readSummaryPredefined(ctx context.Context, root *os.Root, folder, kind string, descriptor MetadataSource, cached *summarySidecarSource, sel MetadataSelection, result *MetadataSummary) error {
+func readSummaryPredefined(ctx context.Context, root dumpReadRoot, folder, kind string, descriptor MetadataSource, cached *summarySidecarSource, sel MetadataSelection, result *MetadataSummary) error {
 	finish := func(status, warning string) error {
 		if err := ctx.Err(); err != nil {
 			return err

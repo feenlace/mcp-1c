@@ -92,12 +92,13 @@ func failureText(t *testing.T, res *mcp.CallToolResult, err error) string {
 
 // operationalSite is one row of the contract: a failure the caller can act on.
 type operationalSite struct {
-	name    string
-	site    string
-	build   func(t *testing.T) mcp.ToolHandler
-	args    string
-	heading string
-	wants   []string
+	name       string
+	site       string
+	build      func(t *testing.T) mcp.ToolHandler
+	args       string
+	heading    string
+	wants      []string
+	sharedSite bool // This row exercises a second route through a counted site.
 }
 
 func operationalSites() []operationalSite {
@@ -151,7 +152,7 @@ func operationalSites() []operationalSite {
 			heading: headingSubsystems, wants: []string{"выгрузка подсистем не прочитана"},
 		},
 		{
-			name: "analyze_subsystems live fetch", site: `analyze_subsystems.go "fetching subsystems from 1C"`,
+			name: "analyze_subsystems live fetch", site: `analyze_subsystems.go "return nil, err"`, sharedSite: true,
 			build: func(t *testing.T) mcp.ToolHandler {
 				return NewAnalyzeSubsystemsHandlerWithSource(envelope1C(t, 500, oops), nil)
 			},
@@ -477,6 +478,31 @@ func operationalSites() []operationalSite {
 			build:   func(t *testing.T) mcp.ToolHandler { return NewSearchCodeHandler(failedIndex(t)) },
 			args:    `{"query":"Функция","mode":"regex"}`,
 			heading: headingSearch, wants: []string{"bad cache"},
+		},
+		{
+			name: "search cancelled while verifying an empty extension result", site: `search.go ExtensionSmartEvidence`,
+			build: func(t *testing.T) mcp.ToolHandler {
+				dir := t.TempDir()
+				mkBSL(t, dir, "Расширения/Addon/CommonModules/Alpha/Ext/Module.bsl", "Нейтрально\n")
+				index := openSearchIndex(t, dir)
+				return WithToolErrors(headingSearch, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					ctx, cancel := context.WithCancel(ctx)
+					defer cancel()
+					result, err := ExecuteSearchCode(ctx, index, req.Params.Arguments, SearchCodeOptions{
+						ExtensionSmart: true,
+						DisplayQuery: func(query string) string {
+							cancel()
+							return query
+						},
+					})
+					if err != nil {
+						return nil, err
+					}
+					return textResult(result.Text), nil
+				})
+			},
+			args:    `{"query":"ИскомогоЗдесьНет","mode":"smart","namespace":"ext"}`,
+			heading: headingSearch, wants: []string{context.Canceled.Error()},
 		},
 		{
 			name: "validate_query required", site: `validate_query.go "query is required"`,

@@ -16,6 +16,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// MaxMCPRequestBytes is the largest serialized request accepted by MCP HTTP
+// and Community stdio.
+const MaxMCPRequestBytes = 32 << 20
+
 // ProtocolError marks an error that must reach the client as a JSON-RPC error
 // rather than as a tool result with IsError set.
 //
@@ -49,6 +53,40 @@ func InvalidParams(err error) error { return &ProtocolError{Code: jsonrpc.CodeIn
 // of its use: shipping one as a readable tool result invites the caller to retry
 // the same crash.
 func InternalError(err error) error { return &ProtocolError{Code: jsonrpc.CodeInternalError, Err: err} }
+
+// RegisterTypedTool preserves JSON-RPC InvalidParams when the SDK rejects
+// arguments before invoking a typed handler. The SDK still validates the
+// input and handles the callback result.
+func RegisterTypedTool[In, Out any](s *mcp.Server, tool *mcp.Tool, handler mcp.ToolHandlerFor[In, Out]) {
+	name := tool.Name
+	type handlerReachedKey struct{}
+	mcp.AddTool(s, tool, func(ctx context.Context, req *mcp.CallToolRequest, input In) (*mcp.CallToolResult, Out, error) {
+		if reached, ok := ctx.Value(handlerReachedKey{}).(*bool); ok {
+			*reached = true
+		}
+		return handler(ctx, req, input)
+	})
+	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			call, ok := req.(*mcp.CallToolRequest)
+			if !ok || call.Params == nil || call.Params.Name != name {
+				return next(ctx, method, req)
+			}
+			reached := false
+			result, err := next(context.WithValue(ctx, handlerReachedKey{}, &reached), method, req)
+			// The SDK reports typed input validation failures as tool errors.
+			// Preserve InvalidParams on the wire for this tool's rejected input.
+			if err == nil && !reached && ctx.Err() == nil {
+				if response, ok := result.(*mcp.CallToolResult); ok && response != nil {
+					if validationErr := response.GetError(); validationErr != nil {
+						return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: validationErr.Error()}
+					}
+				}
+			}
+			return result, err
+		}
+	})
+}
 
 // WithToolErrors converts an operational failure into a CallToolResult with
 // IsError set, rendered in house style under heading, and leaves successes
@@ -1053,7 +1091,13 @@ func renderFailure(heading string, err error) string {
 
 	var referenceFailure queryReferenceFailure
 	if errors.As(err, &referenceFailure) && se != nil {
-		p.add(queryReferenceAdvice(se.Source))
+		if paid := paidQueryAdviceFor(se.Source); paid.conditional != "" {
+			if se.BodyKind == onec.BodyKindExtension {
+				p.add(paid.conditional)
+			}
+		} else {
+			p.add(queryReferenceAdvice(se.Source))
+		}
 	}
 
 	// The dump leg's own cause, when there was one, as a CODE from a closed set

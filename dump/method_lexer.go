@@ -68,12 +68,24 @@ func methodTokens(line string, inString *bool, tokens []methodToken) ([]methodTo
 				}
 				i += size
 			}
-			tokens = append(tokens, methodToken{start: start, end: i, word: strings.ToLower(line[start:i]), identifier: true})
+			tokens = append(tokens, methodToken{start: start, end: i, word: methodIdentifierWord(line[start:i]), identifier: true})
 		} else {
 			tokens = append(tokens, methodToken{start: start, end: i, word: line[start:i]})
 		}
 	}
 	return tokens, len(line), true
+}
+
+// Only grammar keywords need folding. Other identifiers are examined by
+// position or by their identifier bit, and can keep their original spelling.
+func methodIdentifierWord(word string) string {
+	first, _ := utf8.DecodeRuneInString(word)
+	switch unicode.ToLower(first) {
+	case 'p', 'f', 'e', 'п', 'ф', 'к', 'э':
+		return strings.ToLower(word)
+	default:
+		return word
+	}
 }
 
 type methodPhase uint8
@@ -107,7 +119,11 @@ func methodKind(word string) (int, bool) {
 
 // scanMethods emits only independently closed declarations. A malformed
 // boundary beyond the last reliable declaration ends the scan conservatively.
-func scanMethods(ctx context.Context, content string, terms MethodTerms, emit func(MethodMatch)) (malformed bool) {
+func scanMethods(ctx context.Context, content string, terms MethodTerms, emit func(MethodMatch)) bool {
+	return scanMethodLines(ctx, content, terms, nil, emit)
+}
+
+func scanMethodLines(ctx context.Context, content string, terms MethodTerms, codeEnd func(line, end int), emit func(MethodMatch)) (malformed bool) {
 	content = stripBOM(content)
 	phase := methodOutside
 	var m MethodMatch
@@ -180,6 +196,9 @@ func scanMethods(ctx context.Context, content string, terms MethodTerms, emit fu
 		if !ok {
 			return true
 		}
+		if codeEnd != nil {
+			codeEnd(lineNo, end)
+		}
 		bodyStart := 0
 		for i, tok := range tokens {
 			word := tok.word
@@ -214,7 +233,7 @@ func scanMethods(ctx context.Context, content string, terms MethodTerms, emit fu
 					}
 					kind = tokenKind
 					methodBranchDepth = len(branches)
-					m = MethodMatch{StartLine: lineNo, offset: tok.start}
+					m = MethodMatch{StartLine: lineNo, offset: tok.start, kind: kind}
 					phase = methodName
 				} else if word == "&" {
 					phase = annotationName
@@ -251,6 +270,7 @@ func scanMethods(ctx context.Context, content string, terms MethodTerms, emit fu
 					return true
 				}
 				m.Name = strings.Clone(line[tok.start:tok.end])
+				m.nameLine, m.nameByte = lineNo, tok.start
 				phase = methodOpenParams
 			case methodOpenParams:
 				if word != "(" {

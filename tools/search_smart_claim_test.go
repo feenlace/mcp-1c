@@ -16,7 +16,7 @@ import (
 // description says about the smart mode against what the published tool does.
 //
 // None of those clauses is decided where it is written. The tokenizer, the lower
-// casing, the synonym filter, the absence of a stemmer and the OR between the
+// casing, the synonym filter, word form matching and the OR between the
 // words of a query live in dump (analyzer.go and Index.searchSmart), and the
 // choice of mode lives in NewSearchCodeHandler, so a change in either could make
 // the published sentence false without touching a line of it. The test therefore
@@ -28,9 +28,6 @@ import (
 // smart a hit of its own for that query, and a smart that fell back to a substring
 // scan whenever it found nothing would then never be exercised.
 func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
-	// otherForm has the length of splitWord and a different last letter, so a
-	// stemmer that drops one final letter maps both to one term. truncated is the
-	// start of splitWord, which a prefix match would accept.
 	const (
 		chainWord  = "Номенклатура"
 		chain      = "Справочники.Номенклатура.НайтиПоКоду"
@@ -43,9 +40,15 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 
 	desc := SearchCodeTool().Description
 	for _, quoted := range []string{
-		"хотя бы одно слово запроса или его BSL-синоним",
+		"может хватить одного значимого слова запроса или его синонима BSL",
+		"В вопросах без фильтров важна роль слова", "Проверьте остальные условия",
 		"Регистр не важен",
-		"словоформа должна совпасть",
+		"может находить другие формы русских и английских слов",
+		"целые части составных имён",
+		"точная фраза в коде или строковом литерале",
+		"все части имени в том же порядке",
+		"Комментарии тоже участвуют в поиске",
+		"Для поиска по части слова выбери exact",
 		"смысл фразы он не ищет",
 		"Точка между двумя буквами русского или латинского алфавита слово не делит",
 		"модуль, где " + chainWord + " стоит только внутри имён вроде " + chain,
@@ -65,7 +68,8 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 	}
 	var schema struct {
 		Properties map[string]struct {
-			Enum []string `json:"enum"`
+			Enum        []string `json:"enum"`
+			Description string   `json:"description"`
 		} `json:"properties"`
 	}
 	if err := json.Unmarshal(raw, &schema); err != nil {
@@ -78,6 +82,29 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 		t.Fatalf("the schema does not declare mode with smart and exact: %s", raw)
 	}
 
+	mode := schema.Properties["mode"].Description
+	for _, phrase := range []string{
+		"В вопросе из нескольких слов без фильтров", "союз «и»", "определение «новый»",
+		"Сами конструкции BSL можно искать", "два разных понятия из такого вопроса в одном методе",
+	} {
+		if !strings.Contains(mode, phrase) {
+			t.Errorf("mode is missing %q", phrase)
+		}
+	}
+	for _, help := range []string{desc, mode} {
+		for _, phrase := range []string{
+			"ключевые слова запроса встречаются в одном методе", "может отбросить совпадение по одному слову",
+			"При неоднозначности такие совпадения сохраняются", "разные реализации, связанные вызовы и поясняющие комментарии",
+			"Без прямого ответа и подходящего метода", "два разных понятия",
+			"Показана одна строка, если её удалось определить",
+			"каждый отобранный модуль один раз", "Число строк с совпадениями относится к одному модулю",
+		} {
+			if !strings.Contains(help, phrase) {
+				t.Errorf("search_code or mode is missing %q", phrase)
+			}
+		}
+	}
+
 	// Module name -> body. The names occur in no body and in no query below, and no
 	// name is part of another, so finding a name in an answer means that module.
 	modules := map[string]string{
@@ -86,7 +113,15 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 		"Латиница":    "X = " + latinChain + "(1);\n",
 		"Цифра":       "Х = Т1." + splitWord + ";\n",
 		"Подчерк":     "Х = Мой_." + splitWord + ";\n",
+		"Доставка":    "РасчётСкидки = 0;\n",
+		"Литерал":     "Текст = \"Договор Скидка\";\n",
+		"Заметка":     "// Договор Скидка\n// Передача Файлов\n",
+		"Объявление":  "Процедура ДоговорСкидка()\nКонецПроцедуры\n",
+		"Вызов":       "ДоговорСкидка();\n",
+		"Составное":   "Процедура Передача_Файлов()\nShipment = 0;\nКонецПроцедуры\n",
 		"Синоним":     "Процедура Проверить()\nКонецПроцедуры\n",
+		"Ассортимент": "Процедура ОтобратьПоГруппе()\nКонецПроцедуры\n",
+		"Остатки":     "Процедура ОтобратьПоСкладу()\n// Отобрать по складу\nКонецПроцедуры\n",
 	}
 	dir := t.TempDir()
 	for name, body := range modules {
@@ -133,6 +168,33 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 		return call(map[string]any{"query": query, "mode": "smart"})
 	}
 
+	for query, first := range map[string]string{
+		"Договор Скидка":  "Литерал",
+		"ДоговорСкидка":   "Объявление",
+		"Передача Файлов": "Составное",
+	} {
+		if got := call(map[string]any{"query": query, "limit": 1}); !slices.Equal(got, []string{first}) {
+			t.Errorf("%q: want %s first, got %v", query, first, got)
+		}
+	}
+	if got := smart("Договор Скидка"); !slices.Contains(got, "Заметка") {
+		t.Errorf("smart dropped the comment: %v", got)
+	}
+	if got := smart("отобрать по группам"); !slices.Equal(got, []string{"Ассортимент"}) {
+		t.Errorf("smart should keep only the matching declaration, got %v", got)
+	}
+	if got := smart("отобрать"); !slices.Contains(got, "Остатки") {
+		t.Errorf("smart lost the standalone comment in a single-word search: %v", got)
+	}
+	if got := smart("Скидка"); !slices.Contains(got, "Доставка") {
+		t.Errorf("smart missed Скидка in РасчётСкидки: %v", got)
+	}
+	for _, query := range []string{"Файлов", "shipments"} {
+		if got := smart(query); !slices.Contains(got, "Составное") {
+			t.Errorf("smart missed %q in Составное: %v", query, got)
+		}
+	}
+
 	// CONTROL FIRST: exact reads every chain, so the module names are recognised in
 	// an answer and the words really are in those modules. «такие вхождения находит
 	// режим exact» is this same set of calls.
@@ -168,20 +230,25 @@ func TestSearchCodeDescription_SmartModeClaimsHold(t *testing.T) {
 		t.Errorf("smart misses the upper-case query %q, so «Регистр не важен» is false. Found: %v",
 			strings.ToUpper(splitWord), got)
 	}
-	if got := smart(otherForm); len(got) != 0 {
-		t.Errorf("smart finds %v through %q, so «словоформа должна совпасть» is false",
-			got, otherForm)
+	for _, args := range []map[string]any{
+		{"query": otherForm, "mode": "smart"},
+		{"query": otherForm},
+	} {
+		if got := call(args); !slices.Equal(got, []string{"Подчерк", "Цифра"}) {
+			t.Errorf("%v: want both modules containing %q, got %v", args, splitWord, got)
+		}
+	}
+	if got := call(map[string]any{"query": otherForm, "mode": "exact"}); len(got) != 0 {
+		t.Errorf("exact matched %q through a different word form: %v", otherForm, got)
 	}
 	if got := smart(truncated); len(got) != 0 {
-		t.Errorf("smart finds %v through the truncated %q, so «словоформа должна совпасть» is false",
-			got, truncated)
+		t.Errorf("smart matched the truncated %q as a complete word: %v", truncated, got)
 	}
 	if got := smart(splitWord + " Отсутствующее"); !slices.Contains(got, "Цифра") {
-		t.Errorf("smart misses a module that holds one of two query words, so «хотя бы одно "+
-			"слово запроса» is false. Found: %v", got)
+		t.Errorf("smart misses a module that holds one of two meaningful query words: %v", got)
 	}
 	if got := smart("Procedure"); !slices.Contains(got, "Синоним") {
-		t.Errorf("smart does not find Процедура through Procedure, so «или его BSL-синоним» is "+
+		t.Errorf("smart does not find Процедура through Procedure, so «или его синонима BSL» is "+
 			"false. Found: %v", got)
 	}
 	// Words that describe the chain module without occurring in it. None of them is

@@ -70,13 +70,13 @@ const (
 	// pinned because the enclosing-declaration rule below excludes exactly those
 	// two by name, and a third wrapper appearing without anyone noticing would
 	// silently change what the census counts.
-	wantToolHandlerFuncs = 30
+	wantToolHandlerFuncs = 38
 
-	// wantConstructors counts the exported New* wrappers and the shared private form constructor.
-	wantConstructors = 28
+	// wantConstructors counts the exported New* wrappers and the shared private constructors.
+	wantConstructors = 36
 
 	// wantDelegating counts handlers that forward to another checked constructor.
-	wantDelegating = 8
+	wantDelegating = 16
 
 	// wantDecorated: the remaining constructors, each of which must terminate in
 	// WithToolErrors, alone or inside withIndexProtectionNotice.
@@ -87,25 +87,32 @@ const (
 // in BOTH directions, so a site drifting from one constructor to another while
 // the totals stay put is still a failure.
 var wantPerConstructor = map[string]siteClasses{
-	"NewHelpAddHandler":                       {protocol: 1, operational: 5},
-	"NewFormPatternsHandler":                  {protocol: 1, operational: 1},
-	"NewSchemaRegistrationHandler":            {protocol: 1, operational: 1},
-	"NewImageGridHandler":                     {protocol: 1, operational: 1},
-	"NewRecordCountHandler":                   {protocol: 1, operational: 1},
-	"NewMetadataSummaryHandler":               {protocol: 1, operational: 2},
-	"NewFindEventSubscriptionsHandler":        {protocol: 1, operational: 1},
-	"NewObservedEnvironmentPassportHandler":   {protocol: 0, operational: 1},
-	"NewAnalyzeSubsystemsHandlerWithSources":  {protocol: 2, operational: 5},
-	"NewConfigurationInfoHandler":             {protocol: 0, operational: 2},
-	"NewEventLogHandler":                      {protocol: 1, operational: 6},
-	"newFormStructureHandler":                 {protocol: 1, operational: 7},
-	"NewMetadataHandler":                      {protocol: 1, operational: 1},
-	"NewObjectStructureHandlerWithConnection": {protocol: 2, operational: 7},
-	"NewQueryHandler":                         {protocol: 6, operational: 10},
-	"NewObservedReloadDumpHandler":            {protocol: 0, operational: 2},
-	"NewSearchCodeHandler":                    {protocol: 4, operational: 7},
-	"NewStorageStructureHandler":              {protocol: 1, operational: 3},
-	"NewValidateQueryHandler":                 {protocol: 1, operational: 3},
+	"NewHelpAddHandler":                          {protocol: 1, operational: 5},
+	"NewFormPatternsHandler":                     {protocol: 1, operational: 1},
+	"NewSchemaRegistrationHandler":               {protocol: 1, operational: 1},
+	"NewImageGridHandler":                        {protocol: 1, operational: 1},
+	"NewRecordCountHandlerWithErrorMapper":       {protocol: 1, operational: 1},
+	"NewMetadataSummaryHandlerWithSource":        {protocol: 1, operational: 2},
+	"NewFindEventSubscriptionsHandlerWithSource": {protocol: 1, operational: 1},
+	"NewObservedEnvironmentPassportHandler":      {protocol: 0, operational: 1},
+	"newAnalyzeSubsystemsHandler":                {protocol: 2, operational: 4},
+	"NewConfigurationInfoHandler":                {protocol: 0, operational: 2},
+	"NewEventLogHandler":                         {protocol: 1, operational: 6},
+	"newFormStructureHandler":                    {protocol: 1, operational: 7},
+	"newMetadataHandler":                         {protocol: 1, operational: 1},
+	"NewObjectStructureHandlerWithConnection":    {protocol: 2, operational: 7},
+	"NewQueryHandler":                            {protocol: 6, operational: 10},
+	"NewObservedReloadDumpHandler":               {protocol: 0, operational: 2},
+	"NewSearchCodeHandler":                       {protocol: 4, operational: 8},
+	"NewStorageStructureHandlerWithErrorMapper":  {protocol: 1, operational: 3},
+	"NewValidateQueryHandler":                    {protocol: 1, operational: 3},
+}
+
+// sharedContractOwners names executors whose failures are returned through the
+// listed MCP handler. Their sites keep the same end-to-end wire drivers.
+var sharedContractOwners = map[string]string{
+	"ExecuteSearchCode":      "NewSearchCodeHandler",
+	"ValidateHelpAddRequest": "NewHelpAddHandler",
 }
 
 // wantNonConstructorHandlerFuncs are the two funcs that return mcp.ToolHandler
@@ -120,6 +127,14 @@ var wantNonConstructorHandlerFuncs = []string{"WithToolErrors", "withIndexProtec
 // wantDelegatingConstructors lists callers of another checked constructor.
 var wantDelegatingConstructors = []string{
 	"NewAnalyzeSubsystemsHandler",
+	"NewAnalyzeSubsystemsHandlerAtRoot",
+	"NewAnalyzeSubsystemsHandlerWithSources",
+	"NewFindEventSubscriptionsHandler",
+	"NewMetadataHandler",
+	"NewMetadataHandlerWithSource",
+	"NewMetadataSummaryHandler",
+	"NewRecordCountHandler",
+	"NewStorageStructureHandler",
 	"NewAnalyzeSubsystemsHandlerWithSource",
 	"NewEnvironmentPassportHandler",
 	"NewFormStructureHandler",
@@ -254,7 +269,13 @@ func censusTools(dir string) (toolCensus, error) {
 			base := path[strings.LastIndex(path, "/")+1:]
 			for _, decl := range pkg.Files[path].Decls {
 				fd, ok := decl.(*ast.FuncDecl)
-				if !ok || fd.Recv != nil || fd.Body == nil || !returnsToolHandler(fd.Type) {
+				if !ok || fd.Recv != nil || fd.Body == nil {
+					continue
+				}
+				if owner, shared := sharedContractOwners[fd.Name.Name]; shared {
+					c.sites = append(c.sites, collectSites(fset, fd.Body, base, owner, len(flattenFields(fd.Type.Results)))...)
+				}
+				if !returnsToolHandler(fd.Type) {
 					continue
 				}
 				isCtor := isToolConstructor(fd.Name.Name)
@@ -275,7 +296,7 @@ func censusTools(dir string) (toolCensus, error) {
 					if !ok || !isHandlerLiteral(lit.Type) {
 						return true
 					}
-					c.sites = append(c.sites, collectSites(fset, lit, base, fd.Name.Name)...)
+					c.sites = append(c.sites, collectSites(fset, lit.Body, base, fd.Name.Name, 2)...)
 					return false
 				})
 			}
@@ -355,31 +376,34 @@ func printNode(fset *token.FileSet, n ast.Node) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-// collectSites gathers the (nil, err) returns of one handler literal.
-func collectSites(fset *token.FileSet, lit *ast.FuncLit, file, ctor string) []handlerSite {
+// collectSites gathers error returns from one handler or its shared executor.
+func collectSites(fset *token.FileSet, body *ast.BlockStmt, file, ctor string, results int) []handlerSite {
 	var out []handlerSite
-	ast.Inspect(lit.Body, func(n ast.Node) bool {
+	ast.Inspect(body, func(n ast.Node) bool {
 		if n == nil {
 			return false
 		}
-		if inner, ok := n.(*ast.FuncLit); ok && inner != lit {
+		if _, ok := n.(*ast.FuncLit); ok {
 			// A nested literal is somebody else's return path. Descending into it
 			// would attribute, for example, a callback's error to this handler.
 			return false
 		}
 		ret, ok := n.(*ast.ReturnStmt)
-		if !ok || len(ret.Results) != 2 {
+		if !ok || len(ret.Results) != results {
 			return true
 		}
-		first, ok := ret.Results[0].(*ast.Ident)
-		if !ok || first.Name != "nil" {
-			return true
+		if len(ret.Results) == 2 {
+			first, ok := ret.Results[0].(*ast.Ident)
+			if !ok || first.Name != "nil" {
+				return true
+			}
 		}
-		if second, ok := ret.Results[1].(*ast.Ident); ok && second.Name == "nil" {
-			return true // the success return
+		last := ret.Results[len(ret.Results)-1]
+		if value, ok := last.(*ast.Ident); ok && value.Name == "nil" {
+			return true
 		}
 		isProto := false
-		if call, ok := ret.Results[1].(*ast.CallExpr); ok {
+		if call, ok := last.(*ast.CallExpr); ok {
 			if fn, ok := call.Fun.(*ast.Ident); ok && (fn.Name == "InvalidParams" || fn.Name == "InternalError") {
 				isProto = true
 			}
@@ -470,7 +494,7 @@ func classifyTerminalExpr(e ast.Expr) string {
 
 // ---------------------------------------------------------------------------
 func isToolConstructor(name string) bool {
-	return name == "newFormStructureHandler" || (ast.IsExported(name) && strings.HasPrefix(name, "New"))
+	return name == "newFormStructureHandler" || name == "newMetadataHandler" || name == "newAnalyzeSubsystemsHandler" || (ast.IsExported(name) && strings.HasPrefix(name, "New"))
 }
 
 // THE VERDICT — shared by the real run and by the proofs that it can fail.
@@ -766,7 +790,9 @@ func TestToolErrorContract(t *testing.T) {
 
 	var opSites, protoSites []string
 	for _, s := range operationalSites() {
-		opSites = append(opSites, s.site)
+		if !s.sharedSite {
+			opSites = append(opSites, s.site)
+		}
 	}
 	for _, s := range protocolSites() {
 		protoSites = append(protoSites, s.site)

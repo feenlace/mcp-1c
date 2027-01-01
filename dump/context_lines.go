@@ -100,7 +100,7 @@ func locateSmart(query, line string) (first, length int) {
 	}
 	for _, token := range analyzeText(query) {
 		add(string(token.Term))
-		for _, synonym := range missingSynonyms[string(token.Term)] {
+		for _, synonym := range missingSynonyms[NFC(string(token.Term))] {
 			add(synonym)
 		}
 	}

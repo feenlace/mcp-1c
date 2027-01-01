@@ -127,7 +127,9 @@ func newService(ctx context.Context, version string, cliEPF bool, project profil
 	s.mcp = m
 	m.AddReceivingMiddleware(s.observeRequest)
 	s.handler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return m },
-		&mcp.StreamableHTTPOptions{Logger: logger, SessionTimeout: 10 * time.Minute})
+		&mcp.StreamableHTTPOptions{
+			Logger: logger, SessionTimeout: 10 * time.Minute, MaxRequestBodyBytes: tools.MaxMCPRequestBytes,
+		})
 	return s
 }
 

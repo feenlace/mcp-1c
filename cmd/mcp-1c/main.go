@@ -28,7 +28,6 @@ import (
 	"github.com/feenlace/mcp-1c/server"
 	"github.com/feenlace/mcp-1c/tools"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/term"
 )
 
@@ -532,15 +531,11 @@ func main() {
 		market.register(s)
 	}
 
-	var transport mcp.Transport = &mcp.StdioTransport{}
+	var stopRefresh context.CancelFunc
 	if dumpIndex != nil {
-		stopRefresh := dumpIndex.StartRefresh(serveCtx, dump.ServeRefreshInterval)
-		transport = &mcp.IOTransport{
-			Reader: serveInput{ReadCloser: os.Stdin, stopRefresh: stopRefresh},
-			Writer: serveOutput{Writer: os.Stdout},
-		}
+		stopRefresh = dumpIndex.StartRefresh(serveCtx, dump.ServeRefreshInterval)
 	}
-	runErr := s.Run(serveCtx, transport)
+	runErr := s.Run(serveCtx, serveTransport(os.Stdin, os.Stdout, stopRefresh))
 	interrupted := serveCtx.Err() != nil && errors.Is(runErr, context.Canceled)
 	stopSignalRestore()
 	stopServing()
@@ -589,11 +584,21 @@ func main() {
 	}
 }
 
-// SDK v1.4.0 wraps the JSON-RPC closing error when it refuses a write after
-// reading EOF. The EOF itself is formatted as text and is absent from the chain.
 func isStdioClientEOF(runErr error) bool {
+	const closingCode = -32004
+	// Newer SDKs wrap both the closing error and the read EOF.
+	if multi, ok := runErr.(interface{ Unwrap() []error }); ok {
+		causes := multi.Unwrap()
+		if len(causes) != 2 || causes[1] != io.EOF {
+			return false
+		}
+		closing, ok := causes[0].(*jsonrpc.Error)
+		return ok && closing.Code == closingCode && closing.Message == "connection is closing" &&
+			runErr.Error() == "connection is closing: EOF"
+	}
+	// The older SDK wraps only the closing error and formats EOF as text.
 	closing, ok := errors.Unwrap(runErr).(*jsonrpc.Error)
-	return ok && closing.Code == -32004 && closing.Message == "server is closing" &&
+	return ok && closing.Code == closingCode && closing.Message == "server is closing" &&
 		runErr.Error() == "server is closing: EOF"
 }
 

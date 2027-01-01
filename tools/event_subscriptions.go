@@ -19,13 +19,21 @@ func FindEventSubscriptionsTool() *mcp.Tool {
 }
 
 func NewFindEventSubscriptionsHandler(root string) mcp.ToolHandler {
+	return NewFindEventSubscriptionsHandlerWithSource(func(ctx context.Context, selection dump.EventSubscriptionSelection) (dump.EventSubscriptions, error) {
+		return dump.ReadEventSubscriptions(ctx, root, selection)
+	})
+}
+
+// NewFindEventSubscriptionsHandlerWithSource uses the same tool contract with a
+// caller-selected XML source.
+func NewFindEventSubscriptionsHandlerWithSource(read func(context.Context, dump.EventSubscriptionSelection) (dump.EventSubscriptions, error)) mcp.ToolHandler {
 	known := schemaArguments(FindEventSubscriptionsTool())
 	return WithToolErrors("Подписки на события не получены", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var selection dump.EventSubscriptionSelection
 		if err := decodeKnownArguments(req.Params.Arguments, known, &selection); err != nil {
 			return nil, InvalidParams(err)
 		}
-		result, err := dump.ReadEventSubscriptions(ctx, root, selection)
+		result, err := read(ctx, selection)
 		if err != nil {
 			return nil, err
 		}

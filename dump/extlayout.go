@@ -484,7 +484,7 @@ func (opts IndexOptions) detectExtensionLayout(dir string) extensionLayout {
 
 // Form lookup must prove its source unique. Keep roots whose manifest names
 // collide, and record every bounded descent skipped without a verdict.
-func detectExtensionLayoutMode(dir string, bound *os.Root) extensionLayout {
+func detectExtensionLayoutMode(dir string, bound dumpReadRoot) extensionLayout {
 	return detectExtensionLayoutWithLimit(dir, bound, DefaultExtensionDeepScanLimit)
 }
 
@@ -503,6 +503,11 @@ func UnaccountedExtensionNames(dir string) []string {
 	return unaccountedExtensionNames(root, "")
 }
 
+// UnaccountedExtensionNamesAtRoot checks for manifests below the borrowed dump root.
+func UnaccountedExtensionNamesAtRoot(root *os.Root, read *ReadObservation) []string {
+	return unaccountedExtensionNamesInRoot(withReadObservation(root, read))
+}
+
 func unaccountedExtensionNames(root *os.Root, selectedPrefix string) []string {
 	if selectedPrefix != "" {
 		selected, err := root.OpenRoot(selectedPrefix)
@@ -512,7 +517,11 @@ func unaccountedExtensionNames(root *os.Root, selectedPrefix string) []string {
 		defer selected.Close()
 		root = selected
 	}
-	layout := detectExtensionLayoutMode(root.Name(), root)
+	return unaccountedExtensionNamesInRoot(root)
+}
+
+func unaccountedExtensionNamesInRoot(root dumpReadRoot) []string {
+	layout := detectExtensionLayoutMode(".", root)
 	var names []string
 	names = slices.AppendSeq(names, maps.Values(layout.byDir))
 	names = slices.AppendSeq(names, maps.Values(layout.byPrefix))
@@ -525,7 +534,7 @@ func UnaccountedExtensionsWarning(names []string) string {
 		". Для проверки расширения укажите его каталог через --dump."
 }
 
-func detectExtensionLayoutWithLimit(dir string, bound *os.Root, deepLimit int) extensionLayout {
+func detectExtensionLayoutWithLimit(dir string, bound dumpReadRoot, deepLimit int) extensionLayout {
 	strict := bound != nil
 	var l extensionLayout
 	readDir := func(path string) ([]os.DirEntry, error) {
@@ -744,7 +753,7 @@ func extensionNameOf(dir string) (string, bool) {
 
 // manifestVerdictOf classifies the extension manifest of dir.
 // Form fallback keeps manifest probes inside the same dump root as form files.
-func manifestVerdictInRoot(root *os.Root, dir string, cost *extensionScanCost) (manifestVerdict, string, layoutDoubtReason) {
+func manifestVerdictInRoot(root dumpReadRoot, dir string, cost *extensionScanCost) (manifestVerdict, string, layoutDoubtReason) {
 	head, complete, present, reason := readManifestInRoot(root, dir, extManifestClassic, cost)
 	if reason != 0 {
 		return manifestUndecided, "", reason
@@ -760,7 +769,7 @@ func manifestVerdictInRoot(root *os.Root, dir string, cost *extensionScanCost) (
 // byte-exactly against the listing, non-regular files refused, and at most
 // maxManifestHeadBytes read through readManifestFile. present is false when no
 // entry is named exactly name; reason is set when one is but cannot be read.
-func readManifestInRoot(root *os.Root, dir, name string, cost *extensionScanCost) (head []byte, complete, present bool, reason layoutDoubtReason) {
+func readManifestInRoot(root dumpReadRoot, dir, name string, cost *extensionScanCost) (head []byte, complete, present bool, reason layoutDoubtReason) {
 	path := filepath.Join(dir, name)
 	cost.Lstats++
 	lst, err := root.Lstat(path)

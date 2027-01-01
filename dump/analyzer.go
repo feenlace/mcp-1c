@@ -1,12 +1,15 @@
 package dump
 
 import (
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/blevesearch/bleve/v2/analysis"
 	_ "github.com/blevesearch/bleve/v2/analysis/analyzer/custom"
 	_ "github.com/blevesearch/bleve/v2/analysis/token/lowercase"
 	_ "github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
+	_ "github.com/blevesearch/bleve/v2/analysis/tokenizer/whitespace"
 	"github.com/blevesearch/bleve/v2/mapping"
 	"github.com/blevesearch/bleve/v2/registry"
 
@@ -60,32 +63,33 @@ func init() {
 	}
 }
 
+var priorCodeSynonyms = map[string][2]string{
+	"Log":   {"Лог", "Log"},
+	"Log10": {"Лог10", "Log10"},
+	"УникальныйИдентификатор":                       {"НовыйУникальныйИдентификатор", "NewUUID"},
+	"КоллекцияКолонокТаблицыЗначений.Добавить":      {"ТаблицаЗначений.Колонки.Добавить", "ValueTable.Columns.Add"},
+	"СправочникМенеджер.НайтиПоНаименованию":        {"Справочники.НайтиПоНаименованию", "Catalogs.FindByDescription"},
+	"СправочникМенеджер.НайтиПоКоду":                {"Справочники.НайтиПоКоду", "Catalogs.FindByCode"},
+	"СправочникМенеджер.ПустаяСсылка":               {"Справочники.ПустаяСсылка", "Catalogs.EmptyRef"},
+	"СправочникМенеджер.СоздатьЭлемент":             {"Справочники.СоздатьЭлемент", "Catalogs.CreateItem"},
+	"ДокументМенеджер.СоздатьДокумент":              {"Документы.СоздатьДокумент", "Documents.CreateDocument"},
+	"ДокументМенеджер.НайтиПоНомеру":                {"Документы.НайтиПоНомеру", "Documents.FindByNumber"},
+	"РежимЗаписиДокумента.Проведение":               {"ДокументОбъект.Провести", "DocumentObject.Post"},
+	"РежимЗаписиДокумента.ОтменаПроведения":         {"ДокументОбъект.ОтменитьПроведение", "DocumentObject.UndoPosting"},
+	"РегистрСведенийМенеджер.СоздатьМенеджерЗаписи": {"РегистрыСведений.СоздатьМенеджерЗаписи", "InformationRegisters.CreateRecordManager"},
+	"РегистрСведенийМенеджер.СоздатьНаборЗаписей":   {"РегистрыСведений.СоздатьНаборЗаписей", "InformationRegisters.CreateRecordSet"},
+	"РегистрСведенийМенеджерЗаписи.Записать":        {"МенеджерЗаписи.Записать", "RecordManager.Write"},
+	"РегистрСведенийМенеджерЗаписи.Прочитать":       {"МенеджерЗаписи.Прочитать", "RecordManager.Read"},
+	"РегистрСведенийНаборЗаписей.Записать":          {"НаборЗаписей.Записать", "RecordSet.Write"},
+	"ВидДвиженияНакопления.Приход":                  {"ВидДвиженияНакопления.Приход", "AccumulationMovementType.Receipt"},
+	"ВидДвиженияНакопления.Расход":                  {"ВидДвиженияНакопления.Расход", "AccumulationMovementType.Expense"},
+	"ДокументОбъект.Движения":                       {"Движения", "Movements"},
+}
+
 // The persisted analyzer uses the historical heading pairs. Preserve these
 // pairs and their order when correcting or removing help articles, so existing
 // generations keep their vocabulary and query expansion.
 func codeSynonymPairs() [][2]string {
-	prior := map[string][2]string{
-		"Log":   {"Лог", "Log"},
-		"Log10": {"Лог10", "Log10"},
-		"УникальныйИдентификатор":                       {"НовыйУникальныйИдентификатор", "NewUUID"},
-		"КоллекцияКолонокТаблицыЗначений.Добавить":      {"ТаблицаЗначений.Колонки.Добавить", "ValueTable.Columns.Add"},
-		"СправочникМенеджер.НайтиПоНаименованию":        {"Справочники.НайтиПоНаименованию", "Catalogs.FindByDescription"},
-		"СправочникМенеджер.НайтиПоКоду":                {"Справочники.НайтиПоКоду", "Catalogs.FindByCode"},
-		"СправочникМенеджер.ПустаяСсылка":               {"Справочники.ПустаяСсылка", "Catalogs.EmptyRef"},
-		"СправочникМенеджер.СоздатьЭлемент":             {"Справочники.СоздатьЭлемент", "Catalogs.CreateItem"},
-		"ДокументМенеджер.СоздатьДокумент":              {"Документы.СоздатьДокумент", "Documents.CreateDocument"},
-		"ДокументМенеджер.НайтиПоНомеру":                {"Документы.НайтиПоНомеру", "Documents.FindByNumber"},
-		"РежимЗаписиДокумента.Проведение":               {"ДокументОбъект.Провести", "DocumentObject.Post"},
-		"РежимЗаписиДокумента.ОтменаПроведения":         {"ДокументОбъект.ОтменитьПроведение", "DocumentObject.UndoPosting"},
-		"РегистрСведенийМенеджер.СоздатьМенеджерЗаписи": {"РегистрыСведений.СоздатьМенеджерЗаписи", "InformationRegisters.CreateRecordManager"},
-		"РегистрСведенийМенеджер.СоздатьНаборЗаписей":   {"РегистрыСведений.СоздатьНаборЗаписей", "InformationRegisters.CreateRecordSet"},
-		"РегистрСведенийМенеджерЗаписи.Записать":        {"МенеджерЗаписи.Записать", "RecordManager.Write"},
-		"РегистрСведенийМенеджерЗаписи.Прочитать":       {"МенеджерЗаписи.Прочитать", "RecordManager.Read"},
-		"РегистрСведенийНаборЗаписей.Записать":          {"НаборЗаписей.Записать", "RecordSet.Write"},
-		"ВидДвиженияНакопления.Приход":                  {"ВидДвиженияНакопления.Приход", "AccumulationMovementType.Receipt"},
-		"ВидДвиженияНакопления.Расход":                  {"ВидДвиженияНакопления.Расход", "AccumulationMovementType.Expense"},
-		"ДокументОбъект.Движения":                       {"Движения", "Movements"},
-	}
 	removedBefore := map[string][2]string{
 		"КаталогВременныхФайлов":   {"ОбъединитьПути", "CombinePath"},
 		"ТекущаяУниверсальнаяДата": {"Спать", "Sleep"},
@@ -96,7 +100,7 @@ func codeSynonymPairs() [][2]string {
 		if pair, ok := removedBefore[f.Name]; ok {
 			pairs = append(pairs, pair)
 		}
-		pair, ok := prior[f.Name]
+		pair, ok := priorCodeSynonyms[f.Name]
 		if !ok {
 			pair = [2]string{f.Name, f.NameEn}
 		}
@@ -210,6 +214,76 @@ func searchSynonyms(indexed map[string]string) map[string][]string {
 	return missing
 }
 
+var (
+	synonymMapOnce   sync.Once
+	cachedSynonymMap map[string]string
+	missingSynonyms  map[string][]string
+	aliasSpellings   map[string]string
+)
+
+func initSearchSynonyms() {
+	synonymMapOnce.Do(func() {
+		cachedSynonymMap = buildSynonymMap()
+		missingSynonyms = searchSynonyms(cachedSynonymMap)
+		aliasSpellings = make(map[string]string)
+		remember := func(spelling string) string {
+			key := NFC(strings.ToLower(spelling))
+			if _, present := aliasSpellings[key]; !present {
+				aliasSpellings[key] = spelling
+			}
+			return key
+		}
+		for _, pair := range codeSynonymPairs() {
+			remember(pair[0])
+			remember(pair[1])
+		}
+		add := func(term, alias string) {
+			if term != "" && alias != "" && term != alias &&
+				cachedSynonymMap[term] != alias && !slices.Contains(missingSynonyms[term], alias) {
+				missingSynonyms[term] = append(missingSynonyms[term], alias)
+			}
+		}
+		addPair := func(ru, en string) {
+			ru, en = remember(ru), remember(en)
+			add(ru, en)
+			add(en, ru)
+		}
+		for _, function := range bsl.BuiltinFunctions {
+			addPair(function.Name, function.NameEn)
+		}
+		// Use full names of standard object and form events.
+		for _, pair := range [][2]string{
+			{"ПередЗаписью", "BeforeWrite"},
+			{"ПриЗаписи", "OnWrite"},
+			{"ОбработкаПроведения", "Posting"},
+			{"ПриСозданииНаСервере", "OnCreateAtServer"},
+			{"ПриОткрытии", "OnOpen"},
+		} {
+			addPair(pair[0], pair[1])
+		}
+	})
+}
+
+// BSLSearchAliases returns a fresh slice of direct aliases for a full BSL term.
+// The lookup is case-insensitive and keeps dotted identifiers whole. The
+// returned spellings preserve case so tokenizers can find compound boundaries.
+func BSLSearchAliases(term string) []string {
+	initSearchSynonyms()
+	term = NFC(strings.ToLower(term))
+	var aliases []string
+	if indexed := cachedSynonymMap[term]; indexed != "" {
+		aliases = append([]string{indexed}, missingSynonyms[term]...)
+	} else {
+		aliases = slices.Clone(missingSynonyms[term])
+	}
+	for i, alias := range aliases {
+		if spelling := aliasSpellings[alias]; spelling != "" {
+			aliases[i] = spelling
+		}
+	}
+	return aliases
+}
+
 // buildBSLMapping creates the Bleve index mapping for BSL module documents.
 // Fields: name (keyword), namespace (keyword), category (keyword), module (keyword),
 // content (full-text with bsl analyzer).
@@ -255,6 +329,28 @@ func buildBSLMapping() *mapping.IndexMappingImpl {
 	contentField.Store = false
 	contentField.IncludeInAll = false
 	contentField.IncludeTermVectors = false
+	contentField.DocValues = false
+
+	// The application emits only the supplementary terms, already normalized.
+	smartField := mapping.NewTextFieldMapping()
+	if err := im.AddCustomAnalyzer(smartTermsField, map[string]any{
+		"type": "custom", "tokenizer": "whitespace",
+	}); err != nil {
+		panic("failed to register supplementary smart analyzer: " + err.Error())
+	}
+	smartField.Analyzer = smartTermsField
+	smartField.Store = false
+	smartField.DocValues = true
+	smartField.IncludeInAll = false
+	smartField.IncludeTermVectors = false
+
+	exactField := *smartField
+	exactField.DocValues = false
+	exactField.SkipFreqNorm = true
+	positionsField := *smartField
+	positionsField.Index = false
+	positionsField.Store = true
+	positionsField.DocValues = false
 
 	// Document mapping for BSL modules.
 	docMapping := mapping.NewDocumentMapping()
@@ -263,6 +359,9 @@ func buildBSLMapping() *mapping.IndexMappingImpl {
 	docMapping.AddFieldMappingsAt("category", categoryField)
 	docMapping.AddFieldMappingsAt("module", moduleField)
 	docMapping.AddFieldMappingsAt("content", contentField)
+	docMapping.AddFieldMappingsAt(smartTermsField, smartField)
+	docMapping.AddFieldMappingsAt(smartExactField, &exactField)
+	docMapping.AddFieldMappingsAt(smartPositionsField, &positionsField)
 
 	im.AddDocumentMapping("module", docMapping)
 	im.DefaultMapping.Enabled = false

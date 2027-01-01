@@ -268,6 +268,8 @@ func TestAWarmGenerationReplaysItsPersistedDocIDs(t *testing.T) {
 // sentence in a commit message cannot stop that recurring; a test can.
 func TestVersionConstantsAreExactlyTheseAndOnlyThese(t *testing.T) {
 	want := []string{
+		"IndexSchemaVersion", // exported alias of dumpIndexSchemaVersion
+		"IndexZapVersion",    // exported alias of zapSegmentVersion
 		"baselineSchemaVersion",
 		"baselineZapVersion",
 		"dumpIndexSchemaVersion",

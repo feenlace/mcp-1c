@@ -40,7 +40,8 @@ type HelpPatchResult struct {
 // This descriptor is the native-emitted2.20 two-file profile. The root manifest is never rewritten.
 const nativeHelpDescriptor = "\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Help xmlns=\"http://v8.1c.ru/8.3/xcf/extrnprops\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" version=\"2.20\">\r\n\t<Page>ru</Page>\r\n</Help>"
 
-func helpHTML(input HelpPatchRequest, name string) ([]byte, error) {
+// PrepareHelpPage renders the safe HTML source for the verified object name.
+func PrepareHelpPage(input HelpPatchRequest, name string) ([]byte, error) {
 	if !utf8.ValidString(input.Content) || !utf8.ValidString(input.HTML) || strings.IndexFunc(input.Content, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.Content)+len(input.HTML) > 256<<10 || (input.Content == "") == (input.HTML == "") {
 		return nil, errors.New("supply either nonempty UTF-8 content or a safe HTML fragment, up to256KiB")
 	}
@@ -210,11 +211,39 @@ func helpWrite(root *os.Root, path string, data []byte) error {
 	return nil
 }
 
+// ValidateHelpLanguage enforces the supported source help profile before any read.
+func ValidateHelpLanguage(input HelpPatchRequest) error {
+	if input.Language != "ru" {
+		return errors.New("this native-proven help profile supports language ru")
+	}
+	return nil
+}
+
+// PrepareHelpFiles prepares Ext/Help.xml and Ext/Help/ru.html in that order,
+// using a page from PrepareHelpPage. Exists distinguishes an absent descriptor
+// from an empty one.
+func PrepareHelpFiles(input HelpPatchRequest, page []byte, originals [2][]byte, exists [2]bool) ([2][]byte, bool, error) {
+	var contents [2][]byte
+	if (exists[0] || exists[1]) && !input.Overwrite {
+		return contents, false, errors.New("help already exists; inspect the source and explicitly select overwrite")
+	}
+	contents = [2][]byte{[]byte(nativeHelpDescriptor), page}
+	if exists[0] {
+		descriptor, err := helpDescriptor(originals[0])
+		if err != nil {
+			return contents, false, err
+		}
+		contents[0] = descriptor
+	}
+	unchanged := bytes.Equal(contents[0], originals[0]) && bytes.Equal(contents[1], originals[1])
+	return contents, unchanged, nil
+}
+
 // PatchHelp changes only the native-proven descriptor and ru.html. Unknown main XML bytes are preserved.
 func PatchHelp(ctx context.Context, projectRoot string, input HelpPatchRequest) (HelpPatchResult, error) {
 	result := HelpPatchResult{Status: "failed", Changes: []HelpPathChange{}}
-	if input.Language != "ru" {
-		return result, errors.New("this native-proven help profile supports language ru")
+	if err := ValidateHelpLanguage(input); err != nil {
+		return result, err
 	}
 	source, err := InspectExternalSource(ctx, projectRoot, input.ManifestPath)
 	if err != nil {
@@ -224,7 +253,7 @@ func PatchHelp(ctx context.Context, projectRoot string, input HelpPatchRequest) 
 	if input.ExpectedSourceSHA256 == "" || source.SourceTreeSHA256 != input.ExpectedSourceSHA256 {
 		return result, errors.New("selected source digest mismatch; inspect the exact source set before patching")
 	}
-	page, err := helpHTML(input, source.Name)
+	page, err := PrepareHelpPage(input, source.Name)
 	if err != nil {
 		return result, err
 	}
@@ -235,9 +264,8 @@ func PatchHelp(ctx context.Context, projectRoot string, input HelpPatchRequest) 
 	defer root.Close()
 	objectDir := filepath.ToSlash(filepath.Join(filepath.Dir(input.ManifestPath), source.Name))
 	paths := []string{objectDir + "/Ext/Help.xml", objectDir + "/Ext/Help/ru.html"}
-	contents := [][]byte{[]byte(nativeHelpDescriptor), page}
-	originals := make([][]byte, 2)
-	exists := make([]bool, 2)
+	var originals [2][]byte
+	var exists [2]bool
 	for i, path := range paths {
 		// Parent directories may be absent in native no-help source. The full walk above already refused existing symlinks.
 		if _, e := root.Lstat(path); e == nil {
@@ -251,16 +279,11 @@ func PatchHelp(ctx context.Context, projectRoot string, input HelpPatchRequest) 
 			return result, errors.New("help path is unavailable")
 		}
 	}
-	if (exists[0] || exists[1]) && !input.Overwrite {
-		return result, errors.New("help already exists; inspect the source and explicitly select overwrite")
+	contents, unchanged, err := PrepareHelpFiles(input, page, originals, exists)
+	if err != nil {
+		return result, err
 	}
-	if exists[0] {
-		contents[0], err = helpDescriptor(originals[0])
-		if err != nil {
-			return result, err
-		}
-	}
-	if bytes.Equal(contents[0], originals[0]) && bytes.Equal(contents[1], originals[1]) {
+	if unchanged {
 		result.Status = "unchanged"
 		return result, nil
 	}
