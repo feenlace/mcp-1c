@@ -143,13 +143,15 @@ func (b *MethodBody) transferAt(m smartMethodRange, subject string, q *proseQuer
 		return 0
 	}
 	item, field, key := r[0], r[2], r[6]
-	if !slices.Contains(args, item) || item == old || item == next || key == counter {
+	recordIndex := slices.Index(args, item)
+	if recordIndex < 0 || item == old || item == next || key == counter {
 		return 0
 	}
-	var from, to, free, timed bool
+	var from string
+	var to, free bool
 	conditions := guard
 	pickup := q.pickup
-	var waiting bool
+	var waiting, scalar bool
 	var point string
 	common := make(map[string]uint8)
 	for len(guard) > 0 {
@@ -161,13 +163,13 @@ func (b *MethodBody) transferAt(m smartMethodRange, subject string, q *proseQuer
 		offset := j - len(guard)
 		switch {
 		case g.is(item, ".", field, "<", ">", old, ".", key):
-			from = true
-			timed = key == "начало" && (field == "время" || strings.EqualFold(valueParts(source[offset+2])[0], key))
+			from = source[offset+2]
 		case g.is(item, ".", field, "=", next, ".", key):
 			to = true
 		case g.is(next, ".", counter, "<", "=", "0"):
 			free = true
 		case len(g) == 6 && g.is(item, ".", g[2], "<", ">", g[5]) && g[2] != field && scalarLabel(g[5]):
+			scalar = true
 			if pickup && (g[2] == "состояние" || g[2] == "статус") {
 				parts := valueParts(strings.Trim(source[offset+5], "\""))
 				pickup = len(parts) == 2 && strings.EqualFold(parts[0], "ожидает") && strings.EqualFold(parts[1], "выдачи")
@@ -190,14 +192,21 @@ func (b *MethodBody) transferAt(m smartMethodRange, subject string, q *proseQuer
 		}
 		guard = guard[min(i+1, len(guard)):]
 	}
-	if !from || !to || !free {
+	if from == "" || !to || !free {
 		return 0
 	}
 	src, dst := raw[slices.Index(args, old)], raw[slices.Index(args, next)]
 	if q.release {
-		if q.pickup && (!waiting || common[point] != 3) || q.session && common["зал"] != 3 {
+		if q.pickup && (!waiting || common[point] != 3) {
 			return 0
 		}
+		// In the absence of a shared venue the record and both ends
+		// must independently identify a scheduled visit.
+		if q.session && common["зал"] != 3 && (len(common) != 0 || scalar ||
+			scheduledHead(raw[recordIndex]) != "билет" || !scheduledSlot(src) || !scheduledSlot(dst)) {
+			return 0
+		}
+		timed := key == "начало" && (field == "время" || field == key || q.qualifiedStart(from, src, dst))
 		if !q.releaseSlot(dst, timed || q.reschedule) {
 			return 0
 		}
@@ -213,7 +222,7 @@ func (b *MethodBody) transferAt(m smartMethodRange, subject string, q *proseQuer
 			return 0
 		}
 	}
-	if q.item != "" && !(q.reschedule && q.actor != "" && q.actor != q.item && q.item == "запись") && !matchesPart(q.item, raw[slices.Index(args, item)]) {
+	if q.item != "" && !(q.reschedule && q.actor != "" && q.actor != q.item && q.item == "запись") && !matchesPart(q.item, raw[recordIndex]) {
 		return 0
 	}
 	var qualifier string
@@ -263,6 +272,48 @@ func (b *MethodBody) transferAt(m smartMethodRange, subject string, q *proseQuer
 		}
 	}
 	return b.occupiedLine(m, subject, next, counter, len(q.probes) == 4)
+}
+
+// A role is a full noun, possibly preceded by its adjective.
+// A dependent component of another noun does not establish that role.
+func scheduledHead(name string) string {
+	parts := valueParts(name)
+	head := smartTermWord(parts[0])
+	if len(parts) > 1 {
+		next := smartTermWord(parts[1])
+		switch next {
+		case "билет", "сеанс":
+			if strings.HasSuffix(head, "ый") || strings.HasSuffix(head, "ий") || strings.HasSuffix(head, "ой") {
+				return next
+			}
+		case "событие":
+			if strings.HasSuffix(head, "ое") || strings.HasSuffix(head, "ее") {
+				return next
+			}
+		}
+	}
+	return head
+}
+
+func scheduledSlot(name string) bool {
+	head := scheduledHead(name)
+	return head == "сеанс" || head == "событие"
+}
+
+// Both operands must back the entire qualifier. A window start can
+// also be proved by the move between the two intervals in the question.
+func (q *proseQuery) qualifiedStart(field, src, dst string) bool {
+	parts := valueParts(field)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "начало") {
+		return false
+	}
+	unit := smartTermWord(parts[1])
+	if matchesPart(unit, src) && matchesPart(unit, dst) {
+		return true
+	}
+	slot := q.main[4]
+	return unit == "окна" && matchesPart(slot, "интервал") &&
+		matchesPart(slot, src) && matchesPart(slot, dst)
 }
 
 // A named destination must match. A time interval can also be
@@ -342,6 +393,32 @@ func (q *proseQuery) releaseTerms(parts []string, where, link int) []string {
 	return []string{p[1], "свободный", "новый"}
 }
 
+// Discard only a complete statement about a change, state or movement.
+// Unparsed qualifications must also block the isolated counter vote.
+func moveBackground(p []string) bool {
+	if len(p) < 2 || !smartComponent(p[0]) {
+		return false
+	}
+	switch p[len(p)-1] {
+	case "изменился", "изменилась", "изменилось", "изменились", "перегружен", "перегружена", "перегружено", "перегружены":
+		return len(p) == 2 || len(p) == 3 && smartComponent(p[1])
+	}
+	tail := p[1:]
+	if len(tail) > 2 && (tail[0] == "всё" || tail[0] == "все") && tail[1] == "же" {
+		tail = tail[2:]
+	}
+	switch tail[0] {
+	case "покидает":
+		return (len(tail) == 2 || len(tail) == 3 && matchesPart(tail[1], "прежний")) && smartComponent(tail[len(tail)-1])
+	case "поступил", "поступила", "поступило", "поступили":
+		if tail[len(tail)-1] == "вчера" {
+			tail = tail[:len(tail)-1]
+		}
+		return len(tail) == 1 || len(tail) == 3 && tail[1] == "в" && smartComponent(tail[2])
+	}
+	return false
+}
+
 // Keep the owner and each requested property together before stop words
 // and sentence boundaries are lost. A background mention imposes no guard.
 func (q *moveConstraint) moveIntro(intro []string) bool {
@@ -361,8 +438,7 @@ func (q *moveConstraint) moveIntro(intro []string) bool {
 		// The same place can precede or follow the change of time.
 		at := slices.Index(intro, "другое")
 		if at < 1 || at+1 >= len(intro) || intro[at-1] != "в" || intro[at+1] != "время" {
-			return (q.actor == "" || q.actor == owner) && !slices.Contains(intro, "только") &&
-				!slices.Contains(intro, "после") && !slices.Contains(intro, "при")
+			return (q.actor == "" || q.actor == owner) && moveBackground(intro)
 		}
 		start := slices.IndexFunc(intro, prop)
 		switch {
@@ -379,12 +455,16 @@ func (q *moveConstraint) moveIntro(intro []string) bool {
 		if start < 2 || intro[1] != "придёт" && intro[1] != "придет" {
 			return false
 		}
-		if q.actor != "" && q.actor != q.item && (start == 4 || start == 5) {
+		if start != 2 {
+			// The stated process cannot vouch for a separate condition.
+			if q.actor == "" || q.actor == q.item || start != 4 && start != 5 {
+				return false
+			}
 			q.pickup = intro[2] == "за" && (start == 4 || intro[3] == "своей") && intro[start-1] == "покупкой" ||
 				intro[2] == "забрать" && (start == 4 || intro[3] == "свою") && intro[start-1] == "покупку"
-		}
-		if start != 2 && !q.pickup {
-			return false
+			if !q.pickup {
+				return false
+			}
 		}
 	} else if i > 1 {
 		// Only the modality may intervene between the owner and the

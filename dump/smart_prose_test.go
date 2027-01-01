@@ -1421,8 +1421,15 @@ func TestSemanticTransfer(t *testing.T) {
 	const onTime = "При переносе самовывоза на другое время где освобождают позицию в старом периоде и занимают её в новом?"
 	const scheduled = "При переносе занятия где освобождают позицию в старом интервале и занимают её в новом?"
 	intervals := strings.ReplaceAll(booking, "Период", "Интервал")
+	window := strings.ReplaceAll(intervals, "НачалоИнтервала", "НачалоОкна")
+	foreign := strings.ReplaceAll(intervals, "НачалоИнтервала", "НачалоПродаж")
+	unbound := strings.Replace(window, "Бронь.Зал <> ТекущийИнтервал.Зал Или Бронь.Зал <> НовыйИнтервал.Зал Или ", "", 1)
 	brief := strings.Replace(scheduled, "занятия", "брони", 1)
 	class := strings.NewReplacer("НачалоПериода", "Время", "ТекущийПериод", "ТекущийСеанс", "НовыйПериод", "НовоеСобытие").Replace(booking)
+	noHall := strings.Replace(class, "Бронь.Зал <> ТекущийСеанс.Зал Или Бронь.Зал <> НовоеСобытие.Зал Или ", "", 1)
+	pass := strings.NewReplacer("Бронь", "БилетУчастника", "ТекущийСеанс", "ТекущееСобытие", "НовоеСобытие", "НовыйСеанс").Replace(noHall)
+	cargo := strings.ReplaceAll(waiting, "Бронь", "Груз")
+	sessions := strings.ReplaceAll(pass, "ТекущееСобытие", "ТекущийСеанс")
 	for _, tc := range []struct {
 		q, code string
 		want    int
@@ -1438,10 +1445,37 @@ func TestSemanticTransfer(t *testing.T) {
 		{brief, intervals, 6},
 		{brief, strings.ReplaceAll(intervals, "НачалоИнтервала", "Адрес"), 0},
 		{onTime, waiting, 6},
+		{onTime, strings.ReplaceAll(waiting, "НачалоПериода", "НачалоПродаж"), 0},
+		{brief, window, 6},
+		{brief, foreign, 0},
+		{"Груз придёт в другое время в тот же пункт. " + onTime, cargo, 6},
+		{"Груз придёт только после проверки в другое время в тот же пункт. " + onTime, cargo, 0},
 		{onTime, booking, 0},
 		{strings.Replace(onTime, "самовывоза", "талона", 1), waiting, 0},
 		{strings.Replace(onTime, "самовывоза", "брони", 1), booking, 6},
+		{scheduled, pass, 6},
+		{scheduled, strings.ReplaceAll(sessions, "Время", "НачалоСеанса"), 6},
+		{scheduled, strings.ReplaceAll(pass, "Время", "НачалоПродаж"), 0},
+		{scheduled, strings.ReplaceAll(class, "Время", "НачалоПродаж"), 0},
+		{scheduled, strings.ReplaceAll(pass, "ТекущееСобытие", "ТекущийСобыт"), 0},
+		{scheduled, strings.ReplaceAll(pass, "ТекущееСобытие", "ТекущийКодСобытия"), 0},
+		{scheduled, strings.ReplaceAll(pass, "БилетУчастника", "КодБилета"), 0},
+		{"Расписание группы изменилось. " + scheduled, pass, 6},
+		{"Билет должен остаться в том же зале. " + scheduled, pass, 0},
+		{scheduled, strings.ReplaceAll(pass, "БилетУчастника", "Стоимость"), 0},
+		{scheduled, strings.ReplaceAll(pass, "НовыйСеанс", "НовыйПериод"), 0},
+		{scheduled, strings.ReplaceAll(pass, "ТекущееСобытие", "ТекущееСобытиеМесяца"), 6},
+		{scheduled, strings.Replace(pass, "Если ", "Если БилетУчастника.Зал <> НовыйСеанс.Зал Или ", 1), 0},
+		{"Перенос требует проверки. " + move, pair, 0},
+		{"Для переноса требуется разрешение. " + directed, pair, 0},
+		{prefix("Груз перемещают до согласования."), load, 0},
 		{scheduled, class, 6},
+		{scheduled, booking, 6},
+		{scheduled, intervals, 6},
+		{scheduled, window, 6},
+		{scheduled, foreign, 0},
+		{scheduled, unbound, 0},
+		{scheduled, strings.ReplaceAll(class, "Время", "Начало"), 6},
 		{"График изменился. " + scheduled, class, 6},
 		{scheduled, strings.ReplaceAll(class, "Зал", "Цена"), 0},
 		{scheduled, strings.ReplaceAll(class, "Время", "Адрес"), 0},
@@ -1514,6 +1548,7 @@ func TestSemanticTransfer(t *testing.T) {
 		{prefix("Груз должен сохранить чужой склад."), load, 0},
 		{prefix("Груз не должен сохранять свой склад."), load, 0},
 		{prefix("Груз поступил вчера."), relocate, 6},
+		{prefix("Груз поступил в район."), relocate, 6},
 		{"Груз должен сохранить свой склад. " + byRegion, relocate, 0},
 		{"Груз должен сохранить свой склад. " + question, relocate, 0},
 		{prefix("Груз должен сохранить склад."), relocate, 0},
@@ -1813,6 +1848,10 @@ func TestSemanticPartialVote(t *testing.T) {
 	for _, q := range []string{
 		strings.Replace(query, "Где", "Где только после проверки", 1),
 		"Где груз переносится после проверки из текущего отсека в другой свободный отсек того же склада?",
+		"Перенос требует проверки. " + query,
+		"Для переноса требуется согласование. " + query,
+		"Перенос разрешён до осмотра. " + query,
+		"Перенос требует проверки При переносе груза на другое время где" + strings.TrimPrefix(query, "Где"),
 		"Груз должен остаться на своём складе. " + query,
 		strings.Replace(query, "новом?", "новом после осмотра?", 1),
 		strings.Replace(query, "новом?", "новом и отправляют отчёт?", 1),

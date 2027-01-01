@@ -683,8 +683,9 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 	if q.condition != nil && q.ways == nil && (slices.Contains(parts[:mainEnd], "и") || slices.Contains(parts[:mainEnd], "или")) {
 		return nil
 	}
+	action := parts[where+1 : mainEnd]
 	if q.adjunct || where == start || where > start && smartTermWord(parts[start]) == "при" {
-		q.main = parts[where+1 : mainEnd]
+		q.main = action
 		q.prefaced = where > start
 	}
 	var words methodConcepts
@@ -706,28 +707,28 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 		return nil
 	}
 	q.words = append(words, q.ways...)
-	for j, w := range q.main {
-		q.main[j] = smartTermWord(strings.TrimSuffix(w, ","))
+	// Recognize the transfer even if the lead-in left q.main empty.
+	// Only the fully parsed question can establish its constraints.
+	for j, w := range action {
+		action[j] = smartTermWord(strings.TrimSuffix(w, ","))
 	}
-	// Recognize the transfer before checking its completeness. A partial
-	// parse must not fall through to a generic assignment vote.
-	if p := q.main; q.probes == nil && q.condition == nil {
+	if q.probes == nil && q.condition == nil {
 		switch {
-		case slices.Contains(p, "переносится") && slices.Contains(p, "из"):
-			q.probes = moveTerms(p)
+		case slices.Contains(action, "переносится") && slices.Contains(action, "из"):
+			q.probes = moveTerms(q.main)
 			if q.probes == nil {
 				return nil
 			}
 			q.moving = true
 			q.item = q.probes[0]
 			q.retained = q.probes[3:]
-		case slices.Contains(p, "и") && (slices.Contains(p, "освобождают") || slices.Contains(p, "освободить")):
-			if releasedTerms(p) == nil {
+		case slices.Contains(action, "и") && (slices.Contains(action, "освобождают") || slices.Contains(action, "освободить")):
+			if releasedTerms(q.main) == nil {
 				return nil
 			}
 			q.release = true
 		default:
-			q.probes = extensionTerms(p)
+			q.probes = extensionTerms(q.main)
 		}
 	}
 	if q.moving || q.release {
