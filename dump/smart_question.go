@@ -409,6 +409,7 @@ type moveConstraint struct {
 	item, actor string
 	retained    []string
 	reschedule  bool
+	pickup      bool
 }
 
 // Preserve the written query for direct scoring. Only a single, unquoted

@@ -100,6 +100,11 @@ func (b *MethodBody) leadingVeto(m smartMethodRange, bareOnly bool) bool {
 // No skipped instructions or comments. Use the same literal-preserving
 // lexer for multiline guards, argument lists and returned projections.
 func (b *MethodBody) operationTokens(m smartMethodRange) roleLine {
+	return b.operationSource(m, nil)
+}
+
+// Preserve the spelling of guard operands when their identifier parts matter.
+func (b *MethodBody) operationSource(m smartMethodRange, guard *[]string) roleLine {
 	if m.start != m.nameLine || strings.Contains(b.lines[m.nameLine-1], "//") {
 		return nil
 	}
@@ -109,7 +114,16 @@ func (b *MethodBody) operationTokens(m smartMethodRange) roleLine {
 	}
 	var code roleLine
 	for _, line := range b.lines[m.nameLine : m.end-1] {
-		r := roleTokens(line)
+		r, spans := roleSpans(line)
+		if guard != nil {
+			for i, t := range spans {
+				if r[i] == "тогда" {
+					guard = nil
+					break
+				}
+				*guard = append(*guard, line[t.start:t.end])
+			}
+		}
 		if len(r) == 0 && strings.TrimSpace(line) != "" {
 			return nil
 		}

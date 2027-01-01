@@ -94,7 +94,8 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 	if len(args) < 3 {
 		return 0
 	}
-	r := b.operationTokens(m)
+	var source []string
+	r := b.operationSource(m, &source)
 	j := slices.Index(r, "тогда")
 	if j < 2 || r[0] != "если" || len(r) < j+6 || !r[j:j+6].is("тогда", "возврат", "ложь", ";", "конецесли", ";") {
 		return 0
@@ -125,6 +126,9 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		return 0
 	}
 	var from, to, free bool
+	conditions := guard
+	pickup := q.pickup
+	var waiting bool
 	common := make(map[string]uint8)
 	for len(guard) > 0 {
 		i := slices.Index(guard, "или")
@@ -132,6 +136,7 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 			i = len(guard)
 		}
 		g := guard[:i]
+		offset := j - len(guard)
 		switch {
 		case g.is(item, ".", field, "<", ">", old, ".", key):
 			from = true
@@ -140,6 +145,11 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		case g.is(next, ".", counter, "<", "=", "0"):
 			free = true
 		case len(g) == 6 && g.is(item, ".", g[2], "<", ">", g[5]) && g[2] != field && scalarLabel(g[5]):
+			if pickup && (g[2] == "состояние" || g[2] == "статус") {
+				parts := valueParts(strings.Trim(source[offset+5], "\""))
+				pickup = len(parts) == 2 && strings.EqualFold(parts[0], "ожидает") && strings.EqualFold(parts[1], "выдачи")
+				waiting = pickup
+			}
 		case len(g) == 8 && g.is(item, ".", g[2], "<", ">", g[5], ".", g[2]) && g[2] != field && (g[5] == old || g[5] == next):
 			if g[5] == old {
 				common[g[2]] |= 1
@@ -158,11 +168,11 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		// A visit changes the start of the assigned interval. Its owner
 		// is not the assigned record.
 		unit, ok := strings.CutPrefix(field, key)
-		if len(q.retained) != 1 || key != "начало" || !ok || unit == "" || !matchesPart(unit, raw[slices.Index(args, old)]) || !matchesPart(unit, raw[slices.Index(args, next)]) {
+		if key != "начало" || !ok || unit == "" || !matchesPart(unit, raw[slices.Index(args, old)]) || !matchesPart(unit, raw[slices.Index(args, next)]) {
 			return 0
 		}
 	}
-	if q.item != "" && !(q.reschedule && q.item == "запись") && !matchesPart(q.item, raw[slices.Index(args, item)]) {
+	if q.item != "" && !(q.reschedule && q.actor != "" && q.actor != q.item && q.item == "запись") && !matchesPart(q.item, raw[slices.Index(args, item)]) {
 		return 0
 	}
 	if len(q.probes) == 4 && (!matchesPart(q.probes[1], raw[slices.Index(args, old)]) || !matchesPart(q.probes[1], raw[slices.Index(args, next)])) {
@@ -174,32 +184,30 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		if !smartComponent(held) || !disjointQuestion(smartExtraWords(held), []string{field, key}) {
 			return 0
 		}
-		// A one-sided comparison of the named field takes precedence
-		// over a different, possibly compound, shared attribute.
-		for f, sides := range common {
-			if sides != 3 && matchesPart(held, f) {
-				return 0
-			}
-		}
-		matched := false
-		for _, line := range b.lines[m.nameLine : m.end-1] {
-			if !strings.Contains(line, "<>") {
+		// A one-sided field cannot be completed by a different compound
+		// with the same head. An exact shared name stands on its own.
+		var exact, matched, partial bool
+		for i := 2; i < len(conditions); i++ {
+			f := conditions[i]
+			if conditions[i-2] != item || conditions[i-1] != "." || f == key || f == counter || common[f] == 0 {
 				continue
 			}
-			words, ts := roleSpans(line)
-			for i := 2; i < len(words); i++ {
-				f := words[i]
-				if common[f] == 3 && f != key && f != counter && words[i-2] == item && words[i-1] == "." &&
-					(q.reschedule && len(common) == 1 || matchesPart(held, valueParts(line[ts[i].start:ts[i].end])[0])) {
-					matched = true
-					break
-				}
+			parts := valueParts(source[i+1])
+			direct := matchesPart(held, parts[0])
+			if common[f] != 3 {
+				partial = partial || direct
+				continue
 			}
-			if matched {
+			if direct && len(parts) == 1 {
+				exact = true
 				break
 			}
+			// A pickup location must serve the very operation awaited by
+			// this record. An unrelated equality says nothing about place.
+			matched = matched || direct || waiting && len(parts) == 2 &&
+				strings.EqualFold(parts[0], "пункт") && strings.EqualFold(parts[1], "выдачи")
 		}
-		if !matched {
+		if !exact && (!matched || partial) {
 			return 0
 		}
 	}
@@ -282,14 +290,29 @@ func (q *moveConstraint) moveIntro(intro []string) bool {
 	i := slices.IndexFunc(intro, func(w string) bool {
 		return w == "остаться" || w == "останется" || w == "остаётся" || w == "остается" || w == "сохранить" || w == "оставить"
 	})
+	previous := len(q.retained)
 	if i < 0 {
-		// A change of time can qualify a visit to the same place.
-		i = slices.Index(intro, "в")
-		if q.actor == "" || i < 0 || i+2 >= len(intro) || intro[i+1] != "другое" || intro[i+2] != "время" {
+		// The same place can precede or follow the change of time.
+		at := slices.Index(intro, "другое")
+		if at < 1 || at+1 >= len(intro) || intro[at-1] != "в" || intro[at+1] != "время" {
 			return q.actor == "" || q.actor == owner
 		}
+		start := slices.IndexFunc(intro, prop)
+		switch {
+		case start == at-1:
+			i = at + 1
+		case start > 0 && at+2 == len(intro):
+			intro = intro[:at-1]
+			i = start - 1
+		default:
+			return false
+		}
 		q.reschedule = true
-		i += 2
+		// A bare pronoun denotes the item itself, not the visitor.
+		if q.actor != "" && q.actor != q.item && (start == 4 || start == 5) && (intro[1] == "придёт" || intro[1] == "придет") {
+			q.pickup = intro[2] == "за" && (start == 4 || intro[3] == "своей") && intro[start-1] == "покупкой" ||
+				intro[2] == "забрать" && (start == 4 || intro[3] == "свою") && intro[start-1] == "покупку"
+		}
 	}
 	tail := intro[i+1:]
 	if len(tail) == 0 {
@@ -306,7 +329,7 @@ func (q *moveConstraint) moveIntro(intro []string) bool {
 	if q.actor != "" && q.actor != owner {
 		return false
 	}
-	if !q.reschedule {
+	if !q.reschedule || q.actor == "" {
 		if !smartComponent(owner) || q.item != "" && !matchesPart(q.item, owner) {
 			return false
 		}
@@ -350,9 +373,11 @@ func (q *moveConstraint) moveIntro(intro []string) bool {
 		if len(group) != 1 || !smartComponent(group[0]) {
 			return false
 		}
+		q.pickup = q.pickup && prep && matchesPart(group[0], "магазин")
 		q.retained = append(q.retained, group[0])
 	}
-	return true
+	// A directed move already carries the property from the question.
+	return !q.reschedule || len(q.retained) == previous+1
 }
 
 // An overlap can be resolved by two opposite writes. Only a stated

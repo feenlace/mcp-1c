@@ -1407,9 +1407,16 @@ func TestSemanticTransfer(t *testing.T) {
 	const visit = "Посетитель придёт в другое время в тот же зал. Где перенести его запись, чтобы прежняя позиция освободилась, а новую занял этот посетитель?"
 	load := strings.ReplaceAll(pair, "Тара", "Груз")
 	booking := strings.NewReplacer("Тара", "Бронь", "Склад", "Зал", "Отсек", "Период", "Адрес", "НачалоПериода", "Код", "Начало").Replace(pair)
+	pickup := strings.NewReplacer("придёт", "придёт за своей покупкой", "зал", "магазин").Replace(visit)
+	waiting := strings.NewReplacer("Зал", "ПунктВыдачи", "Если ", "Если Бронь.Статус <> \"ОжидаетВыдачи\" Или ").Replace(booking)
+	store := strings.NewReplacer("Зал", "Магазин", "Бронь", "Груз").Replace(booking)
+	const delivery = "Груз придёт в другое время в тот же магазин. Где груз переносится из текущего периода в другой свободный период того же магазина?"
+	collect := strings.Replace(pickup, "за своей покупкой", "забрать покупку", 1)
+	earlyPlace := strings.NewReplacer("в другое время в тот же магазин", "в тот же магазин в другое время", "его запись", "его бронь").Replace(pickup)
 	relocate := strings.NewReplacer(".Склад", ".Регион", ".Адрес", ".Склад").Replace(load)
 	named := strings.NewReplacer("перенести его", "перенести груз", "этот груз", "тот же груз").Replace(refer)
 	two := strings.Replace(load, "Если ", "Если Груз.Регион <> ТекущийОтсек.Регион Или Груз.Регион <> НовыйОтсек.Регион Или ", 1)
+	partial := strings.Replace(load, "Если ", "Если Груз.СкладОтгрузки <> ТекущийОтсек.СкладОтгрузки Или ", 1)
 	for _, tc := range []struct {
 		q, code string
 		want    int
@@ -1501,6 +1508,29 @@ func TestSemanticTransfer(t *testing.T) {
 		{strings.TrimSuffix(refer, "?"), pair, 0},
 		{strings.Replace(refer, "этот груз", "этот станок", 1), load, 0},
 		{strings.Replace(refer, "Груз нужно", "Груз или контейнер нужно", 1), load, 0},
+		{pickup, strings.NewReplacer("ПунктВыдачи", "Магазин", "ОжидаетВыдачи", "Подтверждена").Replace(waiting), 6},
+		{strings.Replace(pickup, "за своей покупкой", "забрать свою покупку", 1), waiting, 6},
+		{delivery, store, 6},
+		{delivery, strings.ReplaceAll(store, "НачалоПериода", "Адрес"), 0},
+		{strings.Replace(delivery, "тот же магазин", "тот же зал", 1), store, 0},
+		{prefix("Груз должен сохранить склад."), partial, 6},
+		{prefix("Груз должен сохранить склад."), strings.ReplaceAll(partial, ".Склад ", ".СкладВозврата "), 0},
+		{strings.Replace(pickup, "своей ", "", 1), waiting, 6},
+		{collect, waiting, 6},
+		{strings.Replace(collect, "забрать покупку", "забрать чужую покупку", 1), waiting, 0},
+		{earlyPlace, waiting, 6},
+		{earlyPlace, strings.ReplaceAll(waiting, "ПунктВыдачи", "Цена"), 0},
+		{pickup, waiting, 6},
+		{pickup, strings.ReplaceAll(waiting, "ПунктВыдачи", "Цена"), 0},
+		{pickup, strings.ReplaceAll(waiting, "ПунктВыдачи", "ПунктВыдачиСправок"), 0},
+		{pickup, strings.Replace(waiting, "ОжидаетВыдачи", "ОжидаетВыдачиСправок", 1), 0},
+		{pickup, strings.Replace(waiting, "Статус", "Описание", 1), 0},
+		{pickup, strings.Replace(waiting, "Если ", "Если Бронь.Цена <> ТекущийПериод.Цена Или Бронь.Цена <> НовыйПериод.Цена Или ", 1), 6},
+		{strings.Replace(pickup, "за своей покупкой", "узнать цену покупки", 1), waiting, 0},
+		{strings.Replace(pickup, "его запись", "его бронь", 1), waiting, 6},
+		{strings.Replace(pickup, "в тот же магазин", "в тот же зал", 1), booking, 6},
+		{"Груз придёт в другое время в тот же магазин. " + byRegion, relocate, 0},
+		{"Груз придёт в другое время в тот же магазин. " + question, relocate, 0},
 		{visit, booking, 6},
 		{strings.Replace(visit, "в тот же зал", "в другой зал", 1), booking, 0},
 		{strings.Replace(visit, "в тот же зал", "в другую аудиторию", 1), booking, 0},
