@@ -29,6 +29,8 @@ func TestIntegration_UnknownMetadataAndQueryArguments(t *testing.T) {
 	for _, tc := range []struct{ tool, args, unknown string }{
 		{"analyze_subsystems", `{"action":"orphans","type":"Document"}`, "type"},
 		{"get_form_structure", `{"object_type":"Document","object_name":"Заказ","form":"Список"}`, "form"},
+		{"get_configuration_info", `{"path":"other"}`, "path"},
+		{"environment_passport", `{"проба":1}`, "проба"},
 		{"get_metadata_tree", `{"filtr":"Справочники"}`, "filtr"},
 		{"get_object_structure", `{"object_type":"Document","object_name":"Заказ","name":"Другой"}`, "name"},
 		{"get_storage_structure", `{"object_type":"Document","object_name":"Заказ","name":"Другой"}`, "name"},

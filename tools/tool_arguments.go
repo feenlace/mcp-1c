@@ -37,7 +37,7 @@ func ArgumentCheckBeforeConnection(tool string) func([]byte) error {
 		return decodeArgumentsAs[analyzeSubsystemsInput]
 	case "get_form_structure":
 		return decodeArgumentsAs[formInput]
-	case "get_configuration_info":
+	case "get_configuration_info", "environment_passport":
 		return refuseArguments
 	case "get_metadata_tree":
 		return func(data []byte) error {

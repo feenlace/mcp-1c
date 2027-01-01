@@ -18,9 +18,10 @@ const (
 	extDimensionFlagXML  = `<ExtDimensionAccountingFlag><Properties><Name>Turnover</Name><Type><v8:Type>xs:boolean</v8:Type></Type></Properties></ExtDimensionAccountingFlag>`
 	extDimensionFlagJSON = `[{"name":"Turnover","types":["xs:boolean"]}]`
 
-	journalColumnXML = `<Column><Properties><Name>Keeper</Name><Indexing>DontIndex</Indexing><References><xr:Item xsi:type="xr:MDObjectRef">Document.Intake.Attribute.Keeper</xr:Item><xr:Item xsi:type="xr:MDObjectRef">Document.Release.Attribute.Кладовщик</xr:Item></References></Properties></Column>` +
+	journalColumnXML = `<Column><Properties><Name>Keeper</Name><Synonym><v8:item><v8:lang>en</v8:lang><v8:content>Keeper</v8:content></v8:item><v8:item><v8:lang>ru</v8:lang><v8:content>Кладовщик</v8:content></v8:item></Synonym><Indexing>DontIndex</Indexing><References><xr:Item xsi:type="xr:MDObjectRef">Document.Intake.Attribute.Keeper</xr:Item><xr:Item xsi:type="xr:MDObjectRef">Document.Release.Attribute.Кладовщик</xr:Item></References></Properties></Column>` +
+		`<Column><Properties><Name>Fallback</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content/></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>Fallback name</v8:content></v8:item></Synonym></Properties></Column>` +
 		`<Column><Properties><Name>Unbound</Name><References/></Properties></Column>`
-	journalColumnJSON = `[{"name":"Keeper","references":["Document.Intake.Attribute.Keeper","Document.Release.Attribute.Кладовщик"]},{"name":"Unbound","references":[]}]`
+	journalColumnJSON = `[{"name":"Keeper","references":["Document.Intake.Attribute.Keeper","Document.Release.Attribute.Кладовщик"],"synonym":"Кладовщик"},{"name":"Fallback","references":[],"synonym":"Fallback name"},{"name":"Unbound","references":[]}]`
 
 	recalculationXML  = `<Recalculation>Again</Recalculation><Recalculation>Перерасчёт</Recalculation>`
 	recalculationJSON = `["Again","Перерасчёт"]`

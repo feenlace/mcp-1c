@@ -274,26 +274,39 @@ func TestWireShape_GenericToolRejectsMissingRequired(t *testing.T) {
 	session, log, cleanup := connectLoggedSession(t, New("test", client, nil), mock.Close)
 	defer cleanup()
 
-	_, err, frame := call(t, session, log, "bsl_syntax_help", map[string]any{})
-	if err == nil {
-		t.Fatalf("bsl_syntax_help accepted a call with no arguments; the schema declares query as required")
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"missing", map[string]any{}, `отсутствует обязательный аргумент "query". Укажите название функции, например «СтрНайти».`},
+		{"number", map[string]any{"query": 12345}, `передайте аргумент "query" строкой, например "СтрНайти"`},
+		{"unknown", map[string]any{"query": "СтрНайти", "проба_параметр": 1}, `неизвестный аргумент "проба_параметр"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err, frame := call(t, session, log, "bsl_syntax_help", tc.args)
+			var wire *jsonrpc.Error
+			if !errors.As(err, &wire) || wire.Code != jsonrpc.CodeInvalidParams || wire.Message != tc.want {
+				t.Fatalf("expected -32602 with %q, got %v", tc.want, err)
+			}
+			if !frame.has("error") || frame.has("result") {
+				t.Fatalf("frame shape disagrees with the client error: %s", frame.raw)
+			}
+			if got := frame.wireError(t); got.Code != jsonrpc.CodeInvalidParams || got.Message != tc.want {
+				t.Errorf("wire error = %+v, want -32602 with %q", got, tc.want)
+			}
+		})
 	}
-	var we *jsonrpc.Error
-	if !errors.As(err, &we) {
-		t.Fatalf("client error is not a *jsonrpc.Error: %T %v", err, err)
-	}
-	if we.Code != jsonrpc.CodeInvalidParams {
-		t.Errorf("code = %d, want %d (frame %s)", we.Code, jsonrpc.CodeInvalidParams, frame.raw)
-	}
-	if !strings.Contains(we.Message, "required") {
-		t.Errorf("message = %q, want it to name the missing required property", we.Message)
-	}
-	// The frame itself must agree with what the Go client reported.
-	if !frame.has("error") || frame.has("result") {
-		t.Errorf("frame shape disagrees with the client error: %s", frame.raw)
-	}
-	if code := frame.wireError(t).Code; code != jsonrpc.CodeInvalidParams {
-		t.Errorf("frame code = %d, want %d: %s", code, jsonrpc.CodeInvalidParams, frame.raw)
+	for _, tc := range []struct{ query, want string }{
+		{"", "Укажите в query название функции"},
+		{"СтрНайти", "## СтрНайти / StrFind"},
+		{"StrFind", "## СтрНайти / StrFind"},
+		{"НетТакойСтатьи", "не найдена в подборке BSL"},
+	} {
+		_, err, frame := call(t, session, log, "bsl_syntax_help", map[string]any{"query": tc.query})
+		if err != nil || !strings.Contains(frameText(t, frame), tc.want) {
+			t.Errorf("query %q: frame %s, error %v", tc.query, frame.raw, err)
+		}
 	}
 }
 

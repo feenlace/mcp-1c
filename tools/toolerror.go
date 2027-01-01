@@ -79,7 +79,13 @@ func RegisterTypedTool[In, Out any](s *mcp.Server, tool *mcp.Tool, handler mcp.T
 			if err == nil && !reached && ctx.Err() == nil {
 				if response, ok := result.(*mcp.CallToolResult); ok && response != nil {
 					if validationErr := response.GetError(); validationErr != nil {
-						return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: validationErr.Error()}
+						message := validationErr.Error()
+						if name == bslHelpToolName {
+							if reason := bslHelpArgumentRejection(call.Params.Arguments); reason != "" {
+								message = reason
+							}
+						}
+						return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: message}
 					}
 				}
 			}

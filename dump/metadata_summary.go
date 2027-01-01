@@ -76,6 +76,7 @@ type MetadataOperation struct {
 type MetadataColumn struct {
 	Name       string   `json:"name"`
 	References []string `json:"references"`
+	Synonym    string   `json:"synonym,omitempty"`
 }
 type MetadataSummary struct {
 	CommonContent          *MetadataCommonContent   `json:"common_content,omitempty"`
@@ -1032,7 +1033,7 @@ func summaryAttribute(n *summaryXML, warnings *[]string) MetadataAttribute {
 // It also reports whether some of its references could not be read.
 func summaryColumn(n *summaryXML) (MetadataColumn, bool) {
 	p := n.child("Properties")
-	column := MetadataColumn{Name: p.value("Name"), References: []string{}}
+	column := MetadataColumn{Name: p.value("Name"), References: []string{}, Synonym: summarySynonym(p)}
 	references := p.child("References")
 	if references == nil {
 		return column, false

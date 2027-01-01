@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -15,10 +16,12 @@ type BSLHelpInput struct {
 	Query string `json:"query" jsonschema:"Название функции на русском или английском, например СтрНайти или StrFind"`
 }
 
+const bslHelpToolName = "bsl_syntax_help"
+
 // BSLHelpTool returns the Tool definition for bsl_syntax_help.
 func BSLHelpTool() *mcp.Tool {
 	return &mcp.Tool{
-		Name:        "bsl_syntax_help",
+		Name:        bslHelpToolName,
 		Title:       "Справочник функций языка 1С",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "200 статей о функциях, методах, свойствах, перечислениях и шаблонах BSL. " +
@@ -67,6 +70,32 @@ func bslHelpName(query string) string {
 		name = name[:i]
 	}
 	return strings.TrimSpace(name)
+}
+
+func bslHelpArgumentRejection(args json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if len(args) != 0 && (json.Unmarshal(args, &fields) != nil || fields == nil) {
+		return `передайте аргументы в виде объекта JSON с полем "query"`
+	}
+	var unknown string
+	hasUnknown := false
+	for field := range fields {
+		if field != "query" && (!hasUnknown || field < unknown) {
+			unknown, hasUnknown = field, true
+		}
+	}
+	if hasUnknown {
+		return fmt.Sprintf("неизвестный аргумент %q", unknown)
+	}
+	query, ok := fields["query"]
+	if !ok {
+		return `отсутствует обязательный аргумент "query". Укажите название функции, например «СтрНайти».`
+	}
+	var value *string
+	if json.Unmarshal(query, &value) != nil || value == nil {
+		return `передайте аргумент "query" строкой, например "СтрНайти"`
+	}
+	return ""
 }
 
 // RegisterBSLHelp registers the bsl_syntax_help tool on the given server.
