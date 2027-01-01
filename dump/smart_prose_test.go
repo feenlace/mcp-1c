@@ -1417,10 +1417,49 @@ func TestSemanticTransfer(t *testing.T) {
 	named := strings.NewReplacer("перенести его", "перенести груз", "этот груз", "тот же груз").Replace(refer)
 	two := strings.Replace(load, "Если ", "Если Груз.Регион <> ТекущийОтсек.Регион Или Груз.Регион <> НовыйОтсек.Регион Или ", 1)
 	partial := strings.Replace(load, "Если ", "Если Груз.СкладОтгрузки <> ТекущийОтсек.СкладОтгрузки Или ", 1)
+	const limited = "Перенос разрешён только после проверки. "
+	const onTime = "При переносе самовывоза на другое время где освобождают позицию в старом периоде и занимают её в новом?"
+	const scheduled = "При переносе занятия где освобождают позицию в старом интервале и занимают её в новом?"
+	intervals := strings.ReplaceAll(booking, "Период", "Интервал")
+	brief := strings.Replace(scheduled, "занятия", "брони", 1)
+	class := strings.NewReplacer("НачалоПериода", "Время", "ТекущийПериод", "ТекущийСеанс", "НовыйПериод", "НовоеСобытие").Replace(booking)
 	for _, tc := range []struct {
 		q, code string
 		want    int
 	}{
+		{limited + move, pair, 0},
+		{limited + directed, pair, 0},
+		{limited + question, pair, 0},
+		{"Тара должна остаться на своём складе. " + strings.Replace(question, "отсеке", "складе", 1), pair, 0},
+		{strings.Replace(directed, "отсека", "отсека отгрузки", 1), strings.ReplaceAll(pair, "Отсек", "ОтсекОтгрузки"), 6},
+		{strings.Replace(directed, "отсека", "отсека приёмки", 1), strings.ReplaceAll(pair, "Отсек", "ОтсекОтгрузки"), 0},
+		{"Бронь должна остаться в своём регионе. " + onTime, waiting, 0},
+		{"Бронь должна остаться в своём пункте. " + onTime, waiting, 6},
+		{brief, intervals, 6},
+		{brief, strings.ReplaceAll(intervals, "НачалоИнтервала", "Адрес"), 0},
+		{onTime, waiting, 6},
+		{onTime, booking, 0},
+		{strings.Replace(onTime, "самовывоза", "талона", 1), waiting, 0},
+		{strings.Replace(onTime, "самовывоза", "брони", 1), booking, 6},
+		{scheduled, class, 6},
+		{"График изменился. " + scheduled, class, 6},
+		{scheduled, strings.ReplaceAll(class, "Зал", "Цена"), 0},
+		{scheduled, strings.ReplaceAll(class, "Время", "Адрес"), 0},
+		{strings.Replace(pickup, "позиция", "позиция снова", 1), waiting, 6},
+		{strings.Replace(pickup, "позиция", "позиция только после согласования", 1), waiting, 0},
+		{strings.Replace(visit, "позиция", "позиция другого посетителя", 1), booking, 0},
+		{strings.Replace(visit, "придёт", "придёт только после проверки", 1), booking, 0},
+		{prefix("Груз должен после проверки остаться на том же складе."), load, 0},
+		{strings.Replace(move, "та же", "другая же", 1), pair, 0},
+		{strings.Replace(directed, "текущего отсека", "текущего отсека другого склада", 1), pair, 0},
+		{strings.Replace(directed, "текущего отсека", "текущего отсека отгрузки", 1), strings.ReplaceAll(pair, "Склад", "СкладОтгрузки"), 6},
+		{strings.Replace(directed, "текущего отсека", "текущего отсека приёмки", 1), strings.ReplaceAll(pair, "Склад", "СкладОтгрузки"), 0},
+		{strings.Replace(question, "новом?", "новом отсеке?", 1), body, 6},
+		{strings.Replace(question, "новом?", "новом секторе?", 1), body, 0},
+		{"При переносе тары на другое время где" + strings.TrimPrefix(question, "Где"), body, 0},
+		{strings.Replace(question, "отсеке", "отсеке после осмотра", 1), body, 0},
+		{strings.Replace(question, "новом?", "новом для другой тары?", 1), body, 0},
+		{"При переносе только после проверки где" + strings.TrimPrefix(question, "Где"), body, 0},
 		{prefix("Груз должен сохранить свой склад в том же регионе."), two, 6},
 		{prefix("Груз должен сохранить свой склад в том же регионе."), strings.Replace(two, "Груз.Склад <> НовыйОтсек.Склад Или ", "", 1), 0},
 		{prefix("Груз останется на том же складе."), relocate, 0},
@@ -1760,13 +1799,30 @@ func TestSemanticPartialVote(t *testing.T) {
 	if a, ok := sel.TieOperation(query, b, 1, 3); err != nil || !ok || a != 2 || b.SemanticOperation(1, 3) != 0 {
 		t.Fatal("hybrid support must remain partial", a, ok, err)
 	}
+	for _, other := range []string{
+		strings.Replace(code, " - 1", " + 1", 1),
+		strings.ReplaceAll(code, "НовыйОтсек", "СтарыйОтсек"),
+		strings.ReplaceAll(code, "СвободныхПозиций", "СуммаОплаты"),
+	} {
+		if n, _ := AnalyzeOperation(t.Context(), query, splitLines(other)).Operation(1, 3); n != 0 {
+			t.Errorf("not a new position: %s", other)
+		}
+	}
 	// One counter update is insufficient once the question also
 	// requires that the transferred item remain at the same location.
-	q := "Груз должен остаться на своём складе. " + query
-	b = AnalyzeOperation(t.Context(), q, splitLines(code))
-	_, _, sel, _, err = idx.SearchHybridWithSelection(SearchParams{Query: q, Limit: 1}, false)
-	a, other := b.Operation(1, 3)
-	if tie, ok := sel.TieOperation(q, b, 1, 3); err != nil || !ok || tie != 0 || a != 0 || other {
-		t.Fatal("partial update confirmed despite missing constraint", tie, a, other, err)
+	for _, q := range []string{
+		strings.Replace(query, "Где", "Где только после проверки", 1),
+		"Где груз переносится после проверки из текущего отсека в другой свободный отсек того же склада?",
+		"Груз должен остаться на своём складе. " + query,
+		strings.Replace(query, "новом?", "новом после осмотра?", 1),
+		strings.Replace(query, "новом?", "новом и отправляют отчёт?", 1),
+		"Где груз переносится из текущего отсека в другой свободный отсек того же склада только после проверки?",
+	} {
+		b = AnalyzeOperation(t.Context(), q, splitLines(code))
+		_, _, sel, _, err = idx.SearchHybridWithSelection(SearchParams{Query: q, Limit: 1}, false)
+		a, other := b.Operation(1, 3)
+		if tie, ok := sel.TieOperation(q, b, 1, 3); err != nil || !ok || tie != 0 || a != 0 || other {
+			t.Errorf("%s: partial update despite missing constraint, tie=%d operation=%d err=%v", q, tie, a, err)
+		}
 	}
 }

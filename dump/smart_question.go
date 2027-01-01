@@ -406,10 +406,11 @@ func (q fieldQuestion) returnedField(lines []string, m smartMethodRange, args []
 }
 
 type moveConstraint struct {
-	item, actor string
-	retained    []string
-	reschedule  bool
-	pickup      bool
+	item, actor      string
+	retained         []string
+	reschedule       bool
+	pickup           bool
+	release, session bool
 }
 
 // Preserve the written query for direct scoring. Only a single, unquoted
@@ -708,20 +709,47 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 	for j, w := range q.main {
 		q.main[j] = smartTermWord(strings.TrimSuffix(w, ","))
 	}
-	if q.probes == nil && q.condition == nil {
-		q.probes = extensionTerms(q.main)
-		if q.probes == nil {
-			q.probes = moveTerms(q.main)
-			q.moving = q.probes != nil
+	// Recognize the transfer before checking its completeness. A partial
+	// parse must not fall through to a generic assignment vote.
+	if p := q.main; q.probes == nil && q.condition == nil {
+		switch {
+		case slices.Contains(p, "переносится") && slices.Contains(p, "из"):
+			q.probes = moveTerms(p)
+			if q.probes == nil {
+				return nil
+			}
+			q.moving = true
+			q.item = q.probes[0]
+			q.retained = q.probes[3:]
+		case slices.Contains(p, "и") && (slices.Contains(p, "освобождают") || slices.Contains(p, "освободить")):
+			if releasedTerms(p) == nil {
+				return nil
+			}
+			q.release = true
+		default:
+			q.probes = extensionTerms(p)
 		}
 	}
-	if q.moving && len(q.probes) == 4 {
-		q.item = q.probes[0]
-		q.retained = q.probes[3:]
-	}
-	if start > 0 && (q.moving || q.probes == nil && q.condition == nil && releasedTerms(q.main) != nil) {
-		// An unresolved requirement cannot be dropped from a partial witness.
-		if !q.moveIntro(parts[:start]) {
+	if q.moving || q.release {
+		if q.prefaced {
+			prefix := parts[start:where]
+			if !q.release || len(prefix) < 3 || prefix[1] != "переносе" || !smartComponent(prefix[2]) ||
+				len(prefix) > 3 && !roleLine(prefix[3:]).is("на", "другое", "время") {
+				return nil
+			}
+			// A scheduled activity has its own proof, distinct from
+			// a request naming the record which receives a new key.
+			switch prefix[2] {
+			case "самовывоза":
+				q.pickup = true
+			case "занятия":
+				q.session = true
+			default:
+				q.item = prefix[2]
+			}
+			q.reschedule = len(prefix) > 3 || q.pickup || q.session
+		}
+		if start > 0 && !q.moveIntro(parts[:start]) {
 			q.retained = []string{""}
 		}
 	}
@@ -1119,10 +1147,15 @@ func unreferencedOutside(lines []string, m smartMethodRange, name string) bool {
 // required property of the move. Only the original anchor rules out syntax.
 func (q *proseQuery) statement(lines []string, layout *smartMethodIndex, required uint64) (MethodEvidence, int, bool) {
 	e, n := q.words.statement(lines, layout, required)
-	if n > 0 && q.probes == nil && len(q.retained) > 0 {
-		m := layout.uniqueNamedMethod(e.Name)
+	if n > 0 && q.release {
 		b := MethodBody{lines: lines, layout: layout}
-		if m.nameLine == 0 || b.transfer(m, q.main[1], q) != e.Anchor {
+		// A comparison still locates an ordinary hit. Only an assignment
+		// can supply a vote for the action.
+		if len(q.retained) == 0 && !e.operandWrite(&b, q.main) {
+			return e, n, true
+		}
+		m := layout.uniqueNamedMethod(e.Name)
+		if m.nameLine == 0 || b.transferAt(m, q.main[1], q, true) != e.Anchor {
 			return MethodEvidence{}, 0, true
 		}
 	}

@@ -68,6 +68,10 @@ func releasedTerms(p []string) []string {
 	if old[0] != "освобождают" && old[0] != "освободить" || next[0] != "занимают" && next[0] != "занять" {
 		return nil
 	}
+	// The second location can be implicit or repeat the first noun.
+	if len(old) > 5 || len(next) > 4 && (len(next) != 5 || len(old) != 5 || !matchesPart(old[4], next[4])) {
+		return nil
+	}
 	if old[2] != "в" || next[2] != "в" || !matchesPart("старый", old[3]) || !matchesPart("новый", next[3]) {
 		return nil
 	}
@@ -89,15 +93,32 @@ func (b *MethodBody) SemanticOperation(start, end int) int {
 // Prove both counter changes and the assignment to the transferred item.
 // Neither the name nor the order of the parameters determines direction.
 func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery) int {
+	return b.transferAt(m, subject, q, false)
+}
+
+// A lexical vote may attest only the debit at its own line. In a method
+// that moves a record, the owner and purpose must still be established.
+func (b *MethodBody) transferAt(m smartMethodRange, subject string, q *proseQuery, lexical bool) int {
 	var raw []string
 	args := readParameters(b.lines[m.nameLine-1], m.name, &raw)
-	if len(args) < 3 {
-		return 0
-	}
 	var source []string
 	r := b.operationSource(m, &source)
 	j := slices.Index(r, "тогда")
-	if j < 2 || r[0] != "если" || len(r) < j+6 || !r[j:j+6].is("тогда", "возврат", "ложь", ";", "конецесли", ";") {
+	if lexical && j < 0 && len(q.retained) == 0 {
+		// Isolated counter update, possibly preceded by local values.
+		for len(r) > 10 && validMethodName(r[0]) && !slices.Contains(args, r[0]) && r[1] == "=" && r[3] == ";" {
+			r = r[4:]
+		}
+		if len(r) != 10 || !slices.Contains(args, r[0]) {
+			return 0
+		}
+		dst := raw[slices.Index(args, r[0])]
+		if !matchesPart("новый", dst) || !q.releaseSlot(dst, q.reschedule) {
+			return 0
+		}
+		return b.occupiedLine(m, subject, r[0], r[2], false)
+	}
+	if len(args) < 3 || j < 2 || r[0] != "если" || len(r) < j+6 || !r[j:j+6].is("тогда", "возврат", "ложь", ";", "конецесли", ";") {
 		return 0
 	}
 	guard := r[1:j]
@@ -125,10 +146,11 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 	if !slices.Contains(args, item) || item == old || item == next || key == counter {
 		return 0
 	}
-	var from, to, free bool
+	var from, to, free, timed bool
 	conditions := guard
 	pickup := q.pickup
 	var waiting bool
+	var point string
 	common := make(map[string]uint8)
 	for len(guard) > 0 {
 		i := slices.Index(guard, "или")
@@ -140,6 +162,7 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		switch {
 		case g.is(item, ".", field, "<", ">", old, ".", key):
 			from = true
+			timed = key == "начало" && (field == "время" || strings.EqualFold(valueParts(source[offset+2])[0], key))
 		case g.is(item, ".", field, "=", next, ".", key):
 			to = true
 		case g.is(next, ".", counter, "<", "=", "0"):
@@ -151,6 +174,12 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 				waiting = pickup
 			}
 		case len(g) == 8 && g.is(item, ".", g[2], "<", ">", g[5], ".", g[2]) && g[2] != field && (g[5] == old || g[5] == next):
+			if pickup {
+				parts := valueParts(source[offset+2])
+				if len(parts) == 2 && strings.EqualFold(parts[0], "пункт") && strings.EqualFold(parts[1], "выдачи") {
+					point = g[2]
+				}
+			}
 			if g[5] == old {
 				common[g[2]] |= 1
 			} else {
@@ -164,24 +193,42 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 	if !from || !to || !free {
 		return 0
 	}
-	if q.reschedule {
+	src, dst := raw[slices.Index(args, old)], raw[slices.Index(args, next)]
+	if q.release {
+		if q.pickup && (!waiting || common[point] != 3) || q.session && common["зал"] != 3 {
+			return 0
+		}
+		if !q.releaseSlot(dst, timed || q.reschedule) {
+			return 0
+		}
+		// Naming the interval does not establish a change of time.
+		if !timed && (q.session || !lexical && (q.reschedule || matchesPart(q.main[4], "интервал"))) {
+			return 0
+		}
+	} else if q.reschedule {
 		// A visit changes the start of the assigned interval. Its owner
 		// is not the assigned record.
 		unit, ok := strings.CutPrefix(field, key)
-		if key != "начало" || !ok || unit == "" || !matchesPart(unit, raw[slices.Index(args, old)]) || !matchesPart(unit, raw[slices.Index(args, next)]) {
+		if key != "начало" || !ok || unit == "" || !matchesPart(unit, src) || !matchesPart(unit, dst) {
 			return 0
 		}
 	}
 	if q.item != "" && !(q.reschedule && q.actor != "" && q.actor != q.item && q.item == "запись") && !matchesPart(q.item, raw[slices.Index(args, item)]) {
 		return 0
 	}
-	if len(q.probes) == 4 && (!matchesPart(q.probes[1], raw[slices.Index(args, old)]) || !matchesPart(q.probes[1], raw[slices.Index(args, next)])) {
-		return 0
+	var qualifier string
+	if len(q.probes) == 4 {
+		if !matchesPart(q.probes[1], src) || !matchesPart(q.probes[1], dst) {
+			return 0
+		}
+		if q.main[5] != "в" && !(matchesPart(q.main[5], src) && matchesPart(q.main[5], dst)) {
+			qualifier = q.main[5]
+		}
 	}
 	for _, held := range q.retained {
 		// A guarded write changes the reference even if a different
 		// shared field happens to have a similar name.
-		if !smartComponent(held) || !disjointQuestion(smartExtraWords(held), []string{field, key}) {
+		if !smartComponent(held) || q.release && matchesPart(q.main[4], held) || !disjointQuestion(smartExtraWords(held), []string{field, key}) {
 			return 0
 		}
 		// A one-sided field cannot be completed by a different compound
@@ -198,19 +245,34 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 				partial = partial || direct
 				continue
 			}
+			// A modifier of the original slot must describe the very
+			// attribute shared with both slots, not an unrelated word.
+			if qualifier != "" && held == q.probes[3] && (len(parts) != 2 || !matchesPart(qualifier, parts[1])) {
+				continue
+			}
 			if direct && len(parts) == 1 {
 				exact = true
 				break
 			}
 			// A pickup location must serve the very operation awaited by
 			// this record. An unrelated equality says nothing about place.
-			matched = matched || direct || waiting && len(parts) == 2 &&
-				strings.EqualFold(parts[0], "пункт") && strings.EqualFold(parts[1], "выдачи")
+			matched = matched || direct || !q.release && waiting && f == point
 		}
 		if !exact && (!matched || partial) {
 			return 0
 		}
 	}
+	return b.occupiedLine(m, subject, next, counter, len(q.probes) == 4)
+}
+
+// A named destination must match. A time interval can also be
+// identified by the requested or proved change of scheduled start.
+func (q *proseQuery) releaseSlot(name string, timed bool) bool {
+	slot := q.main[4]
+	return slot == "и" || matchesPart(slot, name) || timed && matchesPart(slot, "интервал")
+}
+
+func (b *MethodBody) occupiedLine(m smartMethodRange, subject, next, counter string, directed bool) int {
 	for n := m.nameLine + 1; n < m.end; n++ {
 		line := b.lines[n-1]
 		if !strings.Contains(line, "-") {
@@ -219,7 +281,7 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		row, spans := roleSpans(line)
 		if row.is(next, ".", counter, "=", next, ".", counter, "-", "1", ";") {
 			parts := valueParts(line[spans[2].start:spans[2].end])
-			if len(parts) == 2 && matchesPart("свободный", parts[0]) && (len(q.probes) == 4 || matchesPart(subject, parts[1])) {
+			if len(parts) == 2 && matchesPart("свободный", parts[0]) && (directed || matchesPart(subject, parts[1])) {
 				return n
 			}
 		}
@@ -233,7 +295,7 @@ func moveTerms(p []string) []string {
 		return nil
 	}
 	j := slices.Index(p, "в")
-	if j < 5 || j+7 != len(p) || p[j+1] != "другой" && p[j+1] != "другое" && p[j+1] != "другую" || !matchesPart(p[j+2], "свободный") || !matchesPart(p[4], p[j+3]) || p[j+4] != "того" || p[j+5] != "же" || BSLWordStem(p[j+6]) == "" {
+	if j < 5 || j > 6 || j+7 != len(p) || p[j+1] != "другой" && p[j+1] != "другое" && p[j+1] != "другую" || !matchesPart(p[j+2], "свободный") || !matchesPart(p[4], p[j+3]) || p[j+4] != "того" || p[j+5] != "же" || BSLWordStem(p[j+6]) == "" {
 		return nil
 	}
 	return []string{p[0], p[j+3], p[j+2], p[j+6]}
@@ -243,6 +305,9 @@ func (q *proseQuery) releaseTerms(parts []string, where, link int) []string {
 	p := parts[link+1:]
 	j := slices.Index(p, "а")
 	if j < 3 || j+4 >= len(p) || !matchesPart(p[0], "прежний") || !smartComponent(p[1]) || !matchesPart(p[j+1], "новый") || slices.Contains(p, "или") {
+		return nil
+	}
+	if j != 3 && !(j == 4 && p[2] == "снова") {
 		return nil
 	}
 	release := strings.TrimSuffix(p[j-1], ",")
@@ -266,7 +331,8 @@ func (q *proseQuery) releaseTerms(parts []string, where, link int) []string {
 		default:
 			return nil
 		}
-	} else if link != where+3 || len(p) != j+6 || p[j+4] != "же" || !matchesPart(obj, actor) {
+	} else if link != where+3 || len(p) != j+6 || p[j+4] != "же" || !matchesPart(obj, actor) ||
+		!slices.Contains([]string{"тот", "та", "то", "те", "этот", "эта", "это", "эти"}, p[j+3]) {
 		return nil
 	}
 	q.item = smartTermWord(obj)
@@ -295,7 +361,8 @@ func (q *moveConstraint) moveIntro(intro []string) bool {
 		// The same place can precede or follow the change of time.
 		at := slices.Index(intro, "другое")
 		if at < 1 || at+1 >= len(intro) || intro[at-1] != "в" || intro[at+1] != "время" {
-			return q.actor == "" || q.actor == owner
+			return (q.actor == "" || q.actor == owner) && !slices.Contains(intro, "только") &&
+				!slices.Contains(intro, "после") && !slices.Contains(intro, "при")
 		}
 		start := slices.IndexFunc(intro, prop)
 		switch {
@@ -309,9 +376,25 @@ func (q *moveConstraint) moveIntro(intro []string) bool {
 		}
 		q.reschedule = true
 		// A bare pronoun denotes the item itself, not the visitor.
-		if q.actor != "" && q.actor != q.item && (start == 4 || start == 5) && (intro[1] == "придёт" || intro[1] == "придет") {
+		if start < 2 || intro[1] != "придёт" && intro[1] != "придет" {
+			return false
+		}
+		if q.actor != "" && q.actor != q.item && (start == 4 || start == 5) {
 			q.pickup = intro[2] == "за" && (start == 4 || intro[3] == "своей") && intro[start-1] == "покупкой" ||
 				intro[2] == "забрать" && (start == 4 || intro[3] == "свою") && intro[start-1] == "покупку"
+		}
+		if start != 2 && !q.pickup {
+			return false
+		}
+	} else if i > 1 {
+		// Only the modality may intervene between the owner and the
+		// preservation predicate. A further condition is not established.
+		aux := intro[1:i]
+		if len(aux) >= 2 && (aux[0] == "всё" || aux[0] == "все") && aux[1] == "же" {
+			aux = aux[2:]
+		}
+		if len(aux) > 1 || len(aux) == 1 && !slices.Contains([]string{"нужно", "должен", "должна", "должно", "должны"}, aux[0]) {
+			return false
 		}
 	}
 	tail := intro[i+1:]
@@ -373,7 +456,9 @@ func (q *moveConstraint) moveIntro(intro []string) bool {
 		if len(group) != 1 || !smartComponent(group[0]) {
 			return false
 		}
-		q.pickup = q.pickup && prep && matchesPart(group[0], "магазин")
+		if !q.release {
+			q.pickup = q.pickup && prep && matchesPart(group[0], "магазин")
+		}
 		q.retained = append(q.retained, group[0])
 	}
 	// A directed move already carries the property from the question.
