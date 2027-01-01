@@ -37,7 +37,7 @@ func FormPatternsText(selection string) (string, error) {
 	} else if value, ok := formPatternText[selection]; ok {
 		out.WriteString(value)
 	} else {
-		return "", errors.New("selection must be all, document, catalog, list, processing or wizard")
+		return "", errors.New("В selection укажите all, document, catalog, list, processing или wizard.")
 	}
 	return out.String(), nil
 }

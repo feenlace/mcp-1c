@@ -113,9 +113,9 @@ func TestStdioProjectReadOnlyRuntime(t *testing.T) {
 			}
 			if test.readOnly {
 				expectReadOnlySearch(t, session)
-				runtimeExpectTool(t, session, "register_schema", register, "select an existing project directory", true)
-				runtimeExpectTool(t, session, "image_grid", map[string]any{"input_path": "own.png", "output_path": "grid.png", "spacing": 16}, "select an existing project directory", true)
-				runtimeExpectTool(t, session, "help_add", map[string]any{"manifest_path": manifest, "expected_source_sha256": source.SourceTreeSHA256, "language": "ru", "content": "Справка", "mode": "patch_and_check", "artifact_path": "help.erf"}, "select an existing project source directory", true)
+				runtimeExpectTool(t, session, "register_schema", register, "Укажите существующий каталог проекта", true)
+				runtimeExpectTool(t, session, "image_grid", map[string]any{"input_path": "own.png", "output_path": "grid.png", "spacing": 16}, "Укажите существующий каталог проекта", true)
+				runtimeExpectTool(t, session, "help_add", map[string]any{"manifest_path": manifest, "expected_source_sha256": source.SourceTreeSHA256, "language": "ru", "content": "Справка", "mode": "patch_and_check", "artifact_path": "help.erf"}, "Укажите существующий каталог исходников проекта", true)
 			} else {
 				runtimeExpectTool(t, session, "register_schema", register, "schemas.json", false)
 			}

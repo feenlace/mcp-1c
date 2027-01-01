@@ -113,7 +113,7 @@ func NewObjectStructureHandlerWithConnection(sub onec.SubsystemStructFunc, live 
 			return nil, InvalidParams(err)
 		}
 		if input.ObjectType == "" || input.ObjectName == "" {
-			return nil, fmt.Errorf("object_type and object_name are required")
+			return nil, fmt.Errorf("Укажите вид объекта в object_type и имя в object_name.")
 		}
 
 		// The kind goes as the service's case-sensitive table of kinds spells it

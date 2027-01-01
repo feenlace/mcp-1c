@@ -348,8 +348,8 @@ func TestWireShape_RawRegistrationEnforcesNoSchema(t *testing.T) {
 				"declared schema, and the classification rationale that rests on it is void. frame %s", frame.raw)
 		}
 		assertFrameIsError(t, frame)
-		if text := frameText(t, frame); !strings.Contains(text, "query is required") {
-			t.Errorf("content does not carry the handler's own sentence %q: %s", "query is required", text)
+		if text := frameText(t, frame); !strings.Contains(text, "Укажите в query текст запроса.") {
+			t.Errorf("content does not carry the handler's own sentence %q: %s", "Укажите в query текст запроса.", text)
 		}
 	})
 
@@ -364,7 +364,7 @@ func TestWireShape_RawRegistrationEnforcesNoSchema(t *testing.T) {
 		// Contains, not equals: search_code is wrapped by withIndexProtectionNotice,
 		// which prepends a notice whenever the served generation is unprotected.
 		// The handler's sentence is what proves it ran either way.
-		if text := frameText(t, frame); !strings.Contains(text, `unknown mode: "NOT_IN_ENUM"`) {
+		if text := frameText(t, frame); !strings.Contains(text, `Неизвестное значение mode "NOT_IN_ENUM"`) {
 			t.Errorf("content does not carry the handler's own unknown-mode sentence: %s", text)
 		}
 	})

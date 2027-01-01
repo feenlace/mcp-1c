@@ -43,7 +43,7 @@ const nativeHelpDescriptor = "\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"UTF-8
 // PrepareHelpPage renders the safe HTML source for the verified object name.
 func PrepareHelpPage(input HelpPatchRequest, name string) ([]byte, error) {
 	if !utf8.ValidString(input.Content) || !utf8.ValidString(input.HTML) || strings.IndexFunc(input.Content, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) >= 0 || len(input.Content)+len(input.HTML) > 256<<10 || (input.Content == "") == (input.HTML == "") {
-		return nil, errors.New("supply either nonempty UTF-8 content or a safe HTML fragment, up to256KiB")
+		return nil, errors.New("Передайте либо непустой текст в content, либо безопасный фрагмент HTML в html. Нужна кодировка UTF-8, размер до 256 КиБ.")
 	}
 	body := "<pre>" + html.EscapeString(input.Content) + "</pre>"
 	if input.HTML != "" {
@@ -56,14 +56,14 @@ func PrepareHelpPage(input HelpPatchRequest, name string) ([]byte, error) {
 				break
 			}
 			if err != nil {
-				return nil, errors.New("HTML must be a well-formed safe fragment; use content for plain text")
+				return nil, errors.New("Проверьте разметку в html. Нужен корректный фрагмент XML с разрешёнными тегами. Для обычного текста используйте content.")
 			}
 			switch t := t.(type) {
 			case xml.StartElement:
 				depth++
 				nodes++
 				if depth > 32 || nodes > 5000 || (depth == 1 && (t.Name.Local != "fragment" || t.Name.Space != "")) || (depth != 1 && (!allowed[t.Name.Local] || t.Name.Space != "")) || len(t.Attr) != 0 {
-					return nil, errors.New("HTML permits only documented formatting tags, without attributes, scripts or resources")
+					return nil, errors.New("В html используйте только разрешённые теги форматирования без атрибутов, скриптов и ресурсов. Для обычного текста используйте content.")
 				}
 			case xml.EndElement:
 				depth--
@@ -214,7 +214,7 @@ func helpWrite(root *os.Root, path string, data []byte) error {
 // ValidateHelpLanguage enforces the supported source help profile before any read.
 func ValidateHelpLanguage(input HelpPatchRequest) error {
 	if input.Language != "ru" {
-		return errors.New("this native-proven help profile supports language ru")
+		return errors.New("Поддерживается только русская справка. Укажите language=ru.")
 	}
 	return nil
 }
@@ -225,7 +225,7 @@ func ValidateHelpLanguage(input HelpPatchRequest) error {
 func PrepareHelpFiles(input HelpPatchRequest, page []byte, originals [2][]byte, exists [2]bool) ([2][]byte, bool, error) {
 	var contents [2][]byte
 	if (exists[0] || exists[1]) && !input.Overwrite {
-		return contents, false, errors.New("help already exists; inspect the source and explicitly select overwrite")
+		return contents, false, errors.New("Справка уже есть. Проверьте исходники. Если хотите заменить справку, укажите overwrite=true.")
 	}
 	contents = [2][]byte{[]byte(nativeHelpDescriptor), page}
 	if exists[0] {
@@ -251,7 +251,7 @@ func PatchHelp(ctx context.Context, projectRoot string, input HelpPatchRequest) 
 	}
 	result.Source = source
 	if input.ExpectedSourceSHA256 == "" || source.SourceTreeSHA256 != input.ExpectedSourceSHA256 {
-		return result, errors.New("selected source digest mismatch; inspect the exact source set before patching")
+		return result, errors.New("Хеш исходников не совпадает с expected_source_sha256. Перед записью сверьте состав и содержимое файлов, затем пересчитайте SHA-256.")
 	}
 	page, err := PrepareHelpPage(input, source.Name)
 	if err != nil {

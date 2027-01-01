@@ -47,7 +47,7 @@ func NewValidateQueryHandler(client *onec.Client) mcp.ToolHandler {
 			return nil, InvalidParams(err)
 		}
 		if input.Query == "" {
-			return nil, fmt.Errorf("query is required")
+			return nil, fmt.Errorf("Укажите в query текст запроса.")
 		}
 
 		body := onec.ValidateQueryRequest{Query: input.Query}

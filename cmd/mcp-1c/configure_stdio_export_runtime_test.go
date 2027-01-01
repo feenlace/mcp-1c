@@ -88,7 +88,7 @@ func TestConfigureBuiltStdioExportRuntime(t *testing.T) {
 	runtimeExpectTool(t, session, "metadata_summary", map[string]any{"kind": "configuration"}, "ExportedStandaloneProject", false)
 	runtimeExpectTool(t, session, "execute_query", map[string]any{"query": readonlyQuery}, "Только выгрузка", true)
 	runtimeExpectTool(t, session, "register_schema", map[string]any{"xsd_path": "fixture.xsd", "manifest_path": "schemas.json", "version": "1"},
-		"select an existing project directory", true)
+		"Укажите существующий каталог проекта", true)
 	if err := session.Close(); err != nil {
 		t.Fatal(err)
 	}

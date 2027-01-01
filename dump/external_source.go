@@ -49,7 +49,7 @@ func externalStat(root *os.Root, path string, missing bool) (os.FileInfo, error)
 			return nil, nil
 		}
 		if err != nil {
-			return nil, errors.New("external source path is unavailable")
+			return nil, errors.New("Исходники внешнего объекта недоступны. Проверьте путь и права доступа.")
 		}
 		if st.Mode()&os.ModeSymlink != 0 {
 			return nil, errors.New("external source symlinks are unsupported")
@@ -94,7 +94,7 @@ func externalRead(ctx context.Context, root *os.Root, path string) ([]byte, erro
 }
 func openExternalRoot(path string) (*os.Root, error) {
 	if path == "" {
-		return nil, errors.New("select an existing project source directory")
+		return nil, errors.New("Укажите существующий каталог исходников проекта через --project-root или --dump. В режиме только для чтения запись запрещена.")
 	}
 	st, err := os.Lstat(path)
 	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {

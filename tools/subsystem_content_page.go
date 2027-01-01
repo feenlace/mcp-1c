@@ -43,10 +43,10 @@ func parseSubsystemPage(offsetRaw, limitRaw json.RawMessage, objectType string) 
 		return nil, fmt.Errorf("subsystem_content_offset and subsystem_content_limit require object_type=Subsystem")
 	}
 	if page.Offset < 0 || page.Offset > 2147483647 {
-		return nil, fmt.Errorf("subsystem_content_offset must be an integer from 0 to 2147483647")
+		return nil, fmt.Errorf("В subsystem_content_offset укажите целое число от 0 до 2147483647.")
 	}
 	if page.Limit < 1 || page.Limit > 500 {
-		return nil, fmt.Errorf("subsystem_content_limit must be an integer from 1 to 500")
+		return nil, fmt.Errorf("В subsystem_content_limit укажите целое число от 1 до 500.")
 	}
 	return page, nil
 }

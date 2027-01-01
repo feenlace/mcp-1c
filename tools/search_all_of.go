@@ -29,7 +29,7 @@ func validateSearchTerms(raw json.RawMessage, input searchCodeInput) (dump.Metho
 		return dump.MethodTerms{}, fmt.Errorf("terms: поле используется только в режиме all_of, в других режимах передайте query")
 	}
 	if input.Query == "" {
-		return dump.MethodTerms{}, fmt.Errorf("query is required")
+		return dump.MethodTerms{}, fmt.Errorf("Укажите в query текст для поиска.")
 	}
 	return dump.MethodTerms{}, nil
 }

@@ -62,7 +62,7 @@ func CreateImageGrid(ctx context.Context, projectRoot string, input ImageGridReq
 		return result, err
 	}
 	if output != nil {
-		return result, errors.New("output already exists; select a new PNG path")
+		return result, errors.New("Путь output_path уже занят. Выберите новый путь для PNG.")
 	}
 	data, err := localRead(ctx, root, input.InputPath, ImageGridMaxInputBytes)
 	if err != nil {
@@ -87,14 +87,14 @@ func ValidateImageGridRequest(input ImageGridRequest) error {
 		return localPathError("output_path", input.OutputPath)
 	}
 	if input.InputPath == input.OutputPath {
-		return errors.New("input_path and output_path must be distinct")
+		return errors.New("Укажите разные пути в input_path и output_path.")
 	}
 	return validateGridSpacing(input.Spacing)
 }
 
 func validateGridSpacing(spacing int) error {
 	if spacing < 16 || spacing > 8192 {
-		return errors.New("spacing must be an integer from 16 through 8192 pixels")
+		return errors.New("Укажите в spacing целое число пикселей от 16 до 8192.")
 	}
 	return nil
 }

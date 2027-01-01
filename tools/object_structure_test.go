@@ -318,7 +318,7 @@ func TestObjectStructureHandler_MissingArgs(t *testing.T) {
 	res, err := handler(context.Background(), req)
 	// Raw registration validates nothing, so this check is the whole gate, and
 	// its verdict now reaches the caller as readable content.
-	if text := failureText(t, res, err); !strings.Contains(text, "object_type and object_name are required") {
+	if text := failureText(t, res, err); !strings.Contains(text, "Укажите вид объекта в object_type и имя в object_name.") {
 		t.Errorf("the failure does not name the missing arguments:\n%s", text)
 	}
 }

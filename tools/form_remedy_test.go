@@ -552,7 +552,7 @@ func TestDumpReasonTraversalRefusedNamesOnlyReachableCauses(t *testing.T) {
 	result, err := callFormHandler(t, srv.URL, dumpDir, "Catalog", "", "")
 	got := failureText(t, result, err)
 
-	if !strings.Contains(got, "object_type and object_name are required") {
+	if !strings.Contains(got, "Укажите вид объекта в object_type и имя в object_name.") {
 		t.Errorf("an empty object_name with a configured dump did not hit the top-level "+
 			"guard, so the unreachability claim above does not hold:\n%s", got)
 	}

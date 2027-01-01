@@ -51,7 +51,9 @@ func NewStorageStructureHandler(client *onec.Client) mcp.ToolHandler {
 // before the common MCP error wrapper renders it.
 func NewStorageStructureHandlerWithErrorMapper(client *onec.Client, mapError func(error) error) mcp.ToolHandler {
 	if mapError == nil {
-		mapError = func(err error) error { return fmt.Errorf("fetching storage structure from 1C: %w", err) }
+		mapError = func(err error) error {
+			return fmt.Errorf("Ошибка при получении структуры хранения из 1С. %w", err)
+		}
 	}
 	return WithToolErrors(headingStorage, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var input objectInput
@@ -63,7 +65,7 @@ func NewStorageStructureHandlerWithErrorMapper(client *onec.Client, mapError fun
 			return nil, err
 		}
 		if kind == "" || name == "" {
-			return nil, fmt.Errorf("object_type and object_name are required")
+			return nil, fmt.Errorf("Укажите имя в object_name. Для короткого имени нужен также вид объекта в object_type.")
 		}
 		// The kind and the name go as get_object_structure sends them.
 		st, err := client.GetStorageStructure(ctx, dump.CanonicalKind(kind), dump.NFC(name))

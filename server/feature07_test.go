@@ -120,9 +120,9 @@ func TestProjectReadOnlyKeepsDumpReadsAndRefusesProjectChanges(t *testing.T) {
 		args any
 		want string
 	}{
-		{"register_schema", tools.SchemaRegistrationRequest{XSDPath: "own.xsd", Version: "1", ManifestPath: "schemas.json"}, "select an existing project directory"},
-		{"image_grid", tools.ImageGridRequest{InputPath: "own.png", OutputPath: "grid.png", Spacing: 16}, "select an existing project directory"},
-		{"help_add", tools.HelpAddRequest{HelpPatchRequest: dump.HelpPatchRequest{ManifestPath: manifest, ExpectedSourceSHA256: source.SourceTreeSHA256, Language: "ru", Content: "Справка"}, Mode: "patch_and_check", ArtifactPath: "owned.erf"}, "select an existing project source directory"},
+		{"register_schema", tools.SchemaRegistrationRequest{XSDPath: "own.xsd", Version: "1", ManifestPath: "schemas.json"}, "Укажите существующий каталог проекта"},
+		{"image_grid", tools.ImageGridRequest{InputPath: "own.png", OutputPath: "grid.png", Spacing: 16}, "Укажите существующий каталог проекта"},
+		{"help_add", tools.HelpAddRequest{HelpPatchRequest: dump.HelpPatchRequest{ManifestPath: manifest, ExpectedSourceSHA256: source.SourceTreeSHA256, Language: "ru", Content: "Справка"}, Mode: "patch_and_check", ArtifactPath: "owned.erf"}, "Укажите существующий каталог исходников проекта"},
 	} {
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: test.name, Arguments: test.args})
 		if err != nil || !result.IsError || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, test.want) {

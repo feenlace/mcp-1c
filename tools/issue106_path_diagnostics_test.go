@@ -14,9 +14,9 @@ func TestIssue106PathDiagnostics(t *testing.T) {
 		t.Fatalf("cannot construct absolute path: %v", err)
 	}
 	cases := []struct{ value, reason string }{
-		{absolute, "absolute"},
-		{"../secret", "traversal"}, {"./secret", "canonical"}, {"a//secret", "canonical"},
-		{"a/../secret", "canonical"}, {`sub\secret`, "forward slash"},
+		{absolute, "абсолютный путь"},
+		{"../secret", "выходит за пределы проекта"}, {"./secret", "лишние разделители"}, {"a//secret", "лишние разделители"},
+		{"a/../secret", "лишние разделители"}, {`sub\secret`, "прямой косой чертой"},
 	}
 	for _, tool := range []string{"grid", "schema"} {
 		for _, field := range []int{0, 1} {
@@ -46,7 +46,7 @@ func TestIssue106PathDiagnostics(t *testing.T) {
 		} else {
 			_, err = RegisterSchema(context.Background(), "", SchemaRegistrationRequest{XSDPath: "same", ManifestPath: "same", Version: "1"})
 		}
-		if err == nil || !strings.Contains(err.Error(), "distinct") {
+		if err == nil || !strings.Contains(err.Error(), "разные пути") {
 			t.Fatalf("same path: %v", err)
 		}
 	}

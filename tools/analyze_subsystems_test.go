@@ -550,24 +550,24 @@ func TestAnalyzeSubsystemsHandler_UnknownAction(t *testing.T) {
 	client := onec.NewClient("http://127.0.0.1:0", "", "")
 	res, err := callAnalyze(t, client, map[string]any{"action": "bogus"})
 	// A rejected argument VALUE is now a tool result the caller can read, not a
-	// protocol error it never sees. The sentence it has to carry is unchanged.
-	if text := failureText(t, res, err); !strings.Contains(text, "unknown action") {
-		t.Errorf("expected 'unknown action' in the failure, got:\n%s", text)
+	// protocol error it never sees.
+	if text := failureText(t, res, err); !strings.Contains(text, "Неизвестное значение action") {
+		t.Errorf("expected 'Неизвестное значение action' in the failure, got:\n%s", text)
 	}
 }
 
 func TestAnalyzeSubsystemsHandler_MissingAction(t *testing.T) {
 	client := onec.NewClient("http://127.0.0.1:0", "", "")
 	res, err := callAnalyze(t, client, map[string]any{})
-	if text := failureText(t, res, err); !strings.Contains(text, "action is required") {
-		t.Errorf("expected 'action is required' in the failure, got:\n%s", text)
+	if text := failureText(t, res, err); !strings.Contains(text, "Укажите action") {
+		t.Errorf("expected 'Укажите action' in the failure, got:\n%s", text)
 	}
 }
 
 func TestAnalyzeSubsystemsHandler_ContainingRequiresObject(t *testing.T) {
 	client := onec.NewClient("http://127.0.0.1:0", "", "")
 	res, err := callAnalyze(t, client, map[string]any{"action": "containing"})
-	if text := failureText(t, res, err); !strings.Contains(text, "object parameter") {
+	if text := failureText(t, res, err); !strings.Contains(text, "укажите в object") {
 		t.Errorf("expected the object-required sentence in the failure, got:\n%s", text)
 	}
 }

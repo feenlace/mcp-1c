@@ -96,10 +96,10 @@ func ParseHelpAddRequest(raw json.RawMessage) (HelpAddRequest, error) {
 // ValidateHelpAddRequest checks the ordinary mode and artifact requirements.
 func ValidateHelpAddRequest(input HelpAddRequest) error {
 	if input.Mode != "patch" && input.Mode != "patch_and_check" {
-		return errors.New("mode must be patch or patch_and_check")
+		return errors.New("В mode укажите patch или patch_and_check.")
 	}
 	if input.Mode == "patch_and_check" && input.ArtifactPath == "" {
-		return errors.New("patch_and_check requires a selected new artifact_path")
+		return errors.New("Для patch_and_check укажите в artifact_path новый путь относительно каталога сборки.")
 	}
 	return nil
 }

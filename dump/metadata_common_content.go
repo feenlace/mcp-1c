@@ -33,10 +33,10 @@ func validateCommonContentSelection(sel MetadataSelection) error {
 		return fmt.Errorf("common_content_offset and common_content_limit require kind=object and CommonAttribute")
 	}
 	if sel.CommonContentOffset != nil && (*sel.CommonContentOffset < 0 || *sel.CommonContentOffset > 2147483647) {
-		return fmt.Errorf("common_content_offset must be an integer from 0 to 2147483647")
+		return fmt.Errorf("В common_content_offset укажите целое число от 0 до 2147483647.")
 	}
 	if sel.CommonContentLimit != nil && (*sel.CommonContentLimit < 1 || *sel.CommonContentLimit > 500) {
-		return fmt.Errorf("common_content_limit must be an integer from 1 to 500")
+		return fmt.Errorf("В common_content_limit укажите целое число от 1 до 500.")
 	}
 	return nil
 }

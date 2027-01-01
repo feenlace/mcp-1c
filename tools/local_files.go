@@ -111,31 +111,31 @@ func ValidateProjectRoot(path string) error {
 
 // localPathError explains an already rejected path without exposing its value.
 func localPathError(field, path string) error {
-	reason := "must be a clean relative project path"
+	reason := "укажите относительный путь внутри проекта без лишних частей"
 	switch {
 	case filepath.IsAbs(path):
-		reason = "must be relative, not absolute"
+		reason = "абсолютный путь недопустим. Укажите путь от корня проекта"
 	case strings.Contains(path, "\\"):
-		reason = "must use forward slash separators"
+		reason = "разделяйте части пути прямой косой чертой /"
 	case path == ".." || strings.HasPrefix(path, "../"):
-		reason = "must not use traversal outside the project root"
+		reason = "путь выходит за пределы проекта. Выберите файл внутри проекта"
 	case filepath.ToSlash(filepath.Clean(path)) != path || path == ".":
-		reason = "must be canonical without redundant path components"
+		reason = "уберите лишние разделители, «.» и «..» из пути"
 	}
 	return fmt.Errorf("%s: %s", field, reason)
 }
 
 func openLocalRoot(path string) (*os.Root, error) {
 	if path == "" {
-		return nil, errors.New("select an existing project directory with --project-root (or --dump)")
+		return nil, errors.New("Нет каталога для записи. Укажите существующий каталог проекта через --project-root или --dump. В режиме только для чтения запись запрещена.")
 	}
 	st, err := os.Lstat(path)
 	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return nil, errors.New("project root must be an existing directory, not a symlink")
+		return nil, errors.New("Укажите прямой путь к существующему каталогу проекта без символической ссылки.")
 	}
 	r, err := os.OpenRoot(path)
 	if err != nil {
-		return nil, errors.New("project root cannot be opened")
+		return nil, errors.New("Не удалось открыть каталог проекта. Проверьте путь и права доступа.")
 	}
 	return r, nil
 }
@@ -143,7 +143,7 @@ func openLocalRoot(path string) (*os.Root, error) {
 // localStat refuses symlinks even when they would remain inside the declared root.
 func localStat(root *os.Root, path string, missingLeaf bool) (os.FileInfo, error) {
 	if !localPath(path) {
-		return nil, errors.New("use a clean relative project path without traversal")
+		return nil, errors.New("Укажите относительный путь внутри проекта без переходов в родительский каталог.")
 	}
 	parts := strings.Split(path, "/")
 	for i := range parts {
@@ -152,13 +152,13 @@ func localStat(root *os.Root, path string, missingLeaf bool) (os.FileInfo, error
 			return nil, nil
 		}
 		if err != nil {
-			return nil, errors.New("selected project path is unavailable; its parent directory must exist")
+			return nil, errors.New("Путь в проекте недоступен. Проверьте, что родительский каталог существует и доступен.")
 		}
 		if st.Mode()&os.ModeSymlink != 0 {
-			return nil, errors.New("project paths containing symlinks are unsupported")
+			return nil, errors.New("Выберите путь внутри проекта без символических ссылок.")
 		}
 		if i < len(parts)-1 && !st.IsDir() {
-			return nil, errors.New("project path parent must be a directory")
+			return nil, errors.New("Проверьте путь в проекте. Все его промежуточные части должны быть каталогами.")
 		}
 		if i == len(parts)-1 {
 			return st, nil

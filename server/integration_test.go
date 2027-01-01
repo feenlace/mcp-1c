@@ -1405,7 +1405,7 @@ func TestIntegration_AnalyzeSubsystems(t *testing.T) {
 		Name:      "analyze_subsystems",
 		Arguments: map[string]any{"action": "nope"},
 	})
-	if failText := toolFailureText(t, res, err); !strings.Contains(failText, "unknown action") {
+	if failText := toolFailureText(t, res, err); !strings.Contains(failText, "Неизвестное значение action") {
 		t.Errorf("the failure does not name the rejected action:\n%s", failText)
 	}
 }

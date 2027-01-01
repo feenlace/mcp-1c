@@ -28,10 +28,10 @@ func validateExchangeContentSelection(sel MetadataSelection) error {
 		return fmt.Errorf("exchange_content_offset and exchange_content_limit require kind=object and ExchangePlan")
 	}
 	if sel.ExchangeContentOffset != nil && (*sel.ExchangeContentOffset < 0 || *sel.ExchangeContentOffset > 2147483647) {
-		return fmt.Errorf("exchange_content_offset must be an integer from 0 to 2147483647")
+		return fmt.Errorf("В exchange_content_offset укажите целое число от 0 до 2147483647.")
 	}
 	if sel.ExchangeContentLimit != nil && (*sel.ExchangeContentLimit < 1 || *sel.ExchangeContentLimit > 500) {
-		return fmt.Errorf("exchange_content_limit must be an integer from 1 to 500")
+		return fmt.Errorf("В exchange_content_limit укажите целое число от 1 до 500.")
 	}
 	return nil
 }

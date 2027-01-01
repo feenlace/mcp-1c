@@ -13,7 +13,7 @@ import (
 // Names are metadata identifiers, not physical table names or qualified paths.
 func (c *Client) GetStorageStructure(ctx context.Context, objectType, objectName string) (*StorageStructure, error) {
 	if objectType == "" || objectName == "" {
-		return nil, fmt.Errorf("object_type and object_name are required")
+		return nil, fmt.Errorf("Укажите вид объекта в object_type и имя в object_name.")
 	}
 	prefix := storageMetadataPrefix(objectType)
 	if prefix == "" {
@@ -31,20 +31,20 @@ func (c *Client) GetStorageStructure(ctx context.Context, objectType, objectName
 		return nil, err
 	}
 	if !strings.EqualFold(st.Name, objectName) || !strings.EqualFold(st.FullName, prefix+"."+st.Name) || st.Tables == nil {
-		return nil, fmt.Errorf("invalid storage structure response: expected the selected object's name, full_name and tables array")
+		return nil, fmt.Errorf("Проверьте данные от 1С. Нужны name и full_name выбранного объекта и массив tables.")
 	}
 	for _, table := range st.Tables {
 		if table.StorageName == "" || table.Fields == nil || table.Indexes == nil {
-			return nil, fmt.Errorf("invalid storage structure response: each table requires storage_name, fields and indexes arrays")
+			return nil, fmt.Errorf("Проверьте данные от 1С. У каждой таблицы должны быть имя storage_name и массивы fields и indexes.")
 		}
 		for _, field := range table.Fields {
 			if field.StorageName == "" {
-				return nil, fmt.Errorf("invalid storage structure response: a table field has no storage_name")
+				return nil, fmt.Errorf("Проверьте данные от 1С. У поля таблицы отсутствует storage_name.")
 			}
 		}
 		for _, index := range table.Indexes {
 			if index.Fields == nil {
-				return nil, fmt.Errorf("invalid storage structure response: an index has no fields array")
+				return nil, fmt.Errorf("Проверьте данные от 1С. У индекса отсутствует массив fields.")
 			}
 		}
 	}

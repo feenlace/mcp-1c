@@ -54,10 +54,10 @@ func validatePredefinedSelection(sel MetadataSelection) error {
 		return fmt.Errorf("predefined_offset and predefined_limit require kind=object and Catalog, ChartOfAccounts, ChartOfCharacteristicTypes or ChartOfCalculationTypes")
 	}
 	if sel.PredefinedOffset != nil && (*sel.PredefinedOffset < 0 || *sel.PredefinedOffset > 2147483647) {
-		return fmt.Errorf("predefined_offset must be an integer from 0 to 2147483647")
+		return fmt.Errorf("В predefined_offset укажите целое число от 0 до 2147483647.")
 	}
 	if sel.PredefinedLimit != nil && (*sel.PredefinedLimit < 1 || *sel.PredefinedLimit > 500) {
-		return fmt.Errorf("predefined_limit must be an integer from 1 to 500")
+		return fmt.Errorf("В predefined_limit укажите целое число от 1 до 500.")
 	}
 	return nil
 }

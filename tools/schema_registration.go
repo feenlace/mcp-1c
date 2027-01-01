@@ -83,7 +83,7 @@ func recognizeXSD(ctx context.Context, data []byte) error {
 			if depth == 0 {
 				roots++
 				if roots != 1 || t.Name.Local != "schema" || t.Name.Space != "http://www.w3.org/2001/XMLSchema" {
-					return errors.New("XSD must have one XML Schema namespace schema root")
+					return errors.New("Проверьте XSD. Нужен один корневой элемент schema в пространстве имён http://www.w3.org/2001/XMLSchema.")
 				}
 			}
 			depth++
@@ -199,13 +199,13 @@ func ValidateSchemaRegistrationRequest(input SchemaRegistrationRequest) error {
 		return localPathError("manifest_path", input.ManifestPath)
 	}
 	if input.XSDPath == input.ManifestPath {
-		return errors.New("xsd_path and manifest_path must be distinct")
+		return errors.New("Укажите разные пути в xsd_path и manifest_path.")
 	}
 	if strings.TrimSpace(input.Version) == "" || !schemaText(input.Version, 256) || !schemaText(input.SourceURL, 2048) {
-		return errors.New("supply a nonempty schema version and bounded provenance text")
+		return errors.New("Укажите непустую версию в version (до 256 байт). Для source_url допустимо до 2048 байт. Используйте UTF-8 без управляющих символов.")
 	}
 	if input.ExpectedSHA256 != "" && !schemaHash(input.ExpectedSHA256) {
-		return errors.New("expected_sha256 must be a SHA-256 hex digest")
+		return errors.New("В expected_sha256 укажите SHA-256 файла XSD в виде 64 шестнадцатеричных цифр.")
 	}
 	return nil
 }
@@ -218,7 +218,7 @@ func PrepareSchemaRegistration(ctx context.Context, input SchemaRegistrationRequ
 	}
 	hash := localHash(data)
 	if input.ExpectedSHA256 != "" && !strings.EqualFold(input.ExpectedSHA256, hash) {
-		return SchemaRegistration{}, errors.New("XSD hash mismatch; reread the selected file before registering")
+		return SchemaRegistration{}, errors.New("Хеш SHA-256 файла XSD не совпадает с expected_sha256. Перед регистрацией перечитайте файл и проверьте его хеш.")
 	}
 	return SchemaRegistration{XSDPath: input.XSDPath, Version: input.Version, SourceURL: input.SourceURL, SHA256: hash, Size: int64(len(data))}, nil
 }

@@ -136,7 +136,7 @@ func TestStorageStructureHandler_RequiresBothArguments(t *testing.T) {
 			t.Fatalf("%s: expected IsError, got %+v", args, result)
 		}
 		text := result.Content[0].(*mcp.TextContent).Text
-		if !strings.Contains(text, headingStorage) || !strings.Contains(text, "object_type and object_name are required") {
+		if !strings.Contains(text, headingStorage) || !strings.Contains(text, "Укажите имя в object_name. Для короткого имени нужен также вид объекта в object_type.") {
 			t.Errorf("%s: unexpected failure text:\n%s", args, text)
 		}
 	}

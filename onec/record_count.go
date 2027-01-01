@@ -177,7 +177,7 @@ func (c *Client) CountRecords(ctx context.Context, r RecordCountRequest) (*Recor
 		return nil, err
 	}
 	if wire.Count == nil || *wire.Count < 0 || wire.ObjectType != r.ObjectType || !strings.EqualFold(wire.ObjectName, r.ObjectName) || !reflect.DeepEqual(wire.Period, r.Period) || !reflect.DeepEqual(wire.Organization, r.Organization) {
-		return nil, fmt.Errorf("invalid count response: expected exact selected identity, applied filters and nonnegative int64 count")
+		return nil, fmt.Errorf("Данные от 1С не прошли проверку. Сверьте object_type, object_name, period и organization с запросом. В count нужно целое число от 0 до 9223372036854775807.")
 	}
 	return &RecordCountResult{wire.ObjectType, wire.ObjectName, *wire.Count, wire.Period, wire.Organization}, nil
 }
