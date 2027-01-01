@@ -1073,8 +1073,11 @@ func TestSearchCodeInitialWaitFailure(t *testing.T) {
 		index := placeholderIndex(t)
 		time.AfterFunc(time.Second, func() { index.FinishServeOpen("", nil, errors.New("bad cache")) })
 		start := time.Now()
-		for _, handler := range []mcp.ToolHandler{NewSearchCodeHandler(index), NewSearchCodeHandler(index), NewReloadDumpHandler(index)} {
-			res, err := drive(t, handler, `{"query":"Цена"}`)
+		for _, call := range []struct {
+			handler mcp.ToolHandler
+			args    string
+		}{{NewSearchCodeHandler(index), `{"query":"Цена"}`}, {NewSearchCodeHandler(index), `{"query":"Цена"}`}, {NewReloadDumpHandler(index), `{}`}} {
+			res, err := drive(t, call.handler, call.args)
 			text := failureText(t, res, err)
 			if time.Since(start) != time.Second || !strings.Contains(text, "bad cache") || strings.Contains(text, "Повторите") {
 				t.Fatal(text)

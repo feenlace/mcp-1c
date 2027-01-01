@@ -59,10 +59,10 @@ const (
 	wantCensusFiles = 16
 
 	// wantSites counts every (nil, err) return in a handler.
-	wantSites = 92
+	wantSites = 95
 
 	// Only protocol failures carry a JSON-RPC code. Operational failures are tool results.
-	wantProtocolSites    = 26
+	wantProtocolSites    = 29
 	wantOperationalSites = 66
 
 	// wantToolHandlerFuncs is every top-level func in the package returning
@@ -94,15 +94,15 @@ var wantPerConstructor = map[string]siteClasses{
 	"NewRecordCountHandlerWithErrorMapper":       {protocol: 1, operational: 1},
 	"NewMetadataSummaryHandlerWithSource":        {protocol: 1, operational: 2},
 	"NewFindEventSubscriptionsHandlerWithSource": {protocol: 1, operational: 1},
-	"NewObservedEnvironmentPassportHandler":      {protocol: 0, operational: 1},
+	"NewObservedEnvironmentPassportHandler":      {protocol: 1, operational: 1},
 	"newAnalyzeSubsystemsHandler":                {protocol: 2, operational: 4},
-	"NewConfigurationInfoHandler":                {protocol: 0, operational: 2},
+	"NewConfigurationInfoHandler":                {protocol: 1, operational: 2},
 	"NewEventLogHandler":                         {protocol: 1, operational: 6},
 	"newFormStructureHandler":                    {protocol: 1, operational: 7},
 	"newMetadataHandler":                         {protocol: 1, operational: 1},
 	"NewObjectStructureHandlerWithConnection":    {protocol: 2, operational: 7},
 	"NewQueryHandler":                            {protocol: 6, operational: 10},
-	"NewObservedReloadDumpHandler":               {protocol: 0, operational: 2},
+	"NewObservedReloadDumpHandler":               {protocol: 1, operational: 2},
 	"NewSearchCodeHandler":                       {protocol: 4, operational: 8},
 	"NewStorageStructureHandlerWithErrorMapper":  {protocol: 1, operational: 3},
 	"NewValidateQueryHandler":                    {protocol: 1, operational: 3},

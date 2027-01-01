@@ -18,13 +18,16 @@ func ConfigurationInfoTool() *mcp.Tool {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "Получить общую информацию о базе 1С: название конфигурации, версия, поставщик, платформа, режим работы. " +
 			"Используй, когда нужно знать, с какой конфигурацией и версией платформы идёт работа.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`),
 	}
 }
 
 // NewConfigurationInfoHandler returns a ToolHandler that fetches configuration info from 1C.
 func NewConfigurationInfoHandler(client *onec.Client) mcp.ToolHandler {
 	return WithToolErrors(headingConfigInfo, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if err := refuseRequestArguments(req); err != nil {
+			return nil, InvalidParams(err)
+		}
 		var info onec.ConfigurationInfo
 		if err := client.Get(ctx, "/configuration", &info); err != nil {
 			return nil, fmt.Errorf("fetching configuration info from 1C: %w", err)

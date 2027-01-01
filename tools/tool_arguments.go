@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func newToolArgumentDecoder(data []byte) *json.Decoder {
@@ -35,6 +37,8 @@ func ArgumentCheckBeforeConnection(tool string) func([]byte) error {
 		return decodeArgumentsAs[analyzeSubsystemsInput]
 	case "get_form_structure":
 		return decodeArgumentsAs[formInput]
+	case "get_configuration_info":
+		return refuseArguments
 	case "get_metadata_tree":
 		return func(data []byte) error {
 			if data == nil {
@@ -50,6 +54,22 @@ func ArgumentCheckBeforeConnection(tool string) func([]byte) error {
 		return decodeArgumentsAs[validateQueryInput]
 	}
 	return nil
+}
+
+// refuseArguments is the argument check of a tool that takes none.
+func refuseArguments(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	return decodeArgumentsAs[struct{}](data)
+}
+
+// refuseRequestArguments is refuseArguments for a handler, which may be called without a request.
+func refuseRequestArguments(req *mcp.CallToolRequest) error {
+	if req == nil || req.Params == nil {
+		return nil
+	}
+	return refuseArguments(req.Params.Arguments)
 }
 
 func decodeArgumentsAs[T any](data []byte) error {

@@ -249,6 +249,9 @@ func NewEnvironmentPassportHandler(client *onec.Client, pc PassportContext) mcp.
 // NewObservedEnvironmentPassportHandler reports the structured passport to the service that ran it.
 func NewObservedEnvironmentPassportHandler(client *onec.Client, pc PassportContext, observe func(context.Context, *mcp.CallToolRequest, *onec.Client, EnvironmentPassport)) mcp.ToolHandler {
 	return WithToolErrors("Паспорт среды не получен", func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if err := refuseRequestArguments(req); err != nil {
+			return nil, InvalidParams(err)
+		}
 		p, notice, err := readEnvironmentPassport(ctx, client, pc, nil)
 		if err != nil {
 			return nil, err
