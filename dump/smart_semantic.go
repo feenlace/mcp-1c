@@ -174,7 +174,11 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		}
 		// In a request to keep X at the same Y, X can be the item
 		// itself. Distinct properties still need a common proof.
-		for i, term := range q.retained {
+		for i, property := range q.retained {
+			if property.owner != "" && !matchesPart(property.owner, raw[slices.Index(args, item)]) {
+				return 0
+			}
+			term := property.name
 			if i == 0 && len(q.retained) > 1 && object != "" && matchesPart(term, object) {
 				continue
 			}

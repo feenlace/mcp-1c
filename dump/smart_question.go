@@ -405,6 +405,10 @@ func (q fieldQuestion) returnedField(lines []string, m smartMethodRange, args []
 	return e
 }
 
+type retainedProperty struct {
+	name, owner string
+}
+
 // Preserve the written query for direct scoring. Only a single, unquoted
 // question about a location can supply additional evidence from statements.
 type proseQuery struct {
@@ -416,7 +420,7 @@ type proseQuery struct {
 	probes              []string
 	moving, reschedule  bool
 	moveItem            string
-	retained            []string
+	retained            []retainedProperty
 	boundary            bool
 	main                []string
 	prefaced            bool
@@ -556,18 +560,28 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 				continue
 			}
 			obj := i + 1
+			var property retainedProperty
+			switch parts[obj] {
+			case "в", "на", "у":
+				continue // The following preposition starts its own phrase.
+			case "свой", "свою", "своё", "свое", "свои", "своём", "своем", "своей", "своего", "своих":
+				property.owner = smartTermWord(parts[0])
+				obj++
+			}
 			if parts[i+2] == "же" && i+3 < len(parts) {
 				obj = i + 3
-			} else if word == "сохранить" || word == "оставить" {
-				if matchesPart(parts[obj], "прежний") {
-					obj++
-				} else if !strings.HasSuffix(parts[obj], ".") && parts[i+2] != "в" && parts[i+2] != "на" {
-					continue
-				}
-			} else {
+			} else if word != "сохранить" && word != "оставить" {
 				continue
 			}
-			q.retained = append(q.retained, smartTermWord(strings.TrimSuffix(parts[obj], ".")))
+			if obj < len(parts) && matchesPart(parts[obj], "прежний") {
+				obj++
+			}
+			// A head must complete the object. Preserve an unresolved
+			// requirement so transfer cannot treat it as absent.
+			if obj < len(parts) && (strings.HasSuffix(parts[obj], ".") || obj+1 < len(parts) && (parts[obj+1] == "в" || parts[obj+1] == "на" || parts[obj+1] == "у")) {
+				property.name = smartTermWord(strings.TrimSuffix(parts[obj], "."))
+			}
+			q.retained = append(q.retained, property)
 		case "где":
 			if where >= 0 {
 				return nil
