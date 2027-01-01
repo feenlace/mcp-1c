@@ -415,6 +415,8 @@ type proseQuery struct {
 	bound               int
 	probes              []string
 	moving, same        bool
+	moveItem            string
+	reschedule          bool
 	boundary            bool
 	main                []string
 	prefaced            bool
@@ -560,7 +562,7 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 			}
 		case "чтобы":
 			if where >= 0 && i > where+2 && q.condition == nil && parts[where+1] == "перенести" {
-				q.probes = releaseTerms(parts, where, i)
+				q.probes = q.releaseTerms(parts, where, i)
 				if q.probes == nil {
 					return nil
 				}

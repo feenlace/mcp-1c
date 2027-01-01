@@ -153,7 +153,15 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		if !both && (len(q.probes) == 4 || q.same) {
 			return 0
 		}
-		if len(q.probes) == 3 && q.main[1] != "его" && !matchesPart(q.main[1], raw[slices.Index(args, item)]) {
+		if q.reschedule {
+			// A visit changes the start of the assigned interval, not just
+			// an arbitrary address. The owner is not the assigned record.
+			unit, ok := strings.CutPrefix(field, key)
+			if !q.same || key != "начало" || !ok || unit == "" || !matchesPart(unit, raw[slices.Index(args, old)]) || !matchesPart(unit, raw[slices.Index(args, next)]) {
+				return 0
+			}
+		}
+		if len(q.probes) == 3 && !(q.reschedule && q.moveItem == "запись") && !matchesPart(q.moveItem, raw[slices.Index(args, item)]) {
 			return 0
 		}
 		if len(q.probes) == 4 {
@@ -205,7 +213,7 @@ func moveTerms(p []string) []string {
 	return []string{p[0], p[j+3], p[j+2], p[j+6]}
 }
 
-func releaseTerms(parts []string, where, link int) []string {
+func (q *proseQuery) releaseTerms(parts []string, where, link int) []string {
 	p := parts[link+1:]
 	j := slices.Index(p, "а")
 	if j < 3 || j+4 >= len(p) || !matchesPart(p[0], "прежний") || !smartComponent(p[1]) || !matchesPart(p[j+1], "новый") || slices.Contains(p, "или") {
@@ -223,7 +231,33 @@ func releaseTerms(parts []string, where, link int) []string {
 		if where == 0 || !strings.EqualFold(parts[0], actor) || len(p) != j+5 || p[j+3] != "этот" {
 			return nil
 		}
-	} else if len(p) != j+6 || p[j+4] != "же" || !matchesPart(obj, actor) {
+		switch link - where {
+		case 3: // The pronoun itself denotes the moved item.
+			obj = actor
+		case 4: // Possessive pronoun followed by the actual object.
+			obj = strings.TrimSuffix(parts[where+3], ",")
+		default:
+			return nil
+		}
+	} else if link != where+3 || len(p) != j+6 || p[j+4] != "же" || !matchesPart(obj, actor) {
+		return nil
+	}
+	// The guarded transfer can change the time, but the two destinations
+	// must share the stated constraint. Do not ignore a different location.
+	for i, word := range parts[:where] {
+		switch word {
+		case "и", "или":
+			return nil
+		case "в", "на":
+			if word == "в" && i+2 < where && parts[i+1] == "другое" && parts[i+2] == "время" {
+				q.reschedule = true
+			} else if i+4 != where || parts[i+2] != "же" {
+				return nil
+			}
+		}
+	}
+	q.moveItem = smartTermWord(obj)
+	if !smartComponent(q.moveItem) {
 		return nil
 	}
 	return []string{p[1], "свободный", "новый"}

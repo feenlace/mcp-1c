@@ -1399,11 +1399,33 @@ func TestSemanticTransfer(t *testing.T) {
 	const move = "Где перенести тару, чтобы прежняя позиция освободилась, а новую заняла та же тара?"
 	const directed = "Где тара переносится из текущего отсека в другой свободный отсек того же склада?"
 	pair := strings.NewReplacer("Исток", "ТекущийОтсек", "Если Тара.Адрес", "Если Тара.Склад <> ТекущийОтсек.Склад Или Тара.Склад <> НовыйОтсек.Склад Или Тара.Адрес").Replace(body)
+	const refer = "Груз нужно оставить на том же складе. Где перенести его, чтобы прежняя позиция освободилась, а новую занял этот груз?"
+	const visit = "Посетитель придёт в другое время в тот же зал. Где перенести его запись, чтобы прежняя позиция освободилась, а новую занял этот посетитель?"
+	load := strings.ReplaceAll(pair, "Тара", "Груз")
+	booking := strings.NewReplacer("Тара", "Бронь", "Склад", "Зал", "Отсек", "Период", "Адрес", "НачалоПериода", "Код", "Начало").Replace(pair)
 	for _, tc := range []struct {
 		q, code string
 		want    int
 	}{
 		{move, pair, 6},
+		{refer, load, 6},
+		{refer, pair, 0},
+		{strings.TrimSuffix(refer, "?"), pair, 0},
+		{strings.Replace(refer, "этот груз", "этот станок", 1), load, 0},
+		{strings.Replace(refer, "Груз нужно", "Груз или контейнер нужно", 1), load, 0},
+		{visit, booking, 6},
+		{strings.Replace(visit, "в тот же зал", "в другой зал", 1), booking, 0},
+		{strings.Replace(visit, "в тот же зал", "в другую аудиторию", 1), booking, 0},
+		{strings.Replace(visit, "в тот же зал", "в том же зале", 1), booking, 6},
+		{strings.Replace(visit, "в другое время в тот же зал", "в тот же день в другое время в другой зал", 1), booking, 0},
+		{strings.Replace(visit, "в другое время в тот же зал", "в другое время в тот же зал или в другой зал", 1), booking, 0},
+		{strings.Replace(refer, "на том же складе", "на другом складе", 1), load, 0},
+		{visit, pair, 0},
+		{strings.Replace(visit, "его запись", "его станок", 1), booking, 0},
+		{strings.Replace(visit, "его запись", "его другую запись", 1), booking, 0},
+		{strings.Replace(visit, "другое время", "другое здание", 1), booking, 0},
+		{visit, strings.ReplaceAll(booking, "НачалоПериода", "Адрес"), 0},
+		{visit, strings.ReplaceAll(booking, "Начало", "Код"), 0},
 		{"Подскажите, г" + strings.TrimPrefix(move, "Г"), pair, 0},
 		{strings.Replace(move, "освободилась", "не освободилась", 1), pair, 0},
 		{strings.Replace(move, "та же тара", "другая тара", 1), pair, 0},
