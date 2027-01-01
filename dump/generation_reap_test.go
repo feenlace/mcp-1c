@@ -1028,7 +1028,7 @@ func TestGenerationStartupWaitsForCurrentOrphan(t *testing.T) {
 		}
 	}
 	defer func() { beforeGenerationDecision = original }()
-	idx := (IndexOptions{}).openServeIndex(t.Context(), dir, cacheDir, false, nil, false)
+	idx := (IndexOptions{}).openServeIndex(t.Context(), dir, cacheDir, false, nil, serveSource)
 	defer idx.Close()
 	select {
 	case <-reached:

@@ -40,28 +40,42 @@ func (opts IndexOptions) OpenServeIndex(ctx context.Context, dir, cacheDir strin
 		slog.Warn("serve index: no writable cache directory; serving a single in-memory index (no concurrent multi-process serve without a shared cache)", "dump", dir, "error", err)
 		return opts.NewIndex(dir, cacheDir, reindex)
 	}
-	return opts.openServeIndex(ctx, dir, cacheDir, reindex, nil, false), nil
+	return opts.openServeIndex(ctx, dir, cacheDir, reindex, nil, serveSource), nil
 }
 
 // OpenSelectedDump opens a validated local source. Source is available from the
 // returned index after it is ready. Close it even when the asynchronous open fails.
 func (opts IndexOptions) OpenSelectedDump(ctx context.Context, dir, cacheDir string, progress *IndexProgress) *Index {
-	return opts.openServeIndex(ctx, filepath.Clean(dir), cacheDir, false, progress, true)
+	return opts.openServeIndex(ctx, filepath.Clean(dir), cacheDir, false, progress, selectedSource)
 }
 
-func (opts IndexOptions) openServeIndex(ctx context.Context, dir, cacheDir string, reindex bool, progress *IndexProgress, selected bool) *Index {
+// RecoverSelectedDump rechecks a selected flat cache before rebuilding from the
+// dump. Close the returned index even when its asynchronous open fails.
+func (opts IndexOptions) RecoverSelectedDump(ctx context.Context, dir, cacheDir string, progress *IndexProgress) *Index {
+	return opts.openServeIndex(ctx, filepath.Clean(dir), cacheDir, false, progress, recoverSelectedSource)
+}
+
+type openSourceMode uint8
+
+const (
+	serveSource openSourceMode = iota
+	selectedSource
+	recoverSelectedSource
+)
+
+func (opts IndexOptions) openServeIndex(ctx context.Context, dir, cacheDir string, reindex bool, progress *IndexProgress, mode openSourceMode) *Index {
 	idx := opts.NewServePlaceholder(dir)
 	idx.progress = progress
 	_, cacheErr := opts.CacheDir(dir, cacheDir)
 	progress.begin(IndexWalking, 0)
 
 	go func() {
-		if selected && cacheErr != nil {
+		if mode == selectedSource && cacheErr != nil {
 			defer close(idx.done)
 			opts.openSelectedInMemory(ctx, idx)
 			return
 		}
-		gen, err := opts.prepareOpen(ctx, dir, cacheDir, reindex, progress, selected)
+		gen, err := opts.prepareOpen(ctx, dir, cacheDir, reindex, progress, mode)
 		if err == nil && ctx.Err() != nil {
 			gen.Release()
 			gen, err = nil, ctx.Err()
@@ -75,6 +89,9 @@ func (opts IndexOptions) openServeIndex(ctx context.Context, dir, cacheDir strin
 		}
 		if !idx.Ready() {
 			slog.Error("serve index: failed to open index", "dump", dir, "error", idx.BuildError())
+			return
+		}
+		if mode == recoverSelectedSource {
 			return
 		}
 		if removed, gcErr := opts.GCGenerations(dir, cacheDir, gen.Gensig()); gcErr != nil {
@@ -132,7 +149,7 @@ func (idx *Index) DumpSource() DumpSource {
 	return idx.source
 }
 
-func (opts IndexOptions) prepareOpen(ctx context.Context, dir, cacheDir string, reindex bool, progress *IndexProgress, selected bool) (gen *ServeGeneration, err error) {
+func (opts IndexOptions) prepareOpen(ctx context.Context, dir, cacheDir string, reindex bool, progress *IndexProgress, mode openSourceMode) (gen *ServeGeneration, err error) {
 	defer func() {
 		if value := recover(); value != nil {
 			gen.Release()
@@ -140,7 +157,7 @@ func (opts IndexOptions) prepareOpen(ctx context.Context, dir, cacheDir string, 
 		}
 	}()
 	var probe *dumpSourceProbe
-	if selected {
+	if mode != serveSource {
 		probe, err = opts.inspectDumpSource(ctx, dir)
 		if err != nil {
 			return nil, err
@@ -149,8 +166,8 @@ func (opts IndexOptions) prepareOpen(ctx context.Context, dir, cacheDir string, 
 	}
 	pause := firstBuildRetryDelay
 	for {
-		gen, err := opts.prepareServeGeneration(ctx, dir, cacheDir, reindex, progress, probe)
-		if selected || !errors.Is(err, ErrGenerationSourceMoved) {
+		gen, err := opts.prepareServeGeneration(ctx, dir, cacheDir, reindex, progress, probe, mode == recoverSelectedSource)
+		if mode != serveSource || !errors.Is(err, ErrGenerationSourceMoved) {
 			return gen, err
 		}
 		timer := time.NewTimer(pause)
@@ -169,7 +186,7 @@ func (opts IndexOptions) prepareOpen(ctx context.Context, dir, cacheDir string, 
 func (opts IndexOptions) PrepareDumpCache(ctx context.Context, dir, cacheDir string, reindex bool, progress *IndexProgress) (CachePreparation, error) {
 	progress.begin(IndexWalking, 0)
 	dir = filepath.Clean(dir)
-	gen, err := opts.prepareOpen(ctx, dir, cacheDir, reindex, progress, true)
+	gen, err := opts.prepareOpen(ctx, dir, cacheDir, reindex, progress, selectedSource)
 	if err != nil {
 		return CachePreparation{}, err
 	}

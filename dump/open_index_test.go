@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -357,7 +358,7 @@ func TestSelectedSourceRejectsReplacementAfterInspection(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	gen, err := opts.prepareServeGeneration(t.Context(), dir, cache, false, nil, probe)
+	gen, err := opts.prepareServeGeneration(t.Context(), dir, cache, false, nil, probe, false)
 	if gen != nil || !errors.Is(err, ErrDumpSourceChanged) {
 		gen.Release()
 		t.Fatalf("source replacement prepared generation = %q, err = %v", gen.Gensig(), err)
@@ -511,7 +512,7 @@ func TestFirstServeBuildRetriesSoonAfterSourceMoves(t *testing.T) {
 		}}))
 		defer slog.SetDefault(logger)
 
-		gen, err := (IndexOptions{}).prepareOpen(t.Context(), dir, cache, false, nil, false)
+		gen, err := (IndexOptions{}).prepareOpen(t.Context(), dir, cache, false, nil, serveSource)
 		defer gen.Release()
 		if err != nil {
 			t.Fatal(err)
@@ -565,5 +566,245 @@ func TestSelectedEmptyReloadRevalidatesSupportedXML(t *testing.T) {
 				t.Fatalf("failed XML reload replaced successful cache metadata: %v", err)
 			}
 		})
+	}
+}
+
+func TestSelectedFlatDamageRecovery(t *testing.T) {
+	for _, suffix := range []string{"root.bolt", ".zap"} {
+		t.Run(suffix, func(t *testing.T) {
+			dir, cache, cpath, _ := flatZapFixture(t)
+			damageShardFiles(t, cpath, suffix, func(raw []byte) []byte {
+				if suffix == ".zap" {
+					return breakSegmentFooter(truncateFile(raw))
+				}
+				return truncateFile(raw)
+			})
+			shards := cacheShardDirs(cpath)
+			before := snapshotShardTree(t, shards)
+			manifest := readFlatFixtureFile(t, manifestPath(cpath))
+			sig := mustGenSig(t, dir)
+			opts := IndexOptions{}
+			const neighborModule = "CommonModules/Neighbor/Ext/Module.bsl"
+			mkBSLFile(t, dir, neighborModule, "// neighborflatsegment\n")
+			neighborSig := mustGenSig(t, dir)
+			if neighborSig == sig {
+				t.Fatal("neighbor must have a different signature in the same cache")
+			}
+			if err := BuildGeneration(dir, cache, neighborSig); err != nil {
+				t.Fatal(err)
+			}
+			neighbor, err := opts.OpenGenerationReadOnly(dir, cache, neighborSig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer neighbor.Close()
+			<-neighbor.Done()
+			neighborDir := generationDir(cpath, neighborSig)
+			neighborBefore, err := generationReadyInfo(neighborDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(dir, neighborModule)); err != nil {
+				t.Fatal(err)
+			}
+			if mustGenSig(t, dir) != sig {
+				t.Fatal("restoring the selected dump must restore its original signature")
+			}
+			for range 2 {
+				idx := opts.OpenSelectedDump(t.Context(), dir, cache, nil)
+				<-idx.Done()
+				err := idx.BuildError()
+				ready := idx.Ready()
+				if closeErr := idx.Close(); closeErr != nil {
+					t.Fatal(closeErr)
+				}
+				if ready || GenerationReady(dir, cache, sig) {
+					t.Fatal("ordinary open published or served a replacement")
+				}
+				requireReindexAdvice(t, err)
+				if !errors.Is(err, errDamagedShard) || (suffix == "root.bolt" && !errors.Is(err, errTruncatedStore)) {
+					t.Errorf("the original damage cause was lost: %v", err)
+				}
+				requireIntactFlat(t, cpath, shards, before, manifest)
+				var classified *RecoverableFlatCacheError
+				if !errors.As(err, &classified) || classified.FlatCacheShard() != 0 {
+					t.Error("ordinary open did not expose the damaged flat shard through its error chain")
+				}
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			logger := slog.Default()
+			slog.SetDefault(slog.New(indexCancellationHandler{Handler: slog.NewTextHandler(io.Discard, nil), event: "Building index", cancel: cancel}))
+			canceled := opts.RecoverSelectedDump(ctx, dir, cache, nil)
+			<-canceled.Done()
+			slog.SetDefault(logger)
+			defer canceled.Close()
+			if ctx.Err() == nil || !errors.Is(canceled.BuildError(), context.Canceled) || canceled.Ready() || GenerationReady(dir, cache, sig) {
+				t.Fatalf("cancellation before publication: %v", canceled.BuildError())
+			}
+			requireIntactFlat(t, cpath, shards, before, manifest)
+
+			recovered := opts.RecoverSelectedDump(t.Context(), dir, cache, nil)
+			defer recovered.Close()
+			<-recovered.Done()
+			if !recovered.Ready() || !GenerationReady(dir, cache, sig) {
+				t.Fatalf("explicit recovery: %v", recovered.BuildError())
+			}
+			requireModuleHits(t, recovered, "witnessflatsegment", "", "", map[string]string{
+				"ОбщийМодуль.Witness.Модуль": "// witnessflatsegment\n",
+			})
+			requireIntactFlat(t, cpath, shards, before, manifest)
+			neighborAfter, err := generationReadyInfo(neighborDir)
+			if err != nil || !os.SameFile(neighborBefore, neighborAfter) || !neighbor.Ready() {
+				t.Fatalf("neighbor generation or reader lost: %v", err)
+			}
+			requireModuleHits(t, neighbor, "witnessflatsegment", "", "", map[string]string{
+				"ОбщийМодуль.Witness.Модуль": "// witnessflatsegment\n",
+			})
+
+			ready, err := generationReadyInfo(generationDir(cpath, sig))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reopened := opts.RecoverSelectedDump(t.Context(), dir, cache, nil)
+			defer reopened.Close()
+			<-reopened.Done()
+			currentReady, err := generationReadyInfo(generationDir(cpath, sig))
+			if err != nil || !os.SameFile(ready, currentReady) || !reopened.Ready() {
+				t.Fatalf("recovery replaced a READY generation or could not open it: %v, %v", err, reopened.BuildError())
+			}
+			requireIntactFlat(t, cpath, shards, before, manifest)
+		})
+	}
+}
+
+func TestRecoverSelectedDumpDoesNotAdoptRepairedFlat(t *testing.T) {
+	dir, cache, cpath, segment := flatZapFixture(t)
+	stock := readFlatFixtureFile(t, segment)
+	if err := os.WriteFile(segment, breakSegmentFooter(slices.Clone(stock)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := IndexOptions{}
+	failed := opts.OpenSelectedDump(t.Context(), dir, cache, nil)
+	defer failed.Close()
+	<-failed.Done()
+	var classified *RecoverableFlatCacheError
+	if !errors.As(failed.BuildError(), &classified) {
+		t.Fatalf("initial damage not confirmed: %v", failed.BuildError())
+	}
+	if err := os.WriteFile(segment, stock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shards := cacheShardDirs(cpath)
+	before := snapshotShardTree(t, shards)
+	manifest := readFlatFixtureFile(t, manifestPath(cpath))
+	recovery := opts.RecoverSelectedDump(t.Context(), dir, cache, nil)
+	defer recovery.Close()
+	<-recovery.Done()
+	if err := recovery.BuildError(); err == nil || errors.As(err, &classified) || recovery.Ready() || GenerationReady(dir, cache, mustGenSig(t, dir)) {
+		t.Fatalf("recovery used expired evidence: %v", err)
+	}
+	requireIntactFlat(t, cpath, shards, before, manifest)
+	opened := opts.OpenSelectedDump(t.Context(), dir, cache, nil)
+	defer opened.Close()
+	<-opened.Done()
+	if !opened.Ready() {
+		t.Fatalf("ordinary open of the repaired cache: %v", opened.BuildError())
+	}
+}
+
+func TestRecoverSelectedDumpDoesNotReplaceDamagedReady(t *testing.T) {
+	dir, cache, cpath, _ := flatZapFixture(t)
+	sig := mustGenSig(t, dir)
+	if err := BuildGeneration(dir, cache, sig); err != nil {
+		t.Fatal(err)
+	}
+	genDir := generationDir(cpath, sig)
+	damageShardFiles(t, genDir, "root.bolt", truncateFile)
+	ready, err := generationReadyInfo(genDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shards := cacheShardDirs(cpath)
+	before := snapshotShardTree(t, shards)
+	manifest := readFlatFixtureFile(t, manifestPath(cpath))
+	opts := IndexOptions{}
+	for _, open := range []func(context.Context, string, string, *IndexProgress) *Index{opts.OpenSelectedDump, opts.RecoverSelectedDump} {
+		idx := open(t.Context(), dir, cache, nil)
+		<-idx.Done()
+		err := idx.BuildError()
+		var classified *RecoverableFlatCacheError
+		if err == nil || errors.As(err, &classified) || idx.Ready() {
+			t.Errorf("READY damage was classified as recoverable flat damage: %v", err)
+		}
+		requireReindexAdvice(t, err)
+		if err := idx.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current, err := generationReadyInfo(genDir)
+	if err != nil || !os.SameFile(ready, current) {
+		t.Fatalf("existing READY was replaced: %v", err)
+	}
+	requireIntactFlat(t, cpath, shards, before, manifest)
+}
+
+func TestRecoverSelectedDumpKeepsConcurrentReady(t *testing.T) {
+	dir, cache, cpath, _ := flatZapFixture(t)
+	damageShardFiles(t, cpath, "root.bolt", truncateFile)
+	shards := cacheShardDirs(cpath)
+	before := snapshotShardTree(t, shards)
+	manifest := readFlatFixtureFile(t, manifestPath(cpath))
+	sig := mustGenSig(t, dir)
+	genDir := generationDir(cpath, sig)
+	var started atomic.Bool
+	var winner os.FileInfo
+	var winnerErr error
+	logger := slog.Default()
+	slog.SetDefault(slog.New(indexBuildHandler{Handler: slog.NewTextHandler(io.Discard, nil), act: func() {
+		if !started.CompareAndSwap(false, true) {
+			return
+		}
+		winnerErr = BuildGeneration(dir, cache, sig)
+		if winnerErr == nil {
+			winner, winnerErr = generationReadyInfo(genDir)
+		}
+	}}))
+	defer slog.SetDefault(logger)
+	recovered := (IndexOptions{}).RecoverSelectedDump(t.Context(), dir, cache, nil)
+	defer recovered.Close()
+	<-recovered.Done()
+	if !started.Load() || winnerErr != nil || winner == nil {
+		t.Fatalf("competing builder did not publish READY during recovery: %v", winnerErr)
+	}
+	current, err := generationReadyInfo(genDir)
+	if err != nil || !os.SameFile(winner, current) || !recovered.Ready() {
+		t.Fatalf("winner was replaced or was not opened: %v, %v", err, recovered.BuildError())
+	}
+	requireIntactFlat(t, cpath, shards, before, manifest)
+}
+
+func TestRecoverSelectedDumpRequiresDiskCache(t *testing.T) {
+	dir := t.TempDir()
+	mkBSLFile(t, dir, "CommonModules/Witness/Ext/Module.bsl", "// diskcachewitness\n")
+	for _, key := range []string{"HOME", "XDG_CACHE_HOME", "LocalAppData"} {
+		t.Setenv(key, "")
+	}
+	opts := IndexOptions{}
+	if _, err := opts.CacheDir(dir, ""); err == nil {
+		t.Fatal("fixture did not make cache resolution fail")
+	}
+	recovery := opts.RecoverSelectedDump(t.Context(), dir, "", nil)
+	defer recovery.Close()
+	<-recovery.Done()
+	if recovery.BuildError() == nil || recovery.Ready() {
+		t.Fatal("recovery fell back to an in-memory index")
+	}
+	ordinary := opts.OpenSelectedDump(t.Context(), dir, "", nil)
+	defer ordinary.Close()
+	<-ordinary.Done()
+	if !ordinary.Ready() {
+		t.Fatalf("ordinary in-memory fallback: %v", ordinary.BuildError())
 	}
 }

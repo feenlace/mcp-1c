@@ -2736,6 +2736,7 @@ const (
 	flatGenerationIneligible
 	flatGenerationReady
 	flatGenerationMoved
+	flatGenerationAdoptable
 )
 
 func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generationInput, claim buildClaim) (*readerRegistration, flatGenerationAdoption, error) {
@@ -2744,44 +2745,13 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 		reg, err := claimBuiltGeneration(genDir, claim)
 		return reg, flatGenerationReady, err
 	}
-	shardDirs, err := canonicalCacheShardDirs(cpath)
-	if err != nil {
-		if errors.Is(err, errShardSetMismatch) {
-			slog.Info("Legacy flat cache not safely adoptable; leaving it in place", "gen", input.sig, "reason", err)
-			return nil, flatGenerationIneligible, nil
-		}
-		return nil, flatGenerationIneligible, fmt.Errorf("listing flat shards: %w", err)
-	}
-	if len(shardDirs) == 0 {
-		manifest, err := LoadManifest(cpath)
-		if err == nil && manifest != nil && len(manifest.Files) != 0 {
-			return nil, flatGenerationIneligible, nil
-		}
-		return nil, flatGenerationAbsent, nil
-	}
-
-	if len(input.links) != 0 {
-		// A legacy flat stamp has no evidence about the linked target that
-		// supplied the cached text, even when both stat tuples match.
+	shardDirs, manifest, status, err := checkFlatGeneration(dir, cpath, input)
+	if err != nil && manifest != nil && !errors.Is(err, errDamagedShard) {
+		slog.Info("Legacy flat cache not safely adoptable; leaving it in place", "gen", input.sig, "reason", fmt.Sprintf("flat shards do not match the manifest: %v", err))
 		return nil, flatGenerationIneligible, nil
 	}
-
-	manifest, reason, err := flatCacheAdoptable(cpath, dir, input.layout)
-	if err != nil {
-		return nil, flatGenerationIneligible, err
-	}
-	if manifest != nil {
-		err := verifyFlatShards(shardDirs, manifest)
-		if errors.Is(err, errDamagedShard) {
-			return nil, flatGenerationIneligible, flatAttachmentError(err)
-		}
-		if err != nil {
-			manifest, reason = nil, fmt.Sprintf("flat shards do not match the manifest: %v", err)
-		}
-	}
-	if manifest == nil {
-		slog.Info("Legacy flat cache not safely adoptable; leaving it in place", "gen", input.sig, "reason", reason)
-		return nil, flatGenerationIneligible, nil
+	if err != nil || status != flatGenerationAdoptable {
+		return nil, status, err
 	}
 	if err := opts.verifyGenerationSource(dir, input); err != nil {
 		return nil, flatGenerationIneligible,
@@ -2797,6 +2767,50 @@ func (opts IndexOptions) adoptFlatGeneration(dir, cpath string, input generation
 		return reg, flatGenerationMoved, nil
 	}
 	return reg, flatGenerationReady, nil
+}
+
+// checkFlatGeneration verifies whether the current flat cache may be adopted, without moving it.
+func checkFlatGeneration(dir, cpath string, input generationInput) ([]string, *Manifest, flatGenerationAdoption, error) {
+	shardDirs, err := canonicalCacheShardDirs(cpath)
+	if err != nil {
+		if errors.Is(err, errShardSetMismatch) {
+			slog.Info("Legacy flat cache not safely adoptable; leaving it in place", "gen", input.sig, "reason", err)
+			return nil, nil, flatGenerationIneligible, nil
+		}
+		return nil, nil, flatGenerationIneligible, fmt.Errorf("listing flat shards: %w", err)
+	}
+	if len(shardDirs) == 0 {
+		manifest, err := LoadManifest(cpath)
+		if err == nil && manifest != nil && len(manifest.Files) != 0 {
+			return nil, nil, flatGenerationIneligible, nil
+		}
+		return nil, nil, flatGenerationAbsent, nil
+	}
+
+	if len(input.links) != 0 {
+		// A legacy flat stamp has no evidence about the linked target that
+		// supplied the cached text, even when both stat tuples match.
+		return nil, nil, flatGenerationIneligible, nil
+	}
+
+	manifest, reason, err := flatCacheAdoptable(cpath, dir, input.layout)
+	if err != nil {
+		return nil, nil, flatGenerationIneligible, err
+	}
+	if manifest != nil {
+		err := verifyFlatShards(shardDirs, manifest)
+		if errors.Is(err, errDamagedShard) {
+			err = flatAttachmentError(err)
+		}
+		if err != nil {
+			return nil, manifest, flatGenerationIneligible, err
+		}
+	}
+	if manifest == nil {
+		slog.Info("Legacy flat cache not safely adoptable; leaving it in place", "gen", input.sig, "reason", reason)
+		return nil, nil, flatGenerationIneligible, nil
+	}
+	return shardDirs, manifest, flatGenerationAdoptable, nil
 }
 
 func (opts IndexOptions) migrateFlatToGeneration(dir, cpath string, input generationInput, claim buildClaim) (string, *readerRegistration, bool, error) {
@@ -2916,12 +2930,34 @@ func verifyShardCounts(shards []bleve.Index, counts []uint64) error {
 	return nil
 }
 
+// RecoverableFlatCacheError identifies proven damage in a flat cache that matched
+// the selected dump and the current index format. It preserves the original
+// shard failure in the error chain.
+type RecoverableFlatCacheError struct {
+	cause error
+	shard int
+}
+
+func (e *RecoverableFlatCacheError) Error() string { return e.cause.Error() }
+func (e *RecoverableFlatCacheError) Unwrap() error { return e.cause }
+
+// FlatCacheShard returns the index of the damaged shard within the flat cache.
+func (e *RecoverableFlatCacheError) FlatCacheShard() int { return e.shard }
+
 // verifyFlatShards opens the flat shards read-only for checkFlatShards.
 func verifyFlatShards(shardDirs []string, manifest *Manifest) (err error) {
 	shards, err := openCachedShards(shardDirs, true, defaultBoltTimeout)
 	if err != nil {
 		if shard, ok := flatShardToDiagnose(err); ok && flatShardHasZapVersionMismatch(shardDirs[shard]) {
-			return fmt.Errorf("opening shard %d: %w: active zap segment version differs from its snapshot", shard, errDamagedShard)
+			return &RecoverableFlatCacheError{
+				cause: fmt.Errorf("opening shard %d: %w: active zap segment version differs from its snapshot", shard, errDamagedShard),
+				shard: shard,
+			}
+		}
+		var closeErr cachedShardCloseError
+		var openErr cachedShardOpenError
+		if errors.Is(err, errTruncatedStore) && !errors.As(err, &closeErr) && errors.As(err, &openErr) {
+			return &RecoverableFlatCacheError{cause: err, shard: openErr.number}
 		}
 		return err
 	}

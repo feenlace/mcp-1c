@@ -116,10 +116,10 @@ func PrepareServeGeneration(ctx context.Context, dumpDir, cacheDir string, reind
 
 // PrepareServeGeneration claims a generation from the selected cache directory.
 func (opts IndexOptions) PrepareServeGeneration(ctx context.Context, dumpDir, cacheDir string, reindex bool) (*ServeGeneration, error) {
-	return opts.prepareServeGeneration(ctx, dumpDir, cacheDir, reindex, nil, nil)
+	return opts.prepareServeGeneration(ctx, dumpDir, cacheDir, reindex, nil, nil, false)
 }
 
-func (opts IndexOptions) prepareServeGeneration(ctx context.Context, dumpDir, cacheDir string, reindex bool, progress *IndexProgress, probe *dumpSourceProbe) (*ServeGeneration, error) {
+func (opts IndexOptions) prepareServeGeneration(ctx context.Context, dumpDir, cacheDir string, reindex bool, progress *IndexProgress, probe *dumpSourceProbe, recoverFlat bool) (*ServeGeneration, error) {
 	progress.begin(IndexWalking, 0)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -139,6 +139,10 @@ func (opts IndexOptions) prepareServeGeneration(ctx context.Context, dumpDir, ca
 	cpath, err := opts.CacheDir(dumpDir, cacheDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolving the cache path for %s: %w", dumpDir, err)
+	}
+
+	if recoverFlat {
+		return opts.recoverFlatGeneration(dumpDir, cpath, input)
 	}
 
 	// Reap abandoned .building-* temp generation dirs left by a builder that died
@@ -197,6 +201,39 @@ func (opts IndexOptions) prepareServeGeneration(ctx context.Context, dumpDir, ca
 	}
 	if err != nil {
 		return nil, fmt.Errorf("building dump generation for %s: %w", dumpDir, err)
+	}
+	return opts.heldGeneration(cpath, input, reg)
+}
+
+func (opts IndexOptions) recoverFlatGeneration(dir, cpath string, input generationInput) (*ServeGeneration, error) {
+	genDir := generationDir(cpath, input.sig)
+	if err := input.checkPublication(); err != nil {
+		return nil, err
+	}
+	if generationReadyDir(genDir) {
+		return opts.claimExistingGeneration(cpath, input)
+	}
+	_, _, _, err := checkFlatGeneration(dir, cpath, input)
+	if publicationErr := input.checkPublication(); publicationErr != nil {
+		return nil, publicationErr
+	}
+	var sourceErr generationSourceError
+	if errors.As(err, &sourceErr) {
+		return nil, err
+	}
+	if generationReadyDir(genDir) {
+		return opts.claimExistingGeneration(cpath, input)
+	}
+	var damage *RecoverableFlatCacheError
+	if !errors.As(err, &damage) {
+		if err != nil {
+			return nil, fmt.Errorf("rechecking the flat index cache before recovery: %w", err)
+		}
+		return nil, errors.New("the flat index cache no longer has confirmed recoverable damage. Open the selected dump normally")
+	}
+	reg, _, err := opts.produceGeneration(dir, cpath, input, "", withClaim)
+	if err != nil {
+		return nil, fmt.Errorf("building dump generation for %s: %w", dir, err)
 	}
 	return opts.heldGeneration(cpath, input, reg)
 }

@@ -382,7 +382,7 @@ func TestDamagedSeedHelperProcess(t *testing.T) {
 	if dir == "" || cache == "" {
 		t.Skip("runs as a child of TestDamagedSeedFallsBackToFullBuild")
 	}
-	gen, err := (IndexOptions{}).prepareOpen(context.Background(), dir, cache, false, nil, false)
+	gen, err := (IndexOptions{}).prepareOpen(context.Background(), dir, cache, false, nil, serveSource)
 	if err != nil {
 		t.Fatal(err)
 	}

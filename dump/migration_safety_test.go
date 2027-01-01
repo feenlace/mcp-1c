@@ -1173,7 +1173,7 @@ func TestFlatMigrationRestoresWhenGenerationArenaWaitStops(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				gen, err := opts.prepareServeGeneration(ctx, dir, cache, false, nil, probe)
+				gen, err := opts.prepareServeGeneration(ctx, dir, cache, false, nil, probe, false)
 				gen.Release()
 				done <- err
 			}()
