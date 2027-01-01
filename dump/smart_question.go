@@ -405,22 +405,23 @@ func (q fieldQuestion) returnedField(lines []string, m smartMethodRange, args []
 	return e
 }
 
-type retainedProperty struct {
-	name, owner string
+type moveConstraint struct {
+	item, actor string
+	retained    []string
+	reschedule  bool
 }
 
 // Preserve the written query for direct scoring. Only a single, unquoted
 // question about a location can supply additional evidence from statements.
 type proseQuery struct {
+	moveConstraint
 	module, declaration string
 	pick                []string
 	adjunct             bool
 	reject              string
 	bound               int
 	probes              []string
-	moving, reschedule  bool
-	moveItem            string
-	retained            []retainedProperty
+	moving              bool
 	boundary            bool
 	main                []string
 	prefaced            bool
@@ -555,33 +556,6 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 				}
 				where, bySubject = i, true
 			}
-		case "в", "на", "у", "сохранить", "оставить":
-			if where >= 0 || i+2 >= len(parts) {
-				continue
-			}
-			obj := i + 1
-			var property retainedProperty
-			switch parts[obj] {
-			case "в", "на", "у":
-				continue // The following preposition starts its own phrase.
-			case "свой", "свою", "своё", "свое", "свои", "своём", "своем", "своей", "своего", "своих":
-				property.owner = smartTermWord(parts[0])
-				obj++
-			}
-			if parts[i+2] == "же" && i+3 < len(parts) {
-				obj = i + 3
-			} else if word != "сохранить" && word != "оставить" {
-				continue
-			}
-			if obj < len(parts) && matchesPart(parts[obj], "прежний") {
-				obj++
-			}
-			// A head must complete the object. Preserve an unresolved
-			// requirement so transfer cannot treat it as absent.
-			if obj < len(parts) && (strings.HasSuffix(parts[obj], ".") || obj+1 < len(parts) && (parts[obj+1] == "в" || parts[obj+1] == "на" || parts[obj+1] == "у")) {
-				property.name = smartTermWord(strings.TrimSuffix(parts[obj], "."))
-			}
-			q.retained = append(q.retained, property)
 		case "где":
 			if where >= 0 {
 				return nil
@@ -738,6 +712,16 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 		if q.probes == nil {
 			q.probes = moveTerms(q.main)
 			q.moving = q.probes != nil
+		}
+	}
+	if q.moving && len(q.probes) == 4 {
+		q.item = q.probes[0]
+		q.retained = q.probes[3:]
+	}
+	if start > 0 && (q.moving || q.probes == nil && q.condition == nil && releasedTerms(q.main) != nil) {
+		// An unresolved requirement cannot be dropped from a partial witness.
+		if !q.moveIntro(parts[:start]) {
+			q.retained = []string{""}
 		}
 	}
 	// A bare word sequence is not a request. Without the delimiter
@@ -1130,6 +1114,20 @@ func unreferencedOutside(lines []string, m smartMethodRange, name string) bool {
 	return true
 }
 
+// Keep a real occurrence even when the assignment cannot prove a
+// required property of the move. Only the original anchor rules out syntax.
+func (q *proseQuery) statement(lines []string, layout *smartMethodIndex, required uint64) (MethodEvidence, int, bool) {
+	e, n := q.words.statement(lines, layout, required)
+	if n > 0 && q.probes == nil && len(q.retained) > 0 {
+		m := layout.uniqueNamedMethod(e.Name)
+		b := MethodBody{lines: lines, layout: layout}
+		if m.nameLine == 0 || b.transfer(m, q.main[1], q) != e.Anchor {
+			return MethodEvidence{}, 0, true
+		}
+	}
+	return e, n, e.Anchor != 0
+}
+
 // Count distinct operands within one statement. A heading, a called
 // name, a comment and a string literal cannot establish the operation.
 func (words methodConcepts) statement(lines []string, layout *smartMethodIndex, required uint64) (best MethodEvidence, matched int) {
@@ -1400,8 +1398,9 @@ func (q *proseQuery) syntaxHit(c *methodCandidate, from bool) bool {
 	if strict {
 		return true
 	} // No operand in any statement.
-	c.evidence, _ = q.words.statement(c.lines, layout, 0)
-	return c.evidence.Anchor == 0
+	var found bool
+	c.evidence, _, found = q.statement(c.lines, layout, 0)
+	return !found
 }
 
 // A subject followed by conjoined groups of criteria. The flattened list

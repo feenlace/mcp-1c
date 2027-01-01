@@ -1409,10 +1409,28 @@ func TestSemanticTransfer(t *testing.T) {
 	booking := strings.NewReplacer("Тара", "Бронь", "Склад", "Зал", "Отсек", "Период", "Адрес", "НачалоПериода", "Код", "Начало").Replace(pair)
 	relocate := strings.NewReplacer(".Склад", ".Регион", ".Адрес", ".Склад").Replace(load)
 	named := strings.NewReplacer("перенести его", "перенести груз", "этот груз", "тот же груз").Replace(refer)
+	two := strings.Replace(load, "Если ", "Если Груз.Регион <> ТекущийОтсек.Регион Или Груз.Регион <> НовыйОтсек.Регион Или ", 1)
 	for _, tc := range []struct {
 		q, code string
 		want    int
 	}{
+		{prefix("Груз должен сохранить свой склад в том же регионе."), two, 6},
+		{prefix("Груз должен сохранить свой склад в том же регионе."), strings.Replace(two, "Груз.Склад <> НовыйОтсек.Склад Или ", "", 1), 0},
+		{prefix("Груз останется на том же складе."), relocate, 0},
+		{prefix("Груз останется в том же регионе."), relocate, 6},
+		{visit, strings.Replace(booking, "Бронь.Зал <> НовыйПериод.Зал", "Бронь.Цена <> ТекущийПериод.Цена Или Бронь.Цена <> НовыйПериод.Цена", 1), 0},
+		{prefix("Груз должен сохранить свой склад."), strings.Replace(load, "Груз.Склад <> НовыйОтсек.Склад", "Груз.СкладВозврата <> ТекущийОтсек.СкладВозврата Или Груз.СкладВозврата <> НовыйОтсек.СкладВозврата", 1), 0},
+		{prefix("Груз должен остаться на своём складе."), load, 6},
+		{prefix("Груз должен остаться на своем складе."), relocate, 0},
+		{prefix("Груз должен остаться на своём прежнем складе."), load, 6},
+		{prefix("Груз должен остаться на своём складе поставщика."), load, 0},
+		{"Груз должен остаться на своём складе. " + byRegion, relocate, 0},
+		{"Груз должен остаться в своём регионе. " + byRegion, relocate, 6},
+		{"Станок должен остаться в том же регионе. " + byRegion, relocate, 0},
+		{"Груз должен остаться на своём складе. " + question, relocate, 0},
+		{"Нужно оставить груз в том же регионе. " + question, relocate, 6},
+		{"Нужно оставить станок в том же регионе. " + question, relocate, 0},
+		{"Груз должен остаться в своём регионе. " + question, strings.Replace(relocate, "Груз.Регион <> НовыйОтсек.Регион Или ", "", 1), 0},
 		{move, pair, 6},
 		{refer, load, 6},
 		{"Груз должен остаться на том же складе. " + byRegion, relocate, 0},
@@ -1711,5 +1729,14 @@ func TestSemanticPartialVote(t *testing.T) {
 	b := AnalyzeOperation(t.Context(), query, splitLines(code))
 	if a, ok := sel.TieOperation(query, b, 1, 3); err != nil || !ok || a != 2 || b.SemanticOperation(1, 3) != 0 {
 		t.Fatal("hybrid support must remain partial", a, ok, err)
+	}
+	// One counter update is insufficient once the question also
+	// requires that the transferred item remain at the same location.
+	q := "Груз должен остаться на своём складе. " + query
+	b = AnalyzeOperation(t.Context(), q, splitLines(code))
+	_, _, sel, _, err = idx.SearchHybridWithSelection(SearchParams{Query: q, Limit: 1}, false)
+	a, other := b.Operation(1, 3)
+	if tie, ok := sel.TieOperation(q, b, 1, 3); err != nil || !ok || tie != 0 || a != 0 || other {
+		t.Fatal("partial update confirmed despite missing constraint", tie, a, other, err)
 	}
 }

@@ -383,7 +383,7 @@ func (s SearchSelection) bindOperations(written string, w *methodWindow, p *pros
 		// Only a promoted hit binds the exact components. A failed
 		// posting probe can leave a partial mask behind.
 		if p.promoted(m.Module) {
-			s.methods.rareQuery = &proseQuery{words: p.words, main: p.main, required: p.required, probes: p.probes}
+			s.methods.rareQuery = &proseQuery{words: p.words, main: p.main, required: p.required, probes: p.probes, moveConstraint: p.moveConstraint}
 		}
 		e := c.evidence
 		if e.StartLine <= 0 || e.StartLine > m.Line || e.EndLine < m.Line || e.Name == "" {

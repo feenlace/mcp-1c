@@ -55,24 +55,28 @@ func (q *proseQuery) semanticTerms() ([]string, bool) {
 		subject, _ := limitedSubject(p[i+1:])
 		return subject, len(subject) > 0
 	}
+	return releasedTerms(p), false
+}
+
+func releasedTerms(p []string) []string {
 	// A shared object, released at its old location and taken at a new one.
 	i := slices.Index(p, "и")
 	if i < 4 || i+4 >= len(p) || slices.Contains(p[i+1:], "и") || slices.Contains(p, "или") {
-		return nil, false
+		return nil
 	}
 	old, next := p[:i], p[i+1:]
 	if old[0] != "освобождают" && old[0] != "освободить" || next[0] != "занимают" && next[0] != "занять" {
-		return nil, false
+		return nil
 	}
 	if old[2] != "в" || next[2] != "в" || !matchesPart("старый", old[3]) || !matchesPart("новый", next[3]) {
-		return nil, false
+		return nil
 	}
 	switch next[1] {
 	case "его", "её", "ее", "их", old[1]:
 		terms := append([]string{old[1]}, old[3:]...)
-		return append(terms, next[3:]...), false
+		return append(terms, next[3:]...)
 	}
-	return nil, false
+	return nil
 }
 
 // SemanticOperation requires a complete implementation in this exact
@@ -121,8 +125,7 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		return 0
 	}
 	var from, to, free bool
-	var common, firstOwner string
-	var both bool
+	common := make(map[string]uint8)
 	for len(guard) > 0 {
 		i := slices.Index(guard, "или")
 		if i < 0 {
@@ -138,11 +141,10 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 			free = true
 		case len(g) == 6 && g.is(item, ".", g[2], "<", ">", g[5]) && g[2] != field && scalarLabel(g[5]):
 		case len(g) == 8 && g.is(item, ".", g[2], "<", ">", g[5], ".", g[2]) && g[2] != field && (g[5] == old || g[5] == next):
-			if common == "" {
-				common = g[2]
-				firstOwner = g[5]
-			} else if common == g[2] && firstOwner != g[5] {
-				both = true
+			if g[5] == old {
+				common[g[2]] |= 1
+			} else {
+				common[g[2]] |= 2
 			}
 		default:
 			return 0
@@ -152,68 +154,53 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 	if !from || !to || !free {
 		return 0
 	}
-	if len(q.probes) > 0 || len(q.retained) > 0 {
-		if q.reschedule {
-			// A visit changes the start of the assigned interval, not just
-			// an arbitrary address. The owner is not the assigned record.
-			unit, ok := strings.CutPrefix(field, key)
-			if len(q.retained) == 0 || key != "начало" || !ok || unit == "" || !matchesPart(unit, raw[slices.Index(args, old)]) || !matchesPart(unit, raw[slices.Index(args, next)]) {
-				return 0
-			}
-		}
-		if len(q.probes) == 3 && !(q.reschedule && q.moveItem == "запись") && !matchesPart(q.moveItem, raw[slices.Index(args, item)]) {
+	if q.reschedule {
+		// A visit changes the start of the assigned interval. Its owner
+		// is not the assigned record.
+		unit, ok := strings.CutPrefix(field, key)
+		if len(q.retained) != 1 || key != "начало" || !ok || unit == "" || !matchesPart(unit, raw[slices.Index(args, old)]) || !matchesPart(unit, raw[slices.Index(args, next)]) {
 			return 0
 		}
-		var held string
-		object := q.moveItem
-		if len(q.probes) == 4 {
-			if !matchesPart(q.probes[0], raw[slices.Index(args, item)]) || !matchesPart(q.probes[1], raw[slices.Index(args, old)]) || !matchesPart(q.probes[1], raw[slices.Index(args, next)]) {
-				return 0
-			}
-			object, held = q.probes[0], q.probes[3]
+	}
+	if q.item != "" && !(q.reschedule && q.item == "запись") && !matchesPart(q.item, raw[slices.Index(args, item)]) {
+		return 0
+	}
+	if len(q.probes) == 4 && (!matchesPart(q.probes[1], raw[slices.Index(args, old)]) || !matchesPart(q.probes[1], raw[slices.Index(args, next)])) {
+		return 0
+	}
+	for _, held := range q.retained {
+		// A guarded write changes the reference even if a different
+		// shared field happens to have a similar name.
+		if !smartComponent(held) || !disjointQuestion(smartExtraWords(held), []string{field, key}) {
+			return 0
 		}
-		// In a request to keep X at the same Y, X can be the item
-		// itself. Distinct properties still need a common proof.
-		for i, property := range q.retained {
-			if property.owner != "" && !matchesPart(property.owner, raw[slices.Index(args, item)]) {
+		// A one-sided comparison of the named field takes precedence
+		// over a different, possibly compound, shared attribute.
+		for f, sides := range common {
+			if sides != 3 && matchesPart(held, f) {
 				return 0
 			}
-			term := property.name
-			if i == 0 && len(q.retained) > 1 && object != "" && matchesPart(term, object) {
+		}
+		matched := false
+		for _, line := range b.lines[m.nameLine : m.end-1] {
+			if !strings.Contains(line, "<>") {
 				continue
 			}
-			if !smartComponent(term) || held != "" && !matchesPart(term, held) && !matchesPart(held, term) {
-				return 0
-			}
-			held = term
-		}
-		// The guarded write necessarily changes the item's reference.
-		// A possible conflict there vetoes even a matching shared name.
-		if held != "" && (!both || common == key || !disjointQuestion(smartExtraWords(held), []string{field, key})) {
-			return 0
-		}
-		if held != "" && !q.reschedule {
-			// Outside a proven rescheduling, the shared field must name
-			// the retained property itself, not just a related qualifier.
-			matched := false
-			for _, line := range b.lines[m.nameLine : m.end-1] {
-				if !strings.Contains(line, "<>") {
-					continue
-				}
-				words, ts := roleSpans(line)
-				for i := 2; i < len(words); i++ {
-					if words[i-2:i+1].is(item, ".", common) {
-						matched = matchesPart(held, valueParts(line[ts[i].start:ts[i].end])[0])
-						break
-					}
-				}
-				if matched {
+			words, ts := roleSpans(line)
+			for i := 2; i < len(words); i++ {
+				f := words[i]
+				if common[f] == 3 && f != key && f != counter && words[i-2] == item && words[i-1] == "." &&
+					(q.reschedule && len(common) == 1 || matchesPart(held, valueParts(line[ts[i].start:ts[i].end])[0])) {
+					matched = true
 					break
 				}
 			}
-			if !matched {
-				return 0
+			if matched {
+				break
 			}
+		}
+		if !matched {
+			return 0
 		}
 	}
 	for n := m.nameLine + 1; n < m.end; n++ {
@@ -259,9 +246,10 @@ func (q *proseQuery) releaseTerms(parts []string, where, link int) []string {
 	actor := p[len(p)-1]
 	obj := strings.TrimSuffix(parts[where+2], ",")
 	if obj == "его" {
-		if where == 0 || !strings.EqualFold(parts[0], actor) || len(p) != j+5 || p[j+3] != "этот" {
+		if where == 0 || len(p) != j+5 || p[j+3] != "этот" {
 			return nil
 		}
+		q.actor = smartTermWord(actor)
 		switch link - where {
 		case 3: // The pronoun itself denotes the moved item.
 			obj = actor
@@ -273,25 +261,98 @@ func (q *proseQuery) releaseTerms(parts []string, where, link int) []string {
 	} else if link != where+3 || len(p) != j+6 || p[j+4] != "же" || !matchesPart(obj, actor) {
 		return nil
 	}
-	// The guarded transfer can change the time, but the two destinations
-	// must share the stated constraint. Do not ignore a different location.
-	for i, word := range parts[:where] {
-		switch word {
-		case "и", "или":
-			return nil
-		case "в", "на":
-			if word == "в" && i+2 < where && parts[i+1] == "другое" && parts[i+2] == "время" {
-				q.reschedule = true
-			} else if i+4 != where || parts[i+2] != "же" {
-				return nil
-			}
-		}
-	}
-	q.moveItem = smartTermWord(obj)
-	if !smartComponent(q.moveItem) {
+	q.item = smartTermWord(obj)
+	if !smartComponent(q.item) {
 		return nil
 	}
 	return []string{p[1], "свободный", "новый"}
+}
+
+// Keep the owner and each requested property together before stop words
+// and sentence boundaries are lost. A background mention imposes no guard.
+func (q *moveConstraint) moveIntro(intro []string) bool {
+	for i, word := range intro {
+		intro[i] = smartTermWord(strings.TrimSuffix(word, "."))
+	}
+	if slices.Contains(intro, "и") || slices.Contains(intro, "или") {
+		return false
+	}
+	owner := intro[0]
+	prop := func(w string) bool { return w == "в" || w == "на" || w == "у" }
+	i := slices.IndexFunc(intro, func(w string) bool {
+		return w == "остаться" || w == "останется" || w == "остаётся" || w == "остается" || w == "сохранить" || w == "оставить"
+	})
+	if i < 0 {
+		// A change of time can qualify a visit to the same place.
+		i = slices.Index(intro, "в")
+		if q.actor == "" || i < 0 || i+2 >= len(intro) || intro[i+1] != "другое" || intro[i+2] != "время" {
+			return q.actor == "" || q.actor == owner
+		}
+		q.reschedule = true
+		i += 2
+	}
+	tail := intro[i+1:]
+	if len(tail) == 0 {
+		return false
+	}
+	// In an impersonal request the explicit object of 'leave' is
+	// the item being moved, not another property of that item.
+	if i == 0 || i == 1 && owner == "нужно" {
+		if intro[i] != "оставить" || len(tail) < 3 || !prop(tail[1]) {
+			return false
+		}
+		owner, tail = tail[0], tail[1:]
+	}
+	if q.actor != "" && q.actor != owner {
+		return false
+	}
+	if !q.reschedule {
+		if !smartComponent(owner) || q.item != "" && !matchesPart(q.item, owner) {
+			return false
+		}
+		if q.item == "" {
+			q.item = owner
+		}
+	}
+	for len(tail) > 0 {
+		prep := prop(tail[0])
+		if prep {
+			tail = tail[1:]
+		}
+		n := slices.IndexFunc(tail, prop)
+		if n < 0 {
+			n = len(tail)
+		}
+		group := tail[:n]
+		tail = tail[n:]
+		if len(group) < 1 {
+			return false
+		}
+		switch group[0] {
+		case "свой", "свою", "своё", "свое", "свои", "своём", "своем", "своей", "своего", "своих":
+			group = group[1:]
+			if len(group) > 0 && group[0] == "же" {
+				group = group[1:]
+			}
+		case "том", "этом", "тот", "этот", "то", "это", "того", "этого", "той", "этой", "ту", "эту":
+			if len(group) < 2 || group[1] != "же" {
+				return false
+			}
+			group = group[2:]
+		default:
+			if prep && !matchesPart(group[0], "прежний") {
+				return false
+			}
+		}
+		if len(group) > 1 && matchesPart(group[0], "прежний") {
+			group = group[1:]
+		}
+		if len(group) != 1 || !smartComponent(group[0]) {
+			return false
+		}
+		q.retained = append(q.retained, group[0])
+	}
+	return true
 }
 
 // An overlap can be resolved by two opposite writes. Only a stated

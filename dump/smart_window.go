@@ -410,7 +410,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 				if c.implementation {
 					c.statementLines = 1
 				} else if len(p.probes) != 2 && !p.moving && !p.boundary {
-					c.evidence, c.statementLines = p.words.statement(lines, layout, 0)
+					c.evidence, c.statementLines, _ = p.statement(lines, layout, 0)
 				}
 				if c.statementLines > 0 {
 					c.tentative, c.visible = false, true
@@ -604,7 +604,7 @@ func (idx *Index) resolveMethods(list []*methodCandidate, r *smartRankedSearch, 
 				return nil, err
 			}
 			if c.read.id != "" && c.hit != nil {
-				e, n := p.words.statement(c.lines, c.read.entry.methods, p.required)
+				e, n, _ := p.statement(c.lines, c.read.entry.methods, p.required)
 				if n > 0 {
 					// A rare component may point at a different method in the same module.
 					c.implementation = c.implementation && c.evidence.Anchor == e.Anchor
@@ -1371,7 +1371,7 @@ func (b *MethodBody) operation(start, end int, q *proseQuery, semantic bool) (an
 		}
 		one := *b.layout
 		one.methods = []smartMethodRange{m}
-		e, _ := q.words.statement(b.lines, &one, q.required)
+		e, _, _ := q.statement(b.lines, &one, q.required)
 		if q.probes != nil {
 			if e.Concepts < 2 {
 				return 0, false, true
