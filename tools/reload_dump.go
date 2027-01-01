@@ -61,6 +61,9 @@ func NewReloadDumpHandler(index *dump.Index) mcp.ToolHandler {
 // NewObservedReloadDumpHandler uses the owner of the served index for reloads.
 func NewObservedReloadDumpHandler(index *dump.Index, reload func(context.Context) (dump.ReloadReport, error)) mcp.ToolHandler {
 	return withIndexProtectionNotice(index, WithToolErrors(headingReload, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if err := refuseRequestArguments(req); err != nil {
+			return nil, InvalidParams(err)
+		}
 		rep, err := reload(ctx)
 		if errors.Is(err, dump.ErrReloadNotReady) {
 			return nil, &indexOpening{}
