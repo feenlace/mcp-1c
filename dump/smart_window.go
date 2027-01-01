@@ -1357,7 +1357,7 @@ func (b *MethodBody) operation(start, end int, q *proseQuery, semantic bool) (an
 					return 0, false, true
 				}
 				if !limited && q.condition == nil && !lookupAction(terms[0], true) {
-					return b.transfer(m, terms[0], nil), false, true
+					return b.transfer(m, terms[0], q), false, true
 				}
 			}
 			if terms := q.operationTerms(); len(terms) > 0 || q.condition != nil {

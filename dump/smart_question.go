@@ -414,9 +414,9 @@ type proseQuery struct {
 	reject              string
 	bound               int
 	probes              []string
-	moving, same        bool
+	moving, reschedule  bool
 	moveItem            string
-	reschedule          bool
+	retained            []string
 	boundary            bool
 	main                []string
 	prefaced            bool
@@ -529,7 +529,7 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 		if part == "" || strings.IndexFunc(part, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsMark(r) }) >= 0 || len(SplitBSLIdentifier(part)) != 0 {
 			return nil
 		}
-		switch smartTermWord(part) {
+		switch word := smartTermWord(part); word {
 		case "каким":
 			if i == 0 && suffix == "" && !frame && len(smart.parts) > 0 {
 				set := slices.Index(parts, "среди")
@@ -551,6 +551,23 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 				}
 				where, bySubject = i, true
 			}
+		case "в", "на", "у", "сохранить", "оставить":
+			if where >= 0 || i+2 >= len(parts) {
+				continue
+			}
+			obj := i + 1
+			if parts[i+2] == "же" && i+3 < len(parts) {
+				obj = i + 3
+			} else if word == "сохранить" || word == "оставить" {
+				if matchesPart(parts[obj], "прежний") {
+					obj++
+				} else if !strings.HasSuffix(parts[obj], ".") && parts[i+2] != "в" && parts[i+2] != "на" {
+					continue
+				}
+			} else {
+				continue
+			}
+			q.retained = append(q.retained, smartTermWord(strings.TrimSuffix(parts[obj], ".")))
 		case "где":
 			if where >= 0 {
 				return nil
@@ -567,7 +584,6 @@ func parseProse(written string, smart smartQuery, frame bool) *proseQuery {
 					return nil
 				}
 				q.moving = true
-				q.same = slices.Contains(parts[:where], "же")
 			}
 			if q.probes != nil {
 				continue

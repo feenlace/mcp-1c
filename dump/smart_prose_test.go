@@ -1399,16 +1399,55 @@ func TestSemanticTransfer(t *testing.T) {
 	const move = "Где перенести тару, чтобы прежняя позиция освободилась, а новую заняла та же тара?"
 	const directed = "Где тара переносится из текущего отсека в другой свободный отсек того же склада?"
 	pair := strings.NewReplacer("Исток", "ТекущийОтсек", "Если Тара.Адрес", "Если Тара.Склад <> ТекущийОтсек.Склад Или Тара.Склад <> НовыйОтсек.Склад Или Тара.Адрес").Replace(body)
+	const byRegion = "Где груз переносится из текущего отсека в другой свободный отсек того же региона?"
 	const refer = "Груз нужно оставить на том же складе. Где перенести его, чтобы прежняя позиция освободилась, а новую занял этот груз?"
+	prefix := func(intro string) string {
+		return intro + strings.TrimPrefix(refer, "Груз нужно оставить на том же складе.")
+	}
 	const visit = "Посетитель придёт в другое время в тот же зал. Где перенести его запись, чтобы прежняя позиция освободилась, а новую занял этот посетитель?"
 	load := strings.ReplaceAll(pair, "Тара", "Груз")
 	booking := strings.NewReplacer("Тара", "Бронь", "Склад", "Зал", "Отсек", "Период", "Адрес", "НачалоПериода", "Код", "Начало").Replace(pair)
+	relocate := strings.NewReplacer(".Склад", ".Регион", ".Адрес", ".Склад").Replace(load)
+	named := strings.NewReplacer("перенести его", "перенести груз", "этот груз", "тот же груз").Replace(refer)
 	for _, tc := range []struct {
 		q, code string
 		want    int
 	}{
 		{move, pair, 6},
 		{refer, load, 6},
+		{"Груз должен остаться на том же складе. " + byRegion, relocate, 0},
+		{prefix("Груз должен сохранить прежний склад."), relocate, 0},
+		{prefix("Груз должен сохранить прежний склад в том же регионе."), relocate, 0},
+		{"Груз должен остаться на том же складе. " + question, relocate, 0},
+		{"Груз должен остаться в том же регионе. " + question, relocate, 6},
+		{"Склад перегружен. " + byRegion, relocate, 6},
+		{prefix("Груз должен сохранить склад."), relocate, 0},
+		{prefix("Груз должен сохранить склад."), load, 6},
+		{prefix("Груз должен сохранить склад в том же регионе."), relocate, 0},
+		{prefix("Груз всё же покидает прежний склад."), relocate, 6},
+		{prefix("Груз всё же должен остаться на том же складе."), load, 6},
+		{prefix("Груз покидает прежний склад."), relocate, 6},
+		{prefix("Груз должен сохранить прежний склад."), load, 6},
+		{prefix("Груз должен сохранить тот же склад."), relocate, 0},
+		{prefix("Груз должен сохранить тот же склад."), load, 6},
+		{strings.Replace(refer, "на том же", "на этом же", 1), relocate, 0},
+		{strings.Replace(refer, "на том же", "на этом же", 1), load, 6},
+		{strings.Replace(visit, "в тот же", "в этот же", 1), booking, 6},
+		{strings.Replace(named, "Груз нужно оставить", "Нужно оставить груз", 1), load, 6},
+		{strings.Replace(named, "Груз нужно оставить", "Нужно оставить груз", 1), relocate, 0},
+		{strings.Replace(named, "Груз нужно оставить", "Нужно оставить станок", 1), load, 0},
+		{refer, relocate, 0},
+		{named, relocate, 0},
+		{named, load, 6},
+		{strings.Replace(refer, "на том же складе", "в том же регионе", 1), relocate, 6},
+		{refer, strings.ReplaceAll(load, ".Склад", ".Регион"), 0},
+		{refer, strings.ReplaceAll(relocate, ".Регион", ".КодСклада"), 0},
+		{directed, strings.NewReplacer(".Склад", ".РегионСклада", ".Адрес", ".КодСклада").Replace(pair), 0},
+		{directed, strings.ReplaceAll(pair, ".Склад", ".СкладОтгрузки"), 6},
+		{directed, strings.ReplaceAll(pair, ".Адрес", ".кодсклада"), 0},
+		{directed, strings.ReplaceAll(pair, ".Код", ".Склад"), 0},
+		{strings.Replace(refer, "на том же складе", "у того же склада", 1), relocate, 0},
+		{strings.Replace(visit, "тот же зал", "тот же период", 1), booking, 0},
 		{refer, pair, 0},
 		{strings.TrimSuffix(refer, "?"), pair, 0},
 		{strings.Replace(refer, "этот груз", "этот станок", 1), load, 0},

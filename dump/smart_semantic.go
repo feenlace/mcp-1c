@@ -149,41 +149,68 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		}
 		guard = guard[min(i+1, len(guard)):]
 	}
-	if q != nil {
-		if !both && (len(q.probes) == 4 || q.same) {
-			return 0
-		}
+	if !from || !to || !free {
+		return 0
+	}
+	if len(q.probes) > 0 || len(q.retained) > 0 {
 		if q.reschedule {
 			// A visit changes the start of the assigned interval, not just
 			// an arbitrary address. The owner is not the assigned record.
 			unit, ok := strings.CutPrefix(field, key)
-			if !q.same || key != "начало" || !ok || unit == "" || !matchesPart(unit, raw[slices.Index(args, old)]) || !matchesPart(unit, raw[slices.Index(args, next)]) {
+			if len(q.retained) == 0 || key != "начало" || !ok || unit == "" || !matchesPart(unit, raw[slices.Index(args, old)]) || !matchesPart(unit, raw[slices.Index(args, next)]) {
 				return 0
 			}
 		}
 		if len(q.probes) == 3 && !(q.reschedule && q.moveItem == "запись") && !matchesPart(q.moveItem, raw[slices.Index(args, item)]) {
 			return 0
 		}
+		var held string
+		object := q.moveItem
 		if len(q.probes) == 4 {
-			// Use the physical component, never a prefix of a normalized field.
+			if !matchesPart(q.probes[0], raw[slices.Index(args, item)]) || !matchesPart(q.probes[1], raw[slices.Index(args, old)]) || !matchesPart(q.probes[1], raw[slices.Index(args, next)]) {
+				return 0
+			}
+			object, held = q.probes[0], q.probes[3]
+		}
+		// In a request to keep X at the same Y, X can be the item
+		// itself. Distinct properties still need a common proof.
+		for i, term := range q.retained {
+			if i == 0 && len(q.retained) > 1 && object != "" && matchesPart(term, object) {
+				continue
+			}
+			if !smartComponent(term) || held != "" && !matchesPart(term, held) && !matchesPart(held, term) {
+				return 0
+			}
+			held = term
+		}
+		// The guarded write necessarily changes the item's reference.
+		// A possible conflict there vetoes even a matching shared name.
+		if held != "" && (!both || common == key || !disjointQuestion(smartExtraWords(held), []string{field, key})) {
+			return 0
+		}
+		if held != "" && !q.reschedule {
+			// Outside a proven rescheduling, the shared field must name
+			// the retained property itself, not just a related qualifier.
 			matched := false
 			for _, line := range b.lines[m.nameLine : m.end-1] {
 				if !strings.Contains(line, "<>") {
 					continue
 				}
 				words, ts := roleSpans(line)
-				if len(words) >= 4 && words[1:4].is(item, ".", common) {
-					matched = matchesPart(q.probes[3], line[ts[3].start:ts[3].end])
+				for i := 2; i < len(words); i++ {
+					if words[i-2:i+1].is(item, ".", common) {
+						matched = matchesPart(held, valueParts(line[ts[i].start:ts[i].end])[0])
+						break
+					}
+				}
+				if matched {
 					break
 				}
 			}
-			if !matchesPart(q.probes[0], raw[slices.Index(args, item)]) || !matchesPart(q.probes[1], raw[slices.Index(args, old)]) || !matchesPart(q.probes[1], raw[slices.Index(args, next)]) || !matched {
+			if !matched {
 				return 0
 			}
 		}
-	}
-	if !from || !to || !free {
-		return 0
 	}
 	for n := m.nameLine + 1; n < m.end; n++ {
 		line := b.lines[n-1]
@@ -193,7 +220,7 @@ func (b *MethodBody) transfer(m smartMethodRange, subject string, q *proseQuery)
 		row, spans := roleSpans(line)
 		if row.is(next, ".", counter, "=", next, ".", counter, "-", "1", ";") {
 			parts := valueParts(line[spans[2].start:spans[2].end])
-			if len(parts) == 2 && matchesPart("свободный", parts[0]) && (q != nil && len(q.probes) == 4 || matchesPart(subject, parts[1])) {
+			if len(parts) == 2 && matchesPart("свободный", parts[0]) && (len(q.probes) == 4 || matchesPart(subject, parts[1])) {
 				return n
 			}
 		}
