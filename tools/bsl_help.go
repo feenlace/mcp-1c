@@ -21,7 +21,7 @@ const bslHelpToolName = "bsl_syntax_help"
 // BSLHelpTool returns the Tool definition for bsl_syntax_help.
 func BSLHelpTool() *mcp.Tool {
 	return &mcp.Tool{
-		Name:        bslHelpToolName,
+		Name:        "bsl_syntax_help",
 		Title:       "Справочник функций языка 1С",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		Description: "200 статей о функциях, методах, свойствах, перечислениях и шаблонах BSL. " +
