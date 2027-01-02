@@ -258,6 +258,39 @@ func TestForceRebuildGeneration_WindowsSharing(t *testing.T) {
 	})
 }
 
+func TestFirstBuildWindowsSharing(t *testing.T) {
+	for _, lasting := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lasting=%t", lasting), func(t *testing.T) {
+			dir, cache := t.TempDir(), t.TempDir()
+			mkBSLFile(t, dir, "Catalogs/Проба/Ext/ObjectModule.bsl",
+				"Процедура Проба()\n\t// маркерПроба\nКонецПроцедуры\n")
+			original := moveGenerationIntoPlace
+			defer func() { moveGenerationIntoPlace = original }()
+			attempts := 0
+			moveGenerationIntoPlace = func(stage, genDir string) error {
+				attempts++
+				if lasting || attempts <= 3 {
+					file, err := os.Open(filepath.Join(stage, readySentinelName))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer file.Close()
+				}
+				return original(stage, genDir)
+			}
+			gen, err := PrepareServeGeneration(t.Context(), dir, cache, false)
+			defer gen.Release()
+			published := generationReadyDir(serveClaimGenDir(t, dir, cache, mustGenSig(t, dir)))
+			if !lasting && (err != nil || !published || attempts != 4) {
+				t.Fatalf("a brief hold cost the build: published=%t attempts=%d error=%v", published, attempts, err)
+			}
+			if lasting && (generationClaimBusyCode(err) == 0 || published || attempts < 2) {
+				t.Fatalf("want the refusal of Windows after a bounded wait: published=%t attempts=%d error=%v", published, attempts, err)
+			}
+		})
+	}
+}
+
 func TestGenerationArenaWindowsPreservesReadyOnLockAccessDenied(t *testing.T) {
 	f := newWindowsRebuildFixture(t)
 	lockPath := filepath.Join(filepath.Dir(f.genDir), generationLockName)

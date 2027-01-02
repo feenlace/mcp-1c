@@ -2110,6 +2110,22 @@ var moveGenerationIntoPlace = func(from, to string) error {
 	return nil
 }
 
+// stageMoveWait is shorter than generationWaitLimit: the arena stays locked meanwhile.
+const stageMoveWait = 2 * time.Second
+
+// moveStageIntoPlace waits while another program, an antivirus for one, holds a
+// file of the finished stage. Windows refuses to rename the directory until the
+// file is closed, and giving up at once would cost the whole build.
+func (input generationInput) moveStageIntoPlace(stage, genDir string) error {
+	wait := generationWait{deadline: time.Now().Add(stageMoveWait)}
+	for {
+		err := moveGenerationIntoPlace(stage, genDir)
+		if !stageHeldByAnotherProgram(err) || wait.pause(input.context()) != nil {
+			return err
+		}
+	}
+}
+
 // publishGeneration owns reg once called. A migration restores its flat files
 // outside the section before claiming a winner.
 func (input generationInput) publishGeneration(cpath, stage string, claim buildClaim, reg *readerRegistration, migration bool) (registration *readerRegistration, published, winner bool, err error) {
@@ -2223,7 +2239,7 @@ func (input generationInput) placeStagedGeneration(stage, genDir, previous strin
 			return nil, false, false, restorePreviousGeneration(previous, genDir, fmt.Errorf("confirming the publication reader claim: %w", err))
 		}
 	}
-	if err := moveGenerationIntoPlace(stage, genDir); err != nil {
+	if err := input.moveStageIntoPlace(stage, genDir); err != nil {
 		if migration {
 			return nil, false, generationReadyDir(genDir), fmt.Errorf("adopting migrated generation %q: %w", input.sig, err)
 		}
