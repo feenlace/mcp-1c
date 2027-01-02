@@ -150,6 +150,8 @@ func generationClaimBusyCode(err error) windows.Errno {
 	return 0
 }
 
+func stageHeldByAnotherProgram(err error) bool { return generationClaimBusyCode(err) != 0 }
+
 func openGenerationDirectory(path *uint16, access, share uint32) (windows.Handle, error) {
 	return windows.CreateFile(path, access, share, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)

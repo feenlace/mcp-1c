@@ -17,6 +17,9 @@ func renameGenerationForRemoval(source, destination string, _ bool) (bool, error
 	return err == nil, err
 }
 
+// An open file does not stop a rename outside Windows.
+func stageHeldByAnotherProgram(error) bool { return false }
+
 func moveAbandonedGeneration(source, destination string, observed os.FileInfo) (bool, error) {
 	info, err := generationDirectoryInfo(source)
 	if errors.Is(err, os.ErrNotExist) {
